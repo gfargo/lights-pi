@@ -1447,6 +1447,64 @@
         .audio-band.mid .audio-level > div { background: var(--band-mid); }
         .audio-band.high .audio-level > div { background: var(--band-high); }
         #audioFlashFields[hidden] { display: none; }
+        /* ── Cue stacks (#140) ── */
+        .stacks-section { margin-bottom: 2rem; }
+        .stacks-section[hidden], .stk-editor[hidden] { display: none; }
+        .stk-live { color: var(--signal-green); }
+        .stk-transport {
+            display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1rem; align-items: stretch;
+            padding: 1rem; background: var(--ink-1); border: 1px solid var(--rule-strong);
+            position: sticky; top: 0; z-index: 5;
+        }
+        .stk-cues-now { display: grid; gap: 0.6rem; min-width: 0; }
+        .stk-slot { display: grid; grid-template-columns: 3.2rem minmax(0, 1fr); gap: 0 0.75rem; align-items: baseline; }
+        .stk-slot-label { font-size: var(--fs-meta); color: var(--paper-50); text-transform: uppercase; letter-spacing: 0.06em; }
+        .stk-slot-cue { font-size: var(--fs-title); font-weight: 600; color: var(--paper); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .stk-slot:last-of-type .stk-slot-cue { color: var(--paper-80); font-weight: 500; font-size: var(--fs-base); }
+        .stk-slot-note { grid-column: 2; font-size: var(--fs-small); color: var(--amber-tungsten); min-height: 0; }
+        .stk-slot-note:empty { display: none; }
+        .stk-fade { display: flex; align-items: center; gap: 0.75rem; font-size: var(--fs-meta); color: var(--paper-60); }
+        .stk-fade-track { flex: 1; height: 6px; background: var(--ink-3); overflow: hidden; }
+        #stkFadeBar { height: 100%; width: 0%; background: var(--signal-green); }
+        .stk-buttons { display: grid; grid-template-columns: auto auto; grid-template-rows: 1fr auto; gap: 0.5rem; }
+        .stk-go { grid-column: 2; grid-row: 1 / span 2; min-width: 8rem; min-height: 6rem; font-size: 1.6rem; font-weight: 700; letter-spacing: 0.04em; }
+        .stk-back { grid-column: 1; grid-row: 1; min-width: 5rem; }
+        .stk-release { grid-column: 1; grid-row: 2; }
+        .stk-go:disabled { opacity: 0.4; cursor: not-allowed; }
+        .stk-status { min-height: 1.5em; margin: 0.5rem 0; }
+        .stk-status.err { color: var(--signal-red); }
+        .stk-table { border-top: 1px solid var(--rule); margin-bottom: 1rem; }
+        .stk-row {
+            display: grid; align-items: end; gap: 0.5rem;
+            grid-template-columns: 4.5rem minmax(7rem, 1.3fr) minmax(8rem, 1.4fr) repeat(4, 4.2rem) minmax(7rem, 1.4fr) auto;
+            padding: 0.5rem 0.5rem; border-bottom: 1px solid var(--rule);
+        }
+        .stk-row.is-current { background: var(--ink-2); box-shadow: inset 3px 0 0 var(--signal-green); }
+        .stk-row.is-next { box-shadow: inset 3px 0 0 var(--amber-tungsten); }
+        .stk-f { display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
+        .stk-f > span { font-size: var(--fs-meta); color: var(--paper-50); }
+        .stk-row:not(:first-child) .stk-f > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+        .stk-f .field-input { min-height: 40px; padding: 0 0.5rem; font-size: var(--fs-small); }
+        .stk-f select.field-input { padding-right: 1.75rem; background-position: calc(100% - 0.95rem) 52%, calc(100% - 0.6rem) 52%; }
+        .stk-f .field-input.invalid { border-color: var(--signal-red); }
+        .stk-num .field-input, .stk-t .field-input { font-family: var(--font-mono); }
+        .stk-row-actions { display: flex; gap: 0.25rem; }
+        @media (max-width: 900px) {
+            .stk-row { grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 0.75rem 0.5rem; }
+            .stk-row .stk-num { grid-column: span 1; }
+            .stk-row .stk-label { grid-column: span 3; }
+            .stk-row .stk-look, .stk-row .stk-note { grid-column: 1 / -1; }
+            .stk-row .stk-t { grid-column: span 1; }
+            .stk-row:not(:first-child) .stk-f > span { position: static; width: auto; height: auto; clip: auto; }
+            .stk-row-actions { grid-column: 1 / -1; justify-content: flex-end; }
+        }
+        @media (max-width: 600px) {
+            /* Not sticky: the phone header is fixed, and editing needs the room. */
+            .stk-transport { grid-template-columns: minmax(0, 1fr); padding: 0.75rem; position: static; }
+            .stk-buttons { grid-template-columns: 1fr 2fr; }
+            .stk-go { min-height: 4.5rem; min-width: 0; }
+        }
+
         /* ── MIDI tab (#26): controllers, learn-to-bind, live values ── */
         .midi-devices { list-style: none; margin: 0 0 0.5rem; padding: 0; }
         .midi-devices li { display: flex; align-items: center; gap: 0.6rem; padding: 0.35rem 0; font-size: var(--fs-body); color: var(--paper); overflow-wrap: anywhere; }
@@ -1807,6 +1865,51 @@
              Cue Lists tab — audio-synced show programming
              ══════════════════════════════════════ -->
         <div id="cuelists-tab" class="tab-content">
+            <!-- Cue stacks (#140): cues fired by hand with GO -->
+            <section id="stacksSection" class="stacks-section" aria-labelledby="stacksTitle">
+                <div class="cuelists-header">
+                    <div>
+                        <div class="section-title" id="stacksTitle">Cue stacks</div>
+                        <p class="hint">Numbered cues you fire one at a time with GO, each with its own fade.</p>
+                    </div>
+                    <button class="btn-primary" onclick="newCueStack()">+ New cue stack</button>
+                </div>
+                <div id="stacksList" class="resource-list"><p class="empty-state">Loading cue stacks…</p></div>
+            </section>
+
+            <section id="stackEditor" class="stk-editor" hidden aria-labelledby="stkName">
+                <div class="tl-head">
+                    <button class="btn-ghost btn-tiny" onclick="closeCueStack()">‹ Cue lists</button>
+                    <div class="tl-title"><div id="stkName" class="section-title"></div></div>
+                    <div class="tl-head-actions">
+                        <span class="tl-dirty" id="stkDirty" hidden>Unsaved changes</span>
+                        <button class="btn-ghost btn-tiny" onclick="stkRevert()">Revert</button>
+                        <button class="btn-primary btn-tiny" id="stkSave" onclick="stkSave()" disabled>Save</button>
+                    </div>
+                </div>
+
+                <div class="stk-transport">
+                    <div class="stk-cues-now">
+                        <div class="stk-slot"><span class="stk-slot-label">Now</span><span class="stk-slot-cue" id="stkNow">Not started</span><span class="stk-slot-note" id="stkNowNote"></span></div>
+                        <div class="stk-slot"><span class="stk-slot-label">Next</span><span class="stk-slot-cue" id="stkNext">—</span><span class="stk-slot-note" id="stkNextNote"></span></div>
+                        <div class="stk-fade"><div class="stk-fade-track"><div id="stkFadeBar"></div></div><span id="stkFadeLabel"></span></div>
+                    </div>
+                    <div class="stk-buttons">
+                        <button class="btn-secondary stk-back" onclick="stkBack()">Back</button>
+                        <button class="btn-go stk-go" id="stkGo" onclick="stkGo()">GO</button>
+                        <button class="btn-ghost stk-release" onclick="stkRelease()" title="Stop fades and follows; the lights stay as they are">Release</button>
+                    </div>
+                </div>
+                <p class="hint stk-status" id="stkStatus" role="status"></p>
+
+                <div class="stk-table" id="stkCues" oninput="stkFieldChanged(event)" onchange="stkFieldChanged(event)"></div>
+                <div class="tool-actions">
+                    <button class="btn-secondary" onclick="stkAddCue()">+ Add cue</button>
+                    <button class="btn-primary" onclick="stkRecord()" title="Save what the rig is showing now as a new cue">Record current look</button>
+                </div>
+                <p class="hint">Times are in seconds. <b>Out</b> is a separate time for levels going down. <b>Follow</b> fires the next cue by itself that long after this one finishes. Decimal cue numbers (2.5) slot a cue in between.</p>
+            </section>
+
             <div class="cuelists-header">
                 <div>
                     <div class="section-title">Cue lists</div>
@@ -2209,6 +2312,10 @@
                             <label class="field-label" for="midiChase">Chase</label>
                             <select class="field-input" id="midiChase"></select>
                         </div>
+                        <div data-for="stack_go stack_back">
+                            <label class="field-label" for="midiStack">Cue stack</label>
+                            <select class="field-input" id="midiStack"></select>
+                        </div>
                         <label class="field-label" for="midiName">Name <span class="field-hint">optional</span></label>
                         <input class="field-input" id="midiName" maxlength="60" placeholder="Front wash">
                         <div class="tool-actions">
@@ -2606,7 +2713,7 @@
 
             // Lazy-load tab content on switch (idempotent — each loader is safe to re-call).
             if (tabName === 'stage') initStage();
-            else if (tabName === 'cuelists') { loadCueLists(); ensureCueListPolling(); }
+            else if (tabName === 'cuelists') { loadCueStacks(); loadCueLists(); ensureCueListPolling(); }
             else if (tabName === 'chases') loadChases();
             else if (tabName === 'audio')  initAudio();
             else if (tabName === 'midi')   initMidi();
@@ -4017,6 +4124,272 @@
             }, 1000);
         }
 
+        /* ══════════════════════════════════════════════════════════════
+           Cue stacks (#140): numbered cues fired by hand with GO. The list
+           sits at the top of the Cue lists tab; Open replaces the tab with
+           the editor (cue table + transport). GO plays the saved stack, so
+           unsaved edits are saved first.
+           ══════════════════════════════════════════════════════════════ */
+        let stk = null;            // open editor: { id, name, cues, dirty, state }
+        let stkPoll = null, stkRaf = null;
+
+        function stkSec(ms) { return ms == null ? '' : String(Math.round(ms / 100) / 10); }
+        function stkMs(text) {
+            const t = String(text ?? '').trim();
+            if (t === '') return null;
+            const n = parseFloat(t);
+            return Number.isFinite(n) && n >= 0 ? Math.round(n * 1000) : NaN;
+        }
+        function stkCueTitle(c) { return c ? `Cue ${c.number_text}${c.label ? ' · ' + c.label : ''}` : '—'; }
+
+        async function loadCueStacks() {
+            const box = document.getElementById('stacksList');
+            try {
+                const d = await fetch('/api/cue_stacks').then(r => r.json());
+                const active = d.state && d.state.active ? d.state.stack.id : null;
+                if (!d.cue_stacks || !d.cue_stacks.length) {
+                    box.innerHTML = '<p class="empty-state">No cue stacks yet. A stack is a list of numbered cues you fire one at a time with GO, each with its own fade.</p>';
+                    return;
+                }
+                box.innerHTML = d.cue_stacks.map(s => {
+                    const live = s.id === active;
+                    const where = live && d.state.current ? `<span class="sep">·</span><span class="stk-live">on ${escHtml(stkCueTitle(d.state.current))}</span>` : '';
+                    return `<div class="resource-row ${live ? 'playing' : ''}">
+                        <div class="resource-info">
+                            <div class="resource-name">${escHtml(s.name)}</div>
+                            <div class="resource-meta">${s.cue_count} cue${s.cue_count !== 1 ? 's' : ''}${where}${s.description ? `<span class="sep">·</span>${escHtml(s.description)}` : ''}</div>
+                        </div>
+                        <div class="resource-actions">
+                            <button class="btn-primary btn-tiny" onclick="openCueStack(${s.id})">Open</button>
+                            <button class="btn-ghost btn-tiny" onclick="deleteCueStack(${s.id}, '${escJsAttr(s.name)}')" aria-label="Delete ${escHtml(s.name)}">✕</button>
+                        </div>
+                    </div>`;
+                }).join('');
+            } catch (e) { box.innerHTML = '<p class="empty-state">Could not load cue stacks.</p>'; }
+        }
+
+        async function newCueStack() {
+            const name = prompt('Name the cue stack (for example "Act 1")');
+            if (!name || !name.trim()) return;
+            const r = await fetch('/api/cue_stacks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.trim() }) });
+            const d = await r.json();
+            if (!d.success) { alert(d.error || 'Could not create the cue stack'); return; }
+            openCueStack(d.cue_stack.id);
+        }
+
+        async function deleteCueStack(id, name) {
+            if (!confirm(`Delete the cue stack "${name}" and all its cues?`)) return;
+            await fetch(`/api/cue_stacks/${id}`, { method: 'DELETE' });
+            loadCueStacks();
+        }
+
+        function stkShowList(show) {
+            document.getElementById('stacksSection').hidden = !show;
+            document.getElementById('cuelistsList').hidden = !show;
+            document.querySelector('#cuelists-tab > .cuelists-header').hidden = !show;
+            document.getElementById('stackEditor').hidden = show;
+        }
+
+        async function openCueStack(id) {
+            try {
+                if (!allScenesData.length) { try { await loadScenes(); } catch (e) { /* names still show */ } }
+                const d = await fetch(`/api/cue_stacks/${id}`).then(r => r.json());
+                if (!d.success) { alert(d.error || 'Could not open the cue stack'); return; }
+                stk = { id: d.cue_stack.id, name: d.cue_stack.name, cues: d.cue_stack.cues.map(c => ({ ...c })), dirty: false, state: d.state };
+                stkShowList(false);
+                document.getElementById('stkName').textContent = stk.name;
+                stkSetDirty(false);
+                stkRender();
+                stkRenderState();
+                clearInterval(stkPoll);
+                stkPoll = setInterval(stkPollState, 400);
+            } catch (e) { alert('Could not open the cue stack: ' + e.message); }
+        }
+
+        function closeCueStack() {
+            if (stk && stk.dirty && !confirm('Discard unsaved changes to this cue stack?')) return;
+            clearInterval(stkPoll); stkPoll = null;
+            cancelAnimationFrame(stkRaf);
+            stk = null;
+            stkShowList(true);
+            loadCueStacks();
+        }
+
+        function stkSetDirty(dirty) {
+            if (!stk) return;
+            stk.dirty = dirty;
+            document.getElementById('stkDirty').hidden = !dirty;
+            document.getElementById('stkSave').disabled = !dirty;
+        }
+
+        function stkLookOptions(cue) {
+            const look = cue.look || {};
+            const opts = [];
+            if (look.values) opts.push(`<option value="__rec" selected>Recorded look (${Object.keys(look.values).length} ch)</option>`);
+            let found = false;
+            for (const s of allScenesData) {
+                const sel = look.scene_id != null && (String(s.id) === String(look.scene_id) || s.name === look.scene_id);
+                if (sel) found = true;
+                opts.push(`<option value="${escHtml(String(s.id))}"${sel ? ' selected' : ''}>${escHtml(s.name)}</option>`);
+            }
+            if (look.scene_id != null && !found) opts.unshift(`<option value="${escHtml(String(look.scene_id))}" selected>Missing: ${escHtml(String(look.scene_id))}</option>`);
+            return opts.join('');
+        }
+
+        function stkRender() {
+            const body = document.getElementById('stkCues');
+            if (!stk.cues.length) {
+                body.innerHTML = '<p class="empty-state">No cues yet. Set the lights how you want them and press Record, or add a cue from a scene.</p>';
+                return;
+            }
+            const cur = stk.state && stk.state.current ? stk.state.current.id : null;
+            const nxt = stk.state && stk.state.next ? stk.state.next.id : null;
+            body.innerHTML = stk.cues.map((c, i) => `
+                <div class="stk-row${c.id === cur ? ' is-current' : ''}${c.id === nxt ? ' is-next' : ''}" data-i="${i}">
+                    <label class="stk-f stk-num"><span>Cue</span><input class="field-input" inputmode="decimal" value="${escHtml(String(c.number))}" data-k="number" aria-label="Cue number"></label>
+                    <label class="stk-f stk-label"><span>Label</span><input class="field-input" value="${escHtml(c.label || '')}" data-k="label" placeholder="What it is"></label>
+                    <label class="stk-f stk-look"><span>Look</span><select class="field-input" data-k="look">${stkLookOptions(c)}</select></label>
+                    <label class="stk-f stk-t"><span>Fade s</span><input class="field-input" inputmode="decimal" value="${stkSec(c.fade_ms)}" data-k="fade_ms" placeholder="0"></label>
+                    <label class="stk-f stk-t"><span>Out s</span><input class="field-input" inputmode="decimal" value="${stkSec(c.fade_out_ms)}" data-k="fade_out_ms" placeholder="same"></label>
+                    <label class="stk-f stk-t"><span>Delay s</span><input class="field-input" inputmode="decimal" value="${c.delay_ms ? stkSec(c.delay_ms) : ''}" data-k="delay_ms" placeholder="0"></label>
+                    <label class="stk-f stk-t"><span>Follow s</span><input class="field-input" inputmode="decimal" value="${stkSec(c.follow_ms)}" data-k="follow_ms" placeholder="off"></label>
+                    <label class="stk-f stk-note"><span>Note</span><input class="field-input" value="${escHtml(c.note || '')}" data-k="note" placeholder="Operator note"></label>
+                    <span class="stk-row-actions">
+                        <button class="btn-ghost btn-tiny" onclick="stkJump(${i})" title="Fade to this cue now">Go to</button>
+                        <button class="btn-ghost btn-tiny" onclick="stkDeleteCue(${i})" aria-label="Delete cue ${escHtml(String(c.number))}">✕</button>
+                    </span>
+                </div>`).join('');
+        }
+
+        function stkFieldChanged(e) {
+            const el = e.target.closest('[data-k]');
+            const row = e.target.closest('.stk-row');
+            if (!el || !row || !stk) return;
+            const cue = stk.cues[+row.dataset.i];
+            const k = el.dataset.k;
+            if (k === 'number') cue.number = el.value.trim();
+            else if (k === 'label' || k === 'note') cue[k] = el.value;
+            else if (k === 'look') { if (el.value !== '__rec') cue.look = { scene_id: el.value }; }
+            else {
+                const ms = stkMs(el.value);
+                el.classList.toggle('invalid', Number.isNaN(ms));
+                if (!Number.isNaN(ms)) cue[k] = (k === 'fade_ms' || k === 'delay_ms') ? (ms ?? 0) : ms;
+            }
+            stkSetDirty(true);
+        }
+
+        function stkAddCue() {
+            const last = stk.cues.length ? Math.floor(Math.max(...stk.cues.map(c => parseFloat(c.number) || 0))) : 0;
+            const scene = allScenesData[0];
+            if (!scene) { alert('Save a scene first, or use Record to capture the current look.'); return; }
+            stk.cues.push({ number: last + 1, label: '', note: '', look: { scene_id: String(scene.id) }, fade_ms: 3000, fade_out_ms: null, delay_ms: 0, follow_ms: null });
+            stkSetDirty(true);
+            stkRender();
+            const rows = document.querySelectorAll('#stkCues .stk-row');
+            const lastRow = rows[rows.length - 1];
+            if (lastRow) { lastRow.scrollIntoView({ block: 'nearest' }); lastRow.querySelector('[data-k="label"]').focus(); }
+        }
+
+        function stkDeleteCue(i) {
+            const c = stk.cues[i];
+            if (!confirm(`Delete cue ${c.number}${c.label ? ' (' + c.label + ')' : ''}?`)) return;
+            stk.cues.splice(i, 1);
+            stkSetDirty(true);
+            stkRender();
+        }
+
+        async function stkSave() {
+            if (!stk) return false;
+            const status = document.getElementById('stkStatus');
+            const r = await fetch(`/api/cue_stacks/${stk.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cues: stk.cues }) });
+            const d = await r.json();
+            if (!d.success) {
+                const first = (d.cue_errors || [])[0];
+                status.textContent = 'Not saved: ' + (d.error || 'error') + (first && first.index != null ? ` (row ${first.index + 1})` : '');
+                status.classList.add('err');
+                return false;
+            }
+            stk.cues = d.cue_stack.cues.map(c => ({ ...c }));
+            stk.state = d.state;
+            stkSetDirty(false);
+            status.textContent = 'Saved.'; status.classList.remove('err');
+            stkRender(); stkRenderState();
+            return true;
+        }
+
+        function stkRevert() { if (stk && stk.dirty && confirm('Throw away the changes since the last save?')) { const id = stk.id; stk.dirty = false; openCueStack(id); } }
+
+        async function stkRecord() {
+            if (!stk) return;
+            if (stk.dirty && !(await stkSave())) return;
+            const label = prompt('Record the current look as a new cue. Label (optional):', '');
+            if (label === null) return;
+            const r = await fetch(`/api/cue_stacks/${stk.id}/record`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ label }) });
+            const d = await r.json();
+            const status = document.getElementById('stkStatus');
+            if (!d.success) { status.textContent = d.error || 'Could not record'; status.classList.add('err'); return; }
+            stk.cues = d.cue_stack.cues.map(c => ({ ...c }));
+            status.textContent = `Recorded cue ${d.cue.number_text}.`; status.classList.remove('err');
+            stkRender();
+        }
+
+        async function stkTransport(verb, body) {
+            if (!stk) return;
+            if (stk.dirty && !(await stkSave())) return;
+            const status = document.getElementById('stkStatus');
+            try {
+                const r = await fetch(`/api/cue_stacks/${stk.id}/${verb}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+                const d = await r.json();
+                if (d.state) { stk.state = d.state; stkRenderState(); stkRender(); }
+                status.textContent = d.success ? '' : (d.error || 'Failed'); status.classList.toggle('err', !d.success);
+            } catch (e) { status.textContent = 'Not sent: ' + e.message; status.classList.add('err'); }
+        }
+        function stkGo() { stkTransport('go'); }
+        function stkBack() { stkTransport('back'); }
+        function stkRelease() { stkTransport('release'); }
+        function stkJump(i) { stkTransport('go', { cue: stk.cues[i].id }); }
+
+        async function stkPollState() {
+            if (!stk || currentTab !== 'cuelists') return;
+            try {
+                const s = await fetch('/api/cue_stacks/active').then(r => r.json());
+                const before = JSON.stringify([stk.state && stk.state.current && stk.state.current.id, stk.state && stk.state.next && stk.state.next.id]);
+                stk.state = s;
+                stkRenderState();
+                const after = JSON.stringify([s.current && s.current.id, s.next && s.next.id]);
+                if (before !== after && !stk.dirty) stkRender();
+            } catch (e) { /* next poll */ }
+        }
+
+        function stkRenderState() {
+            const s = stk && stk.state;
+            const mine = s && s.active && s.stack && s.stack.id === stk.id;
+            document.getElementById('stkNow').textContent = mine && s.current ? stkCueTitle(s.current) : 'Not started';
+            document.getElementById('stkNowNote').textContent = mine && s.current && s.current.note ? s.current.note : '';
+            const next = mine ? s.next : (stk.cues[0] ? { ...stk.cues[0], number_text: stk.cues[0].number_text || String(stk.cues[0].number) } : null);
+            document.getElementById('stkNext').textContent = next ? stkCueTitle(next) : (mine ? 'End of stack' : '—');
+            document.getElementById('stkNextNote').textContent = next && next.note ? next.note : '';
+            document.getElementById('stkGo').disabled = !(next || !mine);
+            const fade = mine ? s.fade : null;
+            const bar = document.getElementById('stkFadeBar');
+            const label = document.getElementById('stkFadeLabel');
+            cancelAnimationFrame(stkRaf);
+            if (fade && fade.waiting) { label.textContent = `Delay ${stkSec(fade.delay_ms)} s`; bar.style.width = '0%'; }
+            else if (fade && fade.duration_ms > 0) {
+                const t0 = performance.now() - fade.elapsed_ms;
+                const tick = () => {
+                    const pct = Math.min(100, (performance.now() - t0) / fade.duration_ms * 100);
+                    bar.style.width = pct + '%';
+                    label.textContent = `Fading ${stkSec(fade.duration_ms)} s`;
+                    if (pct < 100) stkRaf = requestAnimationFrame(tick);
+                };
+                tick();
+            } else {
+                bar.style.width = mine && s.current ? '100%' : '0%';
+                label.textContent = mine && s.following ? 'Following…' : (mine && s.current ? 'Complete' : '');
+            }
+        }
+
         async function loadCueLists() {
             try {
                 const r = await fetch('/api/cue_lists');
@@ -4369,6 +4742,7 @@
                 document.getElementById('cuelistsList').hidden = true;
                 document.querySelector('#cuelists-tab > .cuelists-header').hidden = true;
                 document.getElementById('cuelistEditor').hidden = false;
+                document.getElementById('stacksSection').hidden = true;
                 document.getElementById('tlName').textContent = tl.name;
                 tlSetStatus('');
                 tlLoadWaveform();
@@ -4388,6 +4762,7 @@
             document.getElementById('cuelistEditor').hidden = true;
             document.getElementById('cuelistsList').hidden = false;
             document.querySelector('#cuelists-tab > .cuelists-header').hidden = false;
+            document.getElementById('stacksSection').hidden = false;
             loadCueLists();
         }
 
@@ -5543,14 +5918,15 @@
         const midi = {
             seq: 0, timer: null, busy: false,
             mappings: [], controls: [], devicesKey: '',
-            fixtures: [], scenes: [], chases: [],
+            fixtures: [], scenes: [], chases: [], stacks: [],
             learning: false, learnFrom: 0,
             editing: null,   // { id?: mappingId, input: {type, channel, number}, port? }
         };
         const MIDI_NOTE_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'];
         const MIDI_ACTIONS = {
             cc:   [['channel', 'A fixture channel'], ['master', 'Master dimmer']],
-            note: [['scene', 'Recall a scene'], ['chase_toggle', 'Start / stop a chase'], ['blackout', 'Blackout']],
+            note: [['scene', 'Recall a scene'], ['chase_toggle', 'Start / stop a chase'], ['blackout', 'Blackout'],
+                   ['stack_go', 'Cue stack GO'], ['stack_back', 'Cue stack Back']],
         };
 
         function midiNoteName(n) { return MIDI_NOTE_NAMES[n % 12] + (Math.floor(n / 12) - 1); }
@@ -5578,6 +5954,10 @@
                 return `${midiFixtureName(a.fixture_id)} · ${midiChannelName(a.fixture_id, a.channel_offset || 0)}${range}`;
             }
             if (a.type === 'master') return 'Master dimmer';
+            if (a.type === 'stack_go' || a.type === 'stack_back') {
+                const st = a.stack_id ? midi.stacks.find(x => String(x.id) === String(a.stack_id)) : null;
+                return `Cue stack ${a.type === 'stack_go' ? 'GO' : 'Back'} · ${st ? st.name : (a.stack_id ? 'stack ' + a.stack_id : 'active stack')}`;
+            }
             if (a.type === 'blackout') return 'Blackout';
             if (a.type === 'scene') {
                 const s = midi.scenes.find(x => String(x.id) === String(a.scene_id) || x.name === a.scene_id);
@@ -5609,12 +5989,14 @@
 
         async function initMidi() {
             try {
-                const [m, f, s, c] = await Promise.all([
+                const [m, f, s, c, st] = await Promise.all([
                     fetch('/api/midi/mappings').then(r => r.json()),
                     fetch('/api/fixtures').then(r => r.json()),
                     fetch('/api/scenes').then(r => r.json()),
                     fetch('/api/chases').then(r => r.json()),
+                    fetch('/api/cue_stacks').then(r => r.json()).catch(() => ({})),
                 ]);
+                midi.stacks = st.cue_stacks || [];
                 midi.mappings = m.mappings || [];
                 midi.fixtures = f.fixtures || [];
                 midi.scenes = s.scenes || s || [];
@@ -5755,6 +6137,9 @@
                 ? midi.chases.map(c => `<option value="${c.id}">${escHtml(c.name)}</option>`).join('')
                 : '<option value="">No chases yet</option>';
             if (action.chase_id != null) document.getElementById('midiChase').value = String(action.chase_id);
+            document.getElementById('midiStack').innerHTML = '<option value="">The active cue stack</option>'
+                + midi.stacks.map(x => `<option value="${x.id}">${escHtml(x.name)}</option>`).join('');
+            document.getElementById('midiStack').value = action.stack_id != null ? String(action.stack_id) : '';
             document.getElementById('midiName').value = edit.name || '';
             document.getElementById('midiBindError').textContent = '';
             midiSyncBindFields();
@@ -5774,7 +6159,7 @@
 
         function midiSyncBindFields() {
             const type = document.getElementById('midiAction').value;
-            document.querySelectorAll('#midiBindForm [data-for]').forEach(el => { el.hidden = el.dataset.for !== type; });
+            document.querySelectorAll('#midiBindForm [data-for]').forEach(el => { el.hidden = !el.dataset.for.split(' ').includes(type); });
         }
 
         function midiCancelBinding() {
@@ -5797,6 +6182,10 @@
                 action.out_max = parseInt(document.getElementById('midiOutMax').value, 10);
             } else if (type === 'scene') action.scene_id = document.getElementById('midiScene').value;
             else if (type === 'chase_toggle') action.chase_id = document.getElementById('midiChase').value;
+            else if (type === 'stack_go' || type === 'stack_back') {
+                const sid = document.getElementById('midiStack').value;
+                if (sid) action.stack_id = sid;
+            }
             const body = { name: document.getElementById('midiName').value.trim(), input: edit.input, action };
             const err = document.getElementById('midiBindError');
             try {

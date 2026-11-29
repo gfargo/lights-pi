@@ -46,6 +46,8 @@ network.
 | `/fixture/<id>/<channel>` | 0.0–1.0 (or 0–255) | Sets one channel; channels count from 0 |
 | `/blackout` | none, or 1 | Blackout |
 | `/cue/go`, `/cue/stop` | optional cue-list name | Next cue, or stop. Without a name, works when there is one cue list |
+| `/stack/go`, `/stack/back`, `/stack/release` | none or 1; optional stack name | Cue stack GO, Back or Release. Without a name: the active stack, or the only one ([CUE_STACKS.md](CUE_STACKS.md)) |
+| `/stack/jump` | cue number, then optional stack name | Fade straight to that cue |
 
 **Names.** OSC addresses can't contain spaces. Use the scene's number
 (`/scene/6`), or its name in lower case with dashes for spaces and

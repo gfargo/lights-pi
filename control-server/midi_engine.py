@@ -18,7 +18,7 @@ import uuid
 VALID_INPUT_TYPES = ("cc", "note")
 # channel and master take a fader or knob (CC); scene, chase_toggle and
 # blackout take a button or pad (note on).
-VALID_ACTION_TYPES = ("channel", "master", "scene", "chase_toggle", "blackout")
+VALID_ACTION_TYPES = ("channel", "master", "scene", "chase_toggle", "blackout", "stack_go", "stack_back")
 
 
 def parse_midi_message(data) -> dict | None:
@@ -152,11 +152,16 @@ def build_mapping(data: dict, mapping_id: str | None = None):
         if not chase_id:
             return None, "action.chase_id is required for a chase_toggle mapping"
         action["chase_id"] = chase_id
+    elif action_type in ("stack_go", "stack_back"):
+        # Optional: without one, the active cue stack (or the only one).
+        stack_id = str(raw_action.get("stack_id") or "").strip()
+        if stack_id:
+            action["stack_id"] = stack_id
     # "master" and "blackout" take no parameters.
 
     if action_type in ("channel", "master") and input_type != "cc":
         return None, f"a {action_type} mapping needs a fader or knob (input.type \"cc\")"
-    if action_type in ("scene", "chase_toggle", "blackout") and input_type != "note":
+    if action_type in ("scene", "chase_toggle", "blackout", "stack_go", "stack_back") and input_type != "note":
         return None, f"a {action_type} mapping needs a button or pad (input.type \"note\")"
 
     mapping = {
@@ -199,6 +204,7 @@ def dispatch_midi_message(msg: dict | None, mappings: list, actions: dict, chase
         resolve_channel(fixture_id:int, channel_offset:int) -> int | None
         set_master(level:int 0-255) -> Any
         blackout() -> Any
+        stack_go(stack_id or None) / stack_back(stack_id or None) -> Any
         activate_scene(scene_id) -> Any
         start_chase(chase_id) -> Any
         stop_chase(chase_id) -> Any
@@ -244,6 +250,10 @@ def dispatch_midi_message(msg: dict | None, mappings: list, actions: dict, chase
 
         if action_type == "blackout" and msg["type"] == "note_on":
             actions["blackout"]()
+            return {"matched": True, "mapping_id": mapping_id, "action": action_type}
+
+        if action_type in ("stack_go", "stack_back") and msg["type"] == "note_on":
+            actions[action_type](action.get("stack_id"))
             return {"matched": True, "mapping_id": mapping_id, "action": action_type}
 
         if action_type == "scene" and msg["type"] == "note_on":

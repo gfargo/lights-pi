@@ -211,3 +211,20 @@ class TestMonitorRoute:
         app_module._handle_midi_message("Pad", _cc(7, 127))
         app_module._handle_midi_message("Pad", _note(40))
         assert calls == [("master", 255), ("blackout", None)]
+
+
+class TestStackActions:
+    def test_go_and_back_on_a_button(self):
+        go, err = me.build_mapping({"input": {"type": "note", "number": 50}, "action": {"type": "stack_go", "stack_id": "1"}})
+        back, err2 = me.build_mapping({"input": {"type": "note", "number": 51}, "action": {"type": "stack_back"}})
+        assert err is None and err2 is None
+        assert go["action"] == {"type": "stack_go", "stack_id": "1"} and back["action"] == {"type": "stack_back"}
+        calls = []
+        actions = {"stack_go": lambda s: calls.append(("go", s)), "stack_back": lambda s: calls.append(("back", s))}
+        me.dispatch_midi_message(_note(50), [go, back], actions)
+        me.dispatch_midi_message(_note(50, 0), [go, back], actions)      # release: nothing
+        me.dispatch_midi_message(_note(51), [go, back], actions)
+        assert calls == [("go", "1"), ("back", None)]
+
+    def test_not_on_a_fader(self):
+        assert me.build_mapping({"input": {"type": "cc", "number": 1}, "action": {"type": "stack_go"}})[0] is None

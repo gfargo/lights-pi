@@ -14,6 +14,8 @@ scenarios:
   emit   - the loop thread emits events while SSE subscribers wait on queues.
   calls  - many _qlc_run calls, some timing out, plus submit/cancel churn.
   wedge  - block the loop thread; _qlc_run's watchdog must replace the loop.
+  stack  - cue stack GO / Back / jump / release, hand-set channels and blackout
+           from hub greenlets while fades and follows run on the loop thread.
 """
 import eventlet
 
@@ -132,7 +134,46 @@ def _wedge():
     return [eventlet.spawn(caller)]
 
 
-SCENARIOS = {"log": _log_from_loop, "emit": _emit_from_loop, "calls": _calls, "wedge": _wedge}
+def _stack():
+    import tempfile
+    from pathlib import Path
+
+    import cue_stack
+
+    app.CUE_STACKS_FILE = Path(tempfile.mkdtemp()) / "cue_stacks.json"
+    raw = [{"number": i + 1, "fade_ms": 40, "follow_ms": 0 if i % 3 == 0 else None,
+            "look": {"values": {str(c): (i * 37 + c * 11) % 256 for c in range(1, 9)}}}
+           for i in range(6)]
+    cues, _ = cue_stack.normalize_cues(raw, app._parse_time_ms)
+    app._save_cue_stacks({"next_id": 2, "stacks": [{"id": 1, "name": "Stress", "cues": cues}]})
+
+    def operator():
+        while time.monotonic() < deadline:
+            roll = random.random()
+            if roll < 0.6:
+                _state, err, _code = app._cue_stack_go(1, "next")
+                if err:
+                    app._cue_stack_release()
+            elif roll < 0.75:
+                app._cue_stack_go(1, "back")
+            elif roll < 0.9:
+                app._cue_stack_go(1, "next", cue_ref=random.randint(1, 6))
+            else:
+                app._cue_stack_release()
+            stats["ok"] += 1
+            eventlet.sleep(random.uniform(0, 0.03))
+
+    def hands():
+        while time.monotonic() < deadline:
+            if random.random() < 0.1:
+                app._do_blackout(None)
+            else:
+                app.set_channel_values([(random.randint(1, 8), random.randint(0, 255))])
+            eventlet.sleep(random.uniform(0, 0.05))
+    return [eventlet.spawn(operator) for _ in range(3)] + [eventlet.spawn(hands)]
+
+
+SCENARIOS = {"log": _log_from_loop, "emit": _emit_from_loop, "calls": _calls, "wedge": _wedge, "stack": _stack}
 workers = SCENARIOS[scenario]()
 
 watch_end = deadline + 20

@@ -48,6 +48,15 @@ class RecordingActions:
     def cue_pause(self, ref):
         self.calls.append(("cue_pause", ref))
 
+    def stack_go(self, ref, cue=None):
+        self.calls.append(("stack_go", ref, cue))
+
+    def stack_back(self, ref):
+        self.calls.append(("stack_back", ref))
+
+    def stack_release(self, ref):
+        self.calls.append(("stack_release", ref))
+
 
 # ---------------------------------------------------------------------------
 # dispatch_osc — routing
@@ -465,3 +474,34 @@ class TestOscConfigOutHost:
         monkeypatch.setenv("OSC_OUT_HOST", "10.0.0.5")
         config = OscConfig.from_env()
         assert config.out_host_set is True and config.out_host == "10.0.0.5"
+
+
+# ---------------------------------------------------------------------------
+# /stack/* — cue stacks (#140)
+# ---------------------------------------------------------------------------
+
+class TestStackAddresses:
+    def test_go_back_release_on_the_active_stack(self):
+        actions = RecordingActions()
+        assert dispatch_osc("/stack/go", (1.0,), actions)["ok"]
+        dispatch_osc("/stack/back", (), actions)
+        dispatch_osc("/stack/release", (), actions)
+        assert actions.calls == [("stack_go", None, None), ("stack_back", None), ("stack_release", None)]
+
+    def test_a_button_release_does_nothing(self):
+        actions = RecordingActions()
+        assert dispatch_osc("/stack/go", (0.0,), actions)["action"] == "release"
+        assert actions.calls == []
+
+    def test_named_stack_and_jump(self):
+        actions = RecordingActions()
+        dispatch_osc("/stack/go", ("Act 2",), actions)
+        dispatch_osc("/stack/jump", (12.0,), actions)
+        dispatch_osc("/stack/jump", (2.5, "Act 2"), actions)
+        assert actions.calls == [("stack_go", "Act 2", None), ("stack_go", None, "12"), ("stack_go", "Act 2", "2.5")]
+
+    def test_errors(self):
+        actions = RecordingActions()
+        assert not dispatch_osc("/stack/jump", (), actions)["ok"]
+        assert not dispatch_osc("/stack/fly", (), actions)["ok"]
+        assert actions.calls == []

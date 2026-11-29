@@ -416,6 +416,105 @@ def stop_cue_list(cue_list: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Cue stacks (issue #140) — numbered cues fired by hand with GO, each with a fade
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+def list_cue_stacks() -> dict:
+    """List cue stacks, plus the active stack's position (current cue, next
+    cue, any fade running)."""
+    return _get("/api/cue_stacks")
+
+
+@mcp.tool()
+def describe_cue_stack(cue_stack: str) -> dict:
+    """Every cue in a stack (number, label, note, look, fade/delay/follow
+    times) and the current position. cue_stack is a name or numeric ID."""
+    return _get(f"/api/cue_stacks/{cue_stack}")
+
+
+@mcp.tool()
+def create_cue_stack(name: str, cues: list[dict] | None = None, description: str = "") -> dict:
+    """Create a cue stack: numbered cues the operator fires one at a time
+    with GO, the way a theatre show runs.
+
+    Each cue: {"number": 1, "label": "Preset", "note": "house open",
+               "scene": "Daylight",          # or "look": {"values": {"1": 255}}
+               "fade": "3s",                 # crossfade time (also fade_ms)
+               "fade_out": "5s",             # optional: separate time for levels going down
+               "delay": "0s",                # optional: wait after GO before fading
+               "follow": "2s"}               # optional: auto-GO the next cue this long after
+    Numbers can have decimals (2.5) to slot cues in between.
+    """
+    payload: dict = {"name": name, "description": description}
+    if cues is not None:
+        payload["cues"] = cues
+    return _post("/api/cue_stacks", payload)
+
+
+@mcp.tool()
+def update_cue_stack(cue_stack: str, cues: list[dict] | None = None, name: str | None = None,
+                     description: str | None = None) -> dict:
+    """Rename a cue stack or replace its whole cue array. To change one cue,
+    read the cues with describe_cue_stack, edit, and send them all back
+    (keep each cue's "id" so the live position survives renumbering)."""
+    payload: dict = {}
+    if cues is not None:
+        payload["cues"] = cues
+    if name is not None:
+        payload["name"] = name
+    if description is not None:
+        payload["description"] = description
+    r = _http().patch(f"/api/cue_stacks/{cue_stack}", json=payload)
+    return r.json()
+
+
+@mcp.tool()
+def delete_cue_stack(cue_stack: str) -> dict:
+    """Delete a cue stack (releases it first if it's the active one)."""
+    return _delete(f"/api/cue_stacks/{cue_stack}")
+
+
+@mcp.tool()
+def record_cue(cue_stack: str, number: float | None = None, label: str = "", fade: str = "",
+               note: str = "") -> dict:
+    """Record what the rig is showing right now as a cue. Without a number it
+    goes on the end; recording onto an existing number replaces its look and
+    keeps its other settings. fade is like "3s" (default 3 s for new cues)."""
+    payload: dict = {"label": label, "note": note}
+    if number is not None:
+        payload["number"] = number
+    if fade:
+        payload["fade"] = fade
+    return _post(f"/api/cue_stacks/{cue_stack}/record", payload)
+
+
+@mcp.tool()
+def cue_stack_go(cue_stack: str, cue: str | None = None) -> dict:
+    """GO: fade to the next cue in the stack (the first one if it isn't
+    running yet). Give cue (a number like "12" or a cue id) to jump straight
+    to it instead. A GO during a fade starts the next fade from wherever the
+    lights have got to."""
+    payload: dict = {}
+    if cue not in (None, ""):
+        payload["cue"] = cue
+    return _post(f"/api/cue_stacks/{cue_stack}/go", payload)
+
+
+@mcp.tool()
+def cue_stack_back(cue_stack: str) -> dict:
+    """Back: fade to the previous cue, using that cue's own fade time."""
+    return _post(f"/api/cue_stacks/{cue_stack}/back", {})
+
+
+@mcp.tool()
+def cue_stack_release(cue_stack: str) -> dict:
+    """Stop any fade or follow in progress and clear the stack's position.
+    The lights stay as they are; follow with blackout() for dark."""
+    return _post(f"/api/cue_stacks/{cue_stack}/release", {})
+
+
+# ---------------------------------------------------------------------------
 # Chase management (issue #4) — time-based programming axis
 # ---------------------------------------------------------------------------
 
