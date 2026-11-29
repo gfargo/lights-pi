@@ -1,0 +1,227 @@
+"""Cue stacks (#140): numbered cues fired by hand with GO, each with a fade.
+
+Pure helpers only (validation, ordering, navigation, fade maths), so the
+rules are unit-testable without Flask, QLC+ or a clock. app.py owns storage,
+looks (scene → channel values) and the fade runner on the QLC+ loop.
+
+A cue:
+    {
+      "id": "a1b2c3d4",            # stable across renumbering
+      "number": 2.5,               # ordering key, > 0, unique in the stack
+      "label": "Sunset wash",
+      "note": "on the line 'goodnight'",
+      "look": {"scene_id": "16"}   # a scene, resolved at GO time
+           or {"values": {"1": 255, "2": 40}},   # a recorded look (absolute channels)
+      "fade_ms": 3000,             # channels going up (and down, unless fade_out_ms)
+      "fade_out_ms": None,         # channels going down, if different
+      "delay_ms": 0,               # wait after GO before the fade starts
+      "follow_ms": None,           # auto-GO the next cue this long after the fade ends
+    }
+"""
+import uuid
+
+MAX_TIME_MS = 60 * 60 * 1000       # an hour: longer is almost certainly a typo
+MAX_CUES = 999
+MAX_TEXT = 200
+
+
+def new_cue_id() -> str:
+    return uuid.uuid4().hex[:8]
+
+
+def parse_cue_number(value) -> float | None:
+    """A cue number: a positive number with at most three decimals."""
+    if isinstance(value, bool):
+        return None
+    try:
+        num = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    if not (num > 0) or num != num or num > 100000:
+        return None
+    rounded = round(num, 3)
+    return int(rounded) if rounded == int(rounded) else rounded
+
+
+def format_cue_number(number) -> str:
+    """2.0 → "2", 2.5 → "2.5"."""
+    num = parse_cue_number(number)
+    if num is None:
+        return str(number)
+    return str(num)
+
+
+def _time_ms(value, parse_time_ms, *, allow_none=False):
+    """(ms, ok). *parse_time_ms* is app._parse_time_ms (numbers are ms,
+    strings like "3s" or "0:02" are parsed)."""
+    if value is None or value == "":
+        return (None, True) if allow_none else (0, True)
+    ms = parse_time_ms(value)
+    if ms is None or ms < 0 or ms > MAX_TIME_MS:
+        return None, False
+    return int(ms), True
+
+
+def normalize_cue(raw, parse_time_ms) -> tuple[dict | None, str | None]:
+    """Validate one cue from the API. Returns (cue, None) or (None, error)."""
+    if not isinstance(raw, dict):
+        return None, "each cue must be an object"
+    number = parse_cue_number(raw.get("number"))
+    if number is None:
+        return None, "number must be a positive number (1, 2, 2.5…)"
+
+    look = raw.get("look")
+    if not isinstance(look, dict):
+        # Shorthand: {"scene": "Sunset"} or {"scene_id": "16"}.
+        scene = raw.get("scene_id", raw.get("scene"))
+        look = {"scene_id": scene} if scene not in (None, "") else None
+    if not isinstance(look, dict):
+        return None, "look is required: {\"scene_id\": …} or {\"values\": {channel: level}}"
+    if "values" in look:
+        values = look.get("values")
+        if not isinstance(values, dict) or not values:
+            return None, "look.values must be a non-empty object of channel: level"
+        clean = {}
+        for ch, val in values.items():
+            try:
+                ch_i, val_i = int(ch), int(val)
+            except (TypeError, ValueError):
+                return None, "look.values channels and levels must be numbers"
+            if not 1 <= ch_i <= 32768 or isinstance(val, bool):
+                return None, f"look.values channel {ch} is out of range"
+            clean[str(ch_i)] = max(0, min(255, val_i))
+        look = {"values": clean}
+    else:
+        scene_id = look.get("scene_id", look.get("scene"))
+        if scene_id in (None, "") or isinstance(scene_id, (bool, dict, list)):
+            return None, "look.scene_id is required"
+        look = {"scene_id": str(scene_id).strip()}
+
+    times = {}
+    for key, alias, allow_none in (
+        ("fade_ms", "fade", False),
+        ("fade_out_ms", "fade_out", True),
+        ("delay_ms", "delay", False),
+        ("follow_ms", "follow", True),
+    ):
+        value = raw.get(key, raw.get(alias))
+        ms, ok = _time_ms(value, parse_time_ms, allow_none=allow_none)
+        if not ok:
+            return None, f"{key} must be a time from 0 to 1 hour (ms, or like \"3s\")"
+        times[key] = ms
+
+    cue_id = str(raw.get("id") or "").strip()[:32] or new_cue_id()
+    return {
+        "id": cue_id,
+        "number": number,
+        "label": str(raw.get("label") or "").strip()[:MAX_TEXT],
+        "note": str(raw.get("note") or "").strip()[:MAX_TEXT],
+        "look": look,
+        **times,
+    }, None
+
+
+def normalize_cues(raw_cues, parse_time_ms) -> tuple[list, list]:
+    """Validate a whole cue array. Returns (cues sorted by number, errors);
+    errors are {"index", "error"} against the input order."""
+    if not isinstance(raw_cues, list):
+        return [], [{"index": None, "error": "cues must be an array"}]
+    if len(raw_cues) > MAX_CUES:
+        return [], [{"index": None, "error": f"at most {MAX_CUES} cues"}]
+    cues, errors, numbers, ids = [], [], {}, set()
+    for i, raw in enumerate(raw_cues):
+        cue, err = normalize_cue(raw, parse_time_ms)
+        if err:
+            errors.append({"index": i, "error": err})
+            continue
+        if cue["number"] in numbers:
+            errors.append({"index": i, "error": f"cue {format_cue_number(cue['number'])} is used twice"})
+            continue
+        if cue["id"] in ids:
+            cue["id"] = new_cue_id()
+        numbers[cue["number"]] = i
+        ids.add(cue["id"])
+        cues.append(cue)
+    cues.sort(key=lambda c: c["number"])
+    return cues, errors
+
+
+def next_number(cues: list) -> int | float:
+    """The number for a cue added at the end: the next whole number."""
+    if not cues:
+        return 1
+    return int(max(c["number"] for c in cues)) + 1
+
+
+def find_cue_index(cues: list, ref) -> int | None:
+    """Index of the cue whose id or number matches *ref*, else None."""
+    if ref is None:
+        return None
+    ref_s = str(ref).strip()
+    for i, cue in enumerate(cues):
+        if cue["id"] == ref_s:
+            return i
+    number = parse_cue_number(ref)
+    if number is not None:
+        for i, cue in enumerate(cues):
+            if cue["number"] == number:
+                return i
+    return None
+
+
+def step_index(count: int, current: int | None, direction: str) -> int | None:
+    """Where GO or Back lands. GO from nothing is the first cue; GO past the
+    last cue and Back before the first return None (nothing to do)."""
+    if count <= 0:
+        return None
+    if direction == "next":
+        target = 0 if current is None else current + 1
+    elif direction == "back":
+        if current is None:
+            return None
+        target = current - 1
+    else:
+        raise ValueError(direction)
+    return target if 0 <= target < count else None
+
+
+# ---------------------------------------------------------------------------
+# Fades
+# ---------------------------------------------------------------------------
+
+def channel_fade_ms(start: int, target: int, fade_ms: int, fade_out_ms: int | None) -> int:
+    """How long one channel takes: the fade-out time when it goes down and
+    one is set, else the fade time."""
+    if target < start and fade_out_ms is not None:
+        return fade_out_ms
+    return fade_ms
+
+
+def fade_length_ms(start: dict, target: dict, fade_ms: int, fade_out_ms: int | None) -> int:
+    """The longest channel fade: when the whole cue is complete."""
+    longest = 0
+    for ch, goal in target.items():
+        frm = start.get(ch, 0)
+        if frm != goal:
+            longest = max(longest, channel_fade_ms(frm, goal, fade_ms, fade_out_ms))
+    return longest
+
+
+def fade_frame(start: dict, target: dict, fade_ms: int, fade_out_ms: int | None, elapsed_ms: float) -> dict:
+    """Every target channel's level *elapsed_ms* into the fade (linear)."""
+    frame = {}
+    for ch, goal in target.items():
+        frm = start.get(ch, 0)
+        length = channel_fade_ms(frm, goal, fade_ms, fade_out_ms)
+        if length <= 0 or elapsed_ms >= length:
+            frame[ch] = goal
+        else:
+            frame[ch] = int(round(frm + (goal - frm) * max(0.0, elapsed_ms) / length))
+    return frame
+
+
+def public_cue(cue: dict | None) -> dict | None:
+    """A cue as the API shows it, with the number as display text too."""
+    if cue is None:
+        return None
+    return {**cue, "number_text": format_cue_number(cue["number"])}

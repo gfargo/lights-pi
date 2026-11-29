@@ -100,7 +100,8 @@ def dispatch_osc(address, args, actions):
 
     ``actions`` exposes: activate_scene(name), start_chase(name),
     stop_chase(name), set_channel(fixture_id, channel, value),
-    set_master(value), blackout(), cue_go(ref), cue_stop(ref), cue_pause(ref).
+    set_master(value), blackout(), cue_go(ref), cue_stop(ref), cue_pause(ref),
+    stack_go(ref, cue), stack_back(ref), stack_release(ref).
     Never raises — malformed or unknown addresses return an
     ``{"ok": False, ...}`` dict instead.
 
@@ -163,6 +164,33 @@ def _dispatch(address, args, actions):
             return _ok(address, action="release")
         actions.blackout()
         return _ok(address, action="blackout")
+
+    if head == "stack" and len(parts) == 2:
+        # /stack/go, /stack/back, /stack/release [stack name]; /stack/jump <cue> [stack name].
+        # The stack is the active one (or the only one) unless named.
+        verb = parts[1]
+        if verb == "jump":
+            if not args or isinstance(args[0], bool):
+                return _err(address, "expected a cue number")
+            cue = args[0]
+            if isinstance(cue, float) and cue.is_integer():
+                cue = int(cue)
+            ref = args[1] if len(args) > 1 and isinstance(args[1], str) else None
+            actions.stack_go(ref, str(cue))
+            return _ok(address, action="stack_jump", cue=str(cue), stack=ref)
+        if _is_release(args):
+            return _ok(address, action="release")
+        ref = args[0] if args and isinstance(args[0], str) else None
+        if verb == "go":
+            actions.stack_go(ref, None)
+            return _ok(address, action="stack_go", stack=ref)
+        if verb == "back":
+            actions.stack_back(ref)
+            return _ok(address, action="stack_back", stack=ref)
+        if verb == "release":
+            actions.stack_release(ref)
+            return _ok(address, action="stack_release", stack=ref)
+        return _err(address, f"unknown stack verb: {verb}")
 
     if head == "cue" and len(parts) == 2:
         verb = parts[1]

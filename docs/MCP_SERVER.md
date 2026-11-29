@@ -124,6 +124,21 @@ cue at its time. Sync-mode only: the user runs their audio in OBS / Logic
 | `go_cue_list`         | GO — start playback from the top                              |
 | `stop_cue_list`       | Halt playback; fixtures hold their last fired state           |
 
+Cue stacks (#140) are the hand-fired model: numbered cues stepped through
+with GO, each fading in over its own time. See [CUE_STACKS.md](CUE_STACKS.md).
+
+| Tool                  | Effect                                                        |
+|-----------------------|---------------------------------------------------------------|
+| `list_cue_stacks`     | Stacks, plus the active stack's current/next cue and fade     |
+| `describe_cue_stack`  | Every cue (number, look, fade/delay/follow) and the position  |
+| `create_cue_stack`    | New stack from a name and cues array                          |
+| `update_cue_stack`    | Rename, or replace the cues array (keep cue ids)              |
+| `delete_cue_stack`    | Remove (releases it first if active)                          |
+| `record_cue`          | Save the current output as a cue (new, or over a number)      |
+| `cue_stack_go`        | GO to the next cue, or jump with `cue`                        |
+| `cue_stack_back`      | Fade back to the previous cue                                 |
+| `cue_stack_release`   | Stop fades/follows and clear the position                     |
+
 Each cue accepts a timestamp (`at_ms` or human-readable `at` like `"0:32.500"`,
 `"32s"`, `"1:23:45"`) and an action (a scene name, a chase name, or any
 `execute_lighting_action`-compatible action with parameters).

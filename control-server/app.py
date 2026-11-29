@@ -56,6 +56,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 sys.path.insert(0, str(Path(__file__).parent))
 import audio_react
 import chat_store
+import cue_stack
 import fixture_definitions
 import midi_engine
 from audio_engine import _engine as _audio_engine
@@ -1145,6 +1146,7 @@ def set_channel_values(channel_values):
     if not commands:
         return True
     _note_audio_react_base(channel_values)
+    _note_cue_stack_external_write(channel_values)
     try:
         _qlc_run(_qlc_send_commands(commands), timeout=5)
         _emit("channel_change", _channel_change_payload(commands))
@@ -5425,6 +5427,10 @@ def _do_blackout(target_groups=None):
     macro, or color state is also cleared. Use for "kill it all" moments.
     """
     fixtures = _target_fixtures(target_groups)
+    if target_groups is None:
+        # A full blackout also stops a cue stack fade or follow in progress,
+        # so it can't fade the rig back up a moment later.
+        _cue_stack_cancel()
 
     updates = []
     for fixture in fixtures:
@@ -8523,6 +8529,452 @@ def _audio_socketio_subscriber(event: dict) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Cue stacks (#140): numbered cues fired by hand with GO, each with a fade.
+# Rules live in cue_stack.py; storage, looks and the fade runner live here.
+# ---------------------------------------------------------------------------
+#
+# One stack is "active" at a time: the one last sent GO, Back or a jump. Its
+# position and any running fade are in _stack_rt. Every fade runs as a single
+# task on the QLC+ loop (like the audio effects): it reads the live levels,
+# writes at most one frame per CUE_STACK_FRAME_S, and never touches a green
+# primitive. A new GO cancels the running task first, so the next fade starts
+# from wherever the channels got to.
+#
+# _stack_rt is a plain dict: the hub sets position fields before submitting a
+# fade; the loop task only writes "fade" and "levels", and reads
+# "overridden". set_channel_values() (hub) adds channels to "overridden" so a
+# hand-moved fader or a blackout wins over a fade still in progress.
+
+CUE_STACKS_FILE = WORKSPACE_DIR / "cue_stacks.json"
+CUE_STACK_FRAME_S = 0.04          # 25 frames a second: smooth, light on the link
+_stack_rt: dict = {
+    "stack_id": None, "index": None, "cue_id": None, "run": 0,
+    "fade": None, "following": False, "levels": {}, "overridden": set(),
+}
+_stack_task = None
+
+
+def _load_cue_stacks() -> dict:
+    if not CUE_STACKS_FILE.exists():
+        return {"next_id": 1, "stacks": []}
+    try:
+        data = json.loads(CUE_STACKS_FILE.read_text())
+    except (json.JSONDecodeError, OSError):
+        return {"next_id": 1, "stacks": []}
+    if not isinstance(data, dict):
+        return {"next_id": 1, "stacks": []}
+    data.setdefault("next_id", 1)
+    data.setdefault("stacks", [])
+    return data
+
+
+def _save_cue_stacks(data: dict) -> None:
+    CUE_STACKS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    CUE_STACKS_FILE.write_text(json.dumps(data, indent=2))
+
+
+def _find_cue_stack(ref) -> tuple[dict, dict] | tuple[None, None]:
+    """(store, stack) by numeric id or case-insensitive name, else (None, None)."""
+    data = _load_cue_stacks()
+    needle = str(ref).strip().lower()
+    for stack in data["stacks"]:
+        if str(stack["id"]) == str(ref).strip() or stack["name"].lower() == needle:
+            return data, stack
+    return None, None
+
+
+def _cue_stack_target_ref(ref):
+    """Resolve an optional stack reference for OSC/MIDI/agents: the named
+    stack, else the active one, else the only one."""
+    if ref not in (None, ""):
+        return _find_cue_stack(ref)[1]
+    if _stack_rt["stack_id"] is not None:
+        found = _find_cue_stack(_stack_rt["stack_id"])[1]
+        if found:
+            return found
+    stacks = _load_cue_stacks()["stacks"]
+    return stacks[0] if len(stacks) == 1 else None
+
+
+def _cue_look_values(cue: dict) -> dict:
+    """{absolute channel: level} for a cue's look, resolved now (so a scene
+    edited after the cue was written plays its current values)."""
+    look = cue.get("look") or {}
+    if "values" in look:
+        return {int(ch): int(v) for ch, v in look["values"].items()}
+    scene = _find_scene_element(look.get("scene_id"))
+    if scene is None:
+        return {}
+    return {int(ch): max(0, min(255, int(v))) for ch, v in scene_to_channel_values(scene) if int(ch) > 0}
+
+
+def _cue_look_label(cue: dict) -> str:
+    look = cue.get("look") or {}
+    if "values" in look:
+        return f"Recorded look ({len(look['values'])} channels)"
+    scene = _find_scene_element(look.get("scene_id"))
+    return f"Scene: {scene.get('Name')}" if scene is not None else f"Missing scene {look.get('scene_id')}"
+
+
+def _serialize_cue_stack(stack: dict) -> dict:
+    return {
+        "id": stack["id"],
+        "name": stack["name"],
+        "description": stack.get("description", ""),
+        "cue_count": len(stack.get("cues", [])),
+        "cues": [{**cue_stack.public_cue(c), "look_label": _cue_look_label(c)} for c in stack.get("cues", [])],
+    }
+
+
+def _cue_stack_state() -> dict:
+    """What GO will do next and what is running, for the UI, OSC and agents."""
+    rt = _stack_rt
+    stack = _find_cue_stack(rt["stack_id"])[1] if rt["stack_id"] is not None else None
+    if stack is None:
+        return {"active": False, "stack": None, "current": None, "next": None, "fade": None, "following": False}
+    cues = stack.get("cues", [])
+    idx = rt["index"]
+    # Renumbering or deleting may have moved the current cue: follow its id.
+    if rt["cue_id"] is not None:
+        found = cue_stack.find_cue_index(cues, rt["cue_id"])
+        idx = found if found is not None else None
+    nxt = cue_stack.step_index(len(cues), idx, "next")
+    fade = rt["fade"]
+    fade_out = None
+    if fade:
+        elapsed = max(0, int((time.time() - fade["started_at"]) * 1000))
+        fade_out = {**{k: v for k, v in fade.items() if k != "started_at"}, "elapsed_ms": elapsed}
+    return {
+        "active": True,
+        "stack": {"id": stack["id"], "name": stack["name"], "cue_count": len(cues)},
+        "current": cue_stack.public_cue(cues[idx]) if idx is not None and idx < len(cues) else None,
+        "next": cue_stack.public_cue(cues[nxt]) if nxt is not None else None,
+        "fade": fade_out,
+        "following": rt["following"],
+    }
+
+
+def _emit_cue_stack_state() -> None:
+    _emit("cue_stack", _cue_stack_state())
+
+
+def _note_cue_stack_external_write(channel_values) -> None:
+    """A hub-side write (console fader, scene, blackout) takes its channels
+    away from a fade that is still running."""
+    if _stack_rt["fade"] is None:
+        return
+    for ch, _val in channel_values:
+        try:
+            _stack_rt["overridden"].add(int(ch))
+        except (TypeError, ValueError):
+            continue
+
+
+async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
+    """Fade to *target* on the QLC+ loop, then run the cue's follow, if any.
+    Cancelled by the next GO / Back / release (CancelledError)."""
+    rt = _stack_rt
+    loop = asyncio.get_running_loop()
+    try:
+        if cue["delay_ms"]:
+            rt["fade"] = {"cue_id": cue["id"], "started_at": time.time(), "duration_ms": 0,
+                          "delay_ms": cue["delay_ms"], "waiting": True}
+            _call_on_hub(_emit_cue_stack_state)  # reads the stack file: hub side
+            await asyncio.sleep(cue["delay_ms"] / 1000)
+        rt["overridden"] = set()
+        live = await _fetch_channel_values(max(target) if target else 1)
+        start = {ch: live.get(ch, rt["levels"].get(ch, 0)) for ch in target}
+        length = cue_stack.fade_length_ms(start, target, cue["fade_ms"], cue["fade_out_ms"])
+        t0 = loop.time()
+        rt["fade"] = {"cue_id": cue["id"], "started_at": time.time(), "duration_ms": length,
+                      "delay_ms": cue["delay_ms"], "waiting": False}
+        _call_on_hub(_emit_cue_stack_state)  # reads the stack file: hub side
+        sent: dict = {}
+        while True:
+            elapsed = (loop.time() - t0) * 1000
+            frame = cue_stack.fade_frame(start, target, cue["fade_ms"], cue["fade_out_ms"], elapsed)
+            changed = [(ch, v) for ch, v in frame.items()
+                       if sent.get(ch) != v and ch not in rt["overridden"]]
+            if changed:
+                try:
+                    await _qlc_send_commands(_channel_commands(changed))
+                    sent.update(changed)
+                    rt["levels"].update(changed)
+                except Exception as exc:
+                    print(f"[cue-stack] write failed: {type(exc).__name__}: {exc}")
+            if elapsed >= length:
+                break
+            await asyncio.sleep(CUE_STACK_FRAME_S)
+        rt["fade"] = None
+        if changed or sent:
+            _emit("channel_change", _channel_change_payload(_channel_commands(sorted(frame.items()))))
+        if cue["follow_ms"] is not None and rt["run"] == run:
+            rt["following"] = True
+            _call_on_hub(_emit_cue_stack_state)  # reads the stack file: hub side
+            await asyncio.sleep(cue["follow_ms"] / 1000)
+            rt["following"] = False
+            if rt["run"] == run:
+                # Resolving the next look reads the workspace: do it on the hub.
+                _call_on_hub(_cue_stack_follow, run)
+                return
+        _call_on_hub(_emit_cue_stack_state)  # reads the stack file: hub side
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        rt["fade"] = None
+        print(f"[cue-stack] fade error: {type(exc).__name__}: {exc}")
+
+
+def _cue_stack_follow(run: int) -> None:
+    """Hub side of a follow: GO the next cue if nothing else happened since."""
+    if _stack_rt["run"] != run or _stack_rt["stack_id"] is None:
+        return
+    _cue_stack_go(_stack_rt["stack_id"], "next")
+
+
+def _cue_stack_cancel() -> None:
+    global _stack_task
+    task, _stack_task = _stack_task, None
+    if task is not None:
+        task.cancel()
+    _stack_rt["fade"] = None
+    _stack_rt["following"] = False
+
+
+def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None) -> tuple[dict, str | None, int]:
+    """GO (direction "next"), Back ("back") or jump (cue_ref given).
+    Returns (state, error, http_status)."""
+    global _stack_task
+    _, stack = _find_cue_stack(stack_ref)
+    if stack is None:
+        return _cue_stack_state(), f"Cue stack not found: {stack_ref}", 404
+    cues = stack.get("cues", [])
+    if not cues:
+        return _cue_stack_state(), "This cue stack has no cues", 400
+    rt = _stack_rt
+    same_stack = rt["stack_id"] == stack["id"]
+    current = None
+    if same_stack and rt["cue_id"] is not None:
+        current = cue_stack.find_cue_index(cues, rt["cue_id"])
+    if cue_ref is not None:
+        index = cue_stack.find_cue_index(cues, cue_ref)
+        if index is None:
+            return _cue_stack_state(), f"No cue {cue_ref} in {stack['name']}", 404
+    else:
+        index = cue_stack.step_index(len(cues), current, direction)
+        if index is None:
+            msg = "Already on the last cue" if direction == "next" else "Already on the first cue"
+            return _cue_stack_state(), msg, 409
+    cue = cues[index]
+    target = _cue_look_values(cue)
+    if not target:
+        number = cue_stack.format_cue_number(cue["number"])
+        return _cue_stack_state(), f"Cue {number} has no look: {_cue_look_label(cue)}", 400
+
+    _cue_stack_cancel()
+    rt["run"] += 1
+    rt.update(stack_id=stack["id"], index=index, cue_id=cue["id"])
+    _stack_task = _qlc_submit(_run_cue_stack_fade_async(rt["run"], cue, target))
+    _emit_cue_stack_state()
+    return _cue_stack_state(), None, 200
+
+
+def _cue_stack_release() -> dict:
+    """Stop any fade or follow and forget the position. Output stays as it is."""
+    _cue_stack_cancel()
+    _stack_rt["run"] += 1
+    _stack_rt.update(stack_id=None, index=None, cue_id=None)
+    _emit_cue_stack_state()
+    return _cue_stack_state()
+
+
+def _cue_stack_body_cues(body, existing=None):
+    """Validate a cues array from a request. Returns (cues, error_response)."""
+    cues, errors = cue_stack.normalize_cues(body.get("cues"), _parse_time_ms)
+    if errors:
+        first = errors[0]
+        return None, (jsonify({"success": False, "error": first["error"], "cue_errors": errors}), 400)
+    return cues, None
+
+
+@app.route("/api/cue_stacks", methods=["GET"])
+def list_cue_stacks():
+    data = _load_cue_stacks()
+    return jsonify({
+        "cue_stacks": [{k: v for k, v in _serialize_cue_stack(s).items() if k != "cues"} for s in data["stacks"]],
+        "state": _cue_stack_state(),
+    })
+
+
+@app.route("/api/cue_stacks/active", methods=["GET"])
+def cue_stack_active():
+    """The active stack's position, current and next cue and any running fade."""
+    return jsonify(_cue_stack_state())
+
+
+@app.route("/api/cue_stacks", methods=["POST"])
+def create_cue_stack():
+    """Create a cue stack.
+
+    Body: {"name": "Act 1", "description": "", "cues": [
+             {"number": 1, "label": "Preset", "scene": "Lights ON", "fade": "3s"},
+             {"number": 2, "look": {"scene_id": "16"}, "fade_ms": 5000, "follow": "2s"}]}
+    """
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"success": False, "error": "Body must be a JSON object"}), 400
+    name = str(body.get("name") or "").strip()[:80]
+    if not name:
+        return jsonify({"success": False, "error": "name is required"}), 400
+    data = _load_cue_stacks()
+    if any(s["name"].lower() == name.lower() for s in data["stacks"]):
+        return jsonify({"success": False, "error": f"A cue stack called {name} already exists"}), 409
+    cues = []
+    if body.get("cues") is not None:
+        cues, err = _cue_stack_body_cues(body)
+        if err:
+            return err
+    stack = {"id": data["next_id"], "name": name,
+             "description": str(body.get("description") or "").strip()[:200], "cues": cues}
+    data["next_id"] += 1
+    data["stacks"].append(stack)
+    _save_cue_stacks(data)
+    _emit("cue_stack_modified", {"id": stack["id"], "action": "created"})
+    return jsonify({"success": True, "cue_stack": _serialize_cue_stack(stack)})
+
+
+@app.route("/api/cue_stacks/<stack_ref>", methods=["GET"])
+def describe_cue_stack(stack_ref):
+    _, stack = _find_cue_stack(stack_ref)
+    if stack is None:
+        return jsonify({"success": False, "error": f"Cue stack not found: {stack_ref}"}), 404
+    return jsonify({"success": True, "cue_stack": _serialize_cue_stack(stack), "state": _cue_stack_state()})
+
+
+@app.route("/api/cue_stacks/<stack_ref>", methods=["PATCH"])
+def update_cue_stack(stack_ref):
+    """Rename, re-describe, or replace the whole cues array (ids are kept, so
+    the position survives renumbering)."""
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"success": False, "error": "Body must be a JSON object"}), 400
+    data, stack = _find_cue_stack(stack_ref)
+    if stack is None:
+        return jsonify({"success": False, "error": f"Cue stack not found: {stack_ref}"}), 404
+    if "name" in body:
+        name = str(body.get("name") or "").strip()[:80]
+        if not name:
+            return jsonify({"success": False, "error": "name can't be empty"}), 400
+        if any(s is not stack and s["name"].lower() == name.lower() for s in data["stacks"]):
+            return jsonify({"success": False, "error": f"A cue stack called {name} already exists"}), 409
+        stack["name"] = name
+    if "description" in body:
+        stack["description"] = str(body.get("description") or "").strip()[:200]
+    if "cues" in body:
+        cues, err = _cue_stack_body_cues(body)
+        if err:
+            return err
+        stack["cues"] = cues
+    _save_cue_stacks(data)
+    _emit("cue_stack_modified", {"id": stack["id"], "action": "updated"})
+    return jsonify({"success": True, "cue_stack": _serialize_cue_stack(stack), "state": _cue_stack_state()})
+
+
+@app.route("/api/cue_stacks/<stack_ref>", methods=["DELETE"])
+def delete_cue_stack(stack_ref):
+    data, stack = _find_cue_stack(stack_ref)
+    if stack is None:
+        return jsonify({"success": False, "error": f"Cue stack not found: {stack_ref}"}), 404
+    if _stack_rt["stack_id"] == stack["id"]:
+        _cue_stack_release()
+    data["stacks"] = [s for s in data["stacks"] if s["id"] != stack["id"]]
+    _save_cue_stacks(data)
+    _emit("cue_stack_modified", {"id": stack["id"], "action": "deleted"})
+    return jsonify({"success": True, "deleted": {"id": stack["id"], "name": stack["name"]}})
+
+
+@app.route("/api/cue_stacks/<stack_ref>/record", methods=["POST"])
+def record_cue(stack_ref):
+    """Add a cue holding what the rig is showing now.
+
+    Body (all optional): {"number": 4, "label": "", "note": "", "fade": "3s",
+                          "groups": ["front"]}   # default: every fixture
+    Recording onto an existing number replaces that cue's look and keeps its
+    other settings unless given.
+    """
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        return jsonify({"success": False, "error": "Body must be a JSON object"}), 400
+    data, stack = _find_cue_stack(stack_ref)
+    if stack is None:
+        return jsonify({"success": False, "error": f"Cue stack not found: {stack_ref}"}), 404
+    groups = [g for g in (body.get("groups") or []) if isinstance(g, str)] or None
+    channels = []
+    for fixture in _target_fixtures(groups):
+        channels.extend(_absolute_channel(fixture, off) for off in range(int(fixture.get("channels", 0))))
+    if not channels:
+        return jsonify({"success": False, "error": "No fixtures to record"}), 400
+    live = get_current_channel_values(max(channels))
+    values = {str(ch): int(live.get(ch, 0)) for ch in channels}
+    cues = stack.get("cues", [])
+    number = body.get("number") if body.get("number") not in (None, "") else cue_stack.next_number(cues)
+    existing_i = cue_stack.find_cue_index(cues, cue_stack.parse_cue_number(number))
+    base = dict(cues[existing_i]) if existing_i is not None else {"fade_ms": 3000}
+    for alias in ("fade", "fade_out", "delay", "follow"):
+        if alias in body:          # "fade": "5s" in the body beats the old fade_ms
+            base.pop(f"{alias}_ms", None)
+    settable = ("label", "note", "fade", "fade_ms", "fade_out", "fade_out_ms",
+                "delay", "delay_ms", "follow", "follow_ms")
+    raw = {**base, **{k: v for k, v in body.items() if k in settable},
+           "number": number, "look": {"values": values}}
+    cue, err = cue_stack.normalize_cue(raw, _parse_time_ms)
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+    if existing_i is not None:
+        cue["id"] = cues[existing_i]["id"]
+        cues[existing_i] = cue
+    else:
+        cues.append(cue)
+    stack["cues"] = sorted(cues, key=lambda c: c["number"])
+    _save_cue_stacks(data)
+    _emit("cue_stack_modified", {"id": stack["id"], "action": "recorded"})
+    return jsonify({"success": True, "cue": cue_stack.public_cue(cue), "replaced": existing_i is not None,
+                    "cue_stack": _serialize_cue_stack(stack)})
+
+
+@app.route("/api/cue_stacks/<stack_ref>/go", methods=["POST"])
+def cue_stack_go(stack_ref):
+    """GO: fade to the next cue. With {"cue": 12} (number or id), jump to it."""
+    body = request.get_json(silent=True) or {}
+    cue_ref = body.get("cue") if isinstance(body, dict) else None
+    state, err, status = _cue_stack_go(stack_ref, "next", cue_ref=cue_ref if cue_ref not in (None, "") else None)
+    if err:
+        return jsonify({"success": False, "error": err, "state": state}), status
+    return jsonify({"success": True, "state": state})
+
+
+@app.route("/api/cue_stacks/<stack_ref>/back", methods=["POST"])
+def cue_stack_back(stack_ref):
+    """Back: fade to the previous cue, using that cue's fade time."""
+    state, err, status = _cue_stack_go(stack_ref, "back")
+    if err:
+        return jsonify({"success": False, "error": err, "state": state}), status
+    return jsonify({"success": True, "state": state})
+
+
+@app.route("/api/cue_stacks/<stack_ref>/release", methods=["POST"])
+def cue_stack_release(stack_ref):
+    """Stop fades and follows and clear the position; the lights stay as they are."""
+    _, stack = _find_cue_stack(stack_ref)
+    if stack is None:
+        return jsonify({"success": False, "error": f"Cue stack not found: {stack_ref}"}), 404
+    if _stack_rt["stack_id"] not in (None, stack["id"]):
+        return jsonify({"success": False, "error": f"{stack['name']} isn't the active cue stack",
+                        "state": _cue_stack_state()}), 409
+    return jsonify({"success": True, "state": _cue_stack_release()})
+
+
+# ---------------------------------------------------------------------------
 # Audio-reactive effects (flash, amplitude, spectrum) — see audio_react.py
 # ---------------------------------------------------------------------------
 #
@@ -9108,12 +9560,26 @@ def _midi_stop_chase(chase_id) -> bool:
     return ok or tap_was_running
 
 
+def _midi_stack_go(stack_id) -> None:
+    stack = _cue_stack_target_ref(stack_id)
+    if stack is not None:
+        _cue_stack_go(stack["id"], "next")
+
+
+def _midi_stack_back(stack_id) -> None:
+    stack = _cue_stack_target_ref(stack_id)
+    if stack is not None:
+        _cue_stack_go(stack["id"], "back")
+
+
 def _midi_actions() -> dict:
     return {
         "set_channel_values": set_channel_values,
         "resolve_channel": _midi_resolve_channel,
         "set_master": lambda level: apply_brightness_live(level, target_groups=None),
         "blackout": lambda: _do_blackout(None),
+        "stack_go": _midi_stack_go,
+        "stack_back": _midi_stack_back,
         "activate_scene": apply_existing_scene_live,
         "start_chase": _midi_start_chase,
         "stop_chase": _midi_stop_chase,
@@ -10560,6 +11026,25 @@ class _OscActions:
         cl = self._resolve_cue_list(ref)
         if cl:
             _stop_cue_list(cl["id"])
+
+    def stack_go(self, ref, cue=None):
+        stack = _cue_stack_target_ref(ref)
+        if stack is None:
+            log.warning("osc_stack_not_found", ref=ref)
+            return
+        _state, err, _status = _cue_stack_go(stack["id"], "next", cue_ref=cue)
+        if err:
+            log.info("osc_stack_go_refused", error=err)
+
+    def stack_back(self, ref):
+        stack = _cue_stack_target_ref(ref)
+        if stack is not None:
+            _cue_stack_go(stack["id"], "back")
+
+    def stack_release(self, ref):
+        stack = _cue_stack_target_ref(ref)
+        if stack is not None and _stack_rt["stack_id"] in (None, stack["id"]):
+            _cue_stack_release()
 
     def cue_pause(self, ref):
         # Cue lists only support go/stop today — no pause primitive exists to

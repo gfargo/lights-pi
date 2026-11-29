@@ -1,0 +1,131 @@
+"""cue_stack.py: cue numbers, validation, navigation and fade maths."""
+import cue_stack as cs
+import pytest
+
+
+def _ms(value):
+    """Stand-in for app._parse_time_ms: numbers are ms, "<n>s" is seconds."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return int(value)
+    text = str(value).strip()
+    if text.endswith("s"):
+        try:
+            return int(float(text[:-1]) * 1000)
+        except ValueError:
+            return None
+    try:
+        return int(float(text))
+    except ValueError:
+        return None
+
+
+def _cue(number, **kw):
+    return {"number": number, "look": {"values": {"1": 255}}, **kw}
+
+
+class TestNumbers:
+    @pytest.mark.parametrize("raw,expected", [
+        (1, 1), ("2", 2), (2.5, 2.5), ("10.25", 10.25), (3.0, 3), (1.23456, 1.235),
+    ])
+    def test_valid(self, raw, expected):
+        assert cs.parse_cue_number(raw) == expected
+
+    @pytest.mark.parametrize("raw", [0, -1, "x", None, True, "", float("nan"), 1e9])
+    def test_invalid(self, raw):
+        assert cs.parse_cue_number(raw) is None
+
+    def test_format(self):
+        assert cs.format_cue_number(2.0) == "2"
+        assert cs.format_cue_number(2.5) == "2.5"
+
+
+class TestNormalize:
+    def test_scene_shorthand_and_times(self):
+        cue, err = cs.normalize_cue({"number": "3", "scene": "Sunset", "fade": "2.5s", "follow": "4s",
+                                     "label": " Wash ", "note": "on the bow"}, _ms)
+        assert err is None
+        assert cue["number"] == 3 and cue["look"] == {"scene_id": "Sunset"}
+        assert (cue["fade_ms"], cue["fade_out_ms"], cue["delay_ms"], cue["follow_ms"]) == (2500, None, 0, 4000)
+        assert cue["label"] == "Wash" and cue["note"] == "on the bow" and len(cue["id"]) == 8
+
+    def test_recorded_values_are_clamped_and_keyed_by_channel(self):
+        cue, err = cs.normalize_cue({"number": 1, "look": {"values": {1: 300, "4": -5}}}, _ms)
+        assert err is None and cue["look"] == {"values": {"1": 255, "4": 0}}
+
+    @pytest.mark.parametrize("raw,fragment", [
+        ({"look": {"scene_id": "1"}}, "number"),
+        ({"number": 1}, "look"),
+        ({"number": 1, "look": {"values": {}}}, "values"),
+        ({"number": 1, "look": {"values": {"0": 10}}}, "out of range"),
+        ({"number": 1, "look": {"values": {"x": 10}}}, "numbers"),
+        ({"number": 1, "scene": "A", "fade": -1}, "fade_ms"),
+        ({"number": 1, "scene": "A", "follow": "nope"}, "follow_ms"),
+        ({"number": 1, "scene": "A", "delay_ms": 2 * 60 * 60 * 1000}, "delay_ms"),
+        ("cue", "object"),
+    ])
+    def test_rejections(self, raw, fragment):
+        cue, err = cs.normalize_cue(raw, _ms)
+        assert cue is None and fragment in err
+
+    def test_whole_stack_sorts_and_reports_duplicates_by_index(self):
+        cues, errors = cs.normalize_cues([_cue(3), _cue(1), _cue(2.5), _cue(1)], _ms)
+        assert [c["number"] for c in cues] == [1, 2.5, 3]
+        assert errors == [{"index": 3, "error": "cue 1 is used twice"}]
+
+    def test_keeps_ids_and_replaces_a_repeated_one(self):
+        cues, _ = cs.normalize_cues([_cue(1, id="aaa"), _cue(2, id="aaa")], _ms)
+        assert cues[0]["id"] == "aaa" and cues[1]["id"] != "aaa"
+
+    def test_not_a_list(self):
+        assert cs.normalize_cues({"number": 1}, _ms)[1][0]["index"] is None
+
+
+class TestNavigation:
+    CUES = [{"id": "a", "number": 1}, {"id": "b", "number": 2.5}, {"id": "c", "number": 3}]
+
+    def test_find_by_id_or_number(self):
+        assert cs.find_cue_index(self.CUES, "b") == 1
+        assert cs.find_cue_index(self.CUES, "2.5") == 1
+        assert cs.find_cue_index(self.CUES, 3) == 2
+        assert cs.find_cue_index(self.CUES, 4) is None
+        assert cs.find_cue_index(self.CUES, None) is None
+
+    def test_step(self):
+        assert cs.step_index(3, None, "next") == 0
+        assert cs.step_index(3, 0, "next") == 1
+        assert cs.step_index(3, 2, "next") is None       # past the end
+        assert cs.step_index(3, 1, "back") == 0
+        assert cs.step_index(3, 0, "back") is None       # before the first
+        assert cs.step_index(3, None, "back") is None
+        assert cs.step_index(0, None, "next") is None
+
+    def test_next_number(self):
+        assert cs.next_number([]) == 1
+        assert cs.next_number([{"number": 4.5}, {"number": 2}]) == 5
+
+
+class TestFades:
+    def test_linear_fade_up_and_down_share_the_time(self):
+        start, target = {1: 0, 2: 200}, {1: 100, 2: 0}
+        assert cs.fade_frame(start, target, 1000, None, 0) == {1: 0, 2: 200}
+        assert cs.fade_frame(start, target, 1000, None, 500) == {1: 50, 2: 100}
+        assert cs.fade_frame(start, target, 1000, None, 1000) == {1: 100, 2: 0}
+        assert cs.fade_frame(start, target, 1000, None, 5000) == {1: 100, 2: 0}
+        assert cs.fade_length_ms(start, target, 1000, None) == 1000
+
+    def test_separate_fade_out_time(self):
+        start, target = {1: 0, 2: 200}, {1: 100, 2: 0}
+        mid = cs.fade_frame(start, target, 1000, 4000, 1000)
+        assert mid == {1: 100, 2: 150}                  # up done, down a quarter of the way
+        assert cs.fade_length_ms(start, target, 1000, 4000) == 4000
+
+    def test_zero_time_snaps_and_unchanged_channels_cost_nothing(self):
+        assert cs.fade_frame({1: 10}, {1: 90}, 0, None, 0) == {1: 90}
+        assert cs.fade_length_ms({1: 50}, {1: 50}, 3000, None) == 0
+
+    def test_missing_start_counts_as_zero(self):
+        assert cs.fade_frame({}, {7: 200}, 100, None, 50) == {7: 100}
+
+    def test_public_cue_adds_display_number(self):
+        assert cs.public_cue({"number": 2.0})["number_text"] == "2"
+        assert cs.public_cue(None) is None

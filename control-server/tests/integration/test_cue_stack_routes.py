@@ -1,0 +1,248 @@
+"""Cue stacks (#140) through the real routes: storage, GO / Back / jump,
+fades written to QLC+, follows, record, release and blackout.
+
+The test workspace has a dimmer on channel 1 and an RGB fixture on 2-4.
+Fade tasks that would run on the QLC+ loop are captured and run here on a
+private event loop, so each test sees exactly the frames written.
+"""
+import asyncio
+
+import pytest
+
+SCENE_XML = (
+    '<Function ID="0" Type="Scene" Name="placeholder" Path="Tests">'
+    '<Speed FadeIn="0" FadeOut="0" Duration="0"/>'
+    '<FixtureVal ID="1">0,200</FixtureVal>'
+    '<FixtureVal ID="2">0,10,1,20,2,30</FixtureVal>'
+    "</Function>"
+)
+
+
+def _ok(response, status=200):
+    assert response.status_code == status, response.get_data(as_text=True)[:400]
+    return response.get_json()
+
+
+class _Handle:
+    def __init__(self, coro):
+        self.coro = coro
+        self.cancelled = False
+
+    def cancel(self):
+        self.cancelled = True
+        return True
+
+
+@pytest.fixture
+def rig(flask_client, monkeypatch):
+    """(client, recorded CH commands, captured fade handles, live levels)."""
+    client, recorded = flask_client
+    import app as app_module
+
+    handles: list[_Handle] = []
+    live: dict = {}
+
+    def submit(coro):
+        handle = _Handle(coro)
+        handles.append(handle)
+        return handle
+
+    async def fetch(max_ch):
+        return dict(live)
+
+    monkeypatch.setattr(app_module, "_qlc_submit", submit)
+    monkeypatch.setattr(app_module, "_fetch_channel_values", fetch)
+    monkeypatch.setattr(app_module, "CUE_STACK_FRAME_S", 0.005)
+    monkeypatch.setattr(app_module, "_stack_task", None)
+    monkeypatch.setattr(app_module, "_stack_rt", {
+        "stack_id": None, "index": None, "cue_id": None, "run": 0,
+        "fade": None, "following": False, "levels": {}, "overridden": set(),
+    })
+    return client, recorded, handles, live
+
+
+def _run(handle):
+    loop = asyncio.new_event_loop()
+    try:
+        loop.run_until_complete(handle.coro)
+    finally:
+        loop.close()
+
+
+def _levels(recorded):
+    """Last value written per channel."""
+    out = {}
+    for cmd in recorded:
+        if cmd.startswith("CH|"):
+            _, ch, val = cmd.split("|")
+            out[int(ch)] = int(val)
+    return out
+
+
+def _values_seen(recorded, channel):
+    return [int(c.split("|")[2]) for c in recorded if c.startswith(f"CH|{channel}|")]
+
+
+def _make(client, cues, name="Act 1"):
+    return _ok(client.post("/api/cue_stacks", json={"name": name, "cues": cues}))["cue_stack"]
+
+
+LOOKS = [
+    {"number": 1, "label": "Preset", "look": {"values": {"1": 100, "2": 0}}, "fade_ms": 0},
+    {"number": 2, "label": "Warm", "look": {"values": {"1": 255, "2": 200}}, "fade_ms": 60},
+    {"number": 3, "label": "Out", "look": {"values": {"1": 0, "2": 0}}, "fade": "0s"},
+]
+
+
+class TestStorage:
+    def test_create_list_describe_patch_delete(self, rig):
+        client, *_ = rig
+        stack = _make(client, LOOKS)
+        assert [c["number_text"] for c in stack["cues"]] == ["1", "2", "3"]
+        assert stack["cues"][0]["look_label"] == "Recorded look (2 channels)"
+
+        listed = _ok(client.get("/api/cue_stacks"))
+        assert listed["cue_stacks"][0]["cue_count"] == 3 and "cues" not in listed["cue_stacks"][0]
+
+        cues = stack["cues"]
+        cues[1]["number"] = 2.5
+        patched = _ok(client.patch(f"/api/cue_stacks/{stack['id']}", json={"name": "Act One", "cues": cues}))
+        assert patched["cue_stack"]["name"] == "Act One"
+        assert [c["number"] for c in patched["cue_stack"]["cues"]] == [1, 2.5, 3]
+        assert _ok(client.get("/api/cue_stacks/act one"))["cue_stack"]["id"] == stack["id"]
+
+        _ok(client.delete(f"/api/cue_stacks/{stack['id']}"))
+        assert client.get(f"/api/cue_stacks/{stack['id']}").status_code == 404
+
+    def test_validation(self, rig):
+        client, *_ = rig
+        assert client.post("/api/cue_stacks", json={"cues": []}).status_code == 400          # no name
+        bad = _ok(client.post("/api/cue_stacks", json={"name": "X", "cues": [{"number": 1}]}), status=400)
+        assert bad["cue_errors"][0]["index"] == 0
+        _make(client, [], name="Dup")
+        assert client.post("/api/cue_stacks", json={"name": "dup"}).status_code == 409
+
+    def test_scene_look_is_resolved_at_go(self, rig):
+        client, recorded, handles, _ = rig
+        _ok(client.post("/api/scenes/save", json={"name": "Stack Warm", "path": "Tests", "scene_xml": SCENE_XML}))
+        stack = _make(client, [{"number": 1, "scene": "Stack Warm", "fade_ms": 0}])
+        assert stack["cues"][0]["look_label"] == "Scene: Stack Warm"
+        _ok(client.post(f"/api/cue_stacks/{stack['id']}/go"))
+        _run(handles[-1])
+        assert _levels(recorded) == {1: 200, 2: 10, 3: 20, 4: 30}
+
+
+class TestTransport:
+    def test_go_fades_to_each_cue_and_reports_position(self, rig):
+        client, recorded, handles, live = rig
+        stack = _make(client, LOOKS)
+        sid = stack["id"]
+
+        state = _ok(client.post(f"/api/cue_stacks/{sid}/go"))["state"]
+        assert state["current"]["number"] == 1 and state["next"]["number"] == 2
+        _run(handles[-1])
+        assert _levels(recorded) == {1: 100, 2: 0}
+
+        live.update({1: 100, 2: 0})
+        recorded.clear()
+        _ok(client.post(f"/api/cue_stacks/{sid}/go"))
+        _run(handles[-1])
+        steps = _values_seen(recorded, 1)
+        assert steps[-1] == 255 and len(steps) > 2          # faded, not snapped
+        assert steps == sorted(steps)                        # only ever going up
+        assert _ok(client.get("/api/cue_stacks/active"))["current"]["label"] == "Warm"
+
+    def test_back_jump_and_the_ends(self, rig):
+        client, _, handles, _ = rig
+        sid = _make(client, LOOKS)["id"]
+        assert client.post(f"/api/cue_stacks/{sid}/back").status_code == 409   # nothing to go back to
+        for _ in range(3):
+            _ok(client.post(f"/api/cue_stacks/{sid}/go"))
+        end = _ok(client.post(f"/api/cue_stacks/{sid}/go"), status=409)
+        assert "last cue" in end["error"] and end["state"]["current"]["number"] == 3
+
+        back = _ok(client.post(f"/api/cue_stacks/{sid}/back"))["state"]
+        assert back["current"]["number"] == 2
+        jump = _ok(client.post(f"/api/cue_stacks/{sid}/go", json={"cue": 1}))["state"]
+        assert jump["current"]["number"] == 1 and jump["next"]["number"] == 2
+        assert client.post(f"/api/cue_stacks/{sid}/go", json={"cue": 9}).status_code == 404
+
+    def test_a_new_go_cancels_the_running_fade(self, rig):
+        client, _, handles, _ = rig
+        sid = _make(client, LOOKS)["id"]
+        _ok(client.post(f"/api/cue_stacks/{sid}/go"))
+        first = handles[-1]
+        _ok(client.post(f"/api/cue_stacks/{sid}/go"))
+        assert first.cancelled and not handles[-1].cancelled
+        first.coro.close()
+
+    def test_position_follows_the_cue_through_renumbering(self, rig):
+        client, _, _, _ = rig
+        stack = _make(client, LOOKS)
+        _ok(client.post(f"/api/cue_stacks/{stack['id']}/go"))
+        _ok(client.post(f"/api/cue_stacks/{stack['id']}/go"))            # on "Warm" (2)
+        cues = stack["cues"]
+        cues[1]["number"] = 10                                           # Warm moves to the end
+        state = _ok(client.patch(f"/api/cue_stacks/{stack['id']}", json={"cues": cues}))["state"]
+        assert state["current"]["label"] == "Warm" and state["next"] is None
+
+    def test_follow_goes_on_by_itself(self, rig):
+        client, recorded, handles, _ = rig
+        cues = [dict(LOOKS[0], follow_ms=0), LOOKS[1], LOOKS[2]]
+        sid = _make(client, cues)["id"]
+        _ok(client.post(f"/api/cue_stacks/{sid}/go"))
+        _run(handles[-1])
+        assert len(handles) == 2                                         # cue 2 started on its own
+        assert _ok(client.get("/api/cue_stacks/active"))["current"]["number"] == 2
+
+    def test_a_cue_with_no_look_is_refused(self, rig):
+        client, *_ = rig
+        sid = _make(client, [{"number": 1, "scene": "Nope"}])["id"]
+        err = _ok(client.post(f"/api/cue_stacks/{sid}/go"), status=400)
+        assert "Missing scene" in err["error"]
+
+    def test_release_and_blackout_stop_the_fade(self, rig):
+        client, _, handles, _ = rig
+        sid = _make(client, LOOKS)["id"]
+        _ok(client.post(f"/api/cue_stacks/{sid}/go"))
+        _ok(client.post("/api/blackout", json={}))
+        assert handles[-1].cancelled
+        handles[-1].coro.close()
+
+        _ok(client.post(f"/api/cue_stacks/{sid}/go"))
+        released = _ok(client.post(f"/api/cue_stacks/{sid}/release"))["state"]
+        assert handles[-1].cancelled and released["active"] is False
+        handles[-1].coro.close()
+
+    def test_hand_moved_channels_leave_the_fade(self, rig):
+        client, recorded, handles, _ = rig
+        import app as app_module
+        sid = _make(client, [{"number": 1, "look": {"values": {"1": 255, "2": 255}}, "fade_ms": 50}])["id"]
+        _ok(client.post(f"/api/cue_stacks/{sid}/go"))
+        app_module._stack_rt["fade"] = {"cue_id": "x"}                 # as if mid-fade
+        app_module.set_channel_values([(2, 7)])                          # someone moves channel 2
+        assert 2 in app_module._stack_rt["overridden"]
+
+
+class TestRecord:
+    def test_record_appends_then_replaces_by_number(self, rig, monkeypatch):
+        client, *_ = rig
+        import app as app_module
+        monkeypatch.setattr(app_module, "get_current_channel_values", lambda max_ch=None: {1: 90, 2: 1, 3: 2, 4: 3})
+        sid = _make(client, [])["id"]
+
+        first = _ok(client.post(f"/api/cue_stacks/{sid}/record", json={"label": "Look A", "fade": "5s"}))
+        assert first["cue"]["number"] == 1 and first["cue"]["fade_ms"] == 5000
+        assert first["cue"]["look"] == {"values": {"1": 90, "2": 1, "3": 2, "4": 3}}
+        assert _ok(client.post(f"/api/cue_stacks/{sid}/record", json={}))["cue"]["number"] == 2
+
+        monkeypatch.setattr(app_module, "get_current_channel_values", lambda max_ch=None: {1: 10})
+        again = _ok(client.post(f"/api/cue_stacks/{sid}/record", json={"number": 1}))
+        assert again["replaced"] and again["cue"]["id"] == first["cue"]["id"]
+        assert again["cue"]["label"] == "Look A" and again["cue"]["fade_ms"] == 5000
+        assert again["cue"]["look"]["values"]["1"] == 10
+
+    def test_record_needs_fixtures(self, rig):
+        client, *_ = rig
+        sid = _make(client, [])["id"]
+        assert client.post(f"/api/cue_stacks/{sid}/record", json={"groups": ["nobody"]}).status_code == 400

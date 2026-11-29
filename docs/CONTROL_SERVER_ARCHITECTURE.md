@@ -66,6 +66,11 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:$CONTROL_PORT -c gunicorn.conf.py app:app
   log). `/healthz` reports `qlc_bridge_ok`, `qlc_consecutive_timeouts` and
   `qlc_loop_restarts`, and returns 503 while calls are stalling.
   `tests/_eventlet_stress.py` exercises this under a real monkey-patch.
+- Cue stack fades (#140) run as one task on the QLC+ loop, like the audio
+  effects: each GO cancels the running task and starts a new one that reads
+  live levels, writes ~25 frames a second and runs any follow. It hands state
+  publishing and the next cue's GO to the hub with `_call_on_hub()`. The
+  `stack` scenario in `tests/_eventlet_stress.py` drives it under a real patch.
 - Other native threads follow the same rule. Microphone capture
   (`audio_engine.py`) and rtmidi's callback thread (`midi_engine.py`) only
   hand work to the hub with `_call_on_hub()`. For MIDI, fader messages are
@@ -302,6 +307,14 @@ on the SlimPAR Pro W when asked for "soft warm light".
 | GET | `/api/cue_lists/<id>/waveform` | Waveform peaks for the timeline (stored browser-decoded peaks, else a WAV in `~/.qlcplus/audio`) |
 | PUT | `/api/cue_lists/<id>/waveform` | Store peaks the browser decoded from the show's audio, and the file name |
 | DELETE | `/api/cue_lists/<id>/waveform` | Detach the audio (drops the stored peaks) |
+| GET | `/api/cue_stacks` | Cue stacks (#140) and the active stack's state |
+| GET | `/api/cue_stacks/active` | Active stack: current and next cue, running fade, follow |
+| POST | `/api/cue_stacks` | Create a cue stack (`name`, `description`, `cues`) |
+| GET/PATCH/DELETE | `/api/cue_stacks/<id>` | Describe / rename or replace cues / delete a cue stack |
+| POST | `/api/cue_stacks/<id>/record` | Add (or replace by number) a cue holding the current output |
+| POST | `/api/cue_stacks/<id>/go` | GO to the next cue, or `{"cue": n}` to jump; fades run on the QLC+ loop |
+| POST | `/api/cue_stacks/<id>/back` | Fade back to the previous cue |
+| POST | `/api/cue_stacks/<id>/release` | Stop fades and follows, clear the position |
 | POST | `/api/chat` | Agentic chat — server-side tool-use loop over Anthropic/OpenAI with access to ~39 tools |
 
 ### `/api/chat` — agentic conversation

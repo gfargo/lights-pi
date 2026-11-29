@@ -24,7 +24,7 @@ server's requirements.
 | Control | Can do |
 |---|---|
 | Fader or knob (sends CC) | **A fixture channel**: any channel of any fixture, labelled from its profile. Under **Range** you can limit it, for example 0–180 so a fader never goes to full. **Master dimmer**: every fixture's brightness. |
-| Button or pad (sends notes) | **Recall a scene.** **Start / stop a chase**: one press starts it, the next stops it. **Blackout.** |
+| Button or pad (sends notes) | **Recall a scene.** **Start / stop a chase**: one press starts it, the next stops it. **Blackout.** **Cue stack GO** and **Cue stack Back**, for the active stack or a chosen one ([CUE_STACKS.md](CUE_STACKS.md)); a MIDI foot pedal makes a hands-free GO. |
 
 A binding listens to the MIDI channel the control used when you learned it.
 Each binding shows the control's live value, and **Edit** changes what it
@@ -72,5 +72,6 @@ MIDI tab, press **Learn** and run the script.
 
 Actions: `{"type": "channel", "fixture_id", "channel_offset", "out_min", "out_max"}`,
 `{"type": "master"}`, `{"type": "scene", "scene_id"}`,
-`{"type": "chase_toggle", "chase_id"}`, `{"type": "blackout"}`. Faders take
+`{"type": "chase_toggle", "chase_id"}`, `{"type": "blackout"}`,
+`{"type": "stack_go"}` and `{"type": "stack_back"}` (optional `"stack_id"`). Faders take
 `channel` and `master`; buttons take the rest.
