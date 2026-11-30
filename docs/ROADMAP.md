@@ -28,14 +28,24 @@ details are on the [releases page](https://github.com/gfargo/lights-pi/releases)
 | Cue list timeline editor: drag to re-time, scrub to preview, waveform, live playhead (#29) | v2.19.0 |
 | Audio: bands to fixtures (spectrum), bass/mids/highs on their own fixtures (#12) | v2.19.0 |
 | Floor-plan uploads up to 8 MB, `deploy.sh` updates the MCP server | v2.19.0 |
+| MIDI tab: devices, live values, learn-to-bind, master and blackout (#26) | v2.20.0 |
+| Cue stacks: numbered cues fired with GO, fades, follows, record; MIDI/OSC/MCP triggers (#140) | v2.20.0 |
 
 ## Open
 
 Several open issues have their backend shipped and are waiting on UI work
 that needs hands-on review with real hardware:
 
-- [#26 MIDI controller input](https://github.com/gfargo/lights-pi/issues/26): web UI tab and learn/bind flow.
+- [#26 MIDI controller input](https://github.com/gfargo/lights-pi/issues/26): the MIDI tab is built and tested with a virtual controller; it needs a check with a real one.
 - [#27 OSC](https://github.com/gfargo/lights-pi/issues/27): the generated TouchOSC layout ([PR #131](https://github.com/gfargo/lights-pi/pull/131)) needs a check on a real tablet, and a QLab cue check.
 - [#12 Audio reactivity](https://github.com/gfargo/lights-pi/issues/12): every mode is built; it needs a check with a real microphone.
+
+Running a full-length show from the iPad:
+
+- [#141 Show mode](https://github.com/gfargo/lights-pi/issues/141): a locked screen for running the show, built on cue stacks.
+- [#142 Timeline transport](https://github.com/gfargo/lights-pi/issues/142): pause, resume, start from any point, external clock.
+- [#143 Pre-show check and snapshots](https://github.com/gfargo/lights-pi/issues/143).
+- [#144 Power and network reliability](https://github.com/gfargo/lights-pi/issues/144) (Pi 3 brown-outs).
+- [#145 Palettes](https://github.com/gfargo/lights-pi/issues/145) and [#146 Effects](https://github.com/gfargo/lights-pi/issues/146).
 
 New ideas go to GitHub issues rather than this file.

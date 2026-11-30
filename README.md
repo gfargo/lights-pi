@@ -1221,6 +1221,12 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.20.0 — Cue stacks.** Build numbered cues from scenes or the live
+rig and take them one at a time with **GO**, each with its own fade,
+fade-out, delay and follow. Fades run on the Pi, and GO and Back can come
+from a MIDI pedal, OSC or an MCP agent. A new MIDI tab binds controls by
+learning them, and the Console fits narrow phones.
+
 **v2.19.0 — Cue timeline, bands to fixtures.** **Edit** on a cue list
 opens a timeline: drag cues to re-time them, attach the track to see its
 waveform, and scrub the ruler to preview any moment on the rig. A new audio
