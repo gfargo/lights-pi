@@ -18,7 +18,8 @@ import uuid
 VALID_INPUT_TYPES = ("cc", "note")
 # channel and master take a fader or knob (CC); scene, chase_toggle and
 # blackout take a button or pad (note on).
-VALID_ACTION_TYPES = ("channel", "master", "scene", "chase_toggle", "blackout", "stack_go", "stack_back")
+VALID_ACTION_TYPES = ("channel", "master", "scene", "chase_toggle", "blackout", "stack_go", "stack_back",
+                      "effect_toggle")
 
 
 def parse_midi_message(data) -> dict | None:
@@ -152,6 +153,11 @@ def build_mapping(data: dict, mapping_id: str | None = None):
         if not chase_id:
             return None, "action.chase_id is required for a chase_toggle mapping"
         action["chase_id"] = chase_id
+    elif action_type == "effect_toggle":
+        effect_id = str(raw_action.get("effect_id") or "").strip()
+        if not effect_id:
+            return None, "action.effect_id is required for an effect_toggle mapping"
+        action["effect_id"] = effect_id
     elif action_type in ("stack_go", "stack_back"):
         # Optional: without one, the active cue stack (or the only one).
         stack_id = str(raw_action.get("stack_id") or "").strip()
@@ -161,7 +167,8 @@ def build_mapping(data: dict, mapping_id: str | None = None):
 
     if action_type in ("channel", "master") and input_type != "cc":
         return None, f"a {action_type} mapping needs a fader or knob (input.type \"cc\")"
-    if action_type in ("scene", "chase_toggle", "blackout", "stack_go", "stack_back") and input_type != "note":
+    if action_type in ("scene", "chase_toggle", "blackout", "stack_go", "stack_back", "effect_toggle") \
+            and input_type != "note":
         return None, f"a {action_type} mapping needs a button or pad (input.type \"note\")"
 
     mapping = {
@@ -205,6 +212,7 @@ def dispatch_midi_message(msg: dict | None, mappings: list, actions: dict, chase
         set_master(level:int 0-255) -> Any
         blackout() -> Any
         stack_go(stack_id or None) / stack_back(stack_id or None) -> Any
+        effect_toggle(effect_id) -> Any
         activate_scene(scene_id) -> Any
         start_chase(chase_id) -> Any
         stop_chase(chase_id) -> Any
@@ -254,6 +262,10 @@ def dispatch_midi_message(msg: dict | None, mappings: list, actions: dict, chase
 
         if action_type in ("stack_go", "stack_back") and msg["type"] == "note_on":
             actions[action_type](action.get("stack_id"))
+            return {"matched": True, "mapping_id": mapping_id, "action": action_type}
+
+        if action_type == "effect_toggle" and msg["type"] == "note_on":
+            actions["effect_toggle"](action.get("effect_id"))
             return {"matched": True, "mapping_id": mapping_id, "action": action_type}
 
         if action_type == "scene" and msg["type"] == "note_on":

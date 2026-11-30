@@ -47,6 +47,8 @@ network.
 | `/blackout` | none, or 1 | Blackout |
 | `/cue/go`, `/cue/stop` | optional cue-list name | Next cue, or stop. Without a name, works when there is one cue list |
 | `/stack/go`, `/stack/back`, `/stack/release` | none or 1; optional stack name | Cue stack GO, Back or Release. Without a name: the active stack, or the only one ([CUE_STACKS.md](CUE_STACKS.md)) |
+| `/effect/<id or name>` | none or 1 starts, 0 stops | Starts or stops a saved effect ([EFFECTS.md](EFFECTS.md)) |
+| `/effects/stop` | none, or 1 | Stops every effect |
 | `/stack/jump` | cue number, then optional stack name | Fade straight to that cue |
 
 **Names.** OSC addresses can't contain spaces. Use the scene's number

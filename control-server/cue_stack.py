@@ -16,6 +16,8 @@ A cue:
       "fade_out_ms": None,         # channels going down, if different
       "delay_ms": 0,               # wait after GO before the fade starts
       "follow_ms": None,           # auto-GO the next cue this long after the fade ends
+      "effects_start": ["Front wave"],   # optional (#146): effects to start on GO
+      "effects_stop": "all",             # optional: effects to stop on GO ("all" or names)
     }
 """
 import uuid
@@ -110,6 +112,20 @@ def normalize_cue(raw, parse_time_ms) -> tuple[dict | None, str | None]:
             return None, f"{key} must be a time from 0 to 1 hour (ms, or like \"3s\")"
         times[key] = ms
 
+    fx = {}
+    for key in ("effects_start", "effects_stop"):
+        val = raw.get(key)
+        if val in (None, "", []):
+            continue
+        if key == "effects_stop" and val == "all":
+            fx[key] = "all"
+            continue
+        refs = val if isinstance(val, list) else [val]
+        refs = [str(r).strip()[:MAX_TEXT] for r in refs
+                if r not in (None, "") and not isinstance(r, (bool, dict, list))]
+        if refs:
+            fx[key] = refs[:8]
+
     cue_id = str(raw.get("id") or "").strip()[:32] or new_cue_id()
     return {
         "id": cue_id,
@@ -118,6 +134,7 @@ def normalize_cue(raw, parse_time_ms) -> tuple[dict | None, str | None]:
         "note": str(raw.get("note") or "").strip()[:MAX_TEXT],
         "look": look,
         **times,
+        **fx,
     }, None
 
 

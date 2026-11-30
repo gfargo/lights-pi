@@ -101,7 +101,8 @@ def dispatch_osc(address, args, actions):
     ``actions`` exposes: activate_scene(name), start_chase(name),
     stop_chase(name), set_channel(fixture_id, channel, value),
     set_master(value), blackout(), cue_go(ref), cue_stop(ref), cue_pause(ref),
-    stack_go(ref, cue), stack_back(ref), stack_release(ref).
+    stack_go(ref, cue), stack_back(ref), stack_release(ref),
+    effect_start(ref), effect_stop(ref or None).
     Never raises — malformed or unknown addresses return an
     ``{"ok": False, ...}`` dict instead.
 
@@ -135,6 +136,20 @@ def _dispatch(address, args, actions):
             return _ok(address, action="stop_chase", name=parts[1])
         actions.start_chase(parts[1])
         return _ok(address, action="start_chase", name=parts[1])
+
+    # /effect/<id or name>: none or 1 starts, 0 stops (a toggle button).
+    if head == "effect" and len(parts) == 2:
+        if _is_release(args):
+            actions.effect_stop(parts[1])
+            return _ok(address, action="effect_stop", name=parts[1])
+        actions.effect_start(parts[1])
+        return _ok(address, action="effect_start", name=parts[1])
+
+    if head == "effects" and parts[1:] == ["stop"]:
+        if _is_release(args):
+            return _ok(address, action="release")
+        actions.effect_stop(None)
+        return _ok(address, action="effect_stop_all")
 
     if head == "fixture" and len(parts) == 3:
         if len(args) != 1:

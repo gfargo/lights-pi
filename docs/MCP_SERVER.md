@@ -139,6 +139,16 @@ with GO, each fading in over its own time. See [CUE_STACKS.md](CUE_STACKS.md).
 | `cue_stack_back`      | Fade back to the previous cue                                 |
 | `cue_stack_release`   | Stop fades/follows and clear the position                     |
 
+Effects (#146) run on top of the look. See [EFFECTS.md](EFFECTS.md).
+
+| Tool             | Effect                                                         |
+|------------------|----------------------------------------------------------------|
+| `list_effects`   | Saved effects, which are running, tap and audio tempo          |
+| `create_effect`  | Save a dimmer wave/pulse, rainbow or two-colour fade (`start=True` runs it) |
+| `start_effect`   | Start (or restart) one                                         |
+| `stop_effect`    | Stop one, or all when none is named                            |
+| `delete_effect`  | Delete (stops it first)                                        |
+
 Before doors (#143): the pre-show check and show snapshots. See [PRESHOW.md](PRESHOW.md).
 
 | Tool                    | Effect                                                      |
