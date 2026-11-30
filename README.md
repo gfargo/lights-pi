@@ -1221,6 +1221,13 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.21.0 — Show-ready.** A locked **Show mode** page for the iPad (big
+GO, Blackout with hold-to-restore, a loud disconnect banner, screen kept
+on, Bluetooth page-turner pedals). A **pre-show check** and one-step **show
+snapshots**. Cue lists **pause, resume and start from any point**, and can
+follow QLab's clock over OSC. **Palettes** that cues refer to, and
+**effects** (dimmer waves, rainbows, colour fades) running on top of the look.
+
 **v2.20.0 — Cue stacks.** Build numbered cues from scenes or the live
 rig and take them one at a time with **GO**, each with its own fade,
 fade-out, delay and follow. Fades run on the Pi, and GO and Back can come
