@@ -139,6 +139,10 @@ def test_power_check_counts_brown_outs():
     assert c["detail"].startswith("2 brown-outs in the last hour, 39 in the last day (longest 6 s)")
     one = ps.check_power({"issues": ["undervoltage_since_boot"]}, {**events, "last_hour": 1})
     assert one["detail"].startswith("1 brown-out in the last hour")
+    calm = ps.check_power({"issues": []}, {**events, "last_hour": 0, "longest_s": 6.3})
+    assert calm["detail"].startswith("39 brown-outs in the last day, none in the last hour (longest 6.3 s)")
+    single = ps.check_power({"issues": []}, {**events, "last_hour": 0, "last_day": 1})
+    assert single["detail"].startswith("1 brown-out in the last day, none in the last hour")
 
 
 def test_power_check_falls_back_without_recent_events():
