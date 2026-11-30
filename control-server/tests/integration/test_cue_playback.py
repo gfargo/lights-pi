@@ -241,3 +241,126 @@ class TestCancellation:
         ))
 
         assert 30 not in app_module._active_cue_lists
+
+
+# ---------------------------------------------------------------------------
+# Transport (#142): pause, resume, start from a point, external clock
+# ---------------------------------------------------------------------------
+
+def _scripted_clock(script):
+    """A fake clock whose sleep also runs *script* actions once the virtual
+    time passes them: [(at_seconds, fn(now)), ...]."""
+    virtual = [0.0]
+    pending = sorted(script, key=lambda item: item[0])
+
+    def fake_now():
+        return virtual[0]
+
+    async def fake_sleep(seconds):
+        virtual[0] += seconds
+        while pending and pending[0][0] <= virtual[0] + 1e-9:
+            _, fn = pending.pop(0)
+            fn(virtual[0])
+        if virtual[0] > 600:
+            raise RuntimeError("runaway test clock")
+
+    return fake_now, fake_sleep, virtual
+
+
+SHOW = [
+    {"at_ms": 0, "action": "activate_scene", "parameters": {"scene": "A"}},
+    {"at_ms": 10_000, "action": "strobe", "parameters": {"rate": 5}},
+    {"at_ms": 20_000, "action": "activate_scene", "parameters": {"scene": "B"}},
+    {"at_ms": 30_000, "action": "activate_scene", "parameters": {"scene": "C"}},
+]
+
+
+def _recorder(monkeypatch, virtual):
+    import app as app_module
+    fired = []
+
+    def record(action_data, target_groups=None, source=None):
+        label = action_data["parameters"].get("scene") or action_data["action"]
+        fired.append((label, round(virtual[0], 2)))
+
+    monkeypatch.setattr(app_module, "execute_lighting_action", record)
+    return fired
+
+
+class TestTransport:
+    def _entry(self, app_module, at_ms=0, **kw):
+        return {"clock": app_module.cue_transport.new_clock(at_ms, 0.0), **kw}
+
+    def test_pause_holds_and_resume_carries_on(self, monkeypatch):
+        import app as app_module
+        ct = app_module.cue_transport
+        entry = None
+
+        def do_pause(now):
+            entry["clock"] = ct.pause(entry["clock"], now)
+
+        def do_resume(now):
+            entry["clock"] = ct.resume(entry["clock"], now)
+
+        fake_now, fake_sleep, virtual = _scripted_clock([(15.0, do_pause), (60.0, do_resume)])
+        fired = _recorder(monkeypatch, virtual)
+        entry = self._entry(app_module)
+        asyncio.run(app_module._run_cue_list_async(40, SHOW, now=fake_now, sleep=fake_sleep, entry=entry))
+
+        labels = [f[0] for f in fired]
+        # Paused at 15 s for 45 s: B (20 s into the list) fires at 65 s of wall time.
+        assert labels == ["A", "strobe", "A", "strobe", "B", "C"]   # resume re-applies the look
+        assert fired[4] == ("B", 65.0) and fired[5] == ("C", 75.0)
+
+    def test_start_from_a_point(self, monkeypatch):
+        import app as app_module
+        fake_now, fake_sleep, virtual = _scripted_clock([])
+        fired = _recorder(monkeypatch, virtual)
+        entry = self._entry(app_module, at_ms=25_000)
+        asyncio.run(app_module._run_cue_list_async(41, SHOW, now=fake_now, sleep=fake_sleep, entry=entry))
+        assert fired == [("B", 0.0), ("C", 5.0)]       # B's look at once, C on time
+
+    def test_seek_back_while_playing(self, monkeypatch):
+        import app as app_module
+        ct = app_module.cue_transport
+        entry = None
+
+        def jump(now):
+            entry["clock"] = ct.seek(entry["clock"], 12_000, now)
+
+        fake_now, fake_sleep, virtual = _scripted_clock([(22.0, jump)])
+        fired = _recorder(monkeypatch, virtual)
+        entry = self._entry(app_module)
+        asyncio.run(app_module._run_cue_list_async(42, SHOW, now=fake_now, sleep=fake_sleep, entry=entry))
+        assert [f[0] for f in fired] == ["A", "strobe", "B", "A", "strobe", "B", "C"]
+        assert fired[5] == ("B", 30.0)                  # 8 s after jumping to 12 s
+
+    def test_external_clock_holds_when_quiet_and_does_not_end(self, monkeypatch):
+        import app as app_module
+        ct = app_module.cue_transport
+        entry = None
+
+        def tick(pos_s):
+            def fn(now):
+                entry["last_ext"] = now
+                clock = entry["clock"]
+                if abs(ct.position(clock, now) - pos_s * 1000) > app_module.CUE_LIST_EXTERNAL_JUMP_MS:
+                    entry["clock"] = ct.seek(clock, pos_s * 1000, now, paused=False)
+                else:
+                    entry["clock"] = ct.retime(clock, pos_s * 1000, now)
+            return fn
+
+        def cancel(now):
+            raise asyncio.CancelledError
+
+        # The source plays 0-5 s, goes quiet (paused), then scrubs to 31 s.
+        script = [(t, tick(t)) for t in (1.0, 2.0, 3.0, 4.0, 5.0)] + [(20.0, tick(31.0)), (25.0, cancel)]
+        fake_now, fake_sleep, virtual = _scripted_clock(script)
+        fired = _recorder(monkeypatch, virtual)
+        entry = self._entry(app_module, external=True, last_ext=0.0)
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(app_module._run_cue_list_async(43, SHOW, now=fake_now, sleep=fake_sleep, entry=entry))
+        assert fired[0] == ("A", 0.0)
+        assert ("strobe", 10.0) not in fired              # it held instead of running on
+        assert fired[-1] == ("C", 20.0)                   # the scrub landed on C within one message
+        assert entry["clock"]["paused"]                   # quiet again after the scrub: holding

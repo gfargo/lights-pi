@@ -21,7 +21,7 @@ Each cue has:
 |---|---|
 | **Cue** | Its number. Decimals slot a cue in between: 2.5 runs after 2. |
 | **Label**, **Note** | What it is, and what to wait for ("on the line *goodnight*"). The note shows next to Now and Next while you run. |
-| **Look** | A scene, or the recorded look. |
+| **Look** | A scene, a palette, or the recorded look. |
 | **Fade** | Seconds to crossfade into it. 0 snaps. |
 | **Out** | Optional: a different time for levels going down (a slow fade-out under a quick fade-up). |
 | **Delay** | Optional: wait this long after GO before fading. |
@@ -52,6 +52,27 @@ A cue can start and stop effects ([EFFECTS.md](EFFECTS.md)) when it's
 fired, through the API or MCP: `"effects_start": ["Front wave"]`,
 `"effects_stop": ["Rainbow"]`, or `"effects_stop": "all"`. Stops happen
 first, so one cue can swap one effect for another.
+
+## Palettes
+
+A palette is a named preset for one part of a look: **colour**, **intensity**
+or the **full look**, on all fixtures, a group, or chosen fixtures. Make
+one under **Palettes** on the Cue lists tab: set the lights, pick the kind
+and the fixtures, and press **Save current look**. Colour keeps only the
+colour channels (red, green, blue, white, warm, cool, amber…); intensity
+keeps the dimmer (or the colour channels on fixtures that have no dimmer).
+
+A cue's **Look** can be a palette instead of a scene. The cue stores which
+palette, not its levels, and reads them when it's fired, so changing
+"Warm wash" once (**Update** captures the rig again) changes every cue that
+uses it on its next GO. Renaming a palette keeps its cues. Each palette
+lists the cues that use it, and deleting one that's in use asks first.
+
+Through the API or MCP a cue can layer several palettes, later ones winning
+on a shared channel: `{"number": 4, "palettes": ["Warm wash", "Half front"]}`.
+
+QLC+ scenes store their own levels, so a scene can't follow a palette; use
+a palette cue, or **Apply** the palette and save a scene from it.
 
 ## Show mode
 
@@ -94,6 +115,10 @@ Safari toolbar.
 | Method | Path | |
 |---|---|---|
 | GET | `/api/cue_stacks` | Stacks, and the active stack's state |
+| GET/POST | `/api/palettes` | List palettes (with the cues using each) / create one (`name`, `kind`, `groups`, `fixtures`; captures the live output unless `values` is given) |
+| GET/PATCH/DELETE | `/api/palettes/<id or name>` | Describe / rename or replace values / delete (`?force=1` when cues use it) |
+| POST | `/api/palettes/<ref>/record` | Re-capture its levels from the live output |
+| POST | `/api/palettes/<ref>/apply` | Put its levels on the rig now |
 | GET | `/api/cue_stacks/active` | Current and next cue, running fade (`duration_ms`, `elapsed_ms`), `following`, `blackout` (a full blackout since the last GO or any light coming back) |
 | POST | `/api/cue_stacks` | Create: `{"name", "description", "cues": [...]}` |
 | GET / PATCH / DELETE | `/api/cue_stacks/<id or name>` | Describe, change (name, description, the whole `cues` array), delete |

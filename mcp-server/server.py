@@ -84,6 +84,16 @@ def _post(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
     return r.json()
 
 
+def _patch(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    r = _http().patch(path, json=payload or {})
+    if r.status_code >= 400:
+        try:
+            return {"success": False, "status_code": r.status_code, **r.json()}
+        except Exception:
+            return {"success": False, "status_code": r.status_code, "error": r.text}
+    return r.json()
+
+
 def _delete(path: str) -> dict[str, Any]:
     r = _http().delete(path)
     if r.status_code >= 400:
@@ -390,18 +400,38 @@ def delete_cue_list(cue_list: str) -> dict:
 
 
 @mcp.tool()
-def go_cue_list(cue_list: str) -> dict:
-    """GO — start the cue list playing from the top.
+def go_cue_list(cue_list: str, at: str | None = None) -> dict:
+    """GO — start the cue list playing, from the top or from a point.
 
-    The first cue at "at: 0:00" fires immediately; subsequent cues fire
-    at their at_ms relative to this GO moment. The server doesn't play
-    audio itself — sync your audio source (OBS, Logic, etc.) to fire
-    GO at the same moment as the track starts.
+    ``at`` starts part-way through ("2:30", "150s" or milliseconds): the
+    look for that moment is applied first, then later cues fire on time.
+    The server doesn't play audio itself — start your audio source at the
+    same point.
 
     If the cue list is already running, the old run is cancelled and a
     fresh run starts (matches "press GO twice = restart").
     """
-    return _post(f"/api/cue_lists/{cue_list}/go", {})
+    return _post(f"/api/cue_lists/{cue_list}/go", {"at": at} if at not in (None, "") else {})
+
+
+@mcp.tool()
+def pause_cue_list(cue_list: str) -> dict:
+    """Pause a running cue list: the look and the elapsed time hold."""
+    return _post(f"/api/cue_lists/{cue_list}/pause", {})
+
+
+@mcp.tool()
+def resume_cue_list(cue_list: str) -> dict:
+    """Resume a paused cue list from where it stopped; the current cue's
+    look is re-applied and later cues fire on time."""
+    return _post(f"/api/cue_lists/{cue_list}/resume", {})
+
+
+@mcp.tool()
+def seek_cue_list(cue_list: str, at: str) -> dict:
+    """Jump a running cue list to a time ("2:30", "150s" or ms), keeping it
+    playing or paused. The look for that moment is applied at once."""
+    return _post(f"/api/cue_lists/{cue_list}/seek", {"at": at})
 
 
 @mcp.tool()
@@ -565,6 +595,63 @@ def stop_effect(effect: str | None = None) -> dict:
 def delete_effect(effect: str) -> dict:
     """Delete a saved effect (stops it first if it's running)."""
     return _delete(f"/api/effects/{effect}")
+
+
+# ---------------------------------------------------------------------------
+# Palettes (issue #145): shared presets that cue stack cues refer to
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+def list_palettes() -> dict:
+    """Every palette (named colour, intensity or full-look preset) with its
+    levels and the cue stack cues that use it."""
+    return _get("/api/palettes")
+
+
+@mcp.tool()
+def create_palette(name: str, kind: str = "look", groups: list[str] | None = None,
+                   fixtures: list[int] | None = None, values: dict | None = None) -> dict:
+    """Create a palette. kind: "color" (colour channels only), "intensity"
+    (dimmer, or the colour channels on fixtures without one) or "look" (every
+    channel). Without values it captures the live output on those fixtures
+    (all fixtures if no groups/fixtures). Cue stack cues use it with
+    {"palette": name} or look {"palettes": [name, ...]} (later ones win)."""
+    body: dict = {"name": name, "kind": kind}
+    if groups:
+        body["groups"] = groups
+    if fixtures:
+        body["fixtures"] = fixtures
+    if values:
+        body["values"] = values
+    return _post("/api/palettes", body)
+
+
+@mcp.tool()
+def update_palette(palette: str, name: str | None = None, values: dict | None = None,
+                   record: bool = False) -> dict:
+    """Rename a palette, replace its values ({channel: level}), or with
+    record=True re-capture it from the live output. Every cue using it plays
+    the change on its next GO."""
+    if record:
+        result = _post(f"/api/palettes/{palette}/record", {})
+        if not result.get("success") or (name is None and values is None):
+            return result
+        palette = str(result["palette"]["id"])
+    body = {k: v for k, v in (("name", name), ("values", values)) if v is not None}
+    return _patch(f"/api/palettes/{palette}", body) if body else _get(f"/api/palettes/{palette}")
+
+
+@mcp.tool()
+def apply_palette(palette: str) -> dict:
+    """Put a palette's levels on the rig now."""
+    return _post(f"/api/palettes/{palette}/apply", {})
+
+
+@mcp.tool()
+def delete_palette(palette: str, force: bool = False) -> dict:
+    """Delete a palette. Refused while cues use it unless force=True (those
+    cues then show it as missing)."""
+    return _delete(f"/api/palettes/{palette}" + ("?force=1" if force else ""))
 
 
 # ---------------------------------------------------------------------------

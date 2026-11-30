@@ -301,7 +301,10 @@ on the SlimPAR Pro W when asked for "soft warm light".
 | POST | `/api/cue_lists` | Create a new cue list |
 | PATCH | `/api/cue_lists/<id>` | Rename / re-describe / replace cues array |
 | DELETE | `/api/cue_lists/<id>` | Remove (stops playback first if running) |
-| POST | `/api/cue_lists/<id>/go` | GO — start cue-list playback from the top |
+| POST | `/api/cue_lists/<id>/go` | GO — start cue-list playback from the top, or from `at_ms` / `at` (#142) |
+| POST | `/api/cue_lists/<id>/pause` | Pause: the look and the elapsed time hold |
+| POST | `/api/cue_lists/<id>/resume` | Resume from the paused time, re-applying the current cue's look |
+| POST | `/api/cue_lists/<id>/seek` | Jump a running list to `at_ms` / `at`, keeping play or pause |
 | POST | `/api/cue_lists/<id>/stop` | Halt running cue list |
 | POST | `/api/cue_lists/<id>/preview` | Apply the cue active at `at_ms` without starting playback; optional `cues` previews unsaved edits |
 | GET | `/api/cue_lists/<id>/waveform` | Waveform peaks for the timeline (stored browser-decoded peaks, else a WAV in `~/.qlcplus/audio`) |
@@ -319,6 +322,9 @@ on the SlimPAR Pro W when asked for "soft warm light".
 | GET/POST | `/api/effects` | Effects (#146): saved effects and what's running / save one |
 | PATCH/DELETE | `/api/effects/<ref>` | Change / delete an effect |
 | POST | `/api/effects/<ref>/start`, `/stop`, `/api/effects/stop`, `/api/effects/tap` | Start / stop one / stop all / tap tempo |
+| GET/POST | `/api/palettes` | Palettes (#145): list with the cues using each / create (captures the live output unless `values` given) |
+| GET/PATCH/DELETE | `/api/palettes/<ref>` | Describe / rename or replace values / delete (`?force=1` when in use) |
+| POST | `/api/palettes/<ref>/record`, `/apply` | Re-capture from the live output / put on the rig |
 | GET | `/api/preshow` | Pre-show check (#143): verdict, problems, every check, fixtures with walk results |
 | POST | `/api/preshow/walk` | Record a fixture walk result (`fixture_id`, `result`), or `{"reset": true}` |
 | GET/POST | `/api/snapshots` | List / save show snapshots (`name`, `note`) |

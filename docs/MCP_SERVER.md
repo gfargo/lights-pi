@@ -121,7 +121,10 @@ cue at its time. Sync-mode only: the user runs their audio in OBS / Logic
 | `create_cue_list`     | Build a new cue list from name + cues array                   |
 | `update_cue_list`     | Rename, change description, or replace the cues array         |
 | `delete_cue_list`     | Remove (stops playback first if running)                      |
-| `go_cue_list`         | GO — start playback from the top                              |
+| `go_cue_list`         | GO — start playback from the top, or from `at` ("2:30")      |
+| `pause_cue_list`      | Pause: the look and the elapsed time hold                     |
+| `resume_cue_list`     | Carry on from the paused time; re-applies the current look    |
+| `seek_cue_list`       | Jump a running list to `at`, keeping it playing or paused     |
 | `stop_cue_list`       | Halt playback; fixtures hold their last fired state           |
 
 Cue stacks (#140) are the hand-fired model: numbered cues stepped through
@@ -148,6 +151,16 @@ Effects (#146) run on top of the look. See [EFFECTS.md](EFFECTS.md).
 | `start_effect`   | Start (or restart) one                                         |
 | `stop_effect`    | Stop one, or all when none is named                            |
 | `delete_effect`  | Delete (stops it first)                                        |
+
+Palettes (#145) are shared presets that cue stack cues refer to by name.
+
+| Tool              | Effect                                                            |
+|-------------------|-------------------------------------------------------------------|
+| `list_palettes`   | Every palette, its levels and the cues that use it                |
+| `create_palette`  | Capture the live output (or given values) as a colour, intensity or full-look palette |
+| `update_palette`  | Rename, replace the values, or re-capture (`record=True`)         |
+| `apply_palette`   | Put a palette's levels on the rig now                             |
+| `delete_palette`  | Delete (refused while cues use it unless `force=True`)            |
 
 Before doors (#143): the pre-show check and show snapshots. See [PRESHOW.md](PRESHOW.md).
 
