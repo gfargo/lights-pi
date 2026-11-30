@@ -35,6 +35,9 @@ details are on the [releases page](https://github.com/gfargo/lights-pi/releases)
 | Cue lists: pause, resume, start from any point, follow an external OSC clock (#142) | v2.21.0 |
 | Palettes: named colour, intensity and full-look presets cues refer to (#145) | v2.21.0 |
 | Effects: dimmer wave/pulse, rainbow, two-colour fade on top of the look (#146) | v2.21.0 |
+| Scene crossfades; save or update scenes from the rig; blind console | v2.22.0 |
+| Cue list timelines: fades, palette and effect cues; show mode for cue lists | v2.22.0 |
+| Effects in the cue stack editor, editing saved effects, copying cues | v2.22.0 |
 
 ## Open
 

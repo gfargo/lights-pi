@@ -1221,6 +1221,13 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.22.0 — Building the show.** Scenes **crossfade** over their own fade-in
+time (or one you pick), and you can **save the current look as a scene** or
+update a scene from the rig. A **blind console** edits levels without
+touching the rig. Cue list timelines get **fades, palette and effect cues**;
+the cue stack editor starts and stops **effects**, and copies cues. **Show
+mode runs cue lists** too, and saved effects can be edited.
+
 **v2.21.0 — Show-ready.** A locked **Show mode** page for the iPad (big
 GO, Blackout with hold-to-restore, a loud disconnect banner, screen kept
 on, Bluetooth page-turner pedals). A **pre-show check** and one-step **show
