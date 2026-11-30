@@ -46,6 +46,32 @@ and any follow.
 
 One stack is active at a time: the one that last got GO, Back or a jump.
 
+## Show mode
+
+Open **Show mode** (on the Cue lists tab, or `/show`) on the iPad for the
+performance. It's a separate page with nothing on it that edits anything:
+
+- Pick the stack once; the page remembers it. Hold **change stack** to pick
+  another, and hold **exit** (1.5 s) to go back to the full app.
+- Current and next cue with their notes in large type, the fade's progress,
+  a big **GO**, **Back** and **Blackout**.
+- After a Blackout a red banner stays up until a GO, or until you hold
+  **restore** (1 s), which fades back to the current cue's look.
+- If the Pi stops answering for 2 s, a red banner says so and GO, Back and
+  Blackout are switched off, so a press can't silently do nothing. A green
+  "Reconnected" shows when it's back.
+- GO from MIDI, OSC or an agent shows up on the screen within half a second.
+- Bluetooth page-turner pedals and keyboards work: Space, Enter, Page Down or
+  → for GO; Page Up or ← for Back. Presses closer than half a second apart
+  count as one.
+- The screen is kept on with the Screen Wake Lock API where the browser
+  allows it (it needs HTTPS), and otherwise with a silent looping video. For
+  a long show, also set the iPad's **Auto-Lock** to Never, or use Guided
+  Access to stop anyone leaving the page.
+
+Tip: add `/show` to the iPad's home screen for a full-screen app with no
+Safari toolbar.
+
 ## From other devices
 
 - **MIDI**: bind a button to **Cue stack GO** or **Cue stack Back** on the
@@ -61,7 +87,7 @@ One stack is active at a time: the one that last got GO, Back or a jump.
 | Method | Path | |
 |---|---|---|
 | GET | `/api/cue_stacks` | Stacks, and the active stack's state |
-| GET | `/api/cue_stacks/active` | Current and next cue, running fade (`duration_ms`, `elapsed_ms`), `following` |
+| GET | `/api/cue_stacks/active` | Current and next cue, running fade (`duration_ms`, `elapsed_ms`), `following`, `blackout` (a full blackout since the last GO or any light coming back) |
 | POST | `/api/cue_stacks` | Create: `{"name", "description", "cues": [...]}` |
 | GET / PATCH / DELETE | `/api/cue_stacks/<id or name>` | Describe, change (name, description, the whole `cues` array), delete |
 | POST | `/api/cue_stacks/<id>/record` | Add a cue from the current output: `{"number", "label", "note", "fade", "groups"}`, all optional; an existing number gets its look replaced |

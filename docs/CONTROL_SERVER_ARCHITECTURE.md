@@ -308,7 +308,8 @@ on the SlimPAR Pro W when asked for "soft warm light".
 | PUT | `/api/cue_lists/<id>/waveform` | Store peaks the browser decoded from the show's audio, and the file name |
 | DELETE | `/api/cue_lists/<id>/waveform` | Detach the audio (drops the stored peaks) |
 | GET | `/api/cue_stacks` | Cue stacks (#140) and the active stack's state |
-| GET | `/api/cue_stacks/active` | Active stack: current and next cue, running fade, follow |
+| GET | `/api/cue_stacks/active` | Active stack: current and next cue, running fade, follow, blackout flag |
+| GET | `/show` | Show mode (#141): locked full-screen page for running a cue stack (`templates/show.html`) |
 | POST | `/api/cue_stacks` | Create a cue stack (`name`, `description`, `cues`) |
 | GET/PATCH/DELETE | `/api/cue_stacks/<id>` | Describe / rename or replace cues / delete a cue stack |
 | POST | `/api/cue_stacks/<id>/record` | Add (or replace by number) a cue holding the current output |

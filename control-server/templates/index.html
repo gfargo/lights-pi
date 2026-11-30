@@ -1474,6 +1474,9 @@
         .stk-status { min-height: 1.5em; margin: 0.5rem 0; }
         .stk-status.err { color: var(--signal-red); }
         .stk-table { border-top: 1px solid var(--rule); margin-bottom: 1rem; }
+        .stk-head-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+        .stk-head-actions a.btn-ghost { text-decoration: none; display: inline-flex; align-items: center; }
+        a.more-item { text-decoration: none; color: inherit; }
         .stk-row {
             display: grid; align-items: end; gap: 0.5rem;
             grid-template-columns: 4.5rem minmax(7rem, 1.3fr) minmax(8rem, 1.4fr) repeat(4, 4.2rem) minmax(7rem, 1.4fr) auto;
@@ -1733,6 +1736,7 @@
             <div class="more-sheet-head"><span>More</span><button class="drawer-close" onclick="closeMoreSheet()" aria-label="Close">✕</button></div>
             <button class="more-item" data-tab="stage" onclick="switchTab('stage')"><span class="more-item-text"><span>Stage</span><span class="more-item-hint">Fixtures on a plan of the room, live colour</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <button class="more-item" data-tab="cuelists" onclick="switchTab('cuelists')"><span class="more-item-text"><span>Cue lists</span><span class="more-item-hint">Timed shows, synced to audio</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
+            <a class="more-item" href="/show"><span class="more-item-text"><span>Show mode</span><span class="more-item-hint">Locked full screen GO for running a cue stack</span></span><span class="more-item-chev" aria-hidden="true">›</span></a>
             <button class="more-item" data-tab="audio" onclick="switchTab('audio')"><span class="more-item-text"><span>Audio</span><span class="more-item-hint">BPM detection and onset flash</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <button class="more-item" data-tab="midi" onclick="switchTab('midi')"><span class="more-item-text"><span>MIDI</span><span class="more-item-hint">Faders and buttons on a controller</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <button class="more-item" data-tab="tools" onclick="switchTab('tools')"><span class="more-item-text"><span>Tools</span><span class="more-item-hint">Kelvin, strobe, three-point palette</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
@@ -1872,7 +1876,10 @@
                         <div class="section-title" id="stacksTitle">Cue stacks</div>
                         <p class="hint">Numbered cues you fire one at a time with GO, each with its own fade.</p>
                     </div>
-                    <button class="btn-primary" onclick="newCueStack()">+ New cue stack</button>
+                    <div class="stk-head-actions">
+                        <a class="btn-ghost" href="/show" title="A locked full-screen page for running a stack during the show">Show mode</a>
+                        <button class="btn-primary" onclick="newCueStack()">+ New cue stack</button>
+                    </div>
                 </div>
                 <div id="stacksList" class="resource-list"><p class="empty-state">Loading cue stacks…</p></div>
             </section>

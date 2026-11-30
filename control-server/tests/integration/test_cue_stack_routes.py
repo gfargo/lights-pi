@@ -56,7 +56,7 @@ def rig(flask_client, monkeypatch):
     monkeypatch.setattr(app_module, "_stack_task", None)
     monkeypatch.setattr(app_module, "_stack_rt", {
         "stack_id": None, "index": None, "cue_id": None, "run": 0,
-        "fade": None, "following": False, "levels": {}, "overridden": set(),
+        "fade": None, "following": False, "levels": {}, "overridden": set(), "blackout": False,
     })
     return client, recorded, handles, live
 
@@ -246,3 +246,54 @@ class TestRecord:
         client, *_ = rig
         sid = _make(client, [])["id"]
         assert client.post(f"/api/cue_stacks/{sid}/record", json={"groups": ["nobody"]}).status_code == 400
+
+
+class TestShowMode:
+    """#141: the locked show page and the blackout flag it shows."""
+
+    def test_show_page_is_its_own_locked_page(self, rig):
+        client, *_ = rig
+        page = client.get("/show")
+        assert page.status_code == 200
+        html = page.get_data(as_text=True)
+        assert 'id="goBtn"' in html and 'id="exitBtn"' in html
+        for editing in ("stkSave", "Record current look", "deleteCueStack", "+ Add cue"):
+            assert editing not in html
+
+    def test_blackout_is_flagged_until_go(self, rig):
+        client, _, handles, _ = rig
+        sid = _make(client, LOOKS)["id"]
+        assert _ok(client.get("/api/cue_stacks/active"))["blackout"] is False
+        _ok(client.post(f"/api/cue_stacks/{sid}/go"))
+        _ok(client.post("/api/blackout", json={}))
+        state = _ok(client.get("/api/cue_stacks/active"))
+        assert state["blackout"] is True and state["current"]["number"] == 1   # position kept
+        restored = _ok(client.post(f"/api/cue_stacks/{sid}/go", json={"cue": state["current"]["id"]}))["state"]
+        assert restored["blackout"] is False and restored["current"]["number"] == 1
+        for h in handles:
+            h.coro.close()
+
+    def test_a_group_blackout_is_not_a_show_blackout(self, rig):
+        client, *_ = rig
+        import app as app_module
+        app_module._do_blackout(["somebody"])
+        assert _ok(client.get("/api/cue_stacks/active"))["blackout"] is False
+
+    def test_any_light_coming_back_ends_the_blackout(self, rig):
+        client, *_ = rig
+        import app as app_module
+        _ok(client.post("/api/blackout", json={}))
+        assert _ok(client.get("/api/cue_stacks/active"))["blackout"] is True
+        app_module.set_channel_values([(1, 0)])
+        assert app_module._stack_rt["blackout"] is True                  # zeros keep it dark
+        app_module.set_channel_values([(1, 120)])
+        assert _ok(client.get("/api/cue_stacks/active"))["blackout"] is False
+
+    def test_release_clears_the_flag(self, rig):
+        client, _, handles, _ = rig
+        sid = _make(client, LOOKS)["id"]
+        _ok(client.post(f"/api/cue_stacks/{sid}/go"))
+        _ok(client.post("/api/blackout", json={}))
+        assert _ok(client.post(f"/api/cue_stacks/{sid}/release"))["state"]["blackout"] is False
+        for h in handles:
+            h.coro.close()

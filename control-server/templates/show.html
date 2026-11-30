@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no">
+    <meta name="theme-color" content="#050505">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="{{ brand.short_name }} show">
+    <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+    <title>Show · {{ brand.name }}</title>
+    <style>
+        /* Show mode (#141): one screen for running a cue stack in the dark.
+           Locked: nothing here edits, renames or deletes. Leaving needs a
+           hold on Exit. Dim chrome, no bright white, one loud GO. */
+        @import url("/static/fonts/fonts.css");
+
+        :root {
+            --ink:      #050505;
+            --ink-1:    #0d0d0d;
+            --ink-2:    #151515;
+            --ink-3:    #1e1e1e;
+            --text:     #cfcdc6;           /* dimmer than the main UI's paper */
+            --text-60:  rgba(207, 205, 198, 0.62);
+            --text-40:  rgba(207, 205, 198, 0.42);
+            --rule:     rgba(207, 205, 198, 0.10);
+            --amber-tungsten: #ff6a1f;
+            --on-accent: #0a0a0a;
+            --signal-green: #4ade80;
+            --signal-green-deep: #064e33;
+            --signal-red: #f87171;
+            --signal-red-deep: #5c1818;
+            --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+            --font-mono: "Geist Mono", ui-monospace, "SF Mono", monospace;
+            --pad: max(16px, env(safe-area-inset-left));
+        }
+    </style>
+    <style>:root { --amber-tungsten: {{ brand.accent }}; --on-accent: {{ brand.on_accent }}; }</style>
+    <style>
+        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+        [hidden] { display: none !important; }
+        html, body { height: 100%; }
+        body {
+            background: var(--ink);
+            color: var(--text);
+            font-family: var(--font-sans);
+            -webkit-font-smoothing: antialiased;
+            overflow: hidden;
+            overscroll-behavior: none;
+            -webkit-user-select: none; user-select: none;
+            -webkit-touch-callout: none;
+            -webkit-tap-highlight-color: transparent;
+            touch-action: manipulation;
+        }
+        button {
+            font: inherit; color: inherit; background: none; border: 0; cursor: pointer;
+            -webkit-touch-callout: none; touch-action: manipulation;
+        }
+        button:focus { outline: none; }
+
+        .show {
+            height: 100vh; height: 100dvh;
+            display: flex; flex-direction: column;
+            padding: max(12px, env(safe-area-inset-top)) var(--pad) max(12px, env(safe-area-inset-bottom));
+            gap: 12px;
+        }
+
+        /* ── Top bar ── */
+        .bar { display: flex; align-items: center; gap: 12px; min-height: 44px; }
+        .bar-title { font-size: 1.125rem; color: var(--text-60); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
+        .bar-title b { color: var(--text); font-weight: 600; }
+        .chip {
+            font-size: 0.8125rem; color: var(--text-60); padding: 6px 10px;
+            border: 1px solid var(--rule); white-space: nowrap;
+        }
+        .chip .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--text-40); vertical-align: 1px; }
+        .chip.ok .dot { background: var(--signal-green); }
+        .chip.bad { color: var(--signal-red); border-color: var(--signal-red); }
+        .chip.bad .dot { background: var(--signal-red); }
+
+        /* Hold-to-act buttons fill from the left while held. */
+        .hold { position: relative; overflow: hidden; }
+        .hold::before {
+            content: ""; position: absolute; inset: 0; transform-origin: left;
+            transform: scaleX(var(--held, 0)); background: currentColor; opacity: 0.22;
+        }
+        .hold-btn {
+            min-height: 44px; padding: 0 14px; border: 1px solid var(--rule);
+            color: var(--text-60); font-size: 0.875rem; white-space: nowrap;
+        }
+
+        /* ── Banners ── */
+        .banner {
+            padding: 14px 18px; font-size: 1.25rem; font-weight: 600; text-align: center;
+        }
+        .banner.down { background: var(--signal-red-deep); color: #ffd6d6; border: 2px solid var(--signal-red); animation: pulse 1.2s ease-in-out infinite; }
+        .banner.up { background: var(--signal-green-deep); color: #d2f7e1; }
+        .banner.dark { background: var(--signal-red-deep); color: #ffd6d6; display: flex; align-items: center; justify-content: center; gap: 16px; flex-wrap: wrap; }
+        .banner.dark .hold-btn { color: #ffd6d6; border-color: rgba(255, 214, 214, 0.5); font-size: 1rem; min-height: 52px; }
+        @keyframes pulse { 50% { opacity: 0.72; } }
+        @media (prefers-reduced-motion: reduce) { .banner.down { animation: none; } }
+        .banners { display: grid; gap: 8px; }
+        .banners:empty { display: none; }
+
+        /* ── Main: cues on the left, GO on the right ── */
+        .main, .picker { flex: 1 1 auto; min-height: 0; }
+        .main { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(280px, 1fr); gap: 16px; min-height: 0; }
+        .cues { display: grid; grid-template-rows: auto 1fr; gap: 16px; min-height: 0; }
+        .cue { background: var(--ink-1); border: 1px solid var(--rule); padding: 20px 22px; min-height: 0; overflow: hidden; }
+        .cue-kicker { font-size: 0.875rem; color: var(--text-40); letter-spacing: 0.02em; margin-bottom: 8px; display: flex; justify-content: space-between; gap: 12px; }
+        .cue-head { display: flex; align-items: baseline; gap: 18px; min-width: 0; }
+        .cue-num { font-family: var(--font-mono); font-weight: 600; color: var(--text); flex: none; }
+        .cue-label { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+        .cue-note { margin-top: 12px; color: var(--amber-tungsten); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+        .now .cue-num { font-size: clamp(3rem, 8vw, 6rem); line-height: 1; }
+        .now .cue-label { font-size: clamp(1.5rem, 3.4vw, 2.5rem); line-height: 1.15; }
+        .now .cue-note { font-size: clamp(1.125rem, 2.2vw, 1.5rem); }
+        .next .cue-num { font-size: clamp(2rem, 4.5vw, 3.25rem); line-height: 1; color: var(--text-60); }
+        .next .cue-label { font-size: clamp(1.25rem, 2.6vw, 1.875rem); color: var(--text-60); line-height: 1.2; }
+        .next .cue-note { font-size: clamp(1rem, 1.9vw, 1.25rem); opacity: 0.8; }
+        .cue-empty { font-size: clamp(1.25rem, 2.6vw, 1.875rem); color: var(--text-40); }
+
+        .fade { margin-top: 18px; }
+        .fade-track { height: 8px; background: var(--ink-3); }
+        .fade-fill { height: 100%; width: 0; background: var(--amber-tungsten); }
+        .fade-label { margin-top: 8px; font-size: 1rem; color: var(--text-60); font-family: var(--font-mono); min-height: 1.4em; }
+
+        .controls { display: grid; grid-template-rows: 1fr auto; gap: 12px; min-height: 0; }
+        .go {
+            background: var(--amber-tungsten); color: var(--on-accent);
+            font-size: clamp(4rem, 11vw, 8rem); font-weight: 700; letter-spacing: 0.04em;
+            min-height: 200px;
+            transition: filter 80ms;
+        }
+        .go:active { filter: brightness(0.82); }
+        .go:disabled { background: var(--ink-3); color: var(--text-40); cursor: not-allowed; filter: none; }
+        .go small { display: block; font-size: 1rem; font-weight: 500; letter-spacing: 0; margin-top: 4px; }
+        .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+        .back, .black {
+            min-height: 88px; font-size: 1.5rem; font-weight: 600; border: 1px solid var(--rule);
+        }
+        .back { background: var(--ink-2); color: var(--text); }
+        .back:disabled { color: var(--text-40); }
+        .black { background: var(--signal-red-deep); color: #ffd6d6; border-color: var(--signal-red); }
+        .back:active, .black:active { filter: brightness(1.25); }
+        .black:disabled { background: var(--ink-2); color: var(--text-40); border-color: var(--rule); }
+
+        .msg { font-size: 1rem; color: var(--signal-red); min-height: 1.4em; text-align: center; }
+
+        /* ── Stack picker ── */
+        .picker { overflow: auto; -webkit-overflow-scrolling: touch; }
+        .picker h2 { font-size: 1.5rem; font-weight: 600; margin-bottom: 6px; }
+        .picker p { color: var(--text-60); margin-bottom: 16px; font-size: 1rem; }
+        .picker-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 12px; }
+        .pick { text-align: left; padding: 20px; min-height: 88px; background: var(--ink-1); border: 1px solid var(--rule); }
+        .pick b { display: block; font-size: 1.375rem; color: var(--text); }
+        .pick span { color: var(--text-60); font-size: 0.9375rem; }
+        .pick:active { background: var(--ink-3); }
+
+        .keepawake { position: fixed; width: 1px; height: 1px; opacity: 0.01; pointer-events: none; left: 0; bottom: 0; }
+
+        /* Portrait / phone: stack the columns. */
+        @media (max-width: 820px), (orientation: portrait) {
+            .main { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
+            .cues { grid-template-rows: auto auto; }
+            .go { min-height: 160px; }
+        }
+        @media (max-width: 520px) {
+            .chip.wake { display: none; }
+            .bar { flex-wrap: wrap; row-gap: 8px; }
+            .bar-title { flex-basis: 100%; }
+            .hold-pre { display: none; }
+            .hold-word { display: inline-block; }
+            .hold-word::first-letter { text-transform: uppercase; }
+            .back, .black { min-height: 72px; font-size: 1.25rem; }
+        }
+    </style>
+</head>
+<body>
+<div class="show">
+    <div class="bar">
+        <div class="bar-title" id="title">Show mode</div>
+        <span class="chip wake" id="wakeChip" title="">Screen</span>
+        <span class="chip" id="connChip"><span class="dot"></span><span id="connText">Connecting…</span></span>
+        <button class="hold hold-btn" id="changeBtn" hidden><span class="hold-pre">Hold to </span><span class="hold-word">change stack</span></button>
+        <button class="hold hold-btn" id="exitBtn"><span class="hold-pre">Hold to </span><span class="hold-word">exit</span></button>
+    </div>
+
+    <div class="banners" id="banners"></div>
+
+    <div class="main" id="main" hidden>
+        <div class="cues">
+            <section class="cue now" aria-live="polite">
+                <div class="cue-kicker"><span>Now</span><span id="nowPos"></span></div>
+                <div id="nowBody"></div>
+                <div class="fade">
+                    <div class="fade-track"><div class="fade-fill" id="fadeFill"></div></div>
+                    <div class="fade-label" id="fadeLabel"></div>
+                </div>
+            </section>
+            <section class="cue next">
+                <div class="cue-kicker"><span>Next</span></div>
+                <div id="nextBody"></div>
+            </section>
+        </div>
+        <div class="controls">
+            <button class="go" id="goBtn">GO<small id="goHint"></small></button>
+            <div>
+                <div class="row">
+                    <button class="back" id="backBtn">Back</button>
+                    <button class="black" id="blackBtn">Blackout</button>
+                </div>
+                <div class="msg" id="msg" role="status"></div>
+            </div>
+        </div>
+    </div>
+
+    <div class="picker" id="picker" hidden>
+        <h2>Pick the cue stack to run</h2>
+        <p>Build stacks on the Cue lists tab. GO, Back and Blackout are all you can do here.</p>
+        <div class="picker-list" id="pickerList"></div>
+    </div>
+</div>
+<video class="keepawake" id="keepAwake" src="/static/show/keepawake.mp4" muted playsinline loop preload="auto" aria-hidden="true"></video>
+
+<script>
+(() => {
+    const POLL_MS = 500;
+    const DOWN_AFTER_MS = 2000;      // banner within 3 s of the Pi going quiet
+    const GO_LOCKOUT_MS = 500;       // one press, one cue
+    const STORE_KEY = 'lights.showStack';
+    const $ = (id) => document.getElementById(id);
+
+    let state = null;                // last /api/cue_stacks/active
+    let chosen = null;               // {id, name, cues} picked here before the first GO
+    let lastOk = 0;
+    let connected = null;            // null until the first answer
+    let upBannerTimer = null;
+    let busy = false;
+    let lastGo = 0;
+    let raf = 0;
+    let msgTimer = null;
+    let lastBanners = '';
+
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const sec = (ms) => (ms / 1000).toFixed(ms % 1000 ? 1 : 0);
+    const store = {
+        get() { try { return localStorage.getItem(STORE_KEY); } catch { return null; } },
+        set(v) { try { v ? localStorage.setItem(STORE_KEY, v) : localStorage.removeItem(STORE_KEY); } catch { /* private mode */ } },
+    };
+
+    async function api(path, opts = {}, timeoutMs = 1500) {
+        const ctl = new AbortController();
+        const t = setTimeout(() => ctl.abort(), timeoutMs);
+        try {
+            const r = await fetch(path, { ...opts, signal: ctl.signal, cache: 'no-store',
+                headers: opts.body ? { 'Content-Type': 'application/json' } : undefined });
+            if (r.status === 401) { location.href = '/login'; throw new Error('unauthorized'); }
+            const body = await r.json().catch(() => ({}));
+            return { ok: r.ok, status: r.status, body };
+        } finally { clearTimeout(t); }
+    }
+
+    // ── Connection ──
+    function setConnected(on) {
+        if (on === connected) return;
+        const was = connected;
+        connected = on;
+        const chip = $('connChip');
+        chip.className = 'chip ' + (on ? 'ok' : 'bad');
+        $('connText').textContent = on ? 'Connected' : 'No connection';
+        clearTimeout(upBannerTimer);
+        if (on && was === false) {
+            upBannerTimer = setTimeout(() => { renderBanners(); }, 3000);
+            renderBanners(true);
+        } else {
+            renderBanners();
+        }
+        renderControls();
+    }
+
+    function renderBanners(justBack = false) {
+        const out = [];
+        if (connected === false) {
+            out.push('<div class="banner down" role="alert">No connection to the lights. GO is off until it comes back.</div>');
+        } else if (justBack) {
+            out.push('<div class="banner up" role="status">Reconnected</div>');
+        }
+        if (state && state.blackout && connected !== false) {
+            const cur = activeHere() && state.current;
+            out.push('<div class="banner dark" role="alert"><span>BLACKOUT</span>' +
+                (cur ? `<button class="hold hold-btn" id="restoreBtn">Hold to restore cue ${esc(cur.number_text)}</button>` : '<span style="font-weight:400;font-size:1rem">GO brings the lights back</span>') +
+                '</div>');
+        }
+        const html = out.join('');
+        if (html === lastBanners) return;   // don't reset a hold in progress
+        lastBanners = html;
+        $('banners').innerHTML = html;
+        const restore = $('restoreBtn');
+        if (restore) holdable(restore, 1000, () => send('go', { cue: state.current.id }));
+    }
+
+    async function poll() {
+        try {
+            const r = await api('/api/cue_stacks/active');
+            if (r.ok) {
+                lastOk = Date.now();
+                setConnected(true);
+                apply(r.body);
+            }
+        } catch { /* timeout or network: the watchdog decides */ }
+        setTimeout(poll, POLL_MS);
+    }
+    setInterval(() => { if (lastOk && Date.now() - lastOk > DOWN_AFTER_MS) setConnected(false); }, 250);
+    setTimeout(() => { if (!lastOk) setConnected(false); }, DOWN_AFTER_MS + 500);
+
+    // ── State ──
+    const sig = (s) => JSON.stringify([s.active, s.stack && s.stack.id, s.current && s.current.id,
+        s.current && s.current.label, s.current && s.current.note, s.next && s.next.id, s.next && s.next.label,
+        s.next && s.next.note, s.fade && [s.fade.cue_id, s.fade.waiting, s.fade.duration_ms], s.following, s.blackout]);
+    let lastSig = '';
+
+    function apply(s) {
+        const changed = sig(s) !== lastSig;
+        const blackoutChanged = !state || state.blackout !== s.blackout;
+        state = s;
+        if (s.active && s.stack) {
+            if (!chosen || chosen.id !== s.stack.id) chosen = { id: s.stack.id, name: s.stack.name, cues: null };
+            store.set(s.stack.id);
+        } else if (!chosen) {
+            const saved = store.get();
+            if (saved) loadChosen(saved);
+        }
+        if (changed) { lastSig = sig(s); render(); }
+        if (blackoutChanged) renderBanners();
+    }
+
+    async function loadChosen(id) {
+        store.set(id);
+        chosen = { id, name: '', cues: null };
+        try {
+            const r = await api(`/api/cue_stacks/${encodeURIComponent(id)}`);
+            if (r.ok) chosen = { id, name: r.body.cue_stack.name, cues: r.body.cue_stack.cues };
+            else if (r.status === 404) { chosen = null; store.set(null); }
+        } catch { /* try again on the next poll */ chosen = null; }
+        render();
+    }
+
+    async function showPicker() {
+        $('main').hidden = true;
+        $('picker').hidden = false;
+        $('changeBtn').hidden = true;
+        $('title').innerHTML = 'Show mode';
+        try {
+            const r = await api('/api/cue_stacks', {}, 3000);
+            const stacks = (r.body && r.body.cue_stacks) || [];
+            $('pickerList').innerHTML = stacks.length
+                ? stacks.map(s => `<button class="pick" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><span>${s.cue_count} cue${s.cue_count === 1 ? '' : 's'}</span></button>`).join('')
+                : '<p>No cue stacks yet.</p>';
+            $('pickerList').querySelectorAll('.pick').forEach(b => b.onclick = () => loadChosen(b.dataset.id));
+        } catch {
+            $('pickerList').innerHTML = '<p>Couldn’t load the cue stacks. Retrying…</p>';
+            setTimeout(() => { if (!chosen) showPicker(); }, 2000);
+        }
+    }
+
+    const activeHere = () => !!(state && state.active && chosen && state.stack && state.stack.id === chosen.id);
+
+    function cueHtml(cue, empty) {
+        if (!cue) return `<div class="cue-empty">${esc(empty)}</div>`;
+        return `<div class="cue-head"><span class="cue-num">${esc(cue.number_text ?? cue.number)}</span>` +
+            `<span class="cue-label">${esc(cue.label || 'Untitled cue')}</span></div>` +
+            (cue.note ? `<div class="cue-note">${esc(cue.note)}</div>` : '');
+    }
+
+    function render() {
+        if (!chosen) { showPicker(); return; }
+        $('picker').hidden = true;
+        $('main').hidden = false;
+        $('changeBtn').hidden = false;
+        const here = activeHere();
+        const name = (here && state.stack.name) || chosen.name || '…';
+        $('title').innerHTML = `<b>${esc(name)}</b>`;
+        const count = here ? state.stack.cue_count : (chosen.cues ? chosen.cues.length : null);
+        const cur = here ? state.current : null;
+        let next = here ? state.next : (chosen.cues && chosen.cues[0]) || null;
+        if (next && next.number_text == null) next = { ...next, number_text: String(next.number) };
+        $('nowBody').innerHTML = cueHtml(cur, 'Not started');
+        $('nextBody').innerHTML = cueHtml(next, here ? 'End of the stack' : (chosen.cues ? 'No cues in this stack' : '…'));
+        const curIndex = cur && chosen.cues ? chosen.cues.findIndex(c => c.id === cur.id) : -1;
+        $('nowPos').textContent = cur && count ? (curIndex >= 0 ? `${curIndex + 1} of ${count}` : `${count} cues`) : (count != null ? `${count} cues` : '');
+        $('goHint').textContent = next ? `cue ${next.number_text}` : '';
+        if (here && !chosen.cues) refreshCues();
+        renderFade();
+        renderControls();
+        renderBanners();
+    }
+
+    async function refreshCues() {
+        const id = chosen.id;
+        chosen.cues = [];   // one fetch at a time
+        try {
+            const r = await api(`/api/cue_stacks/${encodeURIComponent(id)}`);
+            if (r.ok && chosen && chosen.id === id) { chosen.cues = r.body.cue_stack.cues; chosen.name = r.body.cue_stack.name; render(); }
+        } catch { if (chosen && chosen.id === id) chosen.cues = null; }
+    }
+
+    function renderFade() {
+        cancelAnimationFrame(raf);
+        const fill = $('fadeFill'), label = $('fadeLabel');
+        const here = activeHere();
+        const fade = here ? state.fade : null;
+        if (fade && fade.waiting) {
+            fill.style.width = '0%';
+            label.textContent = `Waiting ${sec(fade.delay_ms)} s`;
+        } else if (fade && fade.duration_ms > 0) {
+            const t0 = performance.now() - fade.elapsed_ms;
+            const tick = () => {
+                const done = Math.min(1, (performance.now() - t0) / fade.duration_ms);
+                fill.style.width = (done * 100) + '%';
+                const left = Math.max(0, fade.duration_ms - (performance.now() - t0));
+                label.textContent = `Fading · ${sec(Math.ceil(left / 100) * 100)} s left`;
+                if (done < 1) raf = requestAnimationFrame(tick);
+            };
+            tick();
+        } else {
+            fill.style.width = here && state.current ? '100%' : '0%';
+            label.textContent = here && state.following ? 'Following on by itself…' : (here && state.current ? 'Complete' : '');
+        }
+    }
+
+    function renderControls() {
+        const here = activeHere();
+        const next = here ? state.next : (chosen && chosen.cues && chosen.cues[0]);
+        $('goBtn').disabled = connected !== true || busy || !next;
+        $('backBtn').disabled = connected !== true || busy || !(here && state.current && chosen.cues && chosen.cues[0] && chosen.cues[0].id !== state.current.id);
+        $('blackBtn').disabled = connected !== true;
+    }
+
+    function say(text) {
+        clearTimeout(msgTimer);
+        $('msg').textContent = text || '';
+        if (text) msgTimer = setTimeout(() => { $('msg').textContent = ''; }, 4000);
+    }
+
+    // ── Actions ──
+    async function send(action, body) {
+        if (!chosen || connected !== true) return;
+        busy = true; renderControls();
+        try {
+            const path = action === 'blackout' ? '/api/blackout' : `/api/cue_stacks/${encodeURIComponent(chosen.id)}/${action}`;
+            const r = await api(path, { method: 'POST', body: JSON.stringify(body || {}) }, 3000);
+            if (r.body && r.body.state) apply(r.body.state);
+            if (!r.ok) say(r.body.error || `Didn’t work (${r.status})`);
+            else say('');
+            if (action === 'blackout' && r.ok) { state = { ...(state || {}), blackout: true }; renderBanners(); }
+        } catch {
+            say('No answer from the lights');
+        } finally {
+            busy = false; renderControls();
+        }
+    }
+
+    function go() {
+        const now = Date.now();
+        if (now - lastGo < GO_LOCKOUT_MS || $('goBtn').disabled) return;
+        lastGo = now;
+        send('go');
+    }
+    function back() { if (!$('backBtn').disabled) send('back'); }
+
+    $('goBtn').onclick = (e) => { e.currentTarget.blur(); go(); };
+    $('backBtn').onclick = (e) => { e.currentTarget.blur(); back(); };
+    $('blackBtn').onclick = (e) => { e.currentTarget.blur(); send('blackout'); };
+
+    // Bluetooth page-turner pedals and keyboards: they send these keys.
+    document.addEventListener('keydown', (e) => {
+        const goKeys = [' ', 'Enter', 'PageDown', 'ArrowRight', 'ArrowDown'];
+        const backKeys = ['PageUp', 'ArrowLeft', 'ArrowUp'];
+        if (goKeys.includes(e.key)) { e.preventDefault(); if (!e.repeat) go(); }
+        else if (backKeys.includes(e.key)) { e.preventDefault(); if (!e.repeat) back(); }
+    });
+
+    // ── Hold to act ──
+    function holdable(el, ms, done) {
+        let start = 0, frame = 0;
+        const stop = () => { cancelAnimationFrame(frame); start = 0; el.style.setProperty('--held', 0); };
+        const step = () => {
+            const p = Math.min(1, (performance.now() - start) / ms);
+            el.style.setProperty('--held', p);
+            if (p >= 1) { stop(); done(); } else frame = requestAnimationFrame(step);
+        };
+        el.addEventListener('pointerdown', (e) => { e.preventDefault(); start = performance.now(); step(); });
+        ['pointerup', 'pointerleave', 'pointercancel'].forEach(t => el.addEventListener(t, stop));
+        el.addEventListener('contextmenu', (e) => e.preventDefault());
+        el.addEventListener('click', (e) => e.preventDefault());
+    }
+    holdable($('exitBtn'), 1500, () => { location.href = '/'; });
+    holdable($('changeBtn'), 1500, () => { chosen = null; store.set(null); lastSig = ''; showPicker(); });
+
+    // ── Keep the screen on ──
+    let wakeLock = null;
+    async function keepAwake() {
+        const chip = $('wakeChip');
+        if ('wakeLock' in navigator) {
+            try {
+                if (!wakeLock) {
+                    wakeLock = await navigator.wakeLock.request('screen');
+                    wakeLock.addEventListener('release', () => { wakeLock = null; });
+                }
+                chip.textContent = 'Screen stays on';
+                chip.title = '';
+                return;
+            } catch { /* not allowed yet (needs a tap) or not over HTTPS */ }
+        }
+        // Fallback: a silent looping video keeps iOS from dimming.
+        const v = $('keepAwake');
+        try {
+            await v.play();
+            chip.textContent = 'Screen stays on';
+            chip.title = 'Using a silent video to keep the screen on';
+        } catch {
+            chip.textContent = 'Tap to keep screen on';
+            chip.title = 'Or set Auto-Lock to Never in Settings';
+        }
+    }
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
+    document.addEventListener('pointerdown', () => { if (!wakeLock && $('keepAwake').paused) keepAwake(); }, { passive: true });
+    keepAwake();
+
+    // Pinch and double-tap zoom stay off on iOS, which ignores user-scalable=no.
+    document.addEventListener('gesturestart', (e) => e.preventDefault());
+
+    poll();
+})();
+</script>
+</body>
+</html>
