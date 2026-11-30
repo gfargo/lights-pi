@@ -59,6 +59,7 @@ import chat_store
 import cue_stack
 import fixture_definitions
 import midi_engine
+import palettes
 import preshow
 import show_snapshot
 from audio_engine import _engine as _audio_engine
@@ -8615,6 +8616,9 @@ def _cue_look_values(cue: dict) -> dict:
     look = cue.get("look") or {}
     if "values" in look:
         return {int(ch): int(v) for ch, v in look["values"].items()}
+    if "palettes" in look:
+        found = _resolve_palettes(look["palettes"])[0]
+        return {int(ch): int(v) for ch, v in palettes.layer(found).items()}
     scene = _find_scene_element(look.get("scene_id"))
     if scene is None:
         return {}
@@ -8625,6 +8629,12 @@ def _cue_look_label(cue: dict) -> str:
     look = cue.get("look") or {}
     if "values" in look:
         return f"Recorded look ({len(look['values'])} channels)"
+    if "palettes" in look:
+        found, missing = _resolve_palettes(look["palettes"])
+        if not found:
+            return f"Missing palette {', '.join(missing)}"
+        label = "Palette: " + " + ".join(p["name"] for p in found)
+        return label + (f" (missing {', '.join(missing)})" if missing else "")
     scene = _find_scene_element(look.get("scene_id"))
     return f"Scene: {scene.get('Name')}" if scene is not None else f"Missing scene {look.get('scene_id')}"
 
@@ -8820,6 +8830,7 @@ def _cue_stack_body_cues(body, existing=None):
     if errors:
         first = errors[0]
         return None, (jsonify({"success": False, "error": first["error"], "cue_errors": errors}), 400)
+    _link_cue_palettes(cues)
     return cues, None
 
 
@@ -9001,6 +9012,212 @@ def cue_stack_release(stack_ref):
 
 
 # ---------------------------------------------------------------------------
+# Palettes (#145) — see palettes.py
+# ---------------------------------------------------------------------------
+#
+# Named presets (colour, intensity or a full look) that cue stack cues refer
+# to. A cue stores palette ids and reads the palette's levels at GO time,
+# so editing a palette changes every cue that uses it.
+
+PALETTES_FILE = WORKSPACE_DIR / "palettes.json"
+
+
+def _load_palettes() -> dict:
+    try:
+        data = json.loads(PALETTES_FILE.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {"palettes": [], "next_id": 1}
+    if not isinstance(data, dict) or not isinstance(data.get("palettes"), list):
+        return {"palettes": [], "next_id": 1}
+    data.setdefault("next_id", max((p.get("id", 0) for p in data["palettes"]), default=0) + 1)
+    return data
+
+
+def _save_palettes(data: dict) -> None:
+    PALETTES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    PALETTES_FILE.write_text(json.dumps(data, indent=2))
+
+
+def _resolve_palettes(refs) -> tuple[list, list]:
+    """(palettes found in order, refs that matched nothing)."""
+    stored = _load_palettes()["palettes"]
+    found, missing = [], []
+    for ref in refs or []:
+        p = palettes.find(stored, ref)
+        if p is None:
+            missing.append(str(ref))
+        else:
+            found.append(p)
+    return found, missing
+
+
+def _link_cue_palettes(cues: list) -> None:
+    """Store palette references as ids, so renaming a palette keeps its cues.
+    A name that matches nothing is kept as typed (shown as missing)."""
+    stored = _load_palettes()["palettes"]
+    for cue in cues:
+        refs = palettes.look_refs(cue.get("look"))
+        if refs:
+            cue["look"]["palettes"] = [str(p["id"]) if (p := palettes.find(stored, r)) else r for r in refs]
+
+
+def _palette_channels(scope: dict, kind: str) -> list:
+    """Absolute channels a palette of *kind* covers on its fixtures."""
+    fixtures = get_workspace_fixtures()
+    ids = set(scope.get("fixtures") or [])
+    groups = scope.get("groups") or []
+    if groups:
+        ids |= {int(f["id"]) for f in _target_fixtures(groups)}
+    if ids:
+        fixtures = [f for f in fixtures if int(f["id"]) in ids]
+    channels = set()
+    for f in fixtures:
+        for off in palettes.offsets_for_kind(_fixture_roles(f), int(f.get("channels", 0)), kind):
+            channels.add(_absolute_channel(f, off))
+    return sorted(channels)
+
+
+def _palette_capture(scope: dict, kind: str) -> tuple[dict | None, str | None]:
+    """The live output on the palette's channels, as {"channel": level}."""
+    channels = _palette_channels(scope, kind)
+    if not channels:
+        return None, "No channels of that kind on those fixtures"
+    current = get_current_channel_values(max(channels))
+    return {str(ch): int(current.get(ch, 0) or 0) for ch in channels}, None
+
+
+def _palette_stacks() -> list:
+    return _load_cue_stacks()["stacks"]
+
+
+@app.route("/api/palettes", methods=["GET"])
+def list_palettes():
+    stacks = _palette_stacks()
+    return jsonify({"palettes": [palettes.public(p, stacks) for p in _load_palettes()["palettes"]]})
+
+
+@app.route("/api/palettes", methods=["POST"])
+def create_palette():
+    """Create a palette.
+
+    Body: {"name": "Warm wash", "kind": "color" | "intensity" | "look",
+           "groups": ["front"], "fixtures": [1, 2], "note": "",
+           "values": {"2": 255, ...}}      # optional: omit to capture the live output
+    """
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"success": False, "error": "Body must be a JSON object"}), 400
+    data = _load_palettes()
+    if len(data["palettes"]) >= palettes.MAX_PALETTES:
+        return jsonify({"success": False, "error": "Too many palettes"}), 400
+    name = palettes.clean_name(body.get("name"))
+    if name and any(p["name"].lower() == name.lower() for p in data["palettes"]):
+        return jsonify({"success": False, "error": f"A palette called {name} already exists"}), 409
+    kind = body.get("kind", "look")
+    scope = palettes.clean_scope({"groups": body.get("groups"), "fixtures": body.get("fixtures")})
+    raw = {"name": name, "kind": kind, "scope": scope, "note": body.get("note", "")}
+    if body.get("values") not in (None, {}):
+        raw["values"] = body["values"]
+    elif kind in palettes.KINDS:
+        captured, err = _palette_capture(scope, kind)
+        if err:
+            return jsonify({"success": False, "error": err}), 400
+        raw["values"] = captured
+    palette, err = palettes.normalize(raw)
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+    palette["id"] = data["next_id"]
+    data["next_id"] += 1
+    data["palettes"].append(palette)
+    _save_palettes(data)
+    return jsonify({"success": True, "palette": palettes.public(palette, _palette_stacks())})
+
+
+def _palette_or_404(ref):
+    data = _load_palettes()
+    palette = palettes.find(data["palettes"], ref)
+    if palette is None:
+        return data, None, (jsonify({"success": False, "error": f"Palette not found: {ref}"}), 404)
+    return data, palette, None
+
+
+@app.route("/api/palettes/<ref>", methods=["GET"])
+def describe_palette(ref):
+    _, palette, missing = _palette_or_404(ref)
+    if missing:
+        return missing
+    return jsonify({"success": True, "palette": palettes.public(palette, _palette_stacks())})
+
+
+@app.route("/api/palettes/<ref>", methods=["PATCH"])
+def update_palette(ref):
+    """Rename, change the note, or replace the values. Every cue that uses
+    the palette plays the new values on its next GO."""
+    data, palette, missing = _palette_or_404(ref)
+    if missing:
+        return missing
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"success": False, "error": "Body must be a JSON object"}), 400
+    patch = {k: body[k] for k in ("name", "note", "values") if k in body}
+    if "groups" in body or "fixtures" in body:
+        patch["scope"] = {"groups": body.get("groups", palette["scope"]["groups"]),
+                          "fixtures": body.get("fixtures", palette["scope"]["fixtures"])}
+    updated, err = palettes.normalize(patch, existing=palette)
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+    if any(p["id"] != palette["id"] and p["name"].lower() == updated["name"].lower() for p in data["palettes"]):
+        return jsonify({"success": False, "error": f"A palette called {updated['name']} already exists"}), 409
+    data["palettes"] = [updated if p["id"] == palette["id"] else p for p in data["palettes"]]
+    _save_palettes(data)
+    return jsonify({"success": True, "palette": palettes.public(updated, _palette_stacks())})
+
+
+@app.route("/api/palettes/<ref>/record", methods=["POST"])
+def record_palette(ref):
+    """Replace the palette's levels with the live output on its fixtures
+    (same kind and scope)."""
+    data, palette, missing = _palette_or_404(ref)
+    if missing:
+        return missing
+    captured, err = _palette_capture(palette["scope"], palette["kind"])
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+    updated = {**palette, "values": captured}
+    data["palettes"] = [updated if p["id"] == palette["id"] else p for p in data["palettes"]]
+    _save_palettes(data)
+    return jsonify({"success": True, "palette": palettes.public(updated, _palette_stacks())})
+
+
+@app.route("/api/palettes/<ref>/apply", methods=["POST"])
+def apply_palette(ref):
+    """Put the palette's levels on the rig now."""
+    _, palette, missing = _palette_or_404(ref)
+    if missing:
+        return missing
+    updates = sorted((int(ch), int(v)) for ch, v in palette["values"].items())
+    ok = set_channel_values(updates)
+    return jsonify({"success": bool(ok), "palette": {"id": palette["id"], "name": palette["name"]},
+                    "channels": len(updates)})
+
+
+@app.route("/api/palettes/<ref>", methods=["DELETE"])
+def delete_palette(ref):
+    """Delete a palette. Refused while cues use it unless ?force=1; with
+    force those cues show the palette as missing."""
+    data, palette, missing = _palette_or_404(ref)
+    if missing:
+        return missing
+    users = palettes.used_by(palette, _palette_stacks())
+    if users and request.args.get("force") not in ("1", "true", "yes"):
+        return jsonify({"success": False, "error": f"{len(users)} cue(s) use {palette['name']}",
+                        "used_by": users}), 409
+    data["palettes"] = [p for p in data["palettes"] if p["id"] != palette["id"]]
+    _save_palettes(data)
+    return jsonify({"success": True, "used_by": users})
+
+
+# ---------------------------------------------------------------------------
 # Pre-show check and show snapshots (#143) — see preshow.py, show_snapshot.py
 # ---------------------------------------------------------------------------
 #
@@ -9110,6 +9327,7 @@ def _snapshot_paths() -> dict:
         "osc.json": OSC_SETTINGS_FILE,
         "stage_layout.json": STAGE_LAYOUT_FILE,
         "audio_chases.json": AUDIO_CHASES_FILE,
+        "palettes.json": PALETTES_FILE,
     }
 
 
@@ -10175,6 +10393,40 @@ def _build_chat_tools() -> list[dict]:
             "description": "List saved scene functions in the workspace.",
             "input_schema": {"type": "object", "properties": {}, "required": []},
             "handler": lambda a: _call_self("GET", "/api/scenes"),
+        },
+        {
+            "name": "list_palettes",
+            "description": "List palettes: named colour, intensity or full-look presets that cues refer to.",
+            "input_schema": {"type": "object", "properties": {}, "required": []},
+            "handler": lambda a: _call_self("GET", "/api/palettes"),
+        },
+        {
+            "name": "apply_palette",
+            "description": "Put a palette's levels on the rig now, by name or id.",
+            "input_schema": {
+                "type": "object",
+                "properties": {"palette": {"type": "string", "description": "Palette name or id"}},
+                "required": ["palette"],
+            },
+            "handler": lambda a: _call_self("POST", f"/api/palettes/{a['palette']}/apply", {}),
+        },
+        {
+            "name": "save_palette",
+            "description": (
+                "Save the live output as a palette cues can use. kind: color (colour channels only), "
+                "intensity (dimmer only) or look (everything). Optionally limit to groups."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["color", "intensity", "look"]},
+                    "groups": GROUPS_OPTIONAL,
+                },
+                "required": ["name", "kind"],
+            },
+            "handler": lambda a: _call_self("POST", "/api/palettes", {
+                "name": a["name"], "kind": a["kind"], "groups": a.get("groups")}),
         },
         {
             "name": "list_templates",

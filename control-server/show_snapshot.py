@@ -30,6 +30,7 @@ MEMBERS = {
     "osc.json": ("OSC settings", True),
     "stage_layout.json": ("Stage plan", True),
     "audio_chases.json": ("Audio chases", True),
+    "palettes.json": ("Palettes", True),
 }
 IMAGE_TYPES = ("png", "jpg", "webp")
 MAX_MEMBER_BYTES = 16 * 1024 * 1024

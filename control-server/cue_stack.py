@@ -11,6 +11,7 @@ A cue:
       "label": "Sunset wash",
       "note": "on the line 'goodnight'",
       "look": {"scene_id": "16"}   # a scene, resolved at GO time
+           or {"palettes": ["3", "7"]}           # palettes (#145), layered, read at GO time
            or {"values": {"1": 255, "2": 40}},   # a recorded look (absolute channels)
       "fade_ms": 3000,             # channels going up (and down, unless fade_out_ms)
       "fade_out_ms": None,         # channels going down, if different
@@ -72,12 +73,27 @@ def normalize_cue(raw, parse_time_ms) -> tuple[dict | None, str | None]:
 
     look = raw.get("look")
     if not isinstance(look, dict):
-        # Shorthand: {"scene": "Sunset"} or {"scene_id": "16"}.
+        # Shorthand: {"scene": "Sunset"}, {"scene_id": "16"} or {"palette": "Warm wash"}.
         scene = raw.get("scene_id", raw.get("scene"))
-        look = {"scene_id": scene} if scene not in (None, "") else None
+        palette = raw.get("palettes", raw.get("palette"))
+        if scene not in (None, ""):
+            look = {"scene_id": scene}
+        elif palette not in (None, "", []):
+            look = {"palettes": palette if isinstance(palette, list) else [palette]}
+        else:
+            look = None
     if not isinstance(look, dict):
-        return None, "look is required: {\"scene_id\": …} or {\"values\": {channel: level}}"
-    if "values" in look:
+        return None, ("look is required: {\"scene_id\": …}, {\"palettes\": [names]} "
+                      "or {\"values\": {channel: level}}")
+    if "palettes" in look or "palette" in look:
+        refs = look.get("palettes", look.get("palette"))
+        refs = refs if isinstance(refs, list) else [refs]
+        clean_refs = [str(r).strip()[:MAX_TEXT] for r in refs
+                      if r not in (None, "") and not isinstance(r, (bool, dict, list))]
+        if not clean_refs:
+            return None, "look.palettes must name at least one palette"
+        look = {"palettes": clean_refs[:8]}
+    elif "values" in look:
         values = look.get("values")
         if not isinstance(values, dict) or not values:
             return None, "look.values must be a non-empty object of channel: level"
