@@ -390,18 +390,38 @@ def delete_cue_list(cue_list: str) -> dict:
 
 
 @mcp.tool()
-def go_cue_list(cue_list: str) -> dict:
-    """GO — start the cue list playing from the top.
+def go_cue_list(cue_list: str, at: str | None = None) -> dict:
+    """GO — start the cue list playing, from the top or from a point.
 
-    The first cue at "at: 0:00" fires immediately; subsequent cues fire
-    at their at_ms relative to this GO moment. The server doesn't play
-    audio itself — sync your audio source (OBS, Logic, etc.) to fire
-    GO at the same moment as the track starts.
+    ``at`` starts part-way through ("2:30", "150s" or milliseconds): the
+    look for that moment is applied first, then later cues fire on time.
+    The server doesn't play audio itself — start your audio source at the
+    same point.
 
     If the cue list is already running, the old run is cancelled and a
     fresh run starts (matches "press GO twice = restart").
     """
-    return _post(f"/api/cue_lists/{cue_list}/go", {})
+    return _post(f"/api/cue_lists/{cue_list}/go", {"at": at} if at not in (None, "") else {})
+
+
+@mcp.tool()
+def pause_cue_list(cue_list: str) -> dict:
+    """Pause a running cue list: the look and the elapsed time hold."""
+    return _post(f"/api/cue_lists/{cue_list}/pause", {})
+
+
+@mcp.tool()
+def resume_cue_list(cue_list: str) -> dict:
+    """Resume a paused cue list from where it stopped; the current cue's
+    look is re-applied and later cues fire on time."""
+    return _post(f"/api/cue_lists/{cue_list}/resume", {})
+
+
+@mcp.tool()
+def seek_cue_list(cue_list: str, at: str) -> dict:
+    """Jump a running cue list to a time ("2:30", "150s" or ms), keeping it
+    playing or paused. The look for that moment is applied at once."""
+    return _post(f"/api/cue_lists/{cue_list}/seek", {"at": at})
 
 
 @mcp.tool()

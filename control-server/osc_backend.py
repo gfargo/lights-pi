@@ -101,6 +101,7 @@ def dispatch_osc(address, args, actions):
     ``actions`` exposes: activate_scene(name), start_chase(name),
     stop_chase(name), set_channel(fixture_id, channel, value),
     set_master(value), blackout(), cue_go(ref), cue_stop(ref), cue_pause(ref),
+    cue_resume(ref), cue_list_time(ref, seconds),
     stack_go(ref, cue), stack_back(ref), stack_release(ref).
     Never raises — malformed or unknown addresses return an
     ``{"ok": False, ...}`` dict instead.
@@ -207,7 +208,23 @@ def _dispatch(address, args, actions):
         if verb == "pause":
             actions.cue_pause(cue_ref)
             return _ok(address, action="cue_pause", cue=cue_ref)
+        if verb == "resume":
+            actions.cue_resume(cue_ref)
+            return _ok(address, action="cue_resume", cue=cue_ref)
         return _err(address, f"unknown cue verb: {verb}")
+
+    # /cue_list/<id or name>/time <seconds>: follow another app's playhead.
+    if head == "cue_list" and len(parts) == 3 and parts[2] == "time":
+        if not args or isinstance(args[0], (str, bool)):
+            return _err(address, "time needs a number of seconds")
+        try:
+            seconds = float(args[0])
+        except (TypeError, ValueError):
+            return _err(address, "time needs a number of seconds")
+        if seconds != seconds or seconds < 0:
+            return _err(address, "time must be 0 or more seconds")
+        actions.cue_list_time(parts[1], seconds)
+        return _ok(address, action="cue_list_time", cue=parts[1], seconds=seconds)
 
     return _err(address, f"unknown address: {address}")
 

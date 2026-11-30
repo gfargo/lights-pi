@@ -48,6 +48,12 @@ class RecordingActions:
     def cue_pause(self, ref):
         self.calls.append(("cue_pause", ref))
 
+    def cue_resume(self, ref):
+        self.calls.append(("cue_resume", ref))
+
+    def cue_list_time(self, ref, seconds):
+        self.calls.append(("cue_list_time", ref, seconds))
+
     def stack_go(self, ref, cue=None):
         self.calls.append(("stack_go", ref, cue))
 
@@ -504,4 +510,25 @@ class TestStackAddresses:
         actions = RecordingActions()
         assert not dispatch_osc("/stack/jump", (), actions)["ok"]
         assert not dispatch_osc("/stack/fly", (), actions)["ok"]
+        assert actions.calls == []
+
+
+class TestCueTransportAddresses:
+    def test_pause_and_resume(self):
+        actions = RecordingActions()
+        assert dispatch_osc("/cue/pause", (), actions)["ok"]
+        assert dispatch_osc("/cue/resume", ("Intro",), actions)["action"] == "cue_resume"
+        assert actions.calls[-1] == ("cue_resume", "Intro")
+
+    def test_external_time(self):
+        actions = RecordingActions()
+        out = dispatch_osc("/cue_list/intro/time", (150.5,), actions)
+        assert out["ok"] and out["seconds"] == 150.5
+        dispatch_osc("/cue_list/3/time", (0,), actions)
+        assert actions.calls == [("cue_list_time", "intro", 150.5), ("cue_list_time", "3", 0.0)]
+
+    def test_external_time_errors(self):
+        actions = RecordingActions()
+        for args in ((), ("x",), (-1.0,), (True,)):
+            assert not dispatch_osc("/cue_list/intro/time", args, actions)["ok"]
         assert actions.calls == []
