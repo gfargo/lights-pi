@@ -1528,6 +1528,16 @@
         .stk-status.err { color: var(--signal-red); }
         .stk-table { border-top: 1px solid var(--rule); margin-bottom: 1rem; }
         .stk-head-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+        .blind-toggle, .tl-live { display: inline-flex; align-items: center; gap: 0.35rem; font-size: var(--fs-small); color: var(--paper-80); cursor: pointer; }
+        .blind-bar { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; justify-content: space-between;
+            padding: 0.6rem 0.8rem; margin-bottom: 0.85rem; background: var(--ink-2); border-left: 3px solid var(--signal-amber); font-size: var(--fs-small); color: var(--paper-80); }
+        .blind-actions { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+        #fixturesList.is-blind .channel-slider { accent-color: var(--signal-amber); }
+        .scenes-head { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 0.85rem; }
+        .scenes-head .section-title { margin-bottom: 0; }
+        .scenes-tools { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+        .scenes-fade { display: inline-flex; align-items: center; gap: 0.4rem; font-size: var(--fs-small); color: var(--paper-60); }
+        .scenes-fade select { width: auto; min-height: 36px; padding-top: 0; padding-bottom: 0; }
         .pal-head { margin-top: 1.5rem; }
         .pal-new { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) auto; gap: 0.5rem; margin-bottom: 0.25rem; }
         @media (max-width: 700px) { .pal-new { grid-template-columns: 1fr 1fr; } .pal-new #palName { grid-column: 1 / -1; } .pal-new button { grid-column: 1 / -1; } }
@@ -1538,6 +1548,8 @@
             grid-template-columns: 4.5rem minmax(7rem, 1.3fr) minmax(8rem, 1.4fr) repeat(4, 4.2rem) minmax(7rem, 1.4fr) auto;
             padding: 0.5rem 0.5rem; border-bottom: 1px solid var(--rule);
         }
+        .stk-fx { grid-column: 1 / -1; display: flex; gap: 0.5rem; flex-wrap: wrap; }
+        .stk-fx .stk-f { flex: 1 1 12rem; max-width: 20rem; }
         .stk-row.is-current { background: var(--ink-2); box-shadow: inset 3px 0 0 var(--signal-green); }
         .stk-row.is-next { box-shadow: inset 3px 0 0 var(--amber-tungsten); }
         .stk-f { display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
@@ -1893,7 +1905,23 @@
                 <span class="chip" data-command="fade to black">Fade out</span>
             </div>
 
-            <div class="section-title">Scenes</div>
+            <div class="scenes-head">
+                <div class="section-title">Scenes</div>
+                <div class="scenes-tools">
+                    <label class="scenes-fade">Fade
+                        <select id="sceneFade" class="field-input" onchange="sceneFadeChanged()" aria-label="Fade time when recalling a scene">
+                            <option value="">Scene's own</option>
+                            <option value="0">Snap</option>
+                            <option value="1000">1 s</option>
+                            <option value="2000">2 s</option>
+                            <option value="3000">3 s</option>
+                            <option value="5000">5 s</option>
+                            <option value="10000">10 s</option>
+                        </select>
+                    </label>
+                    <button class="btn-secondary btn-tiny" onclick="saveLookAsScene()">Save current look</button>
+                </div>
+            </div>
             <div class="scene-grid" id="sceneGrid" aria-busy="true"><div class="scene-btn-wrap scene-skeleton" aria-hidden="true"><div class="scene-btn"><span class="scene-swatch"></span><span class="scene-name">Loading…</span></div></div><div class="scene-btn-wrap scene-skeleton" aria-hidden="true"><div class="scene-btn"><span class="scene-swatch"></span><span class="scene-name">Loading…</span></div></div><div class="scene-btn-wrap scene-skeleton" aria-hidden="true"><div class="scene-btn"><span class="scene-swatch"></span><span class="scene-name">Loading…</span></div></div><div class="scene-btn-wrap scene-skeleton" aria-hidden="true"><div class="scene-btn"><span class="scene-swatch"></span><span class="scene-name">Loading…</span></div></div><div class="scene-btn-wrap scene-skeleton" aria-hidden="true"><div class="scene-btn"><span class="scene-swatch"></span><span class="scene-name">Loading…</span></div></div><div class="scene-btn-wrap scene-skeleton" aria-hidden="true"><div class="scene-btn"><span class="scene-swatch"></span><span class="scene-name">Loading…</span></div></div></div>
 
             <div id="targetGroupsRow" class="target-groups-row" style="display:none;">
@@ -1917,7 +1945,20 @@
         </div>
 
         <div id="console-tab" class="tab-content">
-            <div class="section-title">Console</div>
+            <div class="scenes-head">
+                <div class="section-title">Console</div>
+                <div class="scenes-tools">
+                    <label class="blind-toggle" title="Edit levels without changing the rig"><input type="checkbox" id="consoleBlind" onchange="setConsoleBlind(this.checked)"> Blind</label>
+                    <button class="btn-secondary btn-tiny" onclick="saveLookAsScene()">Save as scene</button>
+                </div>
+            </div>
+            <div id="blindBar" class="blind-bar" hidden>
+                <span><strong>Blind.</strong> The faders edit a copy; the rig isn't changing. Save it as a scene or record it into a cue stack, or show it on the rig.</span>
+                <span class="blind-actions">
+                    <button class="btn-primary btn-tiny" onclick="blindShowOnRig()">Show on rig</button>
+                    <button class="btn-ghost btn-tiny" onclick="blindReset()">Start again from the rig</button>
+                </span>
+            </div>
             <div id="fixturesList"></div>
         </div>
 
@@ -2030,6 +2071,7 @@
                         <button id="tlPause" class="btn-secondary btn-tiny" onclick="timelinePauseResume()" hidden>❚❚ Pause</button>
                         <button id="tlStop" class="btn-stop btn-tiny" onclick="timelineStop()" hidden>■ Stop</button>
                         <span id="tlClock" class="tl-clock" aria-live="off">0:00.000</span>
+                        <label class="tl-live" title="When off, clicking the ruler only moves the cursor; the rig doesn't change"><input type="checkbox" id="tlLive" checked> Preview on the rig</label>
                     </div>
                     <div class="tl-group" role="group" aria-label="Zoom">
                         <span class="tl-label">Zoom</span>
@@ -3458,6 +3500,8 @@
                         <button class="scene-menu-btn" onclick="toggleSceneMenu(${s.id}, event)" aria-label="Scene actions" title="Actions">⋯</button>
                         <div class="scene-menu" id="scene-menu-${s.id}">
                             <button onclick="renameScene(${s.id}); toggleSceneMenu(${s.id}, event);">Rename…</button>
+                            <button onclick="recordScene(${s.id}); toggleSceneMenu(${s.id}, event);">Update from current look</button>
+                            <button onclick="setSceneFade(${s.id}); toggleSceneMenu(${s.id}, event);">Fade-in time…${s.fade_ms ? ` (${s.fade_ms / 1000} s)` : ''}</button>
                             <button onclick="duplicateScene(${s.id}); toggleSceneMenu(${s.id}, event);">Duplicate…</button>
                             <button class="danger" onclick="deleteScene(${s.id}); toggleSceneMenu(${s.id}, event);">Delete</button>
                         </div>
@@ -3472,6 +3516,52 @@
             }
         }
 
+        function sceneFadeChanged() {
+            try { localStorage.setItem('lights.sceneFade', document.getElementById('sceneFade').value); } catch (e) { /* private mode */ }
+        }
+        (function restoreSceneFade() {
+            try {
+                const v = localStorage.getItem('lights.sceneFade');
+                if (v !== null) document.getElementById('sceneFade').value = v;
+            } catch (e) { /* private mode */ }
+        })();
+
+        async function saveLookAsScene() {
+            const name = prompt('Name the scene (what the rig shows now)');
+            if (!name || !name.trim()) return;
+            const body = { name: name.trim(), path: 'Saved looks' };
+            if (consoleBlind) body.values = consoleBlind;
+            const r = await fetch('/api/scenes/snapshot', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body) });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok || !d.success) { alert(d.error || 'Couldn’t save the scene'); return; }
+            await loadScenes();
+            const label = `Saved scene → ${d.scene.name}`;
+            resolvePendingHistory(addPendingToHistory(label), label, { success: true, output: d.message });
+        }
+
+        async function recordScene(sceneId) {
+            const scene = allScenesData.find(s => s.id === sceneId);
+            if (!confirm(`Replace “${scene ? scene.name : sceneId}” with what the rig shows now?`)) return;
+            const r = await fetch(`/api/scenes/${encodeURIComponent(sceneId)}/record`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok || !d.success) { alert(d.error || 'Couldn’t update the scene'); return; }
+            loadScenes();
+        }
+
+        async function setSceneFade(sceneId) {
+            const scene = allScenesData.find(s => s.id === sceneId);
+            const now = scene && scene.fade_ms ? String(scene.fade_ms / 1000) : '0';
+            const answer = prompt(`Fade-in for “${scene ? scene.name : sceneId}” in seconds (0 snaps). Used when the Fade picker says Scene's own, and by cues that don't set a fade.`, now);
+            if (answer === null) return;
+            const secs = parseFloat(answer);
+            if (!(secs >= 0) || secs > 3600) { alert('Enter a number of seconds, 0 to 3600'); return; }
+            const r = await fetch(`/api/scenes/${encodeURIComponent(sceneId)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fade_ms: Math.round(secs * 1000) }) });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok || !d.success) { alert(d.error || 'Couldn’t set the fade'); return; }
+            loadScenes();
+        }
+
         async function activateScene(sceneId) {
             const scene = allScenesData.find(s => s.id === sceneId);
             const sceneName = scene ? scene.name : String(sceneId);
@@ -3479,9 +3569,11 @@
             const label = `Scene → ${sceneName}`;
             const pendingId = addPendingToHistory(label);
             try {
+                const fade = document.getElementById('sceneFade').value;
                 const r = await fetch(`/api/scenes/${encodeURIComponent(sceneId)}/activate`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' }
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(fade === '' ? {} : { fade_ms: +fade }),
                 });
                 const data = await r.json();
                 resolvePendingHistory(pendingId, label, data);
@@ -3544,11 +3636,15 @@
             } catch (e) { console.error('Error loading fixtures:', e); }
         }
 
-        async function refreshChannelValues() {
+        async function refreshChannelValues(seedBlind) {
+            if (consoleBlind && !seedBlind) return;          // blind: the sliders show the copy, not the rig
             try {
                 const vr = await fetch('/api/channel_values');
                 const vdata = await vr.json();
-                if (vdata.values) applyAbsoluteValues(vdata.values);
+                if (vdata.values) {
+                    if (consoleBlind && seedBlind) Object.assign(consoleBlind, Object.fromEntries(Object.entries(vdata.values).map(([k, v]) => [k, +v])));
+                    applyAbsoluteValues(vdata.values);
+                }
             } catch (e) {}
         }
 
@@ -3583,6 +3679,7 @@
 
         // Map 1-based QLC+ channel number → fixture+channel slider
         function updateSliderByQlcCh(qlcCh, value) {
+            if (consoleBlind) return;                         // live changes don't move blind faders
             fixtureData.forEach(f => {
                 const ch = qlcCh - f.address - 1;  // 0-based offset within fixture
                 if (ch >= 0 && ch < f.channels) {
@@ -3606,7 +3703,41 @@
             return Array.from({length: count}, (_, i) => `Ch ${i + 1}`);
         }
 
+        // Blind (Console): fader moves edit this copy, keyed by absolute channel.
+        let consoleBlind = null;
+
+        function setConsoleBlind(on) {
+            consoleBlind = on ? {} : null;
+            document.getElementById('blindBar').hidden = !on;
+            document.getElementById('fixturesList').classList.toggle('is-blind', on);
+            if (on) blindReset(); else refreshChannelValues();
+        }
+
+        function blindReset() {
+            if (!consoleBlind) return;
+            consoleBlind = {};
+            fixtureData.forEach(f => {
+                for (let ch = 0; ch < f.channels; ch++) {
+                    const sl = document.getElementById(`ch-${f.id}-${ch}`);
+                    if (sl) consoleBlind[String(f.address + ch + 1)] = parseInt(sl.value, 10) || 0;
+                }
+            });
+            refreshChannelValues(true);
+        }
+
+        async function blindShowOnRig() {
+            if (!consoleBlind) return;
+            const r = await fetch('/api/channel_values', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ values: consoleBlind }) });
+            if (!r.ok) alert('Couldn’t send the levels to the rig');
+        }
+
         async function updateChannel(fixtureId, channel, value) {
+            if (consoleBlind) {
+                const f = fixtureData.find(x => x.id === fixtureId);
+                if (f) consoleBlind[String(f.address + channel + 1)] = parseInt(value, 10) || 0;
+                return;
+            }
             try {
                 await fetch('/api/channel', {
                     method: 'POST',
@@ -4683,6 +4814,7 @@
             try {
                 if (!allScenesData.length) { try { await loadScenes(); } catch (e) { /* names still show */ } }
                 if (!allPalettes.length) await loadPalettes();
+                try { stkEffects = ((await fetch('/api/effects').then(x => x.json())).effects) || []; } catch (e) { stkEffects = []; }
                 const d = await fetch(`/api/cue_stacks/${id}`).then(r => r.json());
                 if (!d.success) { alert(d.error || 'Could not open the cue stack'); return; }
                 stk = { id: d.cue_stack.id, name: d.cue_stack.name, cues: d.cue_stack.cues.map(c => ({ ...c })), dirty: false, state: d.state };
@@ -4764,7 +4896,26 @@
                         <button class="btn-ghost btn-tiny" onclick="stkJump(${i})" title="Fade to this cue now">Go to</button>
                         <button class="btn-ghost btn-tiny" onclick="stkDeleteCue(${i})" aria-label="Delete cue ${escHtml(String(c.number))}">✕</button>
                     </span>
+                    ${stkEffects.length ? stkEffectFields(c) : ''}
                 </div>`).join('');
+        }
+
+        let stkEffects = [];
+
+        function stkEffectFields(c) {
+            const start = c.effects_start || [];
+            const stop = c.effects_stop || [];
+            const opt = (name, sel) => `<option value="${escHtml(name)}"${sel ? ' selected' : ''}>${escHtml(name)}</option>`;
+            const startOpts = ['<option value="">nothing</option>']
+                .concat(start.length > 1 ? [`<option value="__keep" selected>${escHtml(start.join(', '))}</option>`] : [])
+                .concat(stkEffects.map(e => opt(e.name, start.length === 1 && start[0].toLowerCase() === e.name.toLowerCase())));
+            const stopOpts = ['<option value="">nothing</option>', `<option value="all"${stop === 'all' ? ' selected' : ''}>all effects</option>`]
+                .concat(Array.isArray(stop) && stop.length > 1 ? [`<option value="__keep" selected>${escHtml(stop.join(', '))}</option>`] : [])
+                .concat(stkEffects.map(e => opt(e.name, Array.isArray(stop) && stop.length === 1 && stop[0].toLowerCase() === e.name.toLowerCase())));
+            return `<div class="stk-fx">
+                <label class="stk-f"><span>On GO, start effect</span><select class="field-input" data-k="effects_start">${startOpts.join('')}</select></label>
+                <label class="stk-f"><span>and stop</span><select class="field-input" data-k="effects_stop">${stopOpts.join('')}</select></label>
+            </div>`;
         }
 
         function stkFieldChanged(e) {
@@ -4775,6 +4926,8 @@
             const k = el.dataset.k;
             if (k === 'number') cue.number = el.value.trim();
             else if (k === 'label' || k === 'note') cue[k] = el.value;
+            else if (k === 'effects_start') { if (el.value !== '__keep') { if (el.value) cue.effects_start = [el.value]; else delete cue.effects_start; } }
+            else if (k === 'effects_stop') { if (el.value !== '__keep') { if (el.value === 'all') cue.effects_stop = 'all'; else if (el.value) cue.effects_stop = [el.value]; else delete cue.effects_stop; } }
             else if (k === 'look') {
                 if (el.value.startsWith('pal:')) cue.look = { palettes: [el.value.slice(4)] };
                 else if (el.value !== '__rec' && el.value !== '__multi') cue.look = { scene_id: el.value };
@@ -4831,9 +4984,12 @@
         async function stkRecord() {
             if (!stk) return;
             if (stk.dirty && !(await stkSave())) return;
-            const label = prompt('Record the current look as a new cue. Label (optional):', '');
+            const label = prompt(consoleBlind
+                ? 'Record the look from the blind Console as a new cue. Label (optional):'
+                : 'Record the current look as a new cue. Label (optional):', '');
             if (label === null) return;
-            const r = await fetch(`/api/cue_stacks/${stk.id}/record`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ label }) });
+            const r = await fetch(`/api/cue_stacks/${stk.id}/record`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(consoleBlind ? { label, values: consoleBlind } : { label }) });
             const d = await r.json();
             const status = document.getElementById('stkStatus');
             if (!d.success) { status.textContent = d.error || 'Could not record'; status.classList.add('err'); return; }
@@ -5190,9 +5346,17 @@
             return out;
         }
 
+        function tlFadeSuffix(cue) {
+            const f = cue.parameters && cue.parameters.fade_ms;
+            return f ? ` · ${f / 1000}s` : '';
+        }
+
         function tlCueLabel(cue) {
-            if (cue.action === 'activate_scene') return cue.parameters.scene || '(no scene)';
+            if (cue.action === 'activate_scene') return (cue.parameters.scene || '(no scene)') + tlFadeSuffix(cue);
             if (cue.action === 'start_chase') return '↻ ' + (cue.parameters.chase || '(no chase)');
+            if (cue.action === 'apply_palette') return '◐ ' + (cue.parameters.palette || '(no palette)') + tlFadeSuffix(cue);
+            if (cue.action === 'start_effect') return '∿ ' + (cue.parameters.effect || '(no effect)');
+            if (cue.action === 'stop_effect') return '∿ stop ' + (cue.parameters.effect || 'all effects');
             const params = Object.entries(cue.parameters || {}).map(([k, v]) => `${k}=${v}`).join(' ');
             return params ? `${cue.action} ${params}` : cue.action;
         }
@@ -5200,6 +5364,9 @@
         function tlCueKind(cue) {
             if (cue.action === 'activate_scene') return 'scene';
             if (cue.action === 'start_chase') return 'chase';
+            if (cue.action === 'apply_palette') return 'palette';
+            if (cue.action === 'start_effect') return 'effect_start';
+            if (cue.action === 'stop_effect') return 'effect_stop';
             return 'action';
         }
 
@@ -5244,6 +5411,8 @@
                 const data = await r.json();
                 if (!data.success) { alert(data.error || 'Could not open the cue list'); return; }
                 if (!allScenesData.length) { try { await loadScenes(); } catch (e) { /* names still show */ } }
+                if (!allPalettes.length) { try { await loadPalettes(); } catch (e) { /* palettes optional */ } }
+                try { tlEffects = ((await fetch('/api/effects').then(x => x.json())).effects) || []; } catch (e) { tlEffects = []; }
                 tl = {
                     id: data.cue_list.id,
                     name: data.cue_list.name,
@@ -5530,11 +5699,24 @@
             const kind = tlCueKind(cue);
             const sceneOpts = allScenesData.map(s => `<option value="${escHtml(s.name)}" ${s.name === cue.parameters.scene ? 'selected' : ''}>${escHtml(s.name)}</option>`).join('');
             const actionText = kind === 'action' ? tlCueLabel(cue) : '';
+            const palOpts = allPalettes.map(p => `<option value="${escHtml(p.name)}" ${p.name === cue.parameters.palette ? 'selected' : ''}>${escHtml(p.name)}</option>`).join('');
+            const fxOpts = (tlEffects || []).map(e => `<option value="${escHtml(e.name)}" ${e.name === cue.parameters.effect ? 'selected' : ''}>${escHtml(e.name)}</option>`).join('');
             const value = kind === 'scene'
                 ? `<select id="tlInsValue" class="field-input" onchange="timelineEditValue(this.value)"><option value="">— pick a scene —</option>${sceneOpts}</select>`
                 : kind === 'chase'
                     ? `<select id="tlInsValue" class="field-input" onchange="timelineEditValue(this.value)"><option value="">— pick a chase —</option></select>`
-                    : `<input id="tlInsValue" class="field-input" value="${escHtml(actionText)}" placeholder="blackout  or  strobe rate=8" onchange="timelineEditValue(this.value)">`;
+                    : kind === 'palette'
+                        ? `<select id="tlInsValue" class="field-input" onchange="timelineEditValue(this.value)"><option value="">— pick a palette —</option>${palOpts}</select>`
+                        : kind === 'effect_start'
+                            ? `<select id="tlInsValue" class="field-input" onchange="timelineEditValue(this.value)"><option value="">— pick an effect —</option>${fxOpts}</select>`
+                            : kind === 'effect_stop'
+                                ? `<select id="tlInsValue" class="field-input" onchange="timelineEditValue(this.value)"><option value="">All effects</option>${fxOpts}</select>`
+                                : `<input id="tlInsValue" class="field-input" value="${escHtml(actionText)}" placeholder="blackout  or  strobe rate=8" onchange="timelineEditValue(this.value)">`;
+            const fadeField = (kind === 'scene' || kind === 'palette')
+                ? `<div><label class="field-label" for="tlInsFade">Fade s</label>
+                       <input id="tlInsFade" class="field-input" inputmode="decimal" style="width:5.5em;" value="${cue.parameters.fade_ms != null ? cue.parameters.fade_ms / 1000 : ''}" placeholder="${kind === 'scene' ? 'scene' : '0'}" onchange="timelineEditFade(this)"></div>`
+                : '';
+            const valueLabel = { scene: 'Scene', chase: 'Chase', palette: 'Palette', effect_start: 'Effect', effect_stop: 'Effect' }[kind] || 'Action';
             const groups = cue.groups && cue.groups.length ? `<p class="hint" style="margin:0.5rem 0 0;">Only groups: ${escHtml(cue.groups.join(', '))}</p>` : '';
             box.innerHTML = `<div class="tl-inspector-row">
                     <div><label class="field-label" for="tlInsTime">Time</label>
@@ -5543,9 +5725,13 @@
                         <select id="tlInsKind" class="field-input" onchange="timelineEditKind(this.value)">
                             <option value="scene" ${kind === 'scene' ? 'selected' : ''}>Scene</option>
                             <option value="chase" ${kind === 'chase' ? 'selected' : ''}>Chase</option>
+                            <option value="palette" ${kind === 'palette' ? 'selected' : ''}>Palette</option>
+                            <option value="effect_start" ${kind === 'effect_start' ? 'selected' : ''}>Start effect</option>
+                            <option value="effect_stop" ${kind === 'effect_stop' ? 'selected' : ''}>Stop effect</option>
                             <option value="action" ${kind === 'action' ? 'selected' : ''}>Action</option>
                         </select></div>
-                    <div><label class="field-label" for="tlInsValue">${kind === 'scene' ? 'Scene' : kind === 'chase' ? 'Chase' : 'Action'}</label>${value}</div>
+                    <div><label class="field-label" for="tlInsValue">${valueLabel}</label>${value}</div>
+                    ${fadeField}
                 </div>${groups}
                 <div class="tl-inspector-actions">
                     <button class="btn-secondary btn-tiny" onclick="timelinePreviewCue()">Preview this cue</button>
@@ -5568,10 +5754,28 @@
             tlSetStatus('');
         }
 
+        let tlEffects = [];
+
+        function timelineEditFade(input) {
+            const cue = tlSelectedOne(); if (!cue) return;
+            const text = input.value.trim();
+            const params = { ...cue.parameters };
+            if (text === '') delete params.fade_ms;
+            else {
+                const secs = parseFloat(text);
+                if (!(secs >= 0) || secs > 3600) { tlSetStatus('Fade is seconds, 0 to 3600.', true); return; }
+                params.fade_ms = Math.round(secs * 1000);
+            }
+            cue.parameters = params; tlChanged(); tlRender();
+        }
+
         function timelineEditKind(kind) {
             const cue = tlSelectedOne(); if (!cue) return;
             if (kind === 'scene') { cue.action = 'activate_scene'; cue.parameters = { scene: (allScenesData[0] || {}).name || '' }; }
             else if (kind === 'chase') { cue.action = 'start_chase'; cue.parameters = { chase: '' }; }
+            else if (kind === 'palette') { cue.action = 'apply_palette'; cue.parameters = { palette: (allPalettes[0] || {}).name || '' }; }
+            else if (kind === 'effect_start') { cue.action = 'start_effect'; cue.parameters = { effect: ((tlEffects || [])[0] || {}).name || '' }; }
+            else if (kind === 'effect_stop') { cue.action = 'stop_effect'; cue.parameters = {}; }
             else { cue.action = 'blackout'; cue.parameters = {}; }
             tlChanged(); tlRenderInspector();
         }
@@ -5579,8 +5783,11 @@
         function timelineEditValue(value) {
             const cue = tlSelectedOne(); if (!cue) return;
             const kind = tlCueKind(cue);
-            if (kind === 'scene') cue.parameters = { scene: value };
+            if (kind === 'scene') cue.parameters = { ...cue.parameters, scene: value };
             else if (kind === 'chase') cue.parameters = { chase: value };
+            else if (kind === 'palette') cue.parameters = { ...cue.parameters, palette: value };
+            else if (kind === 'effect_start') cue.parameters = { effect: value };
+            else if (kind === 'effect_stop') cue.parameters = value ? { effect: value } : {};
             else {
                 const parts = String(value).trim().split(/\s+/).filter(Boolean);
                 if (!parts.length) return;
@@ -5982,7 +6189,7 @@
                 tlPlaceTransport();
                 const active = tlActiveCueAt(ms);
                 const key = active ? active.key : null;
-                if (key !== lastKey) { lastKey = key; tlPreview(ms); }
+                if (key !== lastKey) { lastKey = key; if (document.getElementById('tlLive').checked) tlPreview(ms); }
             };
             scrub.addEventListener('pointerdown', (e) => {
                 if (!tl || e.button > 0 || pinch) return;

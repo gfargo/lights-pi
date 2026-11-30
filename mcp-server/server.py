@@ -215,9 +215,13 @@ def delete_workspace(name: str) -> dict:
 # ---------------------------------------------------------------------------
 
 @mcp.tool()
-def activate_scene(scene: str) -> dict:
-    """Apply an existing saved scene immediately. Accepts scene name or numeric ID."""
-    return _post(f"/api/scenes/{scene}/activate")
+def activate_scene(scene: str, fade: str | None = None) -> dict:
+    """Apply an existing saved scene. Accepts scene name or numeric ID.
+
+    fade crossfades from the current look ("3s", "0:02" or milliseconds);
+    "0" snaps. Without it the scene's own fade-in time (set in QLC+ or with
+    the Scenes tab's Fade-in time) is used."""
+    return _post(f"/api/scenes/{scene}/activate", {"fade": fade} if fade not in (None, "") else {})
 
 
 @mcp.tool()

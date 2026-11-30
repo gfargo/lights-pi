@@ -284,7 +284,9 @@ class TestFlaskMockIntegration:
         assert all(v == 0 for v in state.values())
 
     def test_activate_scene_updates_bus(self, mock_client):
-        r = mock_client.post("/api/scenes/1/activate")
+        # fade_ms 0: snap, so the bus is updated before this returns (by
+        # default the scene's own 333 ms fade-in would run on the QLC+ loop).
+        r = mock_client.post("/api/scenes/1/activate", json={"fade_ms": 0})
         assert r.status_code == 200
         r2 = mock_client.get("/debug/dmx-state")
         state = r2.get_json()

@@ -77,7 +77,7 @@ a palette cue, or **Apply** the palette and save a scene from it.
 ## Show mode
 
 Open **Show mode** (on the Cue lists tab, or `/show`) on the iPad for the
-performance. It's a separate page with nothing on it that edits anything:
+performance. It runs a cue stack, or a timed cue list (below). It's a separate page with nothing on it that edits anything:
 
 - Pick the stack once; the page remembers it. Hold **change stack** to pick
   another, and hold **exit** (1.5 s) to go back to the full app.
@@ -96,6 +96,11 @@ performance. It's a separate page with nothing on it that edits anything:
   allows it (it needs HTTPS), and otherwise with a silent looping video. For
   a long show, also set the iPad's **Auto-Lock** to Never, or use Guided
   Access to stop anyone leaving the page.
+
+**Timed cue lists in show mode.** Pick a cue list instead of a stack and
+the big button becomes **GO** (start from the top), **PAUSE** or **RESUME**.
+Now and Next show the last and coming cue with a countdown, the bar shows
+the time through the list, and **Hold to stop** stops it.
 
 Tip: add `/show` to the iPad's home screen for a full-screen app with no
 Safari toolbar.
