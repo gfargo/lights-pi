@@ -139,6 +139,16 @@ with GO, each fading in over its own time. See [CUE_STACKS.md](CUE_STACKS.md).
 | `cue_stack_back`      | Fade back to the previous cue                                 |
 | `cue_stack_release`   | Stop fades/follows and clear the position                     |
 
+Before doors (#143): the pre-show check and show snapshots. See [PRESHOW.md](PRESHOW.md).
+
+| Tool                    | Effect                                                      |
+|-------------------------|-------------------------------------------------------------|
+| `preshow_check`         | Ready or not, the problems, and every check behind it       |
+| `record_fixture_walk`   | Mark a fixture pass / fail (flash it with `identify_fixture`) |
+| `list_show_snapshots`   | Saved snapshots, newest first                               |
+| `save_show_snapshot`    | Save the whole show as one snapshot                         |
+| `restore_show_snapshot` | Replace the show with a snapshot (`confirm=True`; saves the current show first) |
+
 Each cue accepts a timestamp (`at_ms` or human-readable `at` like `"0:32.500"`,
 `"32s"`, `"1:23:45"`) and an action (a scene name, a chase name, or any
 `execute_lighting_action`-compatible action with parameters).

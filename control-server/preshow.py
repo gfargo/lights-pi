@@ -1,0 +1,207 @@
+"""Pre-show check (#143): turn facts about the rig into one verdict.
+
+Pure: app.py gathers the facts (health, power flags, services, Wi-Fi, the
+operator's fixture walk) and this module decides what each one means, so
+the rules are unit-testable without a Pi.
+
+Each check is {"id", "label", "status", "detail"} with status one of
+"ok", "warn", "fail" or "skip" (not measurable here, e.g. on a laptop).
+The rig is ready when nothing fails; warnings are listed but don't block.
+"""
+
+TEMP_WARN_C = 70.0
+TEMP_FAIL_C = 80.0
+DISK_WARN_PCT = 90.0
+DISK_FAIL_PCT = 97.0
+WIFI_WARN = 45          # nmcli signal, 0-100
+WIFI_FAIL = 25
+
+# Units that must be running for a show. lighting-mcp is optional: only
+# agents need it, so "not installed" is fine and "stopped" is a warning.
+REQUIRED_SERVICES = ("qlcplus-web", "lighting-control")
+OPTIONAL_SERVICES = ("lighting-mcp",)
+
+WALK_RESULTS = ("pass", "fail")
+
+
+def _check(cid, label, status, detail):
+    return {"id": cid, "label": label, "status": status, "detail": detail}
+
+
+def check_dmx(health: dict) -> dict:
+    device = health.get("dmx_device")
+    if device:
+        return _check("dmx_interface", "DMX interface", "ok", f"Found ({device})")
+    return _check("dmx_interface", "DMX interface", "fail",
+                  "No DMX interface found. Check the ENTTEC's USB cable.")
+
+
+def check_qlc(health: dict) -> dict:
+    if not health.get("qlc_ws"):
+        return _check("qlc_link", "QLC+ link", "fail", "Not connected to QLC+. Restart QLC+ from Diagnostics.")
+    if not health.get("qlc_bridge_ok", True):
+        return _check("qlc_link", "QLC+ link", "fail",
+                      "Connected but not answering. Restart the control server.")
+    return _check("qlc_link", "QLC+ link", "ok", "Connected and answering")
+
+
+def check_workspace(health: dict, fixture_count: int) -> dict:
+    if not health.get("workspace_loaded"):
+        return _check("workspace", "Workspace", "fail", "The workspace file is missing or unreadable.")
+    if fixture_count <= 0:
+        return _check("workspace", "Workspace", "fail", "The workspace has no fixtures.")
+    return _check("workspace", "Workspace", "ok", f"{fixture_count} fixture{'s' if fixture_count != 1 else ''}")
+
+
+def check_dmx_output(health: dict) -> dict:
+    age = health.get("last_dmx_write_age_s")
+    if age is None:
+        return _check("dmx_output", "DMX output", "warn",
+                      "Nothing sent since the server started. The fixture walk will send some.")
+    return _check("dmx_output", "DMX output", "ok", f"Last sent {_ago(age)}")
+
+
+def check_power(power: dict | None) -> dict:
+    if power is None:
+        return _check("power", "Power", "skip", "Not measurable here")
+    issues = set(power.get("issues") or [])
+    if "undervoltage_now" in issues:
+        return _check("power", "Power", "fail",
+                      "Under-voltage right now. Use the official 5.1 V supply and a short cable.")
+    if issues & {"throttled_now", "freq_capped_now"}:
+        return _check("power", "Power", "fail", "The Pi is throttling right now (power or heat).")
+    if "undervoltage_since_boot" in issues:
+        return _check("power", "Power", "warn",
+                      "Under-voltage happened since boot. The supply may brown out during the show.")
+    if issues:
+        return _check("power", "Power", "warn", "Throttled at some point since boot.")
+    return _check("power", "Power", "ok", "No under-voltage since boot")
+
+
+def check_temperature(temp_c) -> dict:
+    if temp_c is None:
+        return _check("temperature", "Temperature", "skip", "Not measurable here")
+    if temp_c >= TEMP_FAIL_C:
+        return _check("temperature", "Temperature", "fail", f"{temp_c:.0f} °C: too hot, it will throttle")
+    if temp_c >= TEMP_WARN_C:
+        return _check("temperature", "Temperature", "warn", f"{temp_c:.0f} °C: warm, give it some air")
+    return _check("temperature", "Temperature", "ok", f"{temp_c:.0f} °C")
+
+
+def check_disk(disk: dict | None) -> dict:
+    if not disk:
+        return _check("disk", "Disk space", "skip", "Not measurable here")
+    pct, free = disk.get("used_pct"), disk.get("free_gb")
+    detail = f"{free} GB free ({pct:.0f}% used)" if pct is not None and free is not None else "Unknown"
+    if pct is None:
+        return _check("disk", "Disk space", "skip", detail)
+    if pct >= DISK_FAIL_PCT:
+        return _check("disk", "Disk space", "fail", detail)
+    if pct >= DISK_WARN_PCT:
+        return _check("disk", "Disk space", "warn", detail)
+    return _check("disk", "Disk space", "ok", detail)
+
+
+def check_services(services: dict | None) -> dict:
+    if not services:
+        return _check("services", "Services", "skip", "Not measurable here")
+    down = [name for name in REQUIRED_SERVICES if services.get(name, "unknown") != "active"]
+    if down:
+        states = ", ".join(f"{n} {services.get(n, 'unknown')}" for n in down)
+        return _check("services", "Services", "fail", f"Not running: {states}")
+    soft = [n for n in OPTIONAL_SERVICES if services.get(n) not in (None, "active", "not_installed")]
+    if soft:
+        return _check("services", "Services", "warn", f"{', '.join(soft)} is stopped (agents can't connect)")
+    return _check("services", "Services", "ok", "All running")
+
+
+def check_wifi(wifi: dict | None, addresses: list) -> dict:
+    where = f"Open {addresses[0]}:5000 on the iPad" if addresses else ""
+    if not wifi:
+        return _check("network", "Network", "skip", where or "Not measurable here")
+    signal, ssid = wifi.get("signal"), wifi.get("ssid") or "Wi-Fi"
+    detail = f"{ssid}, signal {signal}%" + (f". {where}" if where else "")
+    if signal is None:
+        return _check("network", "Network", "warn", f"Not on Wi-Fi. {where}".strip())
+    if signal < WIFI_FAIL:
+        return _check("network", "Network", "fail", detail)
+    if signal < WIFI_WARN:
+        return _check("network", "Network", "warn", detail)
+    return _check("network", "Network", "ok", detail)
+
+
+def check_walk(fixtures: list, walk: dict) -> dict:
+    """*fixtures*: [{id, name}]; *walk*: {fixture_id(str): "pass"|"fail"}."""
+    if not fixtures:
+        return _check("fixture_walk", "Fixture walk", "skip", "No fixtures")
+    failed = [f["name"] for f in fixtures if walk.get(str(f["id"])) == "fail"]
+    done = sum(1 for f in fixtures if walk.get(str(f["id"])) in WALK_RESULTS)
+    if failed:
+        return _check("fixture_walk", "Fixture walk", "fail", f"Didn't respond: {', '.join(failed)}")
+    if done < len(fixtures):
+        return _check("fixture_walk", "Fixture walk", "warn", f"{done} of {len(fixtures)} fixtures checked")
+    return _check("fixture_walk", "Fixture walk", "ok", f"All {len(fixtures)} fixtures responded")
+
+
+def evaluate(facts: dict) -> dict:
+    """The whole check. *facts* keys: health, fixtures, walk, power, temp_c,
+    disk, services, wifi, addresses (missing ones are treated as unknown)."""
+    health = facts.get("health") or {}
+    fixtures = facts.get("fixtures") or []
+    checks = [
+        check_dmx(health),
+        check_qlc(health),
+        check_workspace(health, len(fixtures)),
+        check_dmx_output(health),
+        check_power(facts.get("power")),
+        check_temperature(facts.get("temp_c")),
+        check_disk(facts.get("disk")),
+        check_services(facts.get("services")),
+        check_wifi(facts.get("wifi"), facts.get("addresses") or []),
+        check_walk(fixtures, facts.get("walk") or {}),
+    ]
+    failing = [c for c in checks if c["status"] == "fail"]
+    warning = [c for c in checks if c["status"] == "warn"]
+    if failing:
+        summary = f"Not ready: {len(failing)} problem{'s' if len(failing) != 1 else ''}"
+    elif warning:
+        summary = f"Ready, with {len(warning)} warning{'s' if len(warning) != 1 else ''}"
+    else:
+        summary = "Ready"
+    return {"ready": not failing, "summary": summary, "checks": checks,
+            "problems": [f"{c['label']}: {c['detail']}" for c in failing + warning]}
+
+
+def parse_nmcli_wifi(output: str) -> dict | None:
+    """The active network from `nmcli -t -f ACTIVE,SSID,SIGNAL dev wifi`.
+    SSIDs may contain escaped colons ("\\:")."""
+    for line in (output or "").splitlines():
+        parts, cur, i = [], "", 0
+        while i < len(line):
+            if line[i] == "\\" and i + 1 < len(line):
+                cur += line[i + 1]
+                i += 2
+                continue
+            if line[i] == ":":
+                parts.append(cur)
+                cur = ""
+            else:
+                cur += line[i]
+            i += 1
+        parts.append(cur)
+        if len(parts) >= 3 and parts[0] == "yes":
+            try:
+                signal = int(parts[-1])
+            except ValueError:
+                signal = None
+            return {"ssid": ":".join(parts[1:-1]), "signal": signal}
+    return None
+
+
+def _ago(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return f"{seconds} s ago"
+    if seconds < 3600:
+        return f"{seconds // 60} min ago"
+    return f"{seconds // 3600} h ago"

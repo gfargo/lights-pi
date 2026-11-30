@@ -316,6 +316,12 @@ on the SlimPAR Pro W when asked for "soft warm light".
 | POST | `/api/cue_stacks/<id>/go` | GO to the next cue, or `{"cue": n}` to jump; fades run on the QLC+ loop |
 | POST | `/api/cue_stacks/<id>/back` | Fade back to the previous cue |
 | POST | `/api/cue_stacks/<id>/release` | Stop fades and follows, clear the position |
+| GET | `/api/preshow` | Pre-show check (#143): verdict, problems, every check, fixtures with walk results |
+| POST | `/api/preshow/walk` | Record a fixture walk result (`fixture_id`, `result`), or `{"reset": true}` |
+| GET/POST | `/api/snapshots` | List / save show snapshots (`name`, `note`) |
+| POST | `/api/snapshots/upload` | Add a snapshot file (multipart `file`, up to 40 MB) |
+| GET/DELETE | `/api/snapshots/<file>` | Download / delete a snapshot |
+| POST | `/api/snapshots/<file>/restore` | Replace the whole show (`{"confirm": true}`); saves the current show first |
 | POST | `/api/chat` | Agentic chat — server-side tool-use loop over Anthropic/OpenAI with access to ~39 tools |
 
 ### `/api/chat` — agentic conversation
