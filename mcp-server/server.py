@@ -17,6 +17,7 @@ import hmac
 import os
 import sys
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from mcp.server.fastmcp import FastMCP
@@ -56,52 +57,69 @@ mcp = FastMCP(
     streamable_http_path=MCP_PATH,
 )
 
+# Outbound auth to the control server (#171). When LIGHTS_PASSWORD is set the
+# Flask app gates every /api route, and accepts the same shared secret as a
+# bearer token. Only LIGHTS_PASSWORD is used here: MCP_BEARER_TOKEN guards
+# /mcp itself and is not something the control server knows.
+CONTROL_PASSWORD = os.getenv("LIGHTS_PASSWORD", "").strip() or None
+
 _client: httpx.Client | None = None
+
+
+def _control_headers(password: str | None = None) -> dict[str, str]:
+    """Headers every call to the control server carries."""
+    password = CONTROL_PASSWORD if password is None else password
+    return {"Authorization": f"Bearer {password}"} if password else {}
 
 
 def _http() -> httpx.Client:
     global _client
     if _client is None:
-        _client = httpx.Client(base_url=CONTROL_URL, timeout=HTTP_TIMEOUT)
+        _client = httpx.Client(base_url=CONTROL_URL, timeout=HTTP_TIMEOUT,
+                               headers=_control_headers())
     return _client
 
 
-def _get(path: str) -> dict[str, Any]:
-    r = _http().get(path)
-    r.raise_for_status()
-    return r.json()
+def _q(name: Any) -> str:
+    """URL-quote a name (scene, group, cue list, palette...) for one path
+    segment, so '?', '#' or '/' in it can't break the route (#172)."""
+    return quote(str(name), safe="")
+
+
+def _result(r: httpx.Response) -> dict[str, Any]:
+    """Turn a control-server response into a tool result. Error bodies are
+    surfaced (Flask's "Scene not found: X") rather than raised, so the LLM
+    sees the explanation instead of a generic HTTP error."""
+    try:
+        body = r.json()
+    except Exception:
+        body = None
+    if r.status_code >= 400:
+        if isinstance(body, dict):
+            return {"success": False, "status_code": r.status_code, **body}
+        return {"success": False, "status_code": r.status_code, "error": r.text}
+    if isinstance(body, dict):
+        return body
+    return {"success": True, "status_code": r.status_code, "result": body}
+
+
+def _get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    return _result(_http().get(path, params=params))
 
 
 def _post(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-    r = _http().post(path, json=payload or {})
-    # Surface backend error bodies as MCP tool results rather than raising,
-    # so the LLM sees the explanation instead of a generic 500.
-    if r.status_code >= 400:
-        try:
-            return {"success": False, "status_code": r.status_code, **r.json()}
-        except Exception:
-            return {"success": False, "status_code": r.status_code, "error": r.text}
-    return r.json()
+    return _result(_http().post(path, json=payload or {}))
 
 
 def _patch(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-    r = _http().patch(path, json=payload or {})
-    if r.status_code >= 400:
-        try:
-            return {"success": False, "status_code": r.status_code, **r.json()}
-        except Exception:
-            return {"success": False, "status_code": r.status_code, "error": r.text}
-    return r.json()
+    return _result(_http().patch(path, json=payload or {}))
 
 
-def _delete(path: str) -> dict[str, Any]:
-    r = _http().delete(path)
-    if r.status_code >= 400:
-        try:
-            return {"success": False, "status_code": r.status_code, **r.json()}
-        except Exception:
-            return {"success": False, "status_code": r.status_code, "error": r.text}
-    return r.json()
+def _delete(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    if payload is None:
+        return _result(_http().delete(path))
+    # httpx's delete() takes no body; group fixture removal wants one.
+    return _result(_http().request("DELETE", path, json=payload))
 
 
 # ---------------------------------------------------------------------------
@@ -172,17 +190,19 @@ def get_current_workspace() -> dict:
 
 @mcp.tool()
 def load_workspace(name: str) -> dict:
-    """Switch the active workspace.
+    """Switch the active workspace. Only do this when the user asked for it.
 
-    Copies the named .qxw to default.qxw, updates the pointer, busts the
-    scene-swatch cache, and restarts QLC+ (or returns needs_manual_restart
-    when the sudoers config is absent).
+    Restarts QLC+: the lights blink or drop out for a few seconds and the
+    new workspace's fixtures, scenes and groups replace the current ones.
+    Don't call it during a show. Copies the named .qxw to default.qxw,
+    updates the pointer and busts the scene-swatch cache (or returns
+    needs_manual_restart when the sudoers config is absent).
 
     Args:
         name: Workspace stem or filename (e.g. 'venue-a' or 'venue-a.qxw').
     """
     safe = name if name.endswith(".qxw") else name + ".qxw"
-    return _post(f"/api/workspaces/{safe}/load")
+    return _post(f"/api/workspaces/{_q(safe)}/load")
 
 
 @mcp.tool()
@@ -201,13 +221,15 @@ def create_workspace(name: str, copy_from: str | None = None) -> dict:
 
 @mcp.tool()
 def delete_workspace(name: str) -> dict:
-    """Delete a workspace. Refuses to delete the currently active workspace.
+    """Delete a workspace file permanently: its scenes, chases and fixtures
+    go with it and there is no undo. Only do this when the user asked for it.
+    Refuses to delete the currently active workspace.
 
     Args:
         name: Workspace stem or filename (e.g. 'old-venue' or 'old-venue.qxw').
     """
     safe = name if name.endswith(".qxw") else name + ".qxw"
-    return _delete(f"/api/workspaces/{safe}")
+    return _delete(f"/api/workspaces/{_q(safe)}")
 
 
 # ---------------------------------------------------------------------------
@@ -221,7 +243,7 @@ def activate_scene(scene: str, fade: str | None = None) -> dict:
     fade crossfades from the current look ("3s", "0:02" or milliseconds);
     "0" snaps. Without it the scene's own fade-in time (set in QLC+ or with
     the Scenes tab's Fade-in time) is used."""
-    return _post(f"/api/scenes/{scene}/activate", {"fade": fade} if fade not in (None, "") else {})
+    return _post(f"/api/scenes/{_q(scene)}/activate", {"fade": fade} if fade not in (None, "") else {})
 
 
 @mcp.tool()
@@ -300,7 +322,7 @@ def describe_cue_list(cue_list: str) -> dict:
 
     Accepts the cue list's numeric ID or case-insensitive name.
     """
-    return _get(f"/api/cue_lists/{cue_list}")
+    return _get(f"/api/cue_lists/{_q(cue_list)}")
 
 
 @mcp.tool()
@@ -386,21 +408,13 @@ def update_cue_list(
         payload["description"] = description
     if cues is not None:
         payload["cues"] = cues
-    r = _http().patch(f"/api/cue_lists/{cue_list}", json=payload)
-    try:
-        return r.json()
-    except Exception:
-        return {"success": r.status_code < 400, "status_code": r.status_code}
+    return _patch(f"/api/cue_lists/{_q(cue_list)}", payload)
 
 
 @mcp.tool()
 def delete_cue_list(cue_list: str) -> dict:
     """Delete a cue list permanently. Stops playback first if it's running."""
-    r = _http().delete(f"/api/cue_lists/{cue_list}")
-    try:
-        return r.json()
-    except Exception:
-        return {"success": r.status_code < 400, "status_code": r.status_code}
+    return _delete(f"/api/cue_lists/{_q(cue_list)}")
 
 
 @mcp.tool()
@@ -415,27 +429,27 @@ def go_cue_list(cue_list: str, at: str | None = None) -> dict:
     If the cue list is already running, the old run is cancelled and a
     fresh run starts (matches "press GO twice = restart").
     """
-    return _post(f"/api/cue_lists/{cue_list}/go", {"at": at} if at not in (None, "") else {})
+    return _post(f"/api/cue_lists/{_q(cue_list)}/go", {"at": at} if at not in (None, "") else {})
 
 
 @mcp.tool()
 def pause_cue_list(cue_list: str) -> dict:
     """Pause a running cue list: the look and the elapsed time hold."""
-    return _post(f"/api/cue_lists/{cue_list}/pause", {})
+    return _post(f"/api/cue_lists/{_q(cue_list)}/pause", {})
 
 
 @mcp.tool()
 def resume_cue_list(cue_list: str) -> dict:
     """Resume a paused cue list from where it stopped; the current cue's
     look is re-applied and later cues fire on time."""
-    return _post(f"/api/cue_lists/{cue_list}/resume", {})
+    return _post(f"/api/cue_lists/{_q(cue_list)}/resume", {})
 
 
 @mcp.tool()
 def seek_cue_list(cue_list: str, at: str) -> dict:
     """Jump a running cue list to a time ("2:30", "150s" or ms), keeping it
     playing or paused. The look for that moment is applied at once."""
-    return _post(f"/api/cue_lists/{cue_list}/seek", {"at": at})
+    return _post(f"/api/cue_lists/{_q(cue_list)}/seek", {"at": at})
 
 
 @mcp.tool()
@@ -446,7 +460,7 @@ def stop_cue_list(cue_list: str) -> dict:
     follow with blackout() or activate_scene() if you want a
     deterministic finish state.
     """
-    return _post(f"/api/cue_lists/{cue_list}/stop", {})
+    return _post(f"/api/cue_lists/{_q(cue_list)}/stop", {})
 
 
 # ---------------------------------------------------------------------------
@@ -464,7 +478,7 @@ def list_cue_stacks() -> dict:
 def describe_cue_stack(cue_stack: str) -> dict:
     """Every cue in a stack (number, label, note, look, fade/delay/follow
     times) and the current position. cue_stack is a name or numeric ID."""
-    return _get(f"/api/cue_stacks/{cue_stack}")
+    return _get(f"/api/cue_stacks/{_q(cue_stack)}")
 
 
 @mcp.tool()
@@ -499,14 +513,13 @@ def update_cue_stack(cue_stack: str, cues: list[dict] | None = None, name: str |
         payload["name"] = name
     if description is not None:
         payload["description"] = description
-    r = _http().patch(f"/api/cue_stacks/{cue_stack}", json=payload)
-    return r.json()
+    return _patch(f"/api/cue_stacks/{_q(cue_stack)}", payload)
 
 
 @mcp.tool()
 def delete_cue_stack(cue_stack: str) -> dict:
     """Delete a cue stack (releases it first if it's the active one)."""
-    return _delete(f"/api/cue_stacks/{cue_stack}")
+    return _delete(f"/api/cue_stacks/{_q(cue_stack)}")
 
 
 @mcp.tool()
@@ -520,7 +533,7 @@ def record_cue(cue_stack: str, number: float | None = None, label: str = "", fad
         payload["number"] = number
     if fade:
         payload["fade"] = fade
-    return _post(f"/api/cue_stacks/{cue_stack}/record", payload)
+    return _post(f"/api/cue_stacks/{_q(cue_stack)}/record", payload)
 
 
 @mcp.tool()
@@ -532,20 +545,20 @@ def cue_stack_go(cue_stack: str, cue: str | None = None) -> dict:
     payload: dict = {}
     if cue not in (None, ""):
         payload["cue"] = cue
-    return _post(f"/api/cue_stacks/{cue_stack}/go", payload)
+    return _post(f"/api/cue_stacks/{_q(cue_stack)}/go", payload)
 
 
 @mcp.tool()
 def cue_stack_back(cue_stack: str) -> dict:
     """Back: fade to the previous cue, using that cue's own fade time."""
-    return _post(f"/api/cue_stacks/{cue_stack}/back", {})
+    return _post(f"/api/cue_stacks/{_q(cue_stack)}/back", {})
 
 
 @mcp.tool()
 def cue_stack_release(cue_stack: str) -> dict:
     """Stop any fade or follow in progress and clear the stack's position.
     The lights stay as they are; follow with blackout() for dark."""
-    return _post(f"/api/cue_stacks/{cue_stack}/release", {})
+    return _post(f"/api/cue_stacks/{_q(cue_stack)}/release", {})
 
 
 # ---------------------------------------------------------------------------
@@ -585,20 +598,20 @@ def create_effect(name: str, type: str = "dimmer_wave", groups: list[str] | None
 @mcp.tool()
 def start_effect(effect: str) -> dict:
     """Start (or restart) a saved effect by name or id."""
-    return _post(f"/api/effects/{effect}/start", {})
+    return _post(f"/api/effects/{_q(effect)}/start", {})
 
 
 @mcp.tool()
 def stop_effect(effect: str | None = None) -> dict:
     """Stop one effect, or every effect when none is named. Its channels go
     back to the look underneath."""
-    return _post(f"/api/effects/{effect}/stop" if effect else "/api/effects/stop", {})
+    return _post(f"/api/effects/{_q(effect)}/stop" if effect else "/api/effects/stop", {})
 
 
 @mcp.tool()
 def delete_effect(effect: str) -> dict:
     """Delete a saved effect (stops it first if it's running)."""
-    return _delete(f"/api/effects/{effect}")
+    return _delete(f"/api/effects/{_q(effect)}")
 
 
 # ---------------------------------------------------------------------------
@@ -637,25 +650,25 @@ def update_palette(palette: str, name: str | None = None, values: dict | None = 
     record=True re-capture it from the live output. Every cue using it plays
     the change on its next GO."""
     if record:
-        result = _post(f"/api/palettes/{palette}/record", {})
+        result = _post(f"/api/palettes/{_q(palette)}/record", {})
         if not result.get("success") or (name is None and values is None):
             return result
         palette = str(result["palette"]["id"])
     body = {k: v for k, v in (("name", name), ("values", values)) if v is not None}
-    return _patch(f"/api/palettes/{palette}", body) if body else _get(f"/api/palettes/{palette}")
+    return _patch(f"/api/palettes/{_q(palette)}", body) if body else _get(f"/api/palettes/{_q(palette)}")
 
 
 @mcp.tool()
 def apply_palette(palette: str) -> dict:
     """Put a palette's levels on the rig now."""
-    return _post(f"/api/palettes/{palette}/apply", {})
+    return _post(f"/api/palettes/{_q(palette)}/apply", {})
 
 
 @mcp.tool()
 def delete_palette(palette: str, force: bool = False) -> dict:
     """Delete a palette. Refused while cues use it unless force=True (those
     cues then show it as missing)."""
-    return _delete(f"/api/palettes/{palette}" + ("?force=1" if force else ""))
+    return _delete(f"/api/palettes/{_q(palette)}" + ("?force=1" if force else ""))
 
 
 # ---------------------------------------------------------------------------
@@ -713,7 +726,7 @@ def restore_show_snapshot(file: str, confirm: bool = False) -> dict:
     list_show_snapshots) and restart QLC+. Only do this when the user asked
     for it; pass confirm=True. The current show is saved first as an
     automatic "Before restoring" snapshot, so it can be undone."""
-    return _post(f"/api/snapshots/{file}/restore", {"confirm": confirm})
+    return _post(f"/api/snapshots/{_q(file)}/restore", {"confirm": confirm})
 
 
 # ---------------------------------------------------------------------------
@@ -738,7 +751,7 @@ def describe_chase(chase: str) -> dict:
     Useful before starting a chase or duplicating its structure into a
     new one. Accepts the chase's numeric ID or its name (case-insensitive).
     """
-    return _get(f"/api/chases/{chase}")
+    return _get(f"/api/chases/{_q(chase)}")
 
 
 @mcp.tool()
@@ -808,14 +821,10 @@ def create_chase(
 def delete_chase(chase: str) -> dict:
     """Delete a chase from the workspace permanently.
 
-    Accepts the chase's name or numeric ID. Idempotent — returns 404
-    cleanly if the chase doesn't exist.
+    Accepts the chase's name or numeric ID. A chase that doesn't exist
+    gives success=False with status_code 404 and the server's message.
     """
-    r = _http().delete(f"/api/chases/{chase}")
-    try:
-        return r.json()
-    except Exception:
-        return {"success": r.status_code < 400, "status_code": r.status_code}
+    return _delete(f"/api/chases/{_q(chase)}")
 
 
 @mcp.tool()
@@ -826,7 +835,7 @@ def start_chase(chase: str) -> dict:
     loop forever for run_order: "Loop", play once for "SingleShot", etc.
     Use stop_chase() to stop a running loop.
     """
-    return _post(f"/api/chases/{chase}/start", {})
+    return _post(f"/api/chases/{_q(chase)}/start", {})
 
 
 @mcp.tool()
@@ -836,7 +845,7 @@ def stop_chase(chase: str) -> dict:
     The fixtures stay in whatever state the last step left them in —
     follow with blackout() or activate_scene() to set a new state.
     """
-    return _post(f"/api/chases/{chase}/stop", {})
+    return _post(f"/api/chases/{_q(chase)}/stop", {})
 
 
 @mcp.tool()
@@ -1002,6 +1011,11 @@ def generate_scene(description: str, groups: list[str] | None = None) -> dict:
 def set_channel(fixture_id: int, channel: int, value: int) -> dict:
     """Set a single DMX channel on a fixture directly. Power-user escape hatch.
 
+    Writes straight to the rig with no fade, preset or role mapping: a wrong
+    channel can switch on a strobe, macro or motor mode. Prefer
+    adjust_color, color_temperature, palette or activate_scene; use this
+    only when the user asked for a specific channel value.
+
     Args:
         fixture_id: Fixture ID from list_fixtures().
         channel:    0-based channel offset within the fixture.
@@ -1072,12 +1086,9 @@ def create_group(
 
 @mcp.tool()
 def delete_group(name: str) -> dict:
-    """Delete a fixture group. Returns 404 in the response if not found."""
-    r = _http().delete(f"/api/groups/{name}")
-    try:
-        return r.json()
-    except Exception:
-        return {"success": r.status_code < 400, "status_code": r.status_code}
+    """Delete a fixture group. A missing group gives success=False with
+    status_code 404."""
+    return _delete(f"/api/groups/{_q(name)}")
 
 
 @mcp.tool()
@@ -1100,17 +1111,13 @@ def update_group(
         payload["description"] = description
     if fixtures is not None:
         payload["fixtures"] = [int(f) for f in fixtures]
-    r = _http().patch(f"/api/groups/{name}", json=payload)
-    try:
-        return r.json()
-    except Exception:
-        return {"success": r.status_code < 400, "status_code": r.status_code}
+    return _patch(f"/api/groups/{_q(name)}", payload)
 
 
 @mcp.tool()
 def add_fixtures_to_group(name: str, fixtures: list[int]) -> dict:
     """Append fixture IDs to an existing group (preserves current members)."""
-    return _post(f"/api/groups/{name}/fixtures", {
+    return _post(f"/api/groups/{_q(name)}/fixtures", {
         "fixtures": [int(f) for f in fixtures],
     })
 
@@ -1118,15 +1125,7 @@ def add_fixtures_to_group(name: str, fixtures: list[int]) -> dict:
 @mcp.tool()
 def remove_fixtures_from_group(name: str, fixtures: list[int]) -> dict:
     """Remove fixture IDs from a group. Missing IDs are ignored silently."""
-    r = _http().request(
-        "DELETE",
-        f"/api/groups/{name}/fixtures",
-        json={"fixtures": [int(f) for f in fixtures]},
-    )
-    try:
-        return r.json()
-    except Exception:
-        return {"success": r.status_code < 400, "status_code": r.status_code}
+    return _delete(f"/api/groups/{_q(name)}/fixtures", {"fixtures": [int(f) for f in fixtures]})
 
 
 # ---------------------------------------------------------------------------
@@ -1141,17 +1140,13 @@ def describe_scene(scene: str) -> dict:
     Returns the fixture name, each channel's offset/name/role, and its value.
     Accepts scene name or numeric ID.
     """
-    return _get(f"/api/scenes/{scene}")
+    return _get(f"/api/scenes/{_q(scene)}")
 
 
 @mcp.tool()
 def delete_scene(scene: str) -> dict:
     """Delete a saved scene from the workspace permanently. Accepts name or ID."""
-    r = _http().delete(f"/api/scenes/{scene}")
-    try:
-        return r.json()
-    except Exception:
-        return {"success": r.status_code < 400, "status_code": r.status_code}
+    return _delete(f"/api/scenes/{_q(scene)}")
 
 
 @mcp.tool()
@@ -1170,31 +1165,29 @@ def rename_scene(
     payload: dict[str, Any] = {"name": new_name}
     if path is not None:
         payload["path"] = path
-    r = _http().patch(f"/api/scenes/{scene}", json=payload)
-    try:
-        return r.json()
-    except Exception:
-        return {"success": r.status_code < 400, "status_code": r.status_code}
+    return _patch(f"/api/scenes/{_q(scene)}", payload)
 
 
 @mcp.tool()
-def update_scene(scene: str, from_rig: bool = True, fade: str | None = None, all_fixtures: bool = False) -> dict:
+def update_scene(scene: str, from_rig: bool = False, fade: str | None = None, all_fixtures: bool = False) -> dict:
     """Change a saved scene without renaming it.
 
-    By default (from_rig=True) its levels become what the rig shows now (its
-    own fixtures, or every fixture with all_fixtures=True). fade sets the
-    scene's own fade-in ("2s", or ms; "0" snaps), used whenever it's
-    recalled without a fade of its own; pass from_rig=False to change only
-    the fade."""
+    fade sets the scene's own fade-in ("2s", or ms; "0" snaps), used
+    whenever it's recalled without a fade of its own.
+
+    from_rig=True re-records the scene: its saved levels are overwritten
+    with what the rig shows now (its own fixtures, or every fixture with
+    all_fixtures=True). That can't be undone, so only pass it when the user
+    asked to update the scene from the current look."""
     if not from_rig and fade in (None, ""):
         return {"success": False, "error": "Nothing to change: pass from_rig=True and/or fade"}
     result: dict = {"success": True}
     if from_rig:
-        result = _post(f"/api/scenes/{scene}/record", {"all": all_fixtures})
+        result = _post(f"/api/scenes/{_q(scene)}/record", {"all": all_fixtures})
         if not result.get("success"):
             return result
     if fade not in (None, ""):
-        result = _patch(f"/api/scenes/{scene}", {"fade": fade})
+        result = _patch(f"/api/scenes/{_q(scene)}", {"fade": fade})
     return result
 
 
@@ -1205,7 +1198,7 @@ def duplicate_scene(scene: str, new_name: str) -> dict:
     Useful for "start from the warm scene but bluer" — duplicate, then
     use describe_scene + set_channel or save_scene to tweak the copy.
     """
-    return _post(f"/api/scenes/{scene}/duplicate", {"name": new_name})
+    return _post(f"/api/scenes/{_q(scene)}/duplicate", {"name": new_name})
 
 
 # ---------------------------------------------------------------------------
@@ -1355,14 +1348,11 @@ def get_logs(service: str, n: int = 50) -> dict:
 
     Args:
         service: One of "qlcplus-web", "lighting-control",
-                 "lighting-mcp", "nginx". Other names are rejected.
+                 "lighting-mcp", "nginx", "dmx-monitor". Other names are
+                 rejected.
         n:       Number of lines to return (1–500, default 50).
     """
-    r = _http().get(f"/api/diagnostics/logs/{service}", params={"n": int(n)})
-    try:
-        return r.json()
-    except Exception:
-        return {"success": r.status_code < 400, "status_code": r.status_code}
+    return _get(f"/api/diagnostics/logs/{_q(service)}", params={"n": int(n)})
 
 
 @mcp.tool()
@@ -1379,6 +1369,16 @@ def get_system_info() -> dict:
 
 
 @mcp.tool()
+def rf_scan() -> dict:
+    """Survey the 2.4 GHz Wi-Fi band from the Pi's radio and analyse it for
+    wireless-DMX interference: spectral-mask overlap per channel, a
+    recommended D-Fi channel (1-16, estimated frequencies), suggestions,
+    and what the scan can't see. Only works on the Pi itself. Takes a few
+    seconds; doesn't change the lights."""
+    return _post("/api/diagnostics/rf_scan", {})
+
+
+@mcp.tool()
 def batch_action(
     actions: list[dict],
     stop_on_error: bool = True,
@@ -1391,6 +1391,9 @@ def batch_action(
 
     Use this for compound moves like setting key/fill/back to different
     colors at once (3 actions → 1 round trip).
+
+    Every step writes straight to the rig as it runs; there is no preview
+    or undo, and steps already applied stay applied if a later one fails.
 
     Args:
         actions:       Ordered list of action specs.
