@@ -45,7 +45,15 @@ English and re-running it through another LLM would be wasted latency.
 
 ## Tool Catalog
 
-All tools are defined in [mcp-server/server.py](../mcp-server/server.py).
+All 87 tools are defined in [mcp-server/server.py](../mcp-server/server.py).
+The in-app chat agent has 62 of them (see
+[CONTROL_SERVER_ARCHITECTURE.md](CONTROL_SERVER_ARCHITECTURE.md#apichat--agentic-conversation)).
+
+Write tools return the control server's error body on failure
+(`{"success": false, "status_code": 404, "error": "Scene not found: X"}`)
+rather than raising, and read tools do the same. Names passed into URL
+paths (scenes, groups, cue lists, palettes) are URL-quoted, so `?`, `#`
+and spaces in a name are safe.
 
 ### Discovery (read-only)
 
@@ -97,7 +105,7 @@ All tools are defined in [mcp-server/server.py](../mcp-server/server.py).
 | `delete_scene`     | Remove a saved scene from the workspace                       |
 | `rename_scene`     | Rename a scene (and/or move its folder Path)                  |
 | `duplicate_scene`  | Copy a scene under a new name (basis for "start from X but…") |
-| `update_scene`     | Re-record a scene from the rig, and/or set its own fade-in    |
+| `update_scene`     | Set a scene's own fade-in; `from_rig=True` (off by default) also re-records its levels from the rig |
 
 ### Diagnostics
 
@@ -106,6 +114,7 @@ All tools are defined in [mcp-server/server.py](../mcp-server/server.py).
 | `test_dmx`          | Run an R → G → B → restore sweep to verify DMX reaches the rig |
 | `get_logs`          | Read N lines of a service's systemd journal (allowlisted services) |
 | `get_system_info`   | Pi-level health: CPU temp, load, memory, disk, uptime, USB, services |
+| `rf_scan`           | Survey 2.4 GHz Wi-Fi for wireless-DMX interference; recommends a D-Fi channel (Pi only) |
 
 ### Cue lists (audio-synced show programming)
 
@@ -213,9 +222,9 @@ last-look snapshot (v2.16.0).
 |-------------------------|---------------------------------------------------------|
 | `list_workspaces`       | List workspace files on the Pi, active one flagged      |
 | `get_current_workspace` | Name and path of the active workspace                   |
-| `load_workspace`        | Switch the active workspace                             |
+| `load_workspace`        | Switch the active workspace (restarts QLC+, so the lights blink) |
 | `create_workspace`      | New workspace, empty or copied from an existing one     |
-| `delete_workspace`      | Delete a workspace (refuses the active one)             |
+| `delete_workspace`      | Delete a workspace permanently (refuses the active one) |
 
 ### Resources
 
@@ -236,8 +245,8 @@ Env vars (set in `/home/<user>/mcp-server/.env`, loaded by the systemd unit):
 | `MCP_HOST`         | *(empty)*               | Bind address; empty = all interfaces, IPv4+IPv6 |
 | `MCP_PORT`         | `5001`                  | Listen port                                   |
 | `MCP_PATH`         | `/mcp`                  | Streamable HTTP mount path                    |
-| `LIGHTS_PASSWORD`  | _(unset)_               | When set, `/mcp` requires `Authorization: Bearer <LIGHTS_PASSWORD>` |
-| `MCP_BEARER_TOKEN` | _(unset)_               | Fallback token for older installs without `LIGHTS_PASSWORD` |
+| `LIGHTS_PASSWORD`  | _(unset)_               | When set, `/mcp` requires `Authorization: Bearer <LIGHTS_PASSWORD>`, and the server sends the same header to Flask. Must match the control server's value |
+| `MCP_BEARER_TOKEN` | _(unset)_               | Fallback `/mcp` token for older installs without `LIGHTS_PASSWORD`; not sent to Flask |
 | `MCP_HTTP_TIMEOUT` | `30`                    | Seconds for upstream Flask calls              |
 
 ## Client Wiring
@@ -298,6 +307,23 @@ middleware wrapping `mcp.streamable_http_app()`. Requests without the header,
 or with the wrong token, get `401`. Unset `LIGHTS_PASSWORD` (and
 `MCP_BEARER_TOKEN`, kept as a fallback for older installs) means the endpoint
 stays open — LAN-only deployments don't need to opt in.
+
+The same password also protects the control server, which gates every
+`/api` route once it's set. The MCP server has no browser session, so it
+sends `Authorization: Bearer <LIGHTS_PASSWORD>` on every call to Flask, and
+Flask accepts that header (constant-time compare) as well as the login
+cookie (#171). Two things follow:
+
+- **Set the same `LIGHTS_PASSWORD` in both `.env` files**
+  (`~/control-server/.env` and `~/mcp-server/.env`), then restart both
+  services. If the control server has a password and the MCP server
+  doesn't, every tool returns `success: false` with `status_code: 401`.
+- `MCP_BEARER_TOKEN` only guards `/mcp`. It is never sent to the control
+  server, so it can't stand in for `LIGHTS_PASSWORD` there.
+
+The in-app chat agent calls the same routes through Flask's test client and
+authenticates with the same header, so chat tools keep working with a
+password set.
 
 FastMCP also supports a full OAuth provider — overkill for a LAN rig, but the
 right choice if the endpoint is ever exposed off-network through the

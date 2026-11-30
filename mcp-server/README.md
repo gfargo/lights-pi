@@ -137,6 +137,6 @@ mcp dev server.py
 | `MCP_HOST`         | *(empty)*               | Bind address; empty = all interfaces, IPv4+IPv6 |
 | `MCP_PORT`         | `5001`                  | Listen port                                 |
 | `MCP_PATH`         | `/mcp`                  | URL path mounted by Streamable HTTP         |
-| `LIGHTS_PASSWORD`  | _(unset)_               | Bearer token required on `/mcp` when set — same value as the control server's login |
+| `LIGHTS_PASSWORD`  | _(unset)_               | Bearer token required on `/mcp` when set, and sent to the control server on every call — must be the same value as the control server's login |
 | `MCP_BEARER_TOKEN` | _(unset)_               | Legacy fallback bearer token, used only if `LIGHTS_PASSWORD` is unset |
 | `MCP_HTTP_TIMEOUT` | `30`                    | Seconds for upstream Flask calls            |
