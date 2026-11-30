@@ -250,7 +250,9 @@ on the SlimPAR Pro W when asked for "soft warm light".
 | GET | `/api/templates` | List built-in scene templates |
 | GET | `/api/scenes` | List Engine scenes from workspace |
 | GET | `/api/scenes/<id>` | Describe a scene — per-fixture channel breakdown |
-| POST | `/api/scenes/<id>/activate` | Apply existing workspace scene live |
+| POST | `/api/scenes/<id>/activate` | Apply existing workspace scene live Optional `fade_ms` crossfades (default: the scene's own fade-in) |
+| POST | `/api/scenes/<id>/record` | Update a scene from the live output (its own fixtures, or `all`) |
+| POST | `/api/channel_values` | Put `values` on the rig, optionally over `fade_ms` (the Console's Blind mode) |
 | POST | `/api/scenes/save` | Save a scene (XML or snapshot) into the workspace |
 | POST | `/api/scenes/snapshot` | Snapshot the current live state as a new scene |
 | POST | `/api/scenes/<id>/duplicate` | Clone a scene under a new name |

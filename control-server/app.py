@@ -1141,6 +1141,105 @@ def _channel_change_payload(commands) -> dict:
     }
 
 
+# ----------------------------------------------------------------------------
+# Look fades: crossfade the rig to a set of levels (scene recalls, palettes)
+# ----------------------------------------------------------------------------
+#
+# One fade at a time, run on the QLC+ loop like cue stack fades. The hub
+# starts a fade by replacing _look_state (one assignment); the loop task
+# stops as soon as _look_state isn't its own any more. Hub writes to a
+# channel mid-fade (a Console fader, MIDI) add it to the state's
+# "overridden" set, and the fade leaves that channel alone from then on.
+
+LOOK_FADE_FRAME_S = 0.04
+_look_state: dict = {"run": 0, "overridden": set(), "fading": False}
+_look_task = None
+
+
+def _look_cancel() -> None:
+    global _look_state, _look_task
+    task, _look_task = _look_task, None
+    if task is not None:
+        task.cancel()
+    _look_state = {"run": _look_state["run"] + 1, "overridden": set(), "fading": False}
+
+
+def _look_fade(channel_values, fade_ms: int) -> bool:
+    """Crossfade the given (channel, level) pairs from wherever they are now
+    over *fade_ms*. Returns once the fade is started."""
+    global _look_state, _look_task
+    target = {}
+    for ch, val in channel_values:
+        try:
+            target[int(ch)] = max(0, min(255, int(val)))
+        except (TypeError, ValueError):
+            continue
+    if not target:
+        return True
+    _look_cancel()
+    # The look underneath other features moves to the new levels; a cue
+    # stack fade still running lets go of these channels.
+    pairs = sorted(target.items())
+    _note_audio_react_base(pairs)
+    _note_cue_stack_external_write(pairs)
+    state = {"run": _look_state["run"], "overridden": set(), "fading": True}
+    _look_state = state
+    _look_task = _qlc_submit(_run_look_fade_async(state, target, int(fade_ms)))
+    return True
+
+
+async def _run_look_fade_async(state: dict, target: dict, fade_ms: int) -> None:
+    loop = asyncio.get_running_loop()
+    try:
+        try:
+            live = await _fetch_channel_values(max(target))
+            start = {ch: int(live.get(ch, 0) or 0) for ch in target}
+        except Exception as exc:
+            # Can't read where the rig is: snap rather than leave it unchanged.
+            print(f"[look-fade] couldn't read levels, snapping: {type(exc).__name__}: {exc}")
+            start, fade_ms = dict(target), 0
+        t0 = loop.time()
+        sent: dict = {}
+        while _look_state is state:
+            elapsed = (loop.time() - t0) * 1000
+            frame = cue_stack.fade_frame(start, target, fade_ms, None, elapsed)
+            changed = [(ch, v) for ch, v in sorted(frame.items())
+                       if sent.get(ch) != v and ch not in state["overridden"]]
+            if _fx_base:
+                # Channels under a running effect: move the look beneath it.
+                for ch, v in changed:
+                    if ch in _fx_base:
+                        _fx_base[ch] = v
+                sent.update((ch, v) for ch, v in changed if ch in _fx_base)
+                changed = [(ch, v) for ch, v in changed if ch not in _fx_base]
+            if changed:
+                await _qlc_send_commands(_channel_commands(changed))
+                sent.update(changed)
+            if elapsed >= fade_ms:
+                break
+            await asyncio.sleep(LOOK_FADE_FRAME_S)
+        if sent:
+            _emit("channel_change", _channel_change_payload(_channel_commands(sorted(sent.items()))))
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        print(f"[look-fade] error: {type(exc).__name__}: {exc}")
+    finally:
+        if _look_state is state:
+            state["fading"] = False
+
+
+def _note_look_fade_external_write(channel_values) -> None:
+    state = _look_state
+    if not state.get("fading"):
+        return
+    for ch, _val in channel_values:
+        try:
+            state["overridden"].add(int(ch))
+        except (TypeError, ValueError):
+            continue
+
+
 def set_channel_values(channel_values):
     """Set absolute QLC+ channel values via the persistent WebSocket.
 
@@ -1153,6 +1252,7 @@ def set_channel_values(channel_values):
     _note_audio_react_base(channel_values)
     _note_effect_base(channel_values)
     _note_cue_stack_external_write(channel_values)
+    _note_look_fade_external_write(channel_values)
     try:
         _qlc_run(_qlc_send_commands(commands), timeout=5)
         _emit("channel_change", _channel_change_payload(commands))
@@ -1536,7 +1636,19 @@ def apply_scene_xml_live(scene_xml):
     }
 
 
-def apply_existing_scene_live(scene_id_or_name):
+def _scene_fade_in_ms(scene) -> int:
+    """The scene's own fade-in from QLC+ (<Speed FadeIn="ms">), else 0."""
+    for speed in _find_children(scene, "Speed"):
+        try:
+            return max(0, min(int(speed.get("FadeIn") or 0), cue_stack.MAX_TIME_MS))
+        except (TypeError, ValueError):
+            return 0
+    return 0
+
+
+def apply_existing_scene_live(scene_id_or_name, fade_ms=None):
+    """Put a scene on the rig. *fade_ms* crossfades from the current look
+    (None: the scene's own fade-in time; 0: snap)."""
     scene = _find_scene_element(scene_id_or_name)
     if scene is None:
         return {
@@ -1551,7 +1663,9 @@ def apply_existing_scene_live(scene_id_or_name):
             "output": "",
             "error": f"Scene has no applicable channel values: {scene.get('Name', scene_id_or_name)}",
         }
-    success = set_channel_values(updates)
+    if fade_ms is None:
+        fade_ms = _scene_fade_in_ms(scene)
+    success = _look_fade(updates, fade_ms) if fade_ms and fade_ms > 0 else set_channel_values(updates)
     scene_name = scene.get("Name", str(scene_id_or_name))
     if success:
         _emit("scene_activated", {
@@ -1560,7 +1674,9 @@ def apply_existing_scene_live(scene_id_or_name):
         })
     return {
         "success": success,
-        "output": f"Applied scene '{scene_name}' live via WebSocket ({len(updates)} channel values)",
+        "output": (f"Fading to scene '{scene_name}' over {fade_ms / 1000:g} s ({len(updates)} channel values)"
+                   if fade_ms and fade_ms > 0 else
+                   f"Applied scene '{scene_name}' live via WebSocket ({len(updates)} channel values)"),
         "error": "" if success else f"Failed to apply scene '{scene_name}' via WebSocket",
     }
 
@@ -3216,7 +3332,9 @@ def execute_lighting_action(action_data, target_groups=None):
 
     elif action == "activate_scene":
         scene = params.get("scene") or params.get("name") or params.get("id")
-        return apply_existing_scene_live(scene)
+        fade = params.get("fade_ms", params.get("fade"))
+        fade_ms = _parse_time_ms(fade) if fade not in (None, "") else None
+        return apply_existing_scene_live(scene, fade_ms)
 
     elif action == "start_chase":
         # Dispatch through the same helper the /api/chases/<id>/start endpoint uses.
@@ -3253,6 +3371,17 @@ def execute_lighting_action(action_data, target_groups=None):
             "output": f"Stopped chase '{chase.get('Name')}'" if ok else "",
             "error": "" if ok else raw,
         }
+
+    elif action == "apply_palette":
+        ref = params.get("palette") or params.get("name") or params.get("id")
+        palette = palettes.find(_load_palettes()["palettes"], ref)
+        if palette is None:
+            return {"success": False, "output": "", "error": f"Palette not found: {ref}"}
+        fade = params.get("fade_ms", params.get("fade"))
+        fade_ms = _parse_time_ms(fade) if fade not in (None, "") else 0
+        updates = sorted((int(ch), int(v)) for ch, v in palette["values"].items())
+        ok = _look_fade(updates, fade_ms) if fade_ms else set_channel_values(updates)
+        return {"success": bool(ok), "output": f"Applied palette '{palette['name']}'", "error": ""}
 
     elif action == "start_effect":
         ref = params.get("effect") or params.get("name") or params.get("id")
@@ -3923,6 +4052,7 @@ def list_scenes():
                 s["swatch"] = _get_scene_swatch(s["id"], elem, mtime, fixtures=fixtures) if elem is not None else None
             except Exception:
                 s["swatch"] = None
+            s["fade_ms"] = _scene_fade_in_ms(elem) if elem is not None else 0
         return jsonify({"scenes": scenes})
     except Exception as e:
         return jsonify({"error": str(e), "scenes": []}), 500
@@ -3930,9 +4060,19 @@ def list_scenes():
 
 @app.route("/api/scenes/<scene_id>/activate", methods=["POST"])
 def activate_scene(scene_id):
-    """Apply an existing workspace scene live via WebSocket channel updates."""
+    """Apply an existing workspace scene live.
+
+    Optional body {"fade_ms": 3000} (or "fade": "3s") crossfades to it; by
+    default the scene's own fade-in time is used, and 0 snaps."""
+    body = request.get_json(silent=True) or {}
+    raw = body.get("fade_ms", body.get("fade")) if isinstance(body, dict) else None
+    fade_ms = None
+    if raw not in (None, ""):
+        fade_ms = _parse_time_ms(raw)
+        if fade_ms is None or fade_ms < 0 or fade_ms > cue_stack.MAX_TIME_MS:
+            return jsonify({"success": False, "error": "fade_ms must be a time from 0 to 1 hour"}), 400
     try:
-        result = apply_existing_scene_live(scene_id)
+        result = apply_existing_scene_live(scene_id, fade_ms)
         status = 200 if result["success"] else 404
         return jsonify({
             "success": result["success"],
@@ -3946,6 +4086,17 @@ def activate_scene(scene_id):
         }), status
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
+
+
+def _blind_values(raw) -> tuple[dict | None, str | None]:
+    """Levels edited blind (the Console's Blind mode) instead of the live
+    output: {"channel": level}. Returns (None, None) when not given."""
+    if raw in (None, {}):
+        return None, None
+    values, err = palettes.clean_values(raw)
+    if err:
+        return None, f"values: {err}"
+    return {int(ch): v for ch, v in values.items()}, None
 
 
 @app.route("/api/scenes/save", methods=["POST"])
@@ -4007,7 +4158,8 @@ def save_scene():
 def snapshot_scene():
     """Capture the current live channel state as a new saved scene.
 
-    Body: { "name": "My Scene Name", "path": "AI Generated" }
+    Body: { "name": "My Scene Name", "path": "AI Generated",
+            "values": {"1": 255, ...} }   # optional: levels edited blind, not the live output
     """
     try:
         data = request.get_json()
@@ -4015,8 +4167,11 @@ def snapshot_scene():
         if not name:
             return jsonify({"success": False, "error": "Scene name is required"}), 400
         path = data.get("path", "AI Generated").strip()
+        blind, err = _blind_values(data.get("values"))
+        if err:
+            return jsonify({"success": False, "error": err}), 400
 
-        scene_xml = _snapshot_current_state_as_xml(name, path)
+        scene_xml = _snapshot_current_state_as_xml(name, path, values=blind)
         if not scene_xml:
             return jsonify({"success": False, "error": "Could not read current channel values"}), 500
 
@@ -4037,10 +4192,12 @@ def snapshot_scene():
         return jsonify({"success": False, "error": str(e)}), 500
 
 
-def _snapshot_current_state_as_xml(name: str, path: str = "AI Generated") -> str:
-    """Build a QLC+ scene XML from the current live channel values."""
+def _snapshot_current_state_as_xml(name: str, path: str = "AI Generated", values: dict | None = None) -> str:
+    """Build a QLC+ scene XML from the current live channel values (or the
+    given {channel: level}, e.g. a look edited blind)."""
     fixtures = get_workspace_fixtures()
-    values = get_current_channel_values()
+    if values is None:
+        values = get_current_channel_values()
     if not values:
         return ""
 
@@ -4359,6 +4516,23 @@ def set_channel():
         })
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route("/api/channel_values", methods=["POST"])
+def put_channel_values():
+    """Put a set of levels on the rig: {"values": {"1": 255, ...}, "fade_ms": 0}.
+    Used by the Console's Blind mode to show a look edited off-line."""
+    body = request.get_json(silent=True) or {}
+    values, err = _blind_values(body.get("values"))
+    if err or not values:
+        return jsonify({"success": False, "error": err or "values is required"}), 400
+    fade = body.get("fade_ms", body.get("fade"))
+    fade_ms = _parse_time_ms(fade) if fade not in (None, "") else 0
+    if fade_ms is None or fade_ms < 0 or fade_ms > cue_stack.MAX_TIME_MS:
+        return jsonify({"success": False, "error": "fade_ms must be a time from 0 to 1 hour"}), 400
+    updates = sorted(values.items())
+    ok = _look_fade(updates, fade_ms) if fade_ms else set_channel_values(updates)
+    return jsonify({"success": bool(ok), "channels": len(updates)})
 
 
 @app.route("/api/channel_values", methods=["GET"])
@@ -5261,12 +5435,21 @@ def delete_scene(scene_id):
 
 @app.route("/api/scenes/<scene_id>", methods=["PATCH"])
 def rename_scene(scene_id):
-    """Rename a scene. Body: { "name": "New Name", "path": "AI Generated" }"""
+    """Rename a scene or set its fade-in.
+
+    Body: { "name": "New Name", "path": "AI Generated", "fade_ms": 2000 }
+    fade_ms is the scene's own fade-in (QLC+ <Speed FadeIn>), used when it's
+    recalled without a fade of its own."""
     data = request.get_json(silent=True) or {}
     new_name = (data.get("name") or "").strip()
     new_path = data.get("path")
-    if not new_name and new_path is None:
-        return jsonify({"success": False, "error": "Provide name and/or path"}), 400
+    fade_ms = None
+    if data.get("fade_ms", data.get("fade")) not in (None, ""):
+        fade_ms = _parse_time_ms(data.get("fade_ms", data.get("fade")))
+        if fade_ms is None or fade_ms < 0 or fade_ms > cue_stack.MAX_TIME_MS:
+            return jsonify({"success": False, "error": "fade_ms must be a time from 0 to 1 hour"}), 400
+    if not new_name and new_path is None and fade_ms is None:
+        return jsonify({"success": False, "error": "Provide name, path and/or fade_ms"}), 400
 
     try:
         with _WORKSPACE_LOCK:
@@ -5292,6 +5475,8 @@ def rename_scene(scene_id):
                 target.set("Name", new_name)
             if new_path is not None:
                 target.set("Path", new_path)
+            if fade_ms is not None:
+                _set_scene_fade_in(target, fade_ms)
             _atomic_write_tree(tree)
         return jsonify({
             "success": True,
@@ -5299,8 +5484,74 @@ def rename_scene(scene_id):
                 "id": target.get("ID"),
                 "name": target.get("Name"),
                 "path": target.get("Path", ""),
+                "fade_ms": _scene_fade_in_ms(target),
             },
         })
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+def _set_scene_fade_in(scene, fade_ms: int) -> None:
+    speeds = _find_children(scene, "Speed")
+    if speeds:
+        speeds[0].set("FadeIn", str(int(fade_ms)))
+        return
+    ns = "http://www.qlcplus.org/Workspace"
+    tag = f"{{{ns}}}Speed" if scene.tag.startswith("{") else "Speed"
+    speed = ET.Element(tag, {"FadeIn": str(int(fade_ms)), "FadeOut": "0", "Duration": "0"})
+    scene.insert(0, speed)
+
+
+def _find_scene_function(engine, scene_id):
+    needle = str(scene_id).strip().lower()
+    ns = "http://www.qlcplus.org/Workspace"
+    for func in list(engine.findall(f"{{{ns}}}Function")) + list(engine.findall("Function")):
+        if func.get("Type") == "Scene" and (
+                func.get("ID") == str(scene_id) or (func.get("Name") or "").lower() == needle):
+            return func
+    return None
+
+
+@app.route("/api/scenes/<scene_id>/record", methods=["POST"])
+def record_scene(scene_id):
+    """Update a scene from the rig: its levels become the current output.
+
+    Keeps the fixtures the scene already has; {"all": true} (or a scene with
+    no fixtures yet) takes every fixture in the workspace."""
+    data = request.get_json(silent=True) or {}
+    if _find_scene_element(scene_id) is None:
+        return jsonify({"success": False, "error": f"Scene not found: {scene_id}"}), 404
+    fixtures = {str(f["id"]): f for f in get_workspace_fixtures()}
+    values = get_current_channel_values()
+    if not values:
+        return jsonify({"success": False, "error": "Could not read current channel values"}), 503
+    try:
+        with _WORKSPACE_LOCK:
+            tree = ET.parse(WORKSPACE_PATH)
+            root = tree.getroot()
+            engine = _engine_element(root)
+            target = _find_scene_function(engine, scene_id) if engine is not None else None
+            if target is None:
+                return jsonify({"success": False, "error": f"Scene not found: {scene_id}"}), 404
+            existing = _find_children(target, "FixtureVal")
+            keep = [fv.get("ID") for fv in existing if fv.get("ID") in fixtures]
+            ids = list(fixtures) if data.get("all") or not keep else keep
+            for fv in existing:
+                target.remove(fv)
+            ns = "http://www.qlcplus.org/Workspace"
+            tag = f"{{{ns}}}FixtureVal" if target.tag.startswith("{") else "FixtureVal"
+            for fid in ids:
+                f = fixtures[fid]
+                pairs = []
+                for offset in range(int(f["channels"])):
+                    abs_ch = f["universe"] * 512 + f["address"] + offset + 1
+                    pairs.append(f"{offset},{int(values.get(abs_ch, 0) or 0)}")
+                el = ET.SubElement(target, tag, {"ID": fid})
+                el.text = ",".join(pairs)
+            _atomic_write_tree(tree)
+        _bust_scene_swatch_cache()
+        return jsonify({"success": True, "scene": {"id": target.get("ID"), "name": target.get("Name")},
+                        "fixtures": len(ids)})
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
 
@@ -5458,6 +5709,7 @@ def _do_blackout(target_groups=None):
         # and any effect, so neither can bring the rig back up a moment later.
         _cue_stack_cancel()
         _fx_stop(None, restore=False)
+        _look_cancel()
 
     updates = []
     for fixture in fixtures:
@@ -7790,11 +8042,25 @@ def _normalize_cue(raw_cue) -> dict:
     groups = raw_cue.get("groups") or None
 
     # Resolve the action portion
+    fade_raw = raw_cue.get("fade_ms", raw_cue.get("fade"))
+    fade = {}
+    if fade_raw not in (None, ""):
+        fade_ms = _parse_time_ms(fade_raw)
+        if fade_ms is None or fade_ms < 0 or fade_ms > cue_stack.MAX_TIME_MS:
+            return {"error": f"Cue 'fade' is not a time from 0 to 1 hour: {fade_raw!r}"}
+        fade = {"fade_ms": fade_ms}
     if "scene" in raw_cue:
         return {
             "at_ms": at_ms,
             "action": "activate_scene",
-            "parameters": {"scene": raw_cue["scene"]},
+            "parameters": {"scene": raw_cue["scene"], **fade},
+            "groups": groups,
+        }
+    if "palette" in raw_cue:
+        return {
+            "at_ms": at_ms,
+            "action": "apply_palette",
+            "parameters": {"palette": raw_cue["palette"], **fade},
             "groups": groups,
         }
     if "chase" in raw_cue:
@@ -7813,7 +8079,7 @@ def _normalize_cue(raw_cue) -> dict:
         } if isinstance(raw_cue.get("parameters", {}) or {}, dict) else {
             "error": "Cue 'parameters' must be an object",
         }
-    return {"error": "Cue must have 'scene', 'chase', or 'action'"}
+    return {"error": "Cue must have 'scene', 'palette', 'chase', or 'action'"}
 
 
 def _validate_cue_action(cue: dict) -> str | None:
@@ -7834,6 +8100,14 @@ def _validate_cue_action(cue: dict) -> str | None:
         chase_ref = params.get("chase") or params.get("name") or params.get("id")
         if _find_function_element(chase_ref, function_type="Chaser") is None:
             return f"Chase not found: {chase_ref!r}"
+    elif action == "apply_palette":
+        ref = params.get("palette") or params.get("name") or params.get("id")
+        if palettes.find(_load_palettes()["palettes"], ref) is None:
+            return f"Palette not found: {ref!r}"
+    elif action == "start_effect":
+        ref = params.get("effect") or params.get("name") or params.get("id")
+        if effects.find(_load_effects()["effects"], ref) is None:
+            return f"Effect not found: {ref!r}"
     return None
 
 
@@ -8979,6 +9253,7 @@ def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None) -> tuple[dic
         return _cue_stack_state(), f"Cue {number} has no look: {_cue_look_label(cue)}", 400
 
     _cue_stack_cancel()
+    _look_cancel()                     # a scene still fading in would fight the cue
     rt["run"] += 1
     rt.update(stack_id=stack["id"], index=index, cue_id=cue["id"], blackout=False)
     _cue_stack_effects(cue)
@@ -9123,7 +9398,8 @@ def record_cue(stack_ref):
     """Add a cue holding what the rig is showing now.
 
     Body (all optional): {"number": 4, "label": "", "note": "", "fade": "3s",
-                          "groups": ["front"]}   # default: every fixture
+                          "groups": ["front"],   # default: every fixture
+                          "values": {"1": 255}}  # levels edited blind instead of the output
     Recording onto an existing number replaces that cue's look and keeps its
     other settings unless given.
     """
@@ -9139,7 +9415,10 @@ def record_cue(stack_ref):
         channels.extend(_absolute_channel(fixture, off) for off in range(int(fixture.get("channels", 0))))
     if not channels:
         return jsonify({"success": False, "error": "No fixtures to record"}), 400
-    live = get_current_channel_values(max(channels))
+    blind, err = _blind_values(body.get("values"))
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+    live = blind if blind is not None else get_current_channel_values(max(channels))
     values = {str(ch): int(live.get(ch, 0)) for ch in channels}
     cues = stack.get("cues", [])
     number = body.get("number") if body.get("number") not in (None, "") else cue_stack.next_number(cues)
@@ -9677,12 +9956,18 @@ def record_palette(ref):
 
 @app.route("/api/palettes/<ref>/apply", methods=["POST"])
 def apply_palette(ref):
-    """Put the palette's levels on the rig now."""
+    """Put the palette's levels on the rig now. Optional {"fade_ms": 2000}
+    crossfades to them."""
     _, palette, missing = _palette_or_404(ref)
     if missing:
         return missing
+    body = request.get_json(silent=True) or {}
+    fade = body.get("fade_ms", body.get("fade")) if isinstance(body, dict) else None
+    fade_ms = _parse_time_ms(fade) if fade not in (None, "") else 0
+    if fade_ms is None or fade_ms < 0 or fade_ms > cue_stack.MAX_TIME_MS:
+        return jsonify({"success": False, "error": "fade_ms must be a time from 0 to 1 hour"}), 400
     updates = sorted((int(ch), int(v)) for ch, v in palette["values"].items())
-    ok = set_channel_values(updates)
+    ok = _look_fade(updates, fade_ms) if fade_ms else set_channel_values(updates)
     return jsonify({"success": bool(ok), "palette": {"id": palette["id"], "name": palette["name"]},
                     "channels": len(updates)})
 

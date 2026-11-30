@@ -216,7 +216,7 @@
     </div>
 
     <div class="picker" id="picker" hidden>
-        <h2>Pick the cue stack to run</h2>
+        <h2>Pick what to run</h2>
         <p>Build stacks on the Cue lists tab. GO, Back and Blackout are all you can do here.</p>
         <div class="picker-list" id="pickerList"></div>
     </div>
@@ -306,11 +306,103 @@
             if (r.ok) {
                 lastOk = Date.now();
                 setConnected(true);
+                if (isList()) await pollList();
                 apply(r.body);
             }
         } catch { /* timeout or network: the watchdog decides */ }
         setTimeout(poll, POLL_MS);
     }
+
+    // ── Timed cue lists ──
+    const isList = () => !!(chosen && chosen.kind === 'list');
+    let listState = null;            // {cues (sorted), runtime, duration_ms, at (performance.now of the fetch)}
+
+    async function pollList() {
+        const id = chosen.id;
+        const r = await api(`/api/cue_lists/${encodeURIComponent(id)}`);
+        if (!isList() || chosen.id !== id) return;
+        if (r.status === 404) { chosen = null; store.set(null); listState = null; render(); return; }
+        if (!r.ok) return;
+        const cl = r.body.cue_list;
+        chosen.name = cl.name;
+        const before = listSig();
+        listState = { cues: [...cl.cues].sort((a, b) => a.at_ms - b.at_ms), runtime: cl.runtime || { running: false },
+                      duration_ms: cl.duration_ms || 0, at: performance.now() };
+        if (listSig() !== before) render();
+    }
+
+    const listSig = () => listState ? JSON.stringify([listState.runtime.running, listState.runtime.paused,
+        listState.cues.length, listIndex(listElapsed())]) : '';
+
+    function listElapsed() {
+        if (!listState || !listState.runtime.running) return 0;
+        const rt = listState.runtime;
+        return rt.paused ? rt.elapsed_ms : rt.elapsed_ms + (performance.now() - listState.at);
+    }
+
+    function listIndex(ms) {
+        if (!listState) return -1;
+        let idx = -1;
+        listState.cues.forEach((c, i) => { if (c.at_ms <= ms) idx = i; });
+        return idx;
+    }
+
+    function listCueLabel(c) {
+        const p = c.parameters || {};
+        if (c.action === 'activate_scene') return p.scene || 'Scene';
+        if (c.action === 'start_chase') return `Chase: ${p.chase || ''}`;
+        if (c.action === 'apply_palette') return `Palette: ${p.palette || ''}`;
+        if (c.action === 'start_effect') return `Start ${p.effect || 'effect'}`;
+        if (c.action === 'stop_effect') return p.effect ? `Stop ${p.effect}` : 'Stop effects';
+        if (c.action === 'blackout') return 'Blackout';
+        return c.action;
+    }
+
+    const clock = (ms) => {
+        const t = Math.max(0, Math.floor(ms / 1000));
+        return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+    };
+
+    function listCueHtml(c, i, extra) {
+        if (!c) return null;
+        return `<div class="cue-head"><span class="cue-num">${i + 1}</span><span class="cue-label">${esc(listCueLabel(c))}</span></div>` +
+            `<div class="cue-note">${esc(extra)}</div>`;
+    }
+
+    function renderList() {
+        const ls = listState;
+        $('title').innerHTML = `<b>${esc(chosen.name || '…')}</b> <span style="color:var(--text-40)">· timed cue list</span>`;
+        if (!ls) { $('nowBody').innerHTML = cueHtml(null, '…'); $('nextBody').innerHTML = cueHtml(null, '…'); renderControls(); return; }
+        const ms = listElapsed();
+        const i = ls.runtime.running ? listIndex(ms) : -1;
+        const cur = i >= 0 ? ls.cues[i] : null;
+        const nxt = ls.runtime.running ? ls.cues[i + 1] : ls.cues[0];
+        $('nowBody').innerHTML = listCueHtml(cur, i, cur ? `at ${clock(cur.at_ms)}` : '') || cueHtml(null, ls.runtime.running ? 'Starting…' : 'Not started');
+        $('nextBody').innerHTML = (nxt && listCueHtml(nxt, ls.cues.indexOf(nxt), `at ${clock(nxt.at_ms)}`)) ||
+            cueHtml(null, ls.runtime.running ? 'End of the list' : 'No cues');
+        $('nowPos').textContent = `${ls.cues.length} cues`;
+        renderListClock();
+        renderControls();
+        renderBanners();
+    }
+
+    function renderListClock() {
+        cancelAnimationFrame(raf);
+        const ls = listState;
+        if (!isList() || !ls) return;
+        const tick = () => {
+            const ms = listElapsed();
+            const dur = ls.duration_ms || (ls.cues.length ? ls.cues[ls.cues.length - 1].at_ms : 0);
+            $('fadeFill').style.width = dur ? Math.min(100, ms / dur * 100) + '%' : '0%';
+            const nxt = ls.runtime.running ? ls.cues[listIndex(ms) + 1] : null;
+            const status = !ls.runtime.running ? 'Stopped' : ls.runtime.paused ? 'Paused' : (nxt ? `next in ${clock(nxt.at_ms - ms)}` : 'Last cue');
+            $('fadeLabel').textContent = `${clock(ms)} / ${clock(dur)} · ${status}${ls.runtime.external ? ' · following OSC time' : ''}`;
+            if (listSig() !== lastListTick) { lastListTick = listSig(); renderList(); return; }
+            if (ls.runtime.running && !ls.runtime.paused) raf = requestAnimationFrame(tick);
+        };
+        tick();
+    }
+    let lastListTick = '';
     setInterval(() => { if (lastOk && Date.now() - lastOk > DOWN_AFTER_MS) setConnected(false); }, 250);
     setTimeout(() => { if (!lastOk) setConnected(false); }, DOWN_AFTER_MS + 500);
 
@@ -324,23 +416,32 @@
         const changed = sig(s) !== lastSig;
         const blackoutChanged = !state || state.blackout !== s.blackout;
         state = s;
-        if (s.active && s.stack) {
-            if (!chosen || chosen.id !== s.stack.id) chosen = { id: s.stack.id, name: s.stack.name, cues: null };
+        if (s.active && s.stack && !isList()) {
+            if (!chosen || chosen.id !== s.stack.id) chosen = { kind: 'stack', id: s.stack.id, name: s.stack.name, cues: null };
             store.set(s.stack.id);
         } else if (!chosen) {
             const saved = store.get();
             if (saved) loadChosen(saved);
         }
-        if (changed) { lastSig = sig(s); render(); }
+        if (changed && !isList()) { lastSig = sig(s); render(); }
         if (blackoutChanged) renderBanners();
     }
 
     async function loadChosen(id) {
+        if (String(id).startsWith('list:')) {
+            const listId = String(id).slice(5);
+            store.set(id);
+            chosen = { kind: 'list', id: listId, name: '', cues: null };
+            listState = null;
+            try { await pollList(); } catch { /* the next poll retries */ }
+            render();
+            return;
+        }
         store.set(id);
-        chosen = { id, name: '', cues: null };
+        chosen = { kind: 'stack', id, name: '', cues: null };
         try {
             const r = await api(`/api/cue_stacks/${encodeURIComponent(id)}`);
-            if (r.ok) chosen = { id, name: r.body.cue_stack.name, cues: r.body.cue_stack.cues };
+            if (r.ok) chosen = { kind: 'stack', id, name: r.body.cue_stack.name, cues: r.body.cue_stack.cues };
             else if (r.status === 404) { chosen = null; store.set(null); }
         } catch { /* try again on the next poll */ chosen = null; }
         render();
@@ -352,11 +453,14 @@
         $('changeBtn').hidden = true;
         $('title').innerHTML = 'Show mode';
         try {
-            const r = await api('/api/cue_stacks', {}, 3000);
+            const [r, rl] = await Promise.all([api('/api/cue_stacks', {}, 3000), api('/api/cue_lists', {}, 3000)]);
             const stacks = (r.body && r.body.cue_stacks) || [];
-            $('pickerList').innerHTML = stacks.length
-                ? stacks.map(s => `<button class="pick" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><span>${s.cue_count} cue${s.cue_count === 1 ? '' : 's'}</span></button>`).join('')
-                : '<p>No cue stacks yet.</p>';
+            const lists = (rl.body && rl.body.cue_lists) || [];
+            const plural = (n) => `${n} cue${n === 1 ? '' : 's'}`;
+            $('pickerList').innerHTML = (stacks.length || lists.length)
+                ? stacks.map(s => `<button class="pick" data-id="${esc(s.id)}"><b>${esc(s.name)}</b><span>Cue stack · ${plural(s.cue_count)}, fired with GO</span></button>`).join('') +
+                  lists.map(l => `<button class="pick" data-id="list:${esc(l.id)}"><b>${esc(l.name)}</b><span>Timed cue list · ${plural(l.cue_count)} · ${esc(l.duration || '')}</span></button>`).join('')
+                : '<p>No cue stacks or cue lists yet.</p>';
             $('pickerList').querySelectorAll('.pick').forEach(b => b.onclick = () => loadChosen(b.dataset.id));
         } catch {
             $('pickerList').innerHTML = '<p>Couldn’t load the cue stacks. Retrying…</p>';
@@ -378,6 +482,7 @@
         $('picker').hidden = true;
         $('main').hidden = false;
         $('changeBtn').hidden = false;
+        if (isList()) { renderList(); return; }
         const here = activeHere();
         const name = (here && state.stack.name) || chosen.name || '…';
         $('title').innerHTML = `<b>${esc(name)}</b>`;
@@ -430,6 +535,22 @@
     }
 
     function renderControls() {
+        if (isList()) {
+            const rt = listState ? listState.runtime : { running: false };
+            const go = $('goBtn');
+            go.firstChild.textContent = !rt.running ? 'GO' : rt.paused ? 'RESUME' : 'PAUSE';
+            go.style.fontSize = rt.running ? 'clamp(2.75rem, 7vw, 5.5rem)' : '';
+            $('goHint').textContent = !rt.running ? 'start from the top' : rt.paused ? 'carry on from here' : 'hold the look and the time';
+            go.disabled = connected !== true || busy || !listState || !listState.cues.length;
+            const back = $('backBtn');
+            back.textContent = 'Hold to stop';
+            back.disabled = connected !== true || !rt.running;
+            $('blackBtn').disabled = connected !== true;
+            return;
+        }
+        $('goBtn').firstChild.textContent = 'GO';
+        $('goBtn').style.fontSize = '';
+        if ($('backBtn').textContent !== 'Back') $('backBtn').textContent = 'Back';
         const here = activeHere();
         const next = here ? state.next : (chosen && chosen.cues && chosen.cues[0]);
         $('goBtn').disabled = connected !== true || busy || !next;
@@ -448,12 +569,15 @@
         if (!chosen || connected !== true) return;
         busy = true; renderControls();
         try {
-            const path = action === 'blackout' ? '/api/blackout' : `/api/cue_stacks/${encodeURIComponent(chosen.id)}/${action}`;
+            const path = action === 'blackout' ? '/api/blackout'
+                : isList() ? `/api/cue_lists/${encodeURIComponent(chosen.id)}/${action}`
+                : `/api/cue_stacks/${encodeURIComponent(chosen.id)}/${action}`;
             const r = await api(path, { method: 'POST', body: JSON.stringify(body || {}) }, 3000);
             if (r.body && r.body.state) apply(r.body.state);
             if (!r.ok) say(r.body.error || `Didn’t work (${r.status})`);
             else say('');
             if (action === 'blackout' && r.ok) { state = { ...(state || {}), blackout: true }; renderBanners(); }
+            if (isList() && action !== 'blackout') await pollList();
         } catch {
             say('No answer from the lights');
         } finally {
@@ -465,12 +589,19 @@
         const now = Date.now();
         if (now - lastGo < GO_LOCKOUT_MS || $('goBtn').disabled) return;
         lastGo = now;
+        if (isList()) {
+            const rt = listState ? listState.runtime : { running: false };
+            send(!rt.running ? 'go' : rt.paused ? 'resume' : 'pause');
+            return;
+        }
         send('go');
     }
-    function back() { if (!$('backBtn').disabled) send('back'); }
+    function back() { if (!isList() && !$('backBtn').disabled) send('back'); }
 
     $('goBtn').onclick = (e) => { e.currentTarget.blur(); go(); };
     $('backBtn').onclick = (e) => { e.currentTarget.blur(); back(); };
+    // In cue list mode the same button stops the list, and needs a hold.
+    holdableWhen($('backBtn'), 1000, () => isList(), () => send('stop'));
     $('blackBtn').onclick = (e) => { e.currentTarget.blur(); send('blackout'); };
 
     // Bluetooth page-turner pedals and keyboards: they send these keys.
@@ -495,8 +626,23 @@
         el.addEventListener('contextmenu', (e) => e.preventDefault());
         el.addEventListener('click', (e) => e.preventDefault());
     }
+    function holdableWhen(el, ms, active, done) {
+        let start = 0, frame = 0;
+        const stop = () => { cancelAnimationFrame(frame); start = 0; el.style.removeProperty('--held'); el.classList.remove('hold'); };
+        const step = () => {
+            const p = Math.min(1, (performance.now() - start) / ms);
+            el.style.setProperty('--held', p);
+            if (p >= 1) { stop(); done(); } else frame = requestAnimationFrame(step);
+        };
+        el.addEventListener('pointerdown', () => {
+            if (!active() || el.disabled) return;
+            el.classList.add('hold');
+            start = performance.now(); step();
+        });
+        ['pointerup', 'pointerleave', 'pointercancel'].forEach(t => el.addEventListener(t, () => { if (start) stop(); }));
+    }
     holdable($('exitBtn'), 1500, () => { location.href = '/'; });
-    holdable($('changeBtn'), 1500, () => { chosen = null; store.set(null); lastSig = ''; showPicker(); });
+    holdable($('changeBtn'), 1500, () => { chosen = null; listState = null; store.set(null); lastSig = ''; showPicker(); });
 
     // ── Keep the screen on ──
     let wakeLock = null;
