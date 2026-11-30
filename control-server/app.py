@@ -59,6 +59,8 @@ import chat_store
 import cue_stack
 import fixture_definitions
 import midi_engine
+import preshow
+import show_snapshot
 from audio_engine import _engine as _audio_engine
 from audio_engine import bpm_to_interval_ms
 from event_bus import EventBus, format_sse, parse_filter
@@ -8996,6 +8998,323 @@ def cue_stack_release(stack_ref):
         return jsonify({"success": False, "error": f"{stack['name']} isn't the active cue stack",
                         "state": _cue_stack_state()}), 409
     return jsonify({"success": True, "state": _cue_stack_release()})
+
+
+# ---------------------------------------------------------------------------
+# Pre-show check and show snapshots (#143) — see preshow.py, show_snapshot.py
+# ---------------------------------------------------------------------------
+#
+# The check gathers facts (the /healthz payload, power flags, services,
+# Wi-Fi) and preshow.evaluate() turns them into a verdict. The fixture walk
+# is operator-driven: the UI flashes each fixture through the identify route
+# and records a pass or fail here, in memory (a restart starts a new walk).
+#
+# A snapshot zips every piece of show state into SNAPSHOT_DIR. Restore takes
+# an automatic snapshot first, so a restore can itself be undone.
+
+SNAPSHOT_DIR = WORKSPACE_DIR / "snapshots"
+SNAPSHOT_MAX_UPLOAD_BYTES = show_snapshot.MAX_TOTAL_BYTES
+SNAPSHOT_KEEP_AUTO = 10            # automatic "before restore" snapshots kept
+
+_preshow_walk: dict = {"results": {}, "updated": None}
+
+
+def _preshow_system_facts() -> dict:
+    """Pi-only facts. Each is None where it can't be measured (a laptop)."""
+    import shutil as _shutil
+
+    facts: dict = {"power": None, "temp_c": None, "disk": None, "services": None, "wifi": None}
+    try:
+        millic = _read_first_line("/sys/class/thermal/thermal_zone0/temp")
+        facts["temp_c"] = round(int(millic) / 1000.0, 1) if millic and millic.isdigit() else None
+    except Exception:
+        pass
+    try:
+        usage = _shutil.disk_usage(str(WORKSPACE_DIR))
+        facts["disk"] = {"free_gb": round(usage.free / (1024 ** 3), 1),
+                         "used_pct": round(usage.used / usage.total * 100, 1)}
+    except Exception:
+        pass
+    if IS_LOCAL and not MOCK_DMX:
+        vc = execute_command("vcgencmd get_throttled")
+        facts["power"] = _decode_throttled(vc["output"]) if vc["success"] else None
+        facts["services"] = {label: _systemd_unit_state(unit) for label, unit in LOG_ALLOWED_SERVICES.items()
+                             if label not in ("nginx", "dmx-monitor")}
+        wifi = execute_command("nmcli -t -f ACTIVE,SSID,SIGNAL dev wifi")
+        facts["wifi"] = preshow.parse_nmcli_wifi(wifi["output"]) if wifi["success"] else None
+    return facts
+
+
+def _preshow_report() -> dict:
+    health, _ok = _healthz_status()
+    fixtures = [{"id": f["id"], "name": f["name"]} for f in get_workspace_fixtures()]
+    facts = {
+        "health": health,
+        "fixtures": fixtures,
+        "walk": _preshow_walk["results"],
+        "addresses": _local_ipv4_addresses(),
+        **_preshow_system_facts(),
+    }
+    report = preshow.evaluate(facts)
+    return {
+        **report,
+        "checked_at": time.time(),
+        "fixtures": [{**f, "walk": _preshow_walk["results"].get(str(f["id"]))} for f in fixtures],
+        "addresses": facts["addresses"],
+    }
+
+
+@app.route("/api/preshow", methods=["GET"])
+def preshow_check():
+    """The pre-show check: one verdict plus every check behind it."""
+    return jsonify({"success": True, **_preshow_report()})
+
+
+@app.route("/api/preshow/walk", methods=["POST"])
+def preshow_walk():
+    """Record the operator's verdict for one fixture in the walk.
+
+    Body: {"fixture_id": 3, "result": "pass" | "fail" | null}   (null clears it)
+    or {"reset": true} to start the walk again.
+    """
+    body = request.get_json(silent=True) or {}
+    if body.get("reset"):
+        _preshow_walk["results"] = {}
+        _preshow_walk["updated"] = time.time()
+        return jsonify({"success": True, "walk": {}})
+    try:
+        fixture_id = int(body.get("fixture_id"))
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "error": "fixture_id is required"}), 400
+    if not any(int(f["id"]) == fixture_id for f in get_workspace_fixtures()):
+        return jsonify({"success": False, "error": f"Fixture {fixture_id} not found"}), 404
+    result = body.get("result")
+    if result is None:
+        _preshow_walk["results"].pop(str(fixture_id), None)
+    elif result in preshow.WALK_RESULTS:
+        _preshow_walk["results"][str(fixture_id)] = result
+    else:
+        return jsonify({"success": False, "error": "result must be \"pass\", \"fail\" or null"}), 400
+    _preshow_walk["updated"] = time.time()
+    return jsonify({"success": True, "walk": _preshow_walk["results"]})
+
+
+def _snapshot_paths() -> dict:
+    """Snapshot member → where it lives right now."""
+    return {
+        "workspace.qxw": WORKSPACE_PATH,
+        "cue_lists.json": CUE_LISTS_FILE,
+        "cue_stacks.json": CUE_STACKS_FILE,
+        "fixture_groups.json": _groups_file(),
+        "midi_mappings.json": MIDI_MAPPINGS_FILE,
+        "osc.json": OSC_SETTINGS_FILE,
+        "stage_layout.json": STAGE_LAYOUT_FILE,
+        "audio_chases.json": AUDIO_CHASES_FILE,
+    }
+
+
+def _snapshot_collect() -> dict:
+    files = {}
+    for member, path in _snapshot_paths().items():
+        if path.exists():
+            files[member] = path.read_bytes()
+    background = _stage_background_file()
+    if background is not None:
+        files[background.name] = background.read_bytes()
+    return files
+
+
+def _snapshot_save(name: str, note: str = "", auto: bool = False) -> dict:
+    files = _snapshot_collect()
+    if "workspace.qxw" not in files:
+        raise FileNotFoundError("There is no workspace to snapshot")
+    created = time.time()
+    data = show_snapshot.pack(name, files, created=created, workspace_name=_active_workspace_name(),
+                              note=("auto" if auto else note))
+    SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
+    file = show_snapshot.file_name(name, created)
+    path = SNAPSHOT_DIR / file
+    n = 1
+    while path.exists():                              # two saves in one second
+        n += 1
+        file = show_snapshot.file_name(f"{name} {n}", created)
+        path = SNAPSHOT_DIR / file
+    _write_file_atomic(path, data)
+    if auto:
+        _snapshot_prune_auto()
+    manifest = show_snapshot.read_manifest(data) or {}
+    return show_snapshot.describe(manifest, file, len(data))
+
+
+def _snapshot_prune_auto() -> None:
+    autos = [s for s in _snapshot_list() if s["note"] == "auto"]
+    for old in autos[SNAPSHOT_KEEP_AUTO:]:
+        (SNAPSHOT_DIR / old["file"]).unlink(missing_ok=True)
+
+
+def _snapshot_list() -> list:
+    """Saved snapshots, newest first."""
+    if not SNAPSHOT_DIR.is_dir():
+        return []
+    out = []
+    for path in SNAPSHOT_DIR.glob("*.zip"):
+        if not show_snapshot.safe_file(path.name):
+            continue
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        manifest = show_snapshot.read_manifest(data)
+        if manifest is not None:
+            out.append(show_snapshot.describe(manifest, path.name, len(data)))
+    out.sort(key=lambda s: (s["created"] or 0, s["file"]), reverse=True)
+    return out
+
+
+def _write_file_atomic(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def _snapshot_restore(manifest: dict, files: dict) -> dict:
+    """Put every piece of show state back from a validated snapshot.
+    Members the snapshot doesn't have are cleared, so the result is exactly
+    the show as it was saved."""
+    before = _snapshot_save(f"Before restoring {manifest.get('name') or 'a snapshot'}", auto=True)
+
+    # Anything running would keep playing the old show.
+    _cue_stack_release()
+    with _active_cue_lists_lock:
+        running = list(_active_cue_lists)
+    for cl_id in running:
+        _stop_cue_list(cl_id)
+
+    ws_name = str(manifest.get("workspace_name") or "default")
+    if _safe_workspace_name(f"{ws_name}.qxw"):
+        _set_active_workspace_name(ws_name)
+    workspace = files["workspace.qxw"]
+    _write_file_atomic(WORKSPACE_PATH, workspace)
+    autostart = WORKSPACE_DIR / "autostart.qxw"
+    if autostart.exists():
+        _write_file_atomic(autostart, workspace)
+    named = WORKSPACE_DIR / f"{ws_name}.qxw"
+    if ws_name != "default" and _safe_workspace_name(named.name) and named != WORKSPACE_PATH:
+        _write_file_atomic(named, workspace)
+
+    for member, path in _snapshot_paths().items():   # groups resolve after the pointer moved
+        if member == "workspace.qxw":
+            continue
+        if member in files:
+            _write_file_atomic(path, files[member])
+        else:
+            path.unlink(missing_ok=True)
+    old_bg = _stage_background_file()
+    if old_bg is not None:
+        old_bg.unlink(missing_ok=True)
+    for member, content in files.items():
+        if member.startswith("stage_background."):
+            _write_file_atomic(STAGE_LAYOUT_FILE.parent / member, content)
+
+    if _osc_feedback is not None:
+        settings = _load_osc_settings(_osc_config)
+        _osc_feedback.configure(settings["mode"], settings["host"], settings["port"])
+    _bust_scene_swatch_cache()
+    _preshow_walk["results"] = {}
+    restart = _restart_qlc() if IS_LOCAL and not MOCK_DMX else {"success": False, "error": "not on the Pi"}
+    _emit("group_modified", {"group_name": None, "action": "restored"})
+    _emit_cue_stack_state()
+    return {
+        "restored": manifest.get("name"),
+        "workspace_name": ws_name,
+        "before": before,
+        "qlc_restarted": bool(restart.get("success")),
+    }
+
+
+@app.route("/api/snapshots", methods=["GET"])
+def list_snapshots():
+    return jsonify({"success": True, "snapshots": _snapshot_list()})
+
+
+@app.route("/api/snapshots", methods=["POST"])
+def save_snapshot():
+    """Save the whole show. Body: {"name": "Opening night", "note": ""}."""
+    body = request.get_json(silent=True) or {}
+    name = show_snapshot.clean_name(body.get("name")) or time.strftime("Snapshot %b %d %H:%M")
+    try:
+        snap = _snapshot_save(name, note=body.get("note") or "")
+    except FileNotFoundError as e:
+        return jsonify({"success": False, "error": str(e)}), 409
+    return jsonify({"success": True, "snapshot": snap})
+
+
+@app.route("/api/snapshots/upload", methods=["POST"])
+def upload_snapshot():
+    """Add a snapshot file (multipart field ``file``) from another Pi or a backup."""
+    request.max_content_length = SNAPSHOT_MAX_UPLOAD_BYTES + _MULTIPART_OVERHEAD_BYTES
+    upload = request.files.get("file")
+    if upload is None:
+        return jsonify({"success": False, "error": "Send the snapshot as the 'file' field"}), 400
+    data = upload.read(SNAPSHOT_MAX_UPLOAD_BYTES + 1)
+    if len(data) > SNAPSHOT_MAX_UPLOAD_BYTES:
+        return jsonify({"success": False, "error": "The snapshot is too large"}), 413
+    manifest, _files, err = show_snapshot.unpack(data)
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+    name = show_snapshot.clean_name(manifest.get("name")) or "Uploaded snapshot"
+    created = manifest.get("created") if isinstance(manifest.get("created"), (int, float)) else time.time()
+    file = show_snapshot.file_name(name, created)
+    path = SNAPSHOT_DIR / file
+    if path.exists():
+        return jsonify({"success": False, "error": "That snapshot is already here", "file": file}), 409
+    _write_file_atomic(path, data)
+    return jsonify({"success": True, "snapshot": show_snapshot.describe(manifest, file, len(data))})
+
+
+def _snapshot_path_or_404(file):
+    if not show_snapshot.safe_file(file):
+        return None
+    path = SNAPSHOT_DIR / file
+    return path if path.is_file() else None
+
+
+@app.route("/api/snapshots/<file>", methods=["GET"])
+def download_snapshot(file):
+    path = _snapshot_path_or_404(file)
+    if path is None:
+        return jsonify({"success": False, "error": "Snapshot not found"}), 404
+    return send_file(str(path), mimetype="application/zip", as_attachment=True, download_name=file)
+
+
+@app.route("/api/snapshots/<file>", methods=["DELETE"])
+def delete_snapshot(file):
+    path = _snapshot_path_or_404(file)
+    if path is None:
+        return jsonify({"success": False, "error": "Snapshot not found"}), 404
+    path.unlink()
+    return jsonify({"success": True})
+
+
+@app.route("/api/snapshots/<file>/restore", methods=["POST"])
+def restore_snapshot(file):
+    """Replace the whole show with a snapshot. Body must be {"confirm": true}.
+    The current show is saved as an automatic snapshot first."""
+    body = request.get_json(silent=True) or {}
+    if body.get("confirm") is not True:
+        return jsonify({"success": False, "error": "Restoring replaces the whole show: send {\"confirm\": true}"}), 400
+    path = _snapshot_path_or_404(file)
+    if path is None:
+        return jsonify({"success": False, "error": "Snapshot not found"}), 404
+    manifest, files, err = show_snapshot.unpack(path.read_bytes())
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+    try:
+        result = _snapshot_restore(manifest, files)
+    except OSError as e:
+        return jsonify({"success": False, "error": f"Restore failed: {e}"}), 500
+    return jsonify({"success": True, **result})
 
 
 # ---------------------------------------------------------------------------

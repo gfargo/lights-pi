@@ -957,6 +957,46 @@
         .result-bar.ok { color: var(--signal-green); border-left-color: var(--signal-green-deep); }
         .result-bar.err { color: var(--signal-red); border-left-color: var(--signal-red-deep); }
 
+        /* ── Pre-show check and snapshots (#143) ── */
+        .pre-verdict {
+            padding: 0.85rem 1rem; font-size: var(--fs-title); font-weight: 600; color: var(--paper-60);
+            background: var(--ink); border-left: 3px solid var(--rule-strong);
+        }
+        .pre-verdict.ok { color: var(--signal-green); border-left-color: var(--signal-green); }
+        .pre-verdict.warn { color: var(--signal-amber); border-left-color: var(--signal-amber); }
+        .pre-verdict.err { color: var(--signal-red); border-left-color: var(--signal-red); }
+        .pre-verdict small { display: block; font-size: var(--fs-small); font-weight: 400; color: var(--paper-60); margin-top: 0.2rem; }
+        .pre-checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 0.5rem; margin-top: 0.75rem; }
+        .pre-check { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.1rem 0.6rem; padding: 0.6rem 0.75rem; background: var(--ink); border: 1px solid var(--rule); }
+        .pre-check .pc-mark { grid-row: span 2; font-family: var(--font-mono); font-weight: 600; width: 1.4rem; text-align: center; }
+        .pre-check .pc-label { font-size: var(--fs-small); color: var(--paper); }
+        .pre-check .pc-detail { font-size: var(--fs-meta); color: var(--paper-60); overflow-wrap: anywhere; }
+        .pre-check.ok .pc-mark { color: var(--signal-green); }
+        .pre-check.warn .pc-mark { color: var(--signal-amber); }
+        .pre-check.fail { border-color: var(--signal-red-deep); }
+        .pre-check.fail .pc-mark { color: var(--signal-red); }
+        .pre-check.skip .pc-mark, .pre-check.skip .pc-label { color: var(--paper-40); }
+        .pre-walk-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem; margin: 1.25rem 0 0.5rem; }
+        .pre-walk { display: grid; gap: 0.35rem; }
+        .pre-fx { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 0.4rem; align-items: center; padding: 0.35rem 0.5rem 0.35rem 0.75rem; background: var(--ink); border: 1px solid var(--rule); }
+        .pre-fx-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .pre-fx-name small { color: var(--paper-50); margin-left: 0.4rem; font-size: var(--fs-meta); }
+        .pre-fx button { min-height: var(--hit); }
+        .pre-fx button[aria-pressed="true"].pass { color: var(--signal-green); border-color: var(--signal-green-deep); }
+        .pre-fx button[aria-pressed="true"].fail { color: var(--signal-red); border-color: var(--signal-red-deep); }
+        .snap-list { display: grid; gap: 0.35rem; margin-top: 0.75rem; }
+        .snap-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem 0.75rem; align-items: center; padding: 0.55rem 0.75rem; background: var(--ink); border: 1px solid var(--rule); }
+        .snap-name { color: var(--paper); overflow-wrap: anywhere; }
+        .snap-meta { font-size: var(--fs-meta); color: var(--paper-50); }
+        .snap-actions { display: flex; gap: 0.35rem; flex-wrap: wrap; justify-content: flex-end; }
+        .snap-actions a { text-decoration: none; display: inline-flex; align-items: center; }
+        @media (max-width: 600px) {
+            .snap-row { grid-template-columns: 1fr; }
+            .snap-actions { justify-content: flex-start; }
+            .pre-fx { grid-template-columns: minmax(0, 1fr) auto auto; }
+            .pre-fx .pre-fx-flash { grid-column: 1 / -1; order: 5; }
+        }
+
         /* ── RF scan (2.4 GHz WiFi vs wireless DMX) ── */
         .rf-spectrum {
             display: flex; align-items: flex-end; gap: 0.25rem;
@@ -2406,6 +2446,40 @@
             <div class="section-title">Diagnostics</div>
             <div class="panel-grid">
 
+            <div class="tool-panel span-2" data-eyebrow="Before doors">
+                <div class="tool-header">
+                    <span class="tool-title">Pre-show check</span>
+                    <button class="btn-secondary btn-tiny" onclick="loadPreshow()">Run check</button>
+                </div>
+                <div id="preshowVerdict" class="pre-verdict" aria-live="polite">Run the check to see if the rig is ready.</div>
+                <div id="preshowChecks" class="pre-checks"></div>
+                <div class="pre-walk-head">
+                    <div>
+                        <div class="tool-title" style="font-size:var(--fs-base)">Fixture walk</div>
+                        <div class="field-hint">Flash each fixture, look at the stage, and mark whether it responded.</div>
+                    </div>
+                    <button class="btn-ghost btn-tiny" onclick="preshowResetWalk()">Start again</button>
+                </div>
+                <div id="preshowWalk" class="pre-walk"></div>
+            </div>
+
+            <div class="tool-panel span-2" data-eyebrow="Whole show">
+                <div class="tool-header">
+                    <span class="tool-title">Show snapshots</span>
+                    <label class="btn-secondary btn-tiny" style="cursor:pointer">Upload<input type="file" accept=".zip,application/zip" hidden onchange="uploadSnapshot(this)"></label>
+                </div>
+                <div class="field-hint" style="margin-bottom:0.6rem;">
+                    One file with the workspace (fixtures, scenes, chases), cue lists, cue stacks, groups, MIDI bindings,
+                    OSC settings and the stage plan. Restore puts all of it back and restarts QLC+.
+                </div>
+                <div class="tool-actions">
+                    <input type="text" id="snapshotName" class="field-input" maxlength="60" placeholder="Name, e.g. Opening night" style="flex:1;">
+                    <button class="btn-primary" onclick="saveSnapshot()">Save snapshot</button>
+                </div>
+                <div id="snapshotResult" class="result-bar"></div>
+                <div id="snapshotList" class="snap-list"></div>
+            </div>
+
             <div class="tool-panel span-2" data-eyebrow="System">
                 <div class="tool-header">
                     <span class="tool-title">Pi health</span>
@@ -2725,7 +2799,7 @@
             else if (tabName === 'audio')  initAudio();
             else if (tabName === 'midi')   initMidi();
             else if (tabName === 'tools') populateToolsGroupSelects();
-            else if (tabName === 'diag')  { loadSystemInfo(); loadRfSettings(); loadWorkspaces(); loadOscStatus(); }
+            else if (tabName === 'diag')  { loadPreshow(); loadSnapshots(); loadSystemInfo(); loadRfSettings(); loadWorkspaces(); loadOscStatus(); }
             else if (tabName === 'chat')  { renderChatHistory(); loadConversations(); }
             if (tabName === 'diag') startOscPolling(); else stopOscPolling();
 
@@ -2949,6 +3023,142 @@
             if (!confirm('Clear all command history?')) return;
             historyList.innerHTML = '';
             try { localStorage.removeItem(HISTORY_KEY); } catch(e) {}
+        }
+
+        // ── Pre-show check (#143) ──
+        const PRE_MARK = { ok: '✓', warn: '!', fail: '✕', skip: '–' };
+        let preshowLoading = false;
+
+        async function loadPreshow() {
+            if (preshowLoading) return;
+            preshowLoading = true;
+            const verdict = document.getElementById('preshowVerdict');
+            try {
+                const r = await fetch('/api/preshow');
+                const d = await r.json();
+                if (!r.ok) throw new Error(d.error || r.status);
+                const warns = d.checks.filter(c => c.status === 'warn').length;
+                verdict.className = 'pre-verdict ' + (!d.ready ? 'err' : warns ? 'warn' : 'ok');
+                const first = d.problems && d.problems.length ? `<small>${escHtml(d.problems[0])}${d.problems.length > 1 ? ` (and ${d.problems.length - 1} more)` : ''}</small>` : '';
+                verdict.innerHTML = escHtml(d.summary) + first;
+                document.getElementById('preshowChecks').innerHTML = d.checks.map(c =>
+                    `<div class="pre-check ${c.status}"><span class="pc-mark" aria-label="${c.status}">${PRE_MARK[c.status] || '?'}</span>` +
+                    `<span class="pc-label">${escHtml(c.label)}</span><span class="pc-detail">${escHtml(c.detail)}</span></div>`).join('');
+                renderPreshowWalk(d.fixtures || []);
+            } catch (e) {
+                verdict.className = 'pre-verdict err';
+                verdict.textContent = 'Couldn’t run the check: ' + e.message;
+            } finally {
+                preshowLoading = false;
+            }
+        }
+
+        function renderPreshowWalk(fixtures) {
+            const el = document.getElementById('preshowWalk');
+            if (!fixtures.length) { el.innerHTML = '<p class="empty-state">No fixtures in the workspace.</p>'; return; }
+            el.innerHTML = fixtures.map(f => `
+                <div class="pre-fx">
+                    <span class="pre-fx-name">${escHtml(f.name)}<small>#${f.id}</small></span>
+                    <button class="btn-secondary btn-tiny pre-fx-flash" onclick="preshowFlash(${f.id}, this)">Flash</button>
+                    <button class="btn-ghost btn-tiny pass" aria-pressed="${f.walk === 'pass'}" onclick="preshowMark(${f.id}, '${f.walk === 'pass' ? '' : 'pass'}')">Works</button>
+                    <button class="btn-ghost btn-tiny fail" aria-pressed="${f.walk === 'fail'}" onclick="preshowMark(${f.id}, '${f.walk === 'fail' ? '' : 'fail'}')">Doesn’t</button>
+                </div>`).join('');
+        }
+
+        async function preshowFlash(id, btn) {
+            btn.disabled = true;
+            try { await fetch(`/api/fixtures/${id}/identify`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); }
+            finally { btn.disabled = false; }
+        }
+
+        async function preshowMark(id, result) {
+            await fetch('/api/preshow/walk', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ fixture_id: id, result: result || null }) });
+            loadPreshow();
+        }
+
+        async function preshowResetWalk() {
+            await fetch('/api/preshow/walk', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"reset": true}' });
+            loadPreshow();
+        }
+
+        // ── Show snapshots (#143) ──
+        function snapResult(text, ok) {
+            const el = document.getElementById('snapshotResult');
+            el.className = 'result-bar ' + (ok === undefined ? '' : ok ? 'ok' : 'err');
+            el.textContent = text;
+        }
+
+        async function loadSnapshots() {
+            const list = document.getElementById('snapshotList');
+            try {
+                const d = await (await fetch('/api/snapshots')).json();
+                const snaps = d.snapshots || [];
+                list.innerHTML = snaps.length ? snaps.map(s => {
+                    const when = s.created ? new Date(s.created * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+                    const kb = Math.max(1, Math.round(s.size / 1024));
+                    const auto = s.note === 'auto' ? ' · automatic' : (s.note ? ` · ${escHtml(s.note)}` : '');
+                    return `<div class="snap-row">
+                        <div><div class="snap-name">${escHtml(s.name)}</div><div class="snap-meta">${escHtml(when)} · ${kb} KB${auto}</div></div>
+                        <div class="snap-actions">
+                            <button class="btn-secondary btn-tiny" onclick="restoreSnapshot('${escHtml(s.file)}', this)" data-name="${escHtml(s.name)}">Restore</button>
+                            <a class="btn-ghost btn-tiny" href="/api/snapshots/${encodeURIComponent(s.file)}" download>Download</a>
+                            <button class="btn-danger btn-tiny" onclick="deleteSnapshot('${escHtml(s.file)}', this)" data-name="${escHtml(s.name)}" aria-label="Delete">✕</button>
+                        </div></div>`;
+                }).join('') : '<p class="empty-state">No snapshots yet. Save one before the show.</p>';
+            } catch {
+                list.innerHTML = '<p class="empty-state">Couldn’t load snapshots.</p>';
+            }
+        }
+
+        async function saveSnapshot() {
+            const input = document.getElementById('snapshotName');
+            snapResult('Saving…');
+            const r = await fetch('/api/snapshots', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: input.value.trim() }) });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok) { snapResult(d.error || 'Couldn’t save', false); return; }
+            input.value = '';
+            snapResult(`Saved “${d.snapshot.name}”`, true);
+            loadSnapshots();
+        }
+
+        async function restoreSnapshot(file, btn) {
+            const name = btn.dataset.name;
+            if (!confirm(`Restore “${name}”?\n\nThis replaces the whole show (workspace, cue lists, cue stacks, groups, MIDI, OSC, stage plan) and restarts QLC+. The current show is saved first as an automatic snapshot.`)) return;
+            btn.disabled = true;
+            snapResult('Restoring…');
+            try {
+                const r = await fetch(`/api/snapshots/${encodeURIComponent(file)}/restore`, { method: 'POST',
+                    headers: { 'Content-Type': 'application/json' }, body: '{"confirm": true}' });
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok) { snapResult(d.error || 'Restore failed', false); return; }
+                snapResult(`Restored “${d.restored}”.` + (d.qlc_restarted ? ' QLC+ is restarting; give it a few seconds.' : ''), true);
+                loadSnapshots();
+                setTimeout(() => { loadPreshow(); }, 4000);
+            } finally { btn.disabled = false; }
+        }
+
+        async function deleteSnapshot(file, btn) {
+            if (!confirm(`Delete the snapshot “${btn.dataset.name}”? This can’t be undone.`)) return;
+            const r = await fetch(`/api/snapshots/${encodeURIComponent(file)}`, { method: 'DELETE' });
+            if (!r.ok) snapResult('Couldn’t delete it', false);
+            loadSnapshots();
+        }
+
+        async function uploadSnapshot(input) {
+            const file = input.files && input.files[0];
+            input.value = '';
+            if (!file) return;
+            if (file.size > 40 * 1024 * 1024) { snapResult('That file is larger than 40 MB', false); return; }
+            const form = new FormData();
+            form.append('file', file);
+            snapResult('Uploading…');
+            const r = await fetch('/api/snapshots/upload', { method: 'POST', body: form });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok) { snapResult(d.error || 'Upload failed', false); return; }
+            snapResult(`Added “${d.snapshot.name}”. Restore it to use it.`, true);
+            loadSnapshots();
         }
 
         function escHtml(s) {

@@ -515,6 +515,50 @@ def cue_stack_release(cue_stack: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Pre-show check and show snapshots (issue #143)
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+def preshow_check() -> dict:
+    """Is the rig ready for the show? Checks the DMX interface, the QLC+ link,
+    the workspace, power (under-voltage), temperature, disk, services, Wi-Fi
+    and the fixture walk. Returns "ready", a one-line "summary", "problems"
+    (failures first, then warnings) and every check with its status."""
+    return _get("/api/preshow")
+
+
+@mcp.tool()
+def record_fixture_walk(fixture_id: int, result: str | None) -> dict:
+    """Record whether a fixture responded during the pre-show fixture walk:
+    result "pass", "fail", or None to clear it. Flash the fixture first with
+    identify_fixture so someone can see it."""
+    return _post("/api/preshow/walk", {"fixture_id": fixture_id, "result": result})
+
+
+@mcp.tool()
+def list_show_snapshots() -> dict:
+    """Saved show snapshots, newest first: name, when, and what each holds."""
+    return _get("/api/snapshots")
+
+
+@mcp.tool()
+def save_show_snapshot(name: str, note: str = "") -> dict:
+    """Save the whole show (workspace with its scenes and chases, cue lists,
+    cue stacks, groups, MIDI bindings, OSC settings, stage plan) as one
+    snapshot that can be restored later."""
+    return _post("/api/snapshots", {"name": name, "note": note})
+
+
+@mcp.tool()
+def restore_show_snapshot(file: str, confirm: bool = False) -> dict:
+    """Replace the whole show with a saved snapshot (file from
+    list_show_snapshots) and restart QLC+. Only do this when the user asked
+    for it; pass confirm=True. The current show is saved first as an
+    automatic "Before restoring" snapshot, so it can be undone."""
+    return _post(f"/api/snapshots/{file}/restore", {"confirm": confirm})
+
+
+# ---------------------------------------------------------------------------
 # Chase management (issue #4) — time-based programming axis
 # ---------------------------------------------------------------------------
 
