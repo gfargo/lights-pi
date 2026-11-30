@@ -1221,6 +1221,12 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.23.0 — Show-day resilience.** After a restart mid-show the cue stack
+comes back on the right cue, and show mode offers to **resume** running
+effects and cue lists (paused where they were). **Blackout survives a
+reboot.** The pre-show check counts **brown-outs** from the Pi's kernel log,
+and a **QLC+ watchdog** spots QLC+ that has stopped taking connections.
+
 **v2.22.0 — Building the show.** Scenes **crossfade** over their own fade-in
 time (or one you pick), and you can **save the current look as a scene** or
 update a scene from the rig. A **blind console** edits levels without

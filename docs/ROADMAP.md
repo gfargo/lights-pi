@@ -38,6 +38,8 @@ details are on the [releases page](https://github.com/gfargo/lights-pi/releases)
 | Scene crossfades; save or update scenes from the rig; blind console | v2.22.0 |
 | Cue list timelines: fades, palette and effect cues; show mode for cue lists | v2.22.0 |
 | Effects in the cue stack editor, editing saved effects, copying cues | v2.22.0 |
+| Resume the show after a restart; Blackout survives a reboot | v2.23.0 |
+| Brown-out log in the pre-show check; QLC+ web watchdog (#144, software half) | v2.23.0 |
 
 ## Open
 
@@ -50,7 +52,7 @@ that needs hands-on review with real hardware:
 
 Running a full-length show from the iPad:
 
-- [#144 Power and network reliability](https://github.com/gfargo/lights-pi/issues/144): the studio Pi 3 still reports under-voltage; the pre-show check now flags it.
+- [#144 Power and network reliability](https://github.com/gfargo/lights-pi/issues/144): the studio Pi 3 still browns out (about 40 a day) and runs warm; the software half shipped in v2.23.0, the power supply and cooling remain.
 - Show mode, the pre-show check, palettes and effects need a run on the real rig and the iPad.
 
 New ideas go to GitHub issues rather than this file.
