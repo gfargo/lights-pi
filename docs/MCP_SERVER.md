@@ -97,6 +97,7 @@ All tools are defined in [mcp-server/server.py](../mcp-server/server.py).
 | `delete_scene`     | Remove a saved scene from the workspace                       |
 | `rename_scene`     | Rename a scene (and/or move its folder Path)                  |
 | `duplicate_scene`  | Copy a scene under a new name (basis for "start from X but…") |
+| `update_scene`     | Re-record a scene from the rig, and/or set its own fade-in    |
 
 ### Diagnostics
 

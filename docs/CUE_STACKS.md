@@ -35,7 +35,9 @@ Press **Save** after editing. GO saves for you if you forget.
   Pressing GO during a fade starts the next fade from wherever the lights
   have got to.
 - **Back**: fade to the previous cue, using that cue's fade time.
-- **Go to** on a row jumps straight to that cue.
+- **Go to** on a row jumps straight to that cue. **Copy** duplicates a cue
+  with a number halfway to the next one (2 → 2.5), which is also the quick
+  way to insert a cue.
 - **Release**: stop any fade or follow and clear the position. The lights
   stay as they are.
 

@@ -2505,8 +2505,9 @@
                         <label class="field-label fx-colors" hidden>Colours<span class="fx-color-pair"><input id="fxColorA" type="color" value="#ff3000"><input id="fxColorB" type="color" value="#0040ff"></span></label>
                     </div>
                     <div class="tool-actions">
-                        <button class="btn-primary" onclick="fxCreate(true)">Save and start</button>
-                        <button class="btn-secondary" onclick="fxCreate(false)">Save</button>
+                        <button class="btn-primary" id="fxSaveStart" onclick="fxCreate(true)">Save and start</button>
+                        <button class="btn-secondary" id="fxSaveOnly" onclick="fxCreate(false)">Save</button>
+                        <button class="btn-ghost" id="fxCancel" onclick="fxCancelEdit()" hidden>Cancel</button>
                     </div>
                     <div id="fxResult" class="result-bar"></div>
                 </details>
@@ -3307,6 +3308,7 @@
                 const d = await fetch('/api/effects').then(r => r.json());
                 fxRenderTempo(d);
                 const list = d.effects || [];
+                fxData = list;
                 box.innerHTML = list.length ? list.map(e => {
                     const speed = e.speed.mode === 'bpm' ? `${e.speed.bpm} BPM` : e.speed.mode === 'tap' ? 'tap tempo' : 'audio BPM';
                     const where = e.groups.length ? e.groups.join(', ') : (e.fixtures.length ? `${e.fixtures.length} fixture(s)` : 'all fixtures');
@@ -3319,6 +3321,7 @@
                             ${e.running
                                 ? `<button class="btn-stop btn-tiny" onclick="fxAct(${e.id}, 'stop')">■ Stop</button>`
                                 : `<button class="btn-go btn-tiny" onclick="fxAct(${e.id}, 'start')">▶ Start</button>`}
+                            <button class="btn-ghost btn-tiny" onclick="fxEdit(${e.id})">Edit</button>
                             <button class="btn-ghost btn-tiny" onclick="fxDelete(${e.id}, '${escJsAttr(e.name)}')" aria-label="Delete ${escHtml(e.name)}">✕</button>
                         </div>
                     </div>`;
@@ -3342,6 +3345,38 @@
             document.querySelector('.fx-colors').hidden = document.getElementById('fxType').value !== 'two_color';
         }
 
+        let fxData = [];
+        let fxEditing = null;
+
+        function fxEdit(id) {
+            const e = fxData.find(x => x.id === id);
+            if (!e) return;
+            fxEditing = id;
+            const set = (elId, v) => { document.getElementById(elId).value = v; };
+            set('fxName', e.name); set('fxType', e.type); set('fxGroup', e.groups[0] || '');
+            set('fxSpeedMode', e.speed.mode); set('fxBpm', e.speed.bpm); set('fxBeats', e.beats);
+            set('fxSize', Math.round(e.size * 100)); set('fxSpread', Math.round(e.spread * 100)); set('fxOrder', e.order);
+            if (e.colors && e.colors.length === 2) { set('fxColorA', e.colors[0]); set('fxColorB', e.colors[1]); }
+            document.getElementById('fxSize').dispatchEvent(new Event('input'));
+            document.getElementById('fxSpread').dispatchEvent(new Event('input'));
+            fxTypeChanged();
+            const box = document.querySelector('.fx-new');
+            box.open = true;
+            box.querySelector('summary').textContent = `Edit “${e.name}”`;
+            document.getElementById('fxSaveStart').textContent = e.running ? 'Save (applies now)' : 'Save and start';
+            document.getElementById('fxCancel').hidden = false;
+            box.scrollIntoView({ block: 'nearest' });
+        }
+
+        function fxCancelEdit() {
+            fxEditing = null;
+            const box = document.querySelector('.fx-new');
+            box.querySelector('summary').textContent = 'New effect';
+            document.getElementById('fxName').value = '';
+            document.getElementById('fxSaveStart').textContent = 'Save and start';
+            document.getElementById('fxCancel').hidden = true;
+        }
+
         async function fxCreate(start) {
             const name = document.getElementById('fxName').value.trim();
             if (!name) { fxSay('Give the effect a name', false); return; }
@@ -3357,11 +3392,16 @@
             };
             if (group) body.groups = [group];
             if (type === 'two_color') body.colors = [document.getElementById('fxColorA').value, document.getElementById('fxColorB').value];
-            const r = await fetch('/api/effects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            if (!group) body.groups = [];
+            const editing = fxEditing;
+            const r = editing
+                ? await fetch(`/api/effects/${editing}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+                : await fetch('/api/effects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
             const d = await r.json().catch(() => ({}));
             if (!r.ok) { fxSay(d.error || 'Couldn’t save it', false); loadEffects(); return; }
-            document.getElementById('fxName').value = '';
-            fxSay(`Saved “${d.effect.name}”${start ? ' and started it' : ''}`, true);
+            if (editing && start && !d.effect.running) await fetch(`/api/effects/${editing}/start`, { method: 'POST' });
+            fxCancelEdit();
+            fxSay(editing ? `Saved changes to “${d.effect.name}”` : `Saved “${d.effect.name}”${start ? ' and started it' : ''}`, true);
             loadEffects();
         }
 
@@ -4894,6 +4934,7 @@
                     <label class="stk-f stk-note"><span>Note</span><input class="field-input" value="${escHtml(c.note || '')}" data-k="note" placeholder="Operator note"></label>
                     <span class="stk-row-actions">
                         <button class="btn-ghost btn-tiny" onclick="stkJump(${i})" title="Fade to this cue now">Go to</button>
+                        <button class="btn-ghost btn-tiny" onclick="stkDuplicateCue(${i})" title="Copy this cue, numbered between it and the next">Copy</button>
                         <button class="btn-ghost btn-tiny" onclick="stkDeleteCue(${i})" aria-label="Delete cue ${escHtml(String(c.number))}">✕</button>
                     </span>
                     ${stkEffects.length ? stkEffectFields(c) : ''}
@@ -4950,6 +4991,24 @@
             const rows = document.querySelectorAll('#stkCues .stk-row');
             const lastRow = rows[rows.length - 1];
             if (lastRow) { lastRow.scrollIntoView({ block: 'nearest' }); lastRow.querySelector('[data-k="label"]').focus(); }
+        }
+
+        function stkDuplicateCue(i) {
+            const src = stk.cues[i];
+            const here = parseFloat(src.number) || 0;
+            const nextNums = stk.cues.map(c => parseFloat(c.number)).filter(n => n > here).sort((a, b) => a - b);
+            let num = nextNums.length ? (here + nextNums[0]) / 2 : Math.floor(here) + 1;
+            num = Math.round(num * 1000) / 1000;
+            if (stk.cues.some(c => parseFloat(c.number) === num) || num === here) { alert('No room for a cue number between these two. Renumber first.'); return; }
+            const copy = JSON.parse(JSON.stringify(src));
+            delete copy.id; delete copy.number_text; delete copy.look_label;
+            copy.number = num;
+            copy.label = src.label ? `${src.label} (copy)` : '';
+            stk.cues.splice(i + 1, 0, copy);
+            stkSetDirty(true);
+            stkRender();
+            const row = document.querySelectorAll('#stkCues .stk-row')[i + 1];
+            if (row) { row.scrollIntoView({ block: 'nearest' }); row.querySelector('[data-k="label"]').focus(); }
         }
 
         function stkDeleteCue(i) {
