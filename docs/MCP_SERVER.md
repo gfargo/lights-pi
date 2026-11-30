@@ -121,7 +121,10 @@ cue at its time. Sync-mode only: the user runs their audio in OBS / Logic
 | `create_cue_list`     | Build a new cue list from name + cues array                   |
 | `update_cue_list`     | Rename, change description, or replace the cues array         |
 | `delete_cue_list`     | Remove (stops playback first if running)                      |
-| `go_cue_list`         | GO — start playback from the top                              |
+| `go_cue_list`         | GO — start playback from the top, or from `at` ("2:30")      |
+| `pause_cue_list`      | Pause: the look and the elapsed time hold                     |
+| `resume_cue_list`     | Carry on from the paused time; re-applies the current look    |
+| `seek_cue_list`       | Jump a running list to `at`, keeping it playing or paused     |
 | `stop_cue_list`       | Halt playback; fixtures hold their last fired state           |
 
 Cue stacks (#140) are the hand-fired model: numbered cues stepped through

@@ -57,6 +57,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import audio_react
 import chat_store
 import cue_stack
+import cue_transport
 import fixture_definitions
 import midi_engine
 import preshow
@@ -7866,18 +7867,7 @@ def _serialize_cue_list(cl: dict, include_runtime: bool = False) -> dict:
         "audio_file": cl.get("audio_file"),
     }
     if include_runtime:
-        runtime = _active_cue_lists.get(cl["id"])
-        if runtime:
-            elapsed_ms = int((time.time() - runtime["started_at"]) * 1000)
-            out["runtime"] = {
-                "running": True,
-                "elapsed_ms": elapsed_ms,
-                "elapsed": _format_time_ms(elapsed_ms),
-                "cues_fired": len(runtime["cues_fired"]),
-                "started_at": runtime["started_at"],
-            }
-        else:
-            out["runtime"] = {"running": False}
+        out["runtime"] = _cue_list_runtime(_active_cue_lists.get(cl["id"]))
     return out
 
 
@@ -7969,14 +7959,26 @@ _active_cue_lists: dict[int, dict] = {}
 _active_cue_lists_lock = threading.Lock()
 
 
+CUE_LIST_TICK_S = 0.05            # longest sleep: how soon a pause or jump is noticed
+CUE_LIST_EXTERNAL_HOLD_S = 0.5    # an external clock that goes quiet this long means "paused"
+CUE_LIST_EXTERNAL_JUMP_MS = 250   # external time this far from ours is a jump, not drift
+
+
 async def _run_cue_list_async(
     cue_list_id: int,
     cues: list[dict],
     *,
     now=time.time,
     sleep=asyncio.sleep,
+    entry: dict | None = None,
 ):
-    """Play a cue list — fire each cue at its at_ms relative to GO.
+    """Play a cue list: fire each cue when the list's clock reaches its at_ms.
+
+    The clock lives in ``entry["clock"]`` (see cue_transport.py) and the hub
+    swaps it to pause, resume or jump. When its ``gen`` changes, the look for
+    the new position is replayed and playback carries on from there. With
+    ``entry["external"]`` the clock follows another app's time (OSC), holds
+    when that goes quiet, and the run doesn't end at the last cue.
 
     Designed to tolerate cue dispatch failures: one bad cue prints a warning
     but the remaining cues still fire on schedule.
@@ -7988,32 +7990,56 @@ async def _run_cue_list_async(
 
     # This runs on the QLC+ loop thread, which must not take green locks
     # (_active_cue_lists_lock is one under eventlet). Single dict operations
-    # are atomic under the GIL, so mutate the registry without the lock.
-    # setdefault+update keeps the "task" handle _go_cue_list may already
-    # have stored on this entry.
-    entry = _active_cue_lists.setdefault(cue_list_id, {})
-    entry.update(started_at=started_at, cues_fired=fired_indexes)
+    # are atomic under the GIL, so read and write the registry without it.
+    if entry is None:
+        entry = _active_cue_lists.setdefault(cue_list_id, {})
+    if "clock" not in entry:
+        entry["clock"] = cue_transport.new_clock(0, started_at)
+    entry.setdefault("started_at", started_at)
+    entry["cues_fired"] = fired_indexes
 
     # Stable order in case caller passed cues out of timestamp order
-    sorted_cues = sorted(enumerate(cues), key=lambda item: item[1]["at_ms"])
+    pairs = sorted(enumerate(cues), key=lambda item: item[1]["at_ms"])
+    ordered = [cue for _, cue in pairs]
+    original = [idx for idx, _ in pairs]
 
+    def fire(i):
+        cue = ordered[i]
+        action_data = {"action": cue["action"], "parameters": cue["parameters"]}
+        # execute_lighting_action is sync and waits on this same loop for
+        # its channel writes, so on the loop thread it must run on the hub
+        # instead (deferred, fire-and-forget). Elsewhere it runs inline.
+        _call_on_hub(_fire_cue, cue_list_id, original[i], cue["action"], action_data, cue.get("groups"))
+        fired_indexes.append(original[i])
+
+    gen = None
+    nxt = 0
     try:
-        for idx, cue in sorted_cues:
-            elapsed_ms = (now() - started_at) * 1000
-            wait_ms = max(0, cue["at_ms"] - elapsed_ms)
-            if wait_ms > 0:
-                await sleep(wait_ms / 1000)
-
-            action_data = {
-                "action": cue["action"],
-                "parameters": cue["parameters"],
-            }
-            # execute_lighting_action is sync and waits on this same loop for
-            # its channel writes, so on the loop thread it must run on the hub
-            # instead (deferred, fire-and-forget). Elsewhere it runs inline.
-            _call_on_hub(_fire_cue, cue_list_id, idx, cue["action"],
-                         action_data, cue.get("groups"))
-            fired_indexes.append(idx)
+        while True:
+            t = now()
+            clock = entry["clock"]
+            if (entry.get("external") and not clock["paused"] and entry.get("last_ext") is not None
+                    and t - entry["last_ext"] > CUE_LIST_EXTERNAL_HOLD_S):
+                clock = cue_transport.pause(clock, t)
+                entry["clock"] = clock
+            pos = cue_transport.position(clock, t)
+            if clock["gen"] != gen:
+                gen = clock["gen"]
+                for i in cue_transport.replay_indexes(ordered, pos):
+                    fire(i)
+                nxt = cue_transport.next_index(ordered, pos)
+            elif not clock["paused"]:
+                due = cue_transport.due_indexes(ordered, nxt, pos)
+                for i in due:
+                    fire(i)
+                nxt += len(due)
+            entry["next"] = nxt
+            if nxt >= len(ordered) and not clock["paused"] and not entry.get("external"):
+                break
+            if clock["paused"]:
+                await sleep(CUE_LIST_TICK_S)
+            else:
+                await sleep(cue_transport.sleep_for(ordered, nxt, pos, CUE_LIST_TICK_S))
     except asyncio.CancelledError:
         # Normal path for stop_cue_list — just exit cleanly
         raise
@@ -8034,26 +8060,92 @@ def _fire_cue(cue_list_id, idx, action, action_data, groups) -> None:
         print(f"[cue-list {cue_list_id}] cue #{idx} ({action}) failed: {e}")
 
 
-def _go_cue_list(cue_list: dict) -> bool:
-    """Start playback. If already running, cancel the old task and start
-    fresh (matches "press GO twice = restart")."""
+def _go_cue_list(cue_list: dict, at_ms: float = 0, *, external: bool = False) -> bool:
+    """Start playback at *at_ms* (the look for that moment is applied first).
+    If already running, cancel the old run and start fresh (matches "press
+    GO twice = restart")."""
     cl_id = cue_list["id"]
     with _active_cue_lists_lock:
         existing = _active_cue_lists.get(cl_id)
     if existing and existing.get("task"):
         existing["task"].cancel()
 
+    # A fresh registry entry per run, so the old run's cleanup can't remove it.
+    now = time.time()
+    entry = {
+        "clock": cue_transport.new_clock(at_ms, now),
+        "external": external,
+        "last_ext": now if external else None,
+        "started_at": now,
+        "cues_fired": [],
+        "next": 0,
+    }
+    with _active_cue_lists_lock:
+        _active_cue_lists[cl_id] = entry
+
     # Schedule the coroutine on the QLC+ background loop so we share an
     # event loop with the WebSocket writes (no cross-loop weirdness).
     cues = list(cue_list.get("cues", []))
-    coro = _run_cue_list_async(cl_id, cues)
-    task = _qlc_submit(coro)
-
-    # Stash the task handle so we can cancel later
-    with _active_cue_lists_lock:
-        entry = _active_cue_lists.setdefault(cl_id, {})
-        entry["task"] = task
+    entry["task"] = _qlc_submit(_run_cue_list_async(cl_id, cues, entry=entry))
     return True
+
+
+def _cue_list_transport(cl_id: int, op: str, at_ms: float | None = None) -> dict | None:
+    """Pause, resume or seek a running cue list. Returns its runtime, or
+    None if it isn't running. Swaps the clock in one assignment (see
+    cue_transport.py), which the runner picks up within a tick."""
+    entry = _active_cue_lists.get(cl_id)
+    if entry is None or "clock" not in entry:
+        return None
+    now = time.time()
+    clock = entry["clock"]
+    if op == "pause":
+        entry["clock"] = cue_transport.pause(clock, now)
+    elif op == "resume":
+        if clock["paused"]:
+            entry["clock"] = cue_transport.resume(clock, now)
+    elif op == "seek":
+        entry["clock"] = cue_transport.seek(clock, at_ms or 0, now)
+    else:
+        raise ValueError(op)
+    if op != "pause":
+        entry["external"] = False          # a hand on the transport takes over from the clock
+    return _cue_list_runtime(entry, now)
+
+
+def _cue_list_external_time(cue_list: dict, seconds: float) -> str:
+    """Follow another app's playhead (OSC /cue_list/<id>/time). Starts the
+    list if needed; jumps when the time moves more than a small drift."""
+    pos = seconds * 1000
+    now = time.time()
+    entry = _active_cue_lists.get(cue_list["id"])
+    if entry is None or "clock" not in entry:
+        _go_cue_list(cue_list, pos, external=True)
+        return "started"
+    entry["external"] = True
+    entry["last_ext"] = now
+    clock = entry["clock"]
+    if abs(cue_transport.position(clock, now) - pos) > CUE_LIST_EXTERNAL_JUMP_MS:
+        entry["clock"] = cue_transport.seek(clock, pos, now, paused=False)
+        return "jumped"
+    entry["clock"] = cue_transport.retime(clock, pos, now)
+    return "following"
+
+
+def _cue_list_runtime(entry: dict | None, now: float | None = None) -> dict:
+    if not entry or "clock" not in entry:
+        return {"running": False}
+    now = time.time() if now is None else now
+    pos = int(cue_transport.position(entry["clock"], now))
+    return {
+        "running": True,
+        "paused": entry["clock"]["paused"],
+        "external": bool(entry.get("external")),
+        "elapsed_ms": pos,
+        "elapsed": _format_time_ms(pos),
+        "cues_fired": entry.get("next", len(entry.get("cues_fired", []))),
+        "started_at": entry.get("started_at"),
+    }
 
 
 def _stop_cue_list(cl_id: int) -> bool:
@@ -8093,13 +8185,17 @@ def list_active_cue_lists():
         cl = by_id.get(cl_id)
         if cl is None:
             continue
-        elapsed_ms = int((time.time() - runtime["started_at"]) * 1000)
+        rt = _cue_list_runtime(runtime)
+        if not rt["running"]:
+            continue
         active.append({
             "id": cl_id,
             "name": cl["name"],
-            "elapsed_ms": elapsed_ms,
-            "elapsed": _format_time_ms(elapsed_ms),
-            "cues_fired": len(runtime["cues_fired"]),
+            "elapsed_ms": rt["elapsed_ms"],
+            "elapsed": rt["elapsed"],
+            "paused": rt["paused"],
+            "external": rt["external"],
+            "cues_fired": rt["cues_fired"],
             "cues_total": len(cl["cues"]),
             "duration_ms": cl.get("duration_ms", 0),
         })
@@ -8256,19 +8352,25 @@ def delete_cue_list(cl_id_or_name):
 
 @app.route("/api/cue_lists/<cl_id_or_name>/go", methods=["POST"])
 def go_cue_list(cl_id_or_name):
-    """GO — start cue list playback from the top.
+    """GO — start cue list playback, from the top or from a point.
 
-    If the list is already running, the old run is cancelled and a fresh
-    run starts (matches "press GO twice = restart" intuition).
+    Optional ``at_ms`` (or ``at`` like "2:30") in the JSON body or query
+    string starts there: the look for that moment is applied first and later
+    cues fire on time. If the list is already running, the old run is
+    cancelled and a fresh run starts ("press GO twice = restart").
     """
     _, cl = _find_cue_list(cl_id_or_name)
     if cl is None:
         return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
     if not cl.get("cues"):
         return jsonify({"success": False, "error": "Cue list is empty"}), 400
-    _go_cue_list(cl)
+    at_ms, err = _cue_list_at_ms(request)
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+    _go_cue_list(cl, at_ms or 0)
     return jsonify({
         "success": True,
+        "at_ms": at_ms or 0,
         "cue_list": {"id": cl["id"], "name": cl["name"]},
         "started_at": time.time(),
         "duration_ms": cl.get("duration_ms", 0),
@@ -8291,6 +8393,51 @@ def stop_cue_list(cl_id_or_name):
         "cue_list": {"id": cl["id"], "name": cl["name"]},
         "was_running": was_running,
     })
+
+
+def _cue_list_at_ms(req) -> tuple[float | None, str | None]:
+    """A start or seek point from ``at_ms`` / ``at`` in the body or query."""
+    body = req.get_json(silent=True) if req.data else None
+    body = body if isinstance(body, dict) else {}
+    raw = body.get("at_ms", body.get("at", req.args.get("at_ms", req.args.get("at"))))
+    if raw in (None, ""):
+        return None, None
+    ms = _parse_time_ms(raw)
+    if ms is None or ms < 0:
+        return None, "at_ms must be a time like 150000 or \"2:30\""
+    return float(ms), None
+
+
+def _cue_list_transport_route(cl_id_or_name, op, at_ms=None):
+    _, cl = _find_cue_list(cl_id_or_name)
+    if cl is None:
+        return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
+    runtime = _cue_list_transport(cl["id"], op, at_ms)
+    if runtime is None:
+        return jsonify({"success": False, "error": f"{cl['name']} isn't running",
+                        "runtime": {"running": False}}), 409
+    return jsonify({"success": True, "cue_list": {"id": cl["id"], "name": cl["name"]}, "runtime": runtime})
+
+
+@app.route("/api/cue_lists/<cl_id_or_name>/pause", methods=["POST"])
+def pause_cue_list(cl_id_or_name):
+    """Pause a running cue list: the look and the elapsed time hold."""
+    return _cue_list_transport_route(cl_id_or_name, "pause")
+
+
+@app.route("/api/cue_lists/<cl_id_or_name>/resume", methods=["POST"])
+def resume_cue_list(cl_id_or_name):
+    """Resume from the paused time; the current cue's look is re-applied."""
+    return _cue_list_transport_route(cl_id_or_name, "resume")
+
+
+@app.route("/api/cue_lists/<cl_id_or_name>/seek", methods=["POST"])
+def seek_cue_list(cl_id_or_name):
+    """Jump a running cue list to ``at_ms`` (or ``at``), keeping play/pause."""
+    at_ms, err = _cue_list_at_ms(request)
+    if err or at_ms is None:
+        return jsonify({"success": False, "error": err or "at_ms (or at) is required"}), 400
+    return _cue_list_transport_route(cl_id_or_name, "seek", at_ms)
 
 
 @app.route("/api/cue_lists/<cl_id_or_name>/preview", methods=["POST"])
@@ -11390,9 +11537,29 @@ class _OscActions:
             _cue_stack_release()
 
     def cue_pause(self, ref):
-        # Cue lists only support go/stop today — no pause primitive exists to
-        # map onto (see parent #27). Log and no-op rather than guessing.
-        log.info("osc_cue_pause_unsupported", ref=ref)
+        for cl_id in self._running_cue_list_ids(ref):
+            _cue_list_transport(cl_id, "pause")
+
+    def cue_resume(self, ref):
+        for cl_id in self._running_cue_list_ids(ref):
+            _cue_list_transport(cl_id, "resume")
+
+    def _running_cue_list_ids(self, ref):
+        """The named list, or with no name every list that's playing."""
+        if ref is not None:
+            _, cl = _find_cue_list(ref)
+            return [cl["id"]] if cl else []
+        with _active_cue_lists_lock:
+            return list(_active_cue_lists)
+
+    def cue_list_time(self, ref, seconds):
+        _, cl = _find_cue_list(ref)
+        if cl is None:
+            cl = next((c for c in _load_cue_lists()["cue_lists"] if osc_slug(c["name"]) == ref), None)
+        if cl is None or not cl.get("cues"):
+            log.warning("osc_cue_list_not_found", ref=ref)
+            return
+        _cue_list_external_time(cl, seconds)
 
     def _resolve_cue_list(self, ref):
         if ref is not None:

@@ -301,7 +301,10 @@ on the SlimPAR Pro W when asked for "soft warm light".
 | POST | `/api/cue_lists` | Create a new cue list |
 | PATCH | `/api/cue_lists/<id>` | Rename / re-describe / replace cues array |
 | DELETE | `/api/cue_lists/<id>` | Remove (stops playback first if running) |
-| POST | `/api/cue_lists/<id>/go` | GO — start cue-list playback from the top |
+| POST | `/api/cue_lists/<id>/go` | GO — start cue-list playback from the top, or from `at_ms` / `at` (#142) |
+| POST | `/api/cue_lists/<id>/pause` | Pause: the look and the elapsed time hold |
+| POST | `/api/cue_lists/<id>/resume` | Resume from the paused time, re-applying the current cue's look |
+| POST | `/api/cue_lists/<id>/seek` | Jump a running list to `at_ms` / `at`, keeping play or pause |
 | POST | `/api/cue_lists/<id>/stop` | Halt running cue list |
 | POST | `/api/cue_lists/<id>/preview` | Apply the cue active at `at_ms` without starting playback; optional `cues` previews unsaved edits |
 | GET | `/api/cue_lists/<id>/waveform` | Waveform peaks for the timeline (stored browser-decoded peaks, else a WAV in `~/.qlcplus/audio`) |

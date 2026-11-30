@@ -1991,6 +1991,8 @@
                 <div class="tl-toolbar">
                     <div class="tl-group">
                         <button id="tlGo" class="btn-go btn-tiny" onclick="timelineGo()">▶ Go</button>
+                        <button id="tlFrom" class="btn-secondary btn-tiny" onclick="timelineFromCursor()" hidden title="Click the ruler to set the point">▶ From 0:00</button>
+                        <button id="tlPause" class="btn-secondary btn-tiny" onclick="timelinePauseResume()" hidden>❚❚ Pause</button>
                         <button id="tlStop" class="btn-stop btn-tiny" onclick="timelineStop()" hidden>■ Stop</button>
                         <span id="tlClock" class="tl-clock" aria-live="off">0:00.000</span>
                     </div>
@@ -4618,6 +4620,7 @@
                 }
                 list.innerHTML = data.cue_lists.map(cl => {
                     const playing = cl.runtime && cl.runtime.running;
+                    const paused = playing && cl.runtime.paused;
                     const elapsed = playing ? cl.runtime.elapsed : null;
                     return `<div class="resource-row ${playing ? 'playing' : ''}" id="cl-row-${cl.id}">
                         <div class="resource-info">
@@ -4625,13 +4628,14 @@
                             <div class="resource-meta">
                                 ${cl.cue_count} cue${cl.cue_count !== 1 ? 's' : ''}
                                 <span class="sep">·</span>${cl.duration}
-                                ${playing ? `<span class="sep">·</span><span style="color:#6ee7b7;">▶ ${elapsed}</span>` : ''}
+                                ${playing ? `<span class="sep">·</span><span style="color:${paused ? 'var(--signal-amber)' : 'var(--signal-green)'};">${paused ? '❚❚' : '▶'} ${elapsed}</span>` : ''}
                                 ${cl.description ? `<span class="sep">·</span>${escHtml(cl.description)}` : ''}
                             </div>
                         </div>
                         <div class="resource-actions">
                             ${playing
-                                ? `<button class="btn-stop btn-tiny" onclick="stopCueList(${cl.id})">■ Stop</button>`
+                                ? `<button class="btn-secondary btn-tiny" onclick="transportCueList(${cl.id}, '${paused ? 'resume' : 'pause'}')">${paused ? '▶ Resume' : '❚❚ Pause'}</button>
+                                   <button class="btn-stop btn-tiny" onclick="stopCueList(${cl.id})">■ Stop</button>`
                                 : `<button class="btn-go btn-tiny" onclick="goCueList(${cl.id})">▶ Go</button>`}
                             <button class="btn-ghost btn-tiny" onclick="openTimeline(${cl.id})">Edit</button>
                             <button class="btn-ghost btn-tiny" onclick="deleteCueListConfirm(${cl.id}, '${escJsAttr(cl.name)}')">✕</button>
@@ -4655,7 +4659,7 @@
                 banner.innerHTML = data.active.map(a => {
                     const pct = a.duration_ms > 0 ? Math.min(100, (a.elapsed_ms / a.duration_ms) * 100) : 0;
                     return `<div class="active-row">
-                        <span><span class="name">▶ ${escHtml(a.name)}</span>
+                        <span><span class="name">${a.paused ? '❚❚' : '▶'} ${escHtml(a.name)}</span>${a.paused ? '<span style="color:var(--signal-amber);font-size:var(--fs-small);margin-left:0.5rem;">Paused</span>' : ''}${a.external ? '<span style="color:var(--paper-60);font-size:var(--fs-small);margin-left:0.5rem;">Following OSC time</span>' : ''}
                             <span style="color:var(--paper-60);font-size:var(--fs-small);margin-left:0.5rem;">${a.cues_fired}/${a.cues_total} cues</span></span>
                         <span class="elapsed">${a.elapsed} <span style="color:var(--paper-50);">/ ${formatMs(a.duration_ms)}</span></span>
                     </div>
@@ -4691,6 +4695,15 @@
                     alert('GO failed: ' + (data.error || 'unknown'));
                 }
             } catch (e) { alert('GO failed: ' + e.message); }
+        }
+
+        async function transportCueList(cueListId, op) {
+            try {
+                const r = await fetch(`/api/cue_lists/${cueListId}/${op}`, { method: 'POST' });
+                const data = await r.json();
+                if (!data.success) alert(`${op === 'pause' ? 'Pause' : 'Resume'} failed: ` + (data.error || 'unknown'));
+                await loadCueLists();
+            } catch (e) { console.error(e); }
         }
 
         async function stopCueList(cueListId) {
@@ -5394,6 +5407,43 @@
             } catch (e) { tlSetStatus('Go failed: ' + e.message, true); }
         }
 
+        async function timelineFromCursor() {
+            if (!tl || !(tl.cursorMs >= 0)) return;
+            const at = Math.round(tl.cursorMs);
+            if (tl.runtime) {
+                const r = await fetch(`/api/cue_lists/${tl.id}/seek`, { method: 'POST',
+                    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ at_ms: at }) });
+                const data = await r.json().catch(() => ({}));
+                if (!data.success) { tlSetStatus('Jump failed: ' + (data.error || 'unknown'), true); return; }
+                tl.runtime = { elapsed: data.runtime.elapsed_ms, at: performance.now(), running: true, paused: data.runtime.paused };
+                tlSetStatus(`Jumped to ${tlFormat(at)}.`);
+                tlPlaceTransport(); tlAnimate();
+                return;
+            }
+            if (tl.dirty) { if (!(await saveTimeline())) return; }
+            try {
+                const r = await fetch(`/api/cue_lists/${tl.id}/go`, { method: 'POST',
+                    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ at_ms: at }) });
+                const data = await r.json();
+                if (!data.success) { tlSetStatus('Go failed: ' + (data.error || 'unknown'), true); return; }
+                tl.runtime = { elapsed: at, at: performance.now(), running: true, paused: false };
+                tlSetStatus(`Playing from ${tlFormat(at)}.`);
+                tlPlaceTransport(); tlAnimate();
+                clearTimeout(tlPollTimer); tlPollTimer = setTimeout(tlPollRuntime, 300);
+            } catch (e) { tlSetStatus('Go failed: ' + e.message, true); }
+        }
+
+        async function timelinePauseResume() {
+            if (!tl || !tl.runtime) return;
+            const op = tl.runtime.paused ? 'resume' : 'pause';
+            const r = await fetch(`/api/cue_lists/${tl.id}/${op}`, { method: 'POST' });
+            const data = await r.json().catch(() => ({}));
+            if (!data.success) { tlSetStatus(`${op === 'pause' ? 'Pause' : 'Resume'} failed: ` + (data.error || 'unknown'), true); return; }
+            tl.runtime = { elapsed: data.runtime.elapsed_ms, at: performance.now(), running: true, paused: data.runtime.paused };
+            tlSetStatus(op === 'pause' ? `Paused at ${tlFormat(data.runtime.elapsed_ms)}. The lights hold.` : 'Playing.');
+            tlPlaceTransport(); tlAnimate();
+        }
+
         async function timelineStop() {
             if (!tl) return;
             try { await fetch(`/api/cue_lists/${tl.id}/stop`, { method: 'POST' }); } catch (e) { /* poll will tell */ }
@@ -5413,7 +5463,7 @@
                     const data = await r.json();
                     if (tl && tl.id === id && data.success) {
                         const rt = data.cue_list.runtime || {};
-                        tl.runtime = rt.running ? { elapsed: rt.elapsed_ms, at: performance.now(), running: true } : null;
+                        tl.runtime = rt.running ? { elapsed: rt.elapsed_ms, at: performance.now(), running: true, paused: !!rt.paused } : null;
                         tlPlaceTransport();
                         if (tl.runtime) tlAnimate();
                     }
@@ -5422,13 +5472,22 @@
             if (tl) tlPollTimer = setTimeout(tlPollRuntime, 1000);
         }
 
-        function tlElapsed() { return tl && tl.runtime ? tl.runtime.elapsed + (performance.now() - tl.runtime.at) : null; }
+        function tlElapsed() {
+            if (!tl || !tl.runtime) return null;
+            return tl.runtime.paused ? tl.runtime.elapsed : tl.runtime.elapsed + (performance.now() - tl.runtime.at);
+        }
 
         function tlPlaceTransport() {
             if (!tl) return;
             const running = !!tl.runtime;
             document.getElementById('tlGo').hidden = false;
             document.getElementById('tlStop').hidden = !running;
+            const pauseBtn = document.getElementById('tlPause');
+            pauseBtn.hidden = !running;
+            pauseBtn.textContent = running && tl.runtime.paused ? '▶ Resume' : '❚❚ Pause';
+            const from = document.getElementById('tlFrom');
+            from.hidden = !(tl.cursorMs > 0);
+            from.textContent = (running ? '↦ Jump to ' : '▶ From ') + tlFormat(tl.cursorMs || 0).replace(/\.\d+$/, '');
             const ph = document.getElementById('tlPlayhead');
             const clock = document.getElementById('tlClock');
             clock.classList.toggle('running', running);
@@ -5630,6 +5689,7 @@
                 document.getElementById('tlCursor').hidden = false;
                 document.getElementById('tlCursor').style.left = `${tlX(ms)}px`;
                 if (!tl.runtime) document.getElementById('tlClock').textContent = tlFormat(ms);
+                tlPlaceTransport();
                 const active = tlActiveCueAt(ms);
                 const key = active ? active.key : null;
                 if (key !== lastKey) { lastKey = key; tlPreview(ms); }
