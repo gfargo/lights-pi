@@ -3262,6 +3262,13 @@ def index():
     return render_template("index.html")
 
 
+@app.route("/show")
+def show_mode():
+    """Show mode (#141): a locked full-screen page for running a cue stack.
+    Its own page, so no editing control from index.html is reachable."""
+    return render_template("show.html")
+
+
 # ----------------------------------------------------------------------------
 # Auth — shared password + signed session cookie (issue #25)
 # ----------------------------------------------------------------------------
@@ -5438,6 +5445,10 @@ def _do_blackout(target_groups=None):
             updates.append((_absolute_channel(fixture, offset), 0))
 
     success = set_channel_values(updates) if updates else True
+    if target_groups is None:
+        # Show mode shows BLACKOUT until a GO, a restore or any light comes back.
+        _stack_rt["blackout"] = True
+        _emit_cue_stack_state()
     return {
         "success": success,
         "fixtures": len(fixtures),
@@ -8549,7 +8560,7 @@ CUE_STACKS_FILE = WORKSPACE_DIR / "cue_stacks.json"
 CUE_STACK_FRAME_S = 0.04          # 25 frames a second: smooth, light on the link
 _stack_rt: dict = {
     "stack_id": None, "index": None, "cue_id": None, "run": 0,
-    "fade": None, "following": False, "levels": {}, "overridden": set(),
+    "fade": None, "following": False, "levels": {}, "overridden": set(), "blackout": False,
 }
 _stack_task = None
 
@@ -8631,7 +8642,8 @@ def _cue_stack_state() -> dict:
     rt = _stack_rt
     stack = _find_cue_stack(rt["stack_id"])[1] if rt["stack_id"] is not None else None
     if stack is None:
-        return {"active": False, "stack": None, "current": None, "next": None, "fade": None, "following": False}
+        return {"active": False, "stack": None, "current": None, "next": None, "fade": None, "following": False,
+                "blackout": rt.get("blackout", False)}
     cues = stack.get("cues", [])
     idx = rt["index"]
     # Renumbering or deleting may have moved the current cue: follow its id.
@@ -8651,6 +8663,7 @@ def _cue_stack_state() -> dict:
         "next": cue_stack.public_cue(cues[nxt]) if nxt is not None else None,
         "fade": fade_out,
         "following": rt["following"],
+        "blackout": rt.get("blackout", False),
     }
 
 
@@ -8658,9 +8671,20 @@ def _emit_cue_stack_state() -> None:
     _emit("cue_stack", _cue_stack_state())
 
 
+def _level_above_zero(value) -> bool:
+    try:
+        return int(value) > 0
+    except (TypeError, ValueError):
+        return False
+
+
 def _note_cue_stack_external_write(channel_values) -> None:
     """A hub-side write (console fader, scene, blackout) takes its channels
-    away from a fade that is still running."""
+    away from a fade that is still running. Any level above 0 also ends a
+    blackout, as far as show mode is concerned."""
+    if _stack_rt.get("blackout") and any(_level_above_zero(v) for _ch, v in channel_values):
+        _stack_rt["blackout"] = False
+        _emit_cue_stack_state()
     if _stack_rt["fade"] is None:
         return
     for ch, _val in channel_values:
@@ -8773,7 +8797,7 @@ def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None) -> tuple[dic
 
     _cue_stack_cancel()
     rt["run"] += 1
-    rt.update(stack_id=stack["id"], index=index, cue_id=cue["id"])
+    rt.update(stack_id=stack["id"], index=index, cue_id=cue["id"], blackout=False)
     _stack_task = _qlc_submit(_run_cue_stack_fade_async(rt["run"], cue, target))
     _emit_cue_stack_state()
     return _cue_stack_state(), None, 200
@@ -8783,7 +8807,7 @@ def _cue_stack_release() -> dict:
     """Stop any fade or follow and forget the position. Output stays as it is."""
     _cue_stack_cancel()
     _stack_rt["run"] += 1
-    _stack_rt.update(stack_id=None, index=None, cue_id=None)
+    _stack_rt.update(stack_id=None, index=None, cue_id=None, blackout=False)
     _emit_cue_stack_state()
     return _cue_stack_state()
 
