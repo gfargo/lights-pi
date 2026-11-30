@@ -169,6 +169,7 @@ Before doors (#143): the pre-show check and show snapshots. See [PRESHOW.md](PRE
 |-------------------------|-------------------------------------------------------------|
 | `preshow_check`         | Ready or not, the problems, and every check behind it       |
 | `record_fixture_walk`   | Mark a fixture pass / fail (flash it with `identify_fixture`) |
+| `resume_show`           | After a restart: `check` what was interrupted, then `resume` (effects, cue lists paused where they were) or `dismiss` |
 | `list_show_snapshots`   | Saved snapshots, newest first                               |
 | `save_show_snapshot`    | Save the whole show as one snapshot                         |
 | `restore_show_snapshot` | Replace the show with a snapshot (`confirm=True`; saves the current show first) |

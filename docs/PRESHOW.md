@@ -13,10 +13,10 @@ and every check behind it:
 | Check | Fails when | Warns when |
 |---|---|---|
 | DMX interface | The ENTTEC isn't found on USB | |
-| QLC+ link | Not connected to QLC+, or connected but not answering | |
+| QLC+ link | Not connected to QLC+, or connected but not answering | QLC+ has stopped taking new connections (see below) |
 | Workspace | The workspace file is unreadable or has no fixtures | |
 | DMX output | | Nothing sent since the server started |
-| Power | Under-voltage or throttling right now | Under-voltage at some point since boot |
+| Power | Under-voltage or throttling right now | Brown-outs in the last day (with counts for the hour and the day, and the longest), or under-voltage since boot |
 | Temperature | 80 °C or more | 70 °C or more |
 | Disk space | 97% full | 90% full |
 | Services | `qlcplus-web` or `lighting-control` isn't running | `lighting-mcp` is installed but stopped |
@@ -26,6 +26,22 @@ and every check behind it:
 Power, temperature, services and Wi-Fi are only measured on the Pi; on a
 laptop they show as "not measurable" rather than failing. The Network check
 also gives the address to open on the iPad.
+
+**Brown-outs** are read from the Pi's kernel log, which notes each one
+("Undervoltage detected!" and "Voltage normalised"), so the check can say
+"4 brown-outs in the last hour, 39 in the last day (longest 6 s)" instead of
+only "since boot". The fix is the supply: the official 5.1 V 2.5 A adapter
+and a short cable.
+
+**QLC+ not taking new connections.** After days of uptime QLC+'s web server
+can stop accepting connections while the lights and the control server's
+open link keep working. Nothing looks wrong until the control server has to
+reconnect, and then it can't. The server checks the port every 30 s and the
+pre-show check warns when it has stopped answering: restart QLC+ from
+Diagnostics before the show (the lights blink while the look is put back).
+If the control server has lost its link as well, it restarts QLC+ itself,
+at most once every ten minutes (`QLC_AUTO_RESTART=0` turns that off,
+`QLC_WATCHDOG=0` the whole check).
 
 **Fixture walk:** press **Flash** on a fixture (it pulses, then goes back to
 its level), look at the stage, and mark **Works** or **Doesn't**. Results

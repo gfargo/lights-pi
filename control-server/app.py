@@ -63,7 +63,9 @@ import fixture_definitions
 import midi_engine
 import palettes
 import preshow
+import qlc_watchdog
 import show_snapshot
+import show_state
 from audio_engine import _engine as _audio_engine
 from audio_engine import bpm_to_interval_ms
 from event_bus import EventBus, format_sse, parse_filter
@@ -1836,6 +1838,9 @@ def _restore_after_qlc_restart():
     saved = _load_last_look()
     if not saved:
         return
+    if _show_blacked_out(boot=False):
+        print("qlc-restart-restore: the show is in blackout, leaving it dark")
+        return
     deadline = time.time() + 120
     while time.time() < deadline:
         current = get_current_channel_values()
@@ -1871,6 +1876,8 @@ def _last_look_saver_loop():
             values = get_current_channel_values()
             if not values or not any(values.values()):
                 continue  # never overwrite the saved look with a blackout
+            if _fx_base:
+                values = {**values, **_fx_base}   # the look under running effects, not one frame of them
             snap = {str(k): int(v) for k, v in sorted(values.items())}
             if snap == last_written:
                 continue
@@ -1891,6 +1898,9 @@ def _boot_restore_last_look():
     saved = _load_last_look()
     if not saved:
         print("boot-restore: no saved look, skipping")
+        return
+    if _show_blacked_out(boot=True):
+        print("boot-restore: the show was in blackout, leaving it dark")
         return
     deadline = time.time() + 180
     while time.time() < deadline:
@@ -8351,7 +8361,7 @@ def _fire_cue(cue_list_id, idx, action, action_data, groups) -> None:
         print(f"[cue-list {cue_list_id}] cue #{idx} ({action}) failed: {e}")
 
 
-def _go_cue_list(cue_list: dict, at_ms: float = 0, *, external: bool = False) -> bool:
+def _go_cue_list(cue_list: dict, at_ms: float = 0, *, external: bool = False, paused: bool = False) -> bool:
     """Start playback at *at_ms* (the look for that moment is applied first).
     If already running, cancel the old run and start fresh (matches "press
     GO twice = restart")."""
@@ -8364,7 +8374,7 @@ def _go_cue_list(cue_list: dict, at_ms: float = 0, *, external: bool = False) ->
     # A fresh registry entry per run, so the old run's cleanup can't remove it.
     now = time.time()
     entry = {
-        "clock": cue_transport.new_clock(at_ms, now),
+        "clock": cue_transport.new_clock(at_ms, now, paused=paused),
         "external": external,
         "last_ext": now if external else None,
         "started_at": now,
@@ -10004,6 +10014,231 @@ SNAPSHOT_DIR = WORKSPACE_DIR / "snapshots"
 SNAPSHOT_MAX_UPLOAD_BYTES = show_snapshot.MAX_TOTAL_BYTES
 SNAPSHOT_KEEP_AUTO = 10            # automatic "before restore" snapshots kept
 
+# ---------------------------------------------------------------------------
+# Show-day resilience — see show_state.py and qlc_watchdog.py
+# ---------------------------------------------------------------------------
+#
+# Where the show is (cue stack position, blackout, running effects, cue
+# lists) is saved to show_state.json about once a second when it changes.
+# After a restart the cue stack goes back on its cue by itself; effects and
+# cue lists wait for someone to press Resume. The saver and the watchdog
+# are green threads on the hub; they only read the runtime dicts.
+
+SHOW_STATE_FILE = WORKSPACE_DIR / "show_state.json"
+SHOW_STATE_SAVE_S = 1.0
+SHOW_STATE_ENABLED = os.getenv("SHOW_RESUME", "1").lower() not in ("0", "false", "no")
+QLC_WATCHDOG_ENABLED = os.getenv("QLC_WATCHDOG", "1").lower() not in ("0", "false", "no")
+QLC_AUTO_RESTART = os.getenv("QLC_AUTO_RESTART", "1").lower() not in ("0", "false", "no")
+
+_show_resume: dict = {"plan": None, "handled": True, "state": None, "result": None}
+_show_state_written: tuple | None = None
+_qlc_watch: dict = qlc_watchdog.new_state()
+
+
+def _show_state_now(now: float | None = None) -> dict:
+    now = time.time() if now is None else now
+    lists = []
+    for cl_id, entry in list(_active_cue_lists.items()):
+        clock = entry.get("clock")
+        if clock is not None:
+            lists.append({"id": cl_id, "pos_ms": cue_transport.position(clock, now), "paused": clock["paused"]})
+    rt = _stack_rt
+    return show_state.capture(stack_id=rt["stack_id"], cue_id=rt["cue_id"], blackout=rt.get("blackout", False),
+                              effect_ids=list(_fx_running), cue_lists=lists, now=now)
+
+
+def _load_show_state() -> dict | None:
+    try:
+        return show_state.parse(SHOW_STATE_FILE.read_text())
+    except OSError:
+        return None
+
+
+def _write_show_state(state: dict) -> None:
+    SHOW_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = SHOW_STATE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state))
+    os.replace(tmp, SHOW_STATE_FILE)
+
+
+def _save_show_state_if_changed() -> bool:
+    """Write the show's state if it changed since the last write. While an
+    interrupted show waits for Resume and nothing has happened since the
+    restart, the old file is kept, so a second restart can still offer it."""
+    global _show_state_written
+    state = _show_state_now()
+    fp = show_state.fingerprint(state)
+    if fp == _show_state_written:
+        return False
+    _write_show_state(state)
+    _show_state_written = fp
+    return True
+
+
+def _show_state_saver_loop() -> None:
+    while True:
+        time.sleep(SHOW_STATE_SAVE_S)
+        try:
+            _save_show_state_if_changed()
+        except Exception as e:
+            print(f"show-state saver error: {e}")
+
+
+def _show_resume_init(now: float | None = None) -> dict | None:
+    """At startup: read where the show was, put the cue stack back on its
+    cue (that changes nothing on stage), and keep the rest for Resume."""
+    global _show_state_written
+    now = time.time() if now is None else now
+    state = _load_show_state()
+    plan = show_state.resume_plan(state, now=now, stacks=_load_cue_stacks()["stacks"],
+                                  effects=_load_effects()["effects"], cue_lists=_load_cue_lists()["cue_lists"])
+    _show_resume.update(plan=plan, handled=not show_state.needs_action(plan), state=state, result=None)
+    if plan and plan["stack"] and _stack_rt["stack_id"] is None:
+        _stack_rt.update(stack_id=plan["stack"]["id"], index=plan["stack"]["index"], cue_id=plan["stack"]["cue_id"])
+    if plan and plan["blackout"]:
+        _stack_rt["blackout"] = True
+    # Leave the file alone until something actually changes.
+    _show_state_written = show_state.fingerprint(_show_state_now(now))
+    if plan:
+        print(f"show-resume: restored stack={plan['stack'] and plan['stack']['name']} "
+              f"effects={len(plan['effects'])} cue_lists={len(plan['cue_lists'])} blackout={plan['blackout']}")
+    return plan
+
+
+def _show_blacked_out(*, boot: bool) -> bool:
+    """Whether the show was in blackout, so a saved look must not come back
+    up on its own. At boot that's the saved state; afterwards the live flag."""
+    if boot:
+        st = _show_resume.get("state")
+        return bool(st and st["blackout"] and show_state.fresh(st, time.time()))
+    return bool(_stack_rt.get("blackout"))
+
+
+def _show_resume_public() -> dict:
+    plan = _show_resume["plan"]
+    return {
+        "pending": bool(plan) and not _show_resume["handled"],
+        "plan": plan,
+        "result": _show_resume["result"],
+        "server_started_at": START_TIME,
+    }
+
+
+def _show_resume_apply(dismiss: bool = False) -> dict:
+    """Resume (or dismiss) the effects and cue lists that were running."""
+    global _show_state_written
+    plan = _show_resume["plan"]
+    if not plan or _show_resume["handled"]:
+        return {"success": False, "error": "Nothing to resume", **_show_resume_public()}
+    _show_resume["handled"] = True
+    _show_state_written = None          # write the live state next time, so it isn't offered again
+    if dismiss:
+        _show_resume["result"] = {"dismissed": True}
+        _emit("show_resume", _show_resume_public())
+        return {"success": True, **_show_resume_public()}
+    started, lists, errors = [], [], []
+    for e in plan["effects"]:
+        try:
+            _fx_start(e["id"])
+            started.append(e["name"])
+        except EffectError as exc:
+            errors.append(str(exc))
+    saved = {cl["id"]: cl for cl in _load_cue_lists()["cue_lists"]}
+    for cl in plan["cue_lists"]:
+        found = saved.get(cl["id"])
+        if found is None:
+            errors.append(f"Cue list not found: {cl['name']}")
+            continue
+        _go_cue_list(found, cl["pos_ms"], paused=True)
+        lists.append({"id": cl["id"], "name": cl["name"], "at": _format_time_ms(cl["pos_ms"])})
+    _show_resume["result"] = {"effects": started, "cue_lists": lists, "errors": errors}
+    _emit("show_resume", _show_resume_public())
+    return {"success": not errors, **_show_resume_public()}
+
+
+@app.route("/api/show/resume", methods=["GET"])
+def show_resume_status():
+    """What a restart interrupted: the cue stack position (already back) and
+    any effects or cue lists waiting for Resume."""
+    return jsonify({"success": True, **_show_resume_public()})
+
+
+@app.route("/api/show/resume", methods=["POST"])
+def show_resume():
+    """Resume the interrupted show: restart its effects and bring its cue
+    lists back, paused where they were. Body {"dismiss": true} forgets it."""
+    body = request.get_json(silent=True) or {}
+    result = _show_resume_apply(dismiss=bool(body.get("dismiss")))
+    return jsonify(result), (409 if result.get("error") == "Nothing to resume" else 200)
+
+
+def _qlc_web_probe(timeout: float = 3.0) -> bool:
+    """Does QLC+'s web server answer a new connection?"""
+    import urllib.error
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{QLC_PORT}/", timeout=timeout) as resp:
+            resp.read(64)
+        return True
+    except urllib.error.HTTPError:
+        return True                     # it answered, just not with 200
+    except Exception:
+        return False
+
+
+def _qlc_link_ok() -> bool:
+    ws = _qlc_ws
+    try:
+        connected = ws is not None and not getattr(ws, "closed", False)
+    except Exception:
+        connected = False
+    return connected and _qlc_consecutive_timeouts < QLC_WEDGE_TIMEOUTS
+
+
+def _qlc_watchdog_tick(now: float | None = None, *, probe=None, service_active=None, restart=None) -> str | None:
+    global _qlc_watch
+    now = time.time() if now is None else now
+    ok = (probe or _qlc_web_probe)()
+    if service_active is None:
+        active = ok or execute_command("systemctl is-active qlcplus-web.service")["output"].strip() == "active"
+    else:
+        active = service_active
+    was = _qlc_watch["wedged"]
+    _qlc_watch, action = qlc_watchdog.step(_qlc_watch, probe_ok=ok, service_active=active,
+                                           link_ok=_qlc_link_ok(), now=now, auto_restart=QLC_AUTO_RESTART)
+    if _qlc_watch["wedged"] != was:
+        log.warning("qlc_web_wedged" if _qlc_watch["wedged"] else "qlc_web_answering")
+        _emit("qlc_watchdog", {"wedged": _qlc_watch["wedged"]})
+    if action == "restart":
+        log.warning("qlc_web_auto_restart", restarts=_qlc_watch["restarts"])
+        result = (restart or _restart_qlc)()
+        print(f"qlc-watchdog: QLC+ wasn't answering and the link was down; restarted it ok={result.get('success')}")
+    return action
+
+
+def _qlc_watchdog_loop() -> None:
+    while True:
+        time.sleep(qlc_watchdog.PROBE_INTERVAL_S)
+        try:
+            _qlc_watchdog_tick()
+        except Exception as e:
+            print(f"qlc-watchdog error: {e}")
+
+
+VOLTAGE_LOG_CMD = ('journalctl -k -b --no-pager -o short-unix --since "-24 hours" '
+                   '-g "Undervoltage detected|Voltage normalised"')
+
+
+def _power_events_summary(now: float | None = None) -> dict | None:
+    """Brown-outs in the kernel log. None when the log can't be read; no
+    matches makes journalctl exit 1 with nothing on stderr."""
+    result = execute_command(VOLTAGE_LOG_CMD)
+    if not result["success"] and (result.get("error") or "").strip():
+        return None
+    events = preshow.parse_voltage_events(result.get("output") or "")
+    return preshow.summarize_voltage_events(events, time.time() if now is None else now)
+
+
 _preshow_walk: dict = {"results": {}, "updated": None}
 
 
@@ -10011,7 +10246,8 @@ def _preshow_system_facts() -> dict:
     """Pi-only facts. Each is None where it can't be measured (a laptop)."""
     import shutil as _shutil
 
-    facts: dict = {"power": None, "temp_c": None, "disk": None, "services": None, "wifi": None}
+    facts: dict = {"power": None, "temp_c": None, "disk": None, "services": None, "wifi": None,
+                   "power_events": None, "qlc_web": None}
     try:
         millic = _read_first_line("/sys/class/thermal/thermal_zone0/temp")
         facts["temp_c"] = round(int(millic) / 1000.0, 1) if millic and millic.isdigit() else None
@@ -10026,6 +10262,9 @@ def _preshow_system_facts() -> dict:
     if IS_LOCAL and not MOCK_DMX:
         vc = execute_command("vcgencmd get_throttled")
         facts["power"] = _decode_throttled(vc["output"]) if vc["success"] else None
+        facts["power_events"] = _power_events_summary()
+        if QLC_WATCHDOG_ENABLED:
+            facts["qlc_web"] = {"wedged": _qlc_watch["wedged"], "since": _qlc_watch["since"]}
         facts["services"] = {label: _systemd_unit_state(unit) for label, unit in LOG_ALLOWED_SERVICES.items()
                              if label not in ("nginx", "dmx-monitor")}
         wifi = execute_command("nmcli -t -f ACTIVE,SSID,SIGNAL dev wifi")
@@ -10049,6 +10288,7 @@ def _preshow_report() -> dict:
         "checked_at": time.time(),
         "fixtures": [{**f, "walk": _preshow_walk["results"].get(str(f["id"]))} for f in fixtures],
         "addresses": facts["addresses"],
+        "power_events": facts.get("power_events"),
     }
 
 
@@ -12704,6 +12944,17 @@ def init_runtime() -> None:
             _qlc_run(_ensure_qlc_ws(), timeout=5)
         except Exception as e:
             print(f"Warning: initial QLC+ connect failed (will retry on demand): {e}")
+
+    # Where the show was before a restart (show_state.py). Read before the
+    # boot restore below, which skips putting the look back after a blackout.
+    if SHOW_STATE_ENABLED:
+        try:
+            _show_resume_init()
+        except Exception as e:
+            print(f"show-resume: couldn't read the saved show state: {e}")
+        threading.Thread(target=_show_state_saver_loop, daemon=True, name="show-state").start()
+    if QLC_WATCHDOG_ENABLED and IS_LOCAL and not MOCK_DMX:
+        threading.Thread(target=_qlc_watchdog_loop, daemon=True, name="qlc-watchdog").start()
 
     # Boot-time look restore + rolling last-look snapshot (see the
     # boot-restore block near set_channel_values for the rules).

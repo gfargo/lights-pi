@@ -680,6 +680,20 @@ def record_fixture_walk(fixture_id: int, result: str | None) -> dict:
 
 
 @mcp.tool()
+def resume_show(action: str = "check") -> dict:
+    """After the lights server restarts mid-show: action "check" says what
+    was interrupted (the cue stack is already back on its cue; effects and
+    cue lists that were running wait for a resume). "resume" restarts those
+    effects and brings the cue lists back paused where they were; "dismiss"
+    forgets them. Only resume or dismiss when the user asked."""
+    if action == "check":
+        return _get("/api/show/resume")
+    if action not in ("resume", "dismiss"):
+        return {"success": False, "error": "action must be check, resume or dismiss"}
+    return _post("/api/show/resume", {"dismiss": action == "dismiss"})
+
+
+@mcp.tool()
 def list_show_snapshots() -> dict:
     """Saved show snapshots, newest first: name, when, and what each holds."""
     return _get("/api/snapshots")

@@ -333,6 +333,7 @@ on the SlimPAR Pro W when asked for "soft warm light".
 | POST | `/api/snapshots/upload` | Add a snapshot file (multipart `file`, up to 40 MB) |
 | GET/DELETE | `/api/snapshots/<file>` | Download / delete a snapshot |
 | POST | `/api/snapshots/<file>/restore` | Replace the whole show (`{"confirm": true}`); saves the current show first |
+| GET/POST | `/api/show/resume` | After a restart: what was interrupted / resume it (`{"dismiss": true}` forgets it) |
 | POST | `/api/chat` | Agentic chat — server-side tool-use loop over Anthropic/OpenAI with access to ~39 tools |
 
 ### `/api/chat` — agentic conversation
@@ -417,6 +418,19 @@ Valid actions match `execute_lighting_action`'s dispatcher: `apply_template`,
 - **QLC+ wedged after a previous bad version leaked sockets**: restart QLC+
   with `./lightsctl.sh restart`. The control server will reconnect on the
   next request.
+- **QLC+ stops accepting new connections after days of uptime** (seen on
+  the Pi; DMX and the open WebSocket keep working, so nothing looks wrong
+  until a reconnect fails): a watchdog (`qlc_watchdog.py`) probes port 9999
+  every 30 s. After three misses the pre-show check warns. If the control
+  server's own link is down too, it restarts `qlcplus-web` (at most once
+  every ten minutes) and the last look is put back. `QLC_WATCHDOG=0` /
+  `QLC_AUTO_RESTART=0` turn it off.
+- **The control server restarts mid-show**: where the show was is saved to
+  `show_state.json` (`show_state.py`) and read back at startup. The cue
+  stack position comes back by itself; effects and cue lists wait for
+  `POST /api/show/resume`. A show in Blackout stays dark after a reboot
+  (the boot look restore is skipped). The look itself is restored as before
+  (`last_look.*.json`), now saved without running effects mixed in.
 - **Control server can't open the initial WebSocket**: it prints
   `✗ QLC+ WebSocket connect failed: ...` and continues. The next API call
   triggers a lazy retry.
