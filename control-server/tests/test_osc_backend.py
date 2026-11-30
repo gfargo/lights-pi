@@ -48,6 +48,12 @@ class RecordingActions:
     def cue_pause(self, ref):
         self.calls.append(("cue_pause", ref))
 
+    def effect_start(self, ref):
+        self.calls.append(("effect_start", ref))
+
+    def effect_stop(self, ref):
+        self.calls.append(("effect_stop", ref))
+
     def cue_resume(self, ref):
         self.calls.append(("cue_resume", ref))
 
@@ -511,6 +517,18 @@ class TestStackAddresses:
         assert not dispatch_osc("/stack/jump", (), actions)["ok"]
         assert not dispatch_osc("/stack/fly", (), actions)["ok"]
         assert actions.calls == []
+
+
+class TestEffectAddresses:
+    def test_start_stop_and_stop_all(self):
+        actions = RecordingActions()
+        assert dispatch_osc("/effect/front-wave", (), actions)["action"] == "effect_start"
+        dispatch_osc("/effect/front-wave", (1.0,), actions)
+        dispatch_osc("/effect/front-wave", (0.0,), actions)          # a toggle's release stops it
+        dispatch_osc("/effects/stop", (), actions)
+        assert dispatch_osc("/effects/stop", (0.0,), actions)["action"] == "release"
+        assert actions.calls == [("effect_start", "front-wave"), ("effect_start", "front-wave"),
+                                 ("effect_stop", "front-wave"), ("effect_stop", None)]
 
 
 class TestCueTransportAddresses:

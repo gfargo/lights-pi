@@ -49,6 +49,8 @@ network.
 | `/cue/pause`, `/cue/resume` | optional cue-list name | Pause or resume; the look and the time hold while paused. Without a name: every cue list that's playing |
 | `/cue_list/<id or name>/time` | seconds | Follow another app's playhead (QLab, a DAW): starts the list at that time, keeps it in step, jumps when the time jumps, and holds when the messages stop for half a second. Send it a few times a second |
 | `/stack/go`, `/stack/back`, `/stack/release` | none or 1; optional stack name | Cue stack GO, Back or Release. Without a name: the active stack, or the only one ([CUE_STACKS.md](CUE_STACKS.md)) |
+| `/effect/<id or name>` | none or 1 starts, 0 stops | Starts or stops a saved effect ([EFFECTS.md](EFFECTS.md)) |
+| `/effects/stop` | none, or 1 | Stops every effect |
 | `/stack/jump` | cue number, then optional stack name | Fade straight to that cue |
 
 **Names.** OSC addresses can't contain spaces. Use the scene's number

@@ -1,0 +1,245 @@
+"""Effects (#146): movement layered on top of a look.
+
+Pure maths, no I/O: validating a saved effect, ordering fixtures for the
+spread, the speed source, tap tempo, and each effect's frame at time t.
+app.py runs one task on the QLC+ loop that renders every running effect
+and writes only the channels that changed.
+
+A saved effect:
+    {"id": 2, "name": "Front wave", "type": "dimmer_wave",
+     "groups": ["front"], "fixtures": [],      # empty: every fixture
+     "speed": {"mode": "bpm", "bpm": 90},      # or "tap" / "audio" (falls back to bpm)
+     "beats": 4,          # one cycle lasts this many beats
+     "size": 0.8,         # how deep the movement goes, 0-1
+     "spread": 1.0,       # 0: every fixture together; 1: one whole cycle across the line
+     "order": "stage",    # or "fixtures": the order the spread runs in
+     "reverse": False,
+     "colors": ["#ff3000", "#0040ff"]}        # two_color only
+"""
+import colorsys
+import math
+
+TYPES = {
+    "dimmer_wave": "Dimmer wave",
+    "dimmer_pulse": "Dimmer pulse",
+    "rainbow": "Rainbow",
+    "two_color": "Two-colour fade",
+}
+DIMMER_TYPES = ("dimmer_wave", "dimmer_pulse")
+COLOR_TYPES = ("rainbow", "two_color")
+SPEED_MODES = ("bpm", "tap", "audio")
+ORDERS = ("stage", "fixtures")
+MIN_BPM, MAX_BPM = 10.0, 300.0
+MAX_EFFECTS = 200
+
+
+def _num(value, default, lo, hi):
+    if isinstance(value, bool):
+        return None
+    if value is None or value == "":
+        return default
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if num != num or num < lo or num > hi:
+        return None
+    return num
+
+
+def _hex(value) -> tuple | None:
+    text = str(value or "").strip().lstrip("#")
+    if len(text) == 3:
+        text = "".join(c * 2 for c in text)
+    if len(text) != 6:
+        return None
+    try:
+        return tuple(int(text[i:i + 2], 16) for i in (0, 2, 4))
+    except ValueError:
+        return None
+
+
+def normalize(raw, *, existing: dict | None = None) -> tuple[dict | None, str | None]:
+    """Validate an effect from the API (merged over *existing* for a PATCH).
+    The id is assigned by app.py."""
+    if not isinstance(raw, dict):
+        return None, "Body must be a JSON object"
+    base = dict(existing or {})
+    merged = {**base, **raw}
+    name = " ".join(str(merged.get("name") or "").split())[:60]
+    if not name:
+        return None, "name is required"
+    etype = merged.get("type", "dimmer_wave")
+    if etype not in TYPES:
+        return None, f"type must be one of {', '.join(TYPES)}"
+    speed = merged.get("speed")
+    if not isinstance(speed, dict):
+        speed = {"mode": "bpm", "bpm": merged.get("bpm", 60)}
+    mode = speed.get("mode", "bpm")
+    if mode not in SPEED_MODES:
+        return None, "speed.mode must be bpm, tap or audio"
+    bpm = _num(speed.get("bpm"), 60, MIN_BPM, MAX_BPM)
+    if bpm is None:
+        return None, f"speed.bpm must be {MIN_BPM:g}-{MAX_BPM:g}"
+    beats = _num(merged.get("beats"), 4, 0.25, 64)
+    size = _num(merged.get("size"), 1.0, 0, 1)
+    spread = _num(merged.get("spread"), 1.0, 0, 4)
+    for key, val in (("beats", beats), ("size", size), ("spread", spread)):
+        if val is None:
+            return None, f"{key} is out of range"
+    order = merged.get("order", "stage")
+    if order not in ORDERS:
+        return None, "order must be stage or fixtures"
+    colors = merged.get("colors") or ["#ff3000", "#0040ff"]
+    if etype == "two_color":
+        if not isinstance(colors, list) or len(colors) != 2 or not all(_hex(c) for c in colors):
+            return None, "colors must be two hex colours like #ff3000"
+    groups = [str(g).strip() for g in (merged.get("groups") or []) if str(g).strip()][:50]
+    fixtures = []
+    for f in merged.get("fixtures") or []:
+        try:
+            fixtures.append(int(f))
+        except (TypeError, ValueError):
+            continue
+    out = {
+        "name": name, "type": etype, "groups": groups, "fixtures": sorted(set(fixtures)),
+        "speed": {"mode": mode, "bpm": bpm}, "beats": beats, "size": size, "spread": spread,
+        "order": order, "reverse": bool(merged.get("reverse", False)),
+        "colors": ["#{:02x}{:02x}{:02x}".format(*_hex(c)) for c in colors] if etype == "two_color" else [],
+    }
+    if "id" in base:
+        out = {"id": base["id"], **out}
+    return out, None
+
+
+def find(effects: list, ref) -> dict | None:
+    if ref is None:
+        return None
+    ref_s = str(ref).strip()
+    for e in effects:
+        if str(e["id"]) == ref_s:
+            return e
+    low = ref_s.lower()
+    for e in effects:
+        if e["name"].lower() == low or slug(e["name"]) == low:
+            return e
+    return None
+
+
+def slug(name: str) -> str:
+    out, dash = [], False
+    for ch in name.lower():
+        if ch.isalnum():
+            out.append(ch)
+            dash = False
+        elif not dash and out:
+            out.append("-")
+            dash = True
+    return "".join(out).strip("-")
+
+
+def order_fixtures(fixtures: list, positions: dict, order: str, reverse: bool) -> list:
+    """Fixtures in the order the spread runs. "stage" goes left to right on
+    the Stage plan (fixtures without a position go after, by id)."""
+    if order == "stage":
+        def key(f):
+            pos = positions.get(str(f["id"])) or {}
+            x = pos.get("x")
+            return (0, float(x), float(pos.get("y", 0))) if isinstance(x, (int, float)) else (1, f["id"], 0)
+        ordered = sorted(fixtures, key=key)
+    else:
+        ordered = sorted(fixtures, key=lambda f: f["id"])
+    return list(reversed(ordered)) if reverse else ordered
+
+
+def bpm_for(effect: dict, tap_bpm: float | None, audio_bpm: float | None) -> float:
+    """The effect's speed now: tap or audio tempo when chosen and known."""
+    mode = effect["speed"]["mode"]
+    if mode == "tap" and tap_bpm:
+        return tap_bpm
+    if mode == "audio" and audio_bpm and audio_bpm > 0:
+        return audio_bpm
+    return effect["speed"]["bpm"]
+
+
+def tap_tempo(taps: list, now: float, *, reset_after: float = 2.0) -> tuple[list, float | None]:
+    """Add a tap at *now*. Returns (taps to keep, bpm or None). A gap longer
+    than *reset_after* seconds starts a new count; the tempo is the median
+    interval of the last eight taps."""
+    taps = [t for t in taps if now - t <= reset_after * 8]
+    if taps and now - taps[-1] > reset_after:
+        taps = []
+    taps = (taps + [now])[-8:]
+    if len(taps) < 2:
+        return taps, None
+    gaps = sorted(b - a for a, b in zip(taps, taps[1:], strict=False))
+    mid = gaps[len(gaps) // 2]
+    if mid <= 0:
+        return taps, None
+    return taps, max(MIN_BPM, min(MAX_BPM, round(60.0 / mid, 1)))
+
+
+def advance(cycles: float, dt: float, bpm: float, beats: float) -> float:
+    """Cycles run so far after *dt* more seconds at *bpm*. Accumulating
+    (rather than t × bpm) keeps the movement smooth when the tempo changes."""
+    return cycles + max(0.0, dt) * bpm / 60.0 / beats
+
+
+def phase(cycles: float, spread: float, index: int, count: int) -> float:
+    """Cycle position (0-1) of fixture *index* of *count*."""
+    offset = spread * index / count if count > 0 else 0.0
+    return (cycles - offset) % 1.0
+
+
+def wave(p: float) -> float:
+    """Smooth 0→1→0 over a cycle (a raised cosine)."""
+    return 0.5 - 0.5 * math.cos(2 * math.pi * p)
+
+
+def pulse(p: float) -> float:
+    """A quick rise and a decay: full at the start of the cycle, gone by a third."""
+    return max(0.0, 1.0 - p * 3.0) ** 2
+
+
+def frame(effect: dict, plan: list, base: dict, cycles: float) -> dict:
+    """{channel: level} for one effect after *cycles* cycles.
+
+    *plan* is the ordered list of fixtures, each {"dimmer": ch | None,
+    "brightness": [ch...], "rgb": (r, g, b) | None}. *base* is the look
+    underneath ({channel: level}); dimmer effects dip from it, colour effects
+    replace the colour channels."""
+    out: dict = {}
+    count = len(plan)
+    size = effect["size"]
+    for i, fx in enumerate(plan):
+        p = phase(cycles, effect["spread"], i, count)
+        etype = effect["type"]
+        if etype in DIMMER_TYPES:
+            shape = wave(p) if etype == "dimmer_wave" else pulse(p)
+            chans = [fx["dimmer"]] if fx.get("dimmer") else list(fx.get("brightness") or [])
+            if not chans:
+                continue
+            # Scale every channel by the same factor so a colour mix keeps its
+            # hue. A fixture that's dark underneath moves from full instead,
+            # so the effect still shows.
+            dark = max(int(base.get(ch, 0)) for ch in chans) == 0
+            factor = (1.0 - size) + size * shape
+            for ch in chans:
+                level = 255 if dark else int(base.get(ch, 0))
+                out[ch] = max(0, min(255, round(level * factor)))
+        elif etype in COLOR_TYPES and fx.get("rgb"):
+            if etype == "rainbow":
+                r, g, b = colorsys.hsv_to_rgb(p, size, 1.0)
+                rgb = (r * 255, g * 255, b * 255)
+            else:
+                a, bb = _hex(effect["colors"][0]), _hex(effect["colors"][1])
+                w = wave(p) * size
+                rgb = tuple(a[k] + (bb[k] - a[k]) * w for k in range(3))
+            for ch, val in zip(fx["rgb"], rgb, strict=True):
+                out[ch] = max(0, min(255, round(val)))
+    return out
+
+
+def public(effect: dict, running: bool = False) -> dict:
+    return {**effect, "type_label": TYPES.get(effect["type"], effect["type"]), "running": running,
+            "osc": f"/effect/{slug(effect['name'])}"}

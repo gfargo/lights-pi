@@ -58,6 +58,7 @@ import audio_react
 import chat_store
 import cue_stack
 import cue_transport
+import effects
 import fixture_definitions
 import midi_engine
 import palettes
@@ -1150,6 +1151,7 @@ def set_channel_values(channel_values):
     if not commands:
         return True
     _note_audio_react_base(channel_values)
+    _note_effect_base(channel_values)
     _note_cue_stack_external_write(channel_values)
     try:
         _qlc_run(_qlc_send_commands(commands), timeout=5)
@@ -3251,6 +3253,19 @@ def execute_lighting_action(action_data, target_groups=None):
             "output": f"Stopped chase '{chase.get('Name')}'" if ok else "",
             "error": "" if ok else raw,
         }
+
+    elif action == "start_effect":
+        ref = params.get("effect") or params.get("name") or params.get("id")
+        try:
+            started = _fx_start(ref)
+        except EffectError as e:
+            return {"success": False, "output": "", "error": str(e)}
+        return {"success": True, "output": f"Started effect '{started['name']}'", "error": ""}
+
+    elif action == "stop_effect":
+        ref = params.get("effect") or params.get("name") or params.get("id")
+        stopped = _fx_stop(ref if ref not in (None, "", "all") else None)
+        return {"success": True, "output": f"Stopped {', '.join(stopped) or 'nothing'}", "error": ""}
 
     else:
         return {
@@ -5440,8 +5455,9 @@ def _do_blackout(target_groups=None):
     fixtures = _target_fixtures(target_groups)
     if target_groups is None:
         # A full blackout also stops a cue stack fade or follow in progress,
-        # so it can't fade the rig back up a moment later.
+        # and any effect, so neither can bring the rig back up a moment later.
         _cue_stack_cancel()
+        _fx_stop(None, restore=False)
 
     updates = []
     for fixture in fixtures:
@@ -8878,6 +8894,14 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
             frame = cue_stack.fade_frame(start, target, cue["fade_ms"], cue["fade_out_ms"], elapsed)
             changed = [(ch, v) for ch, v in frame.items()
                        if sent.get(ch) != v and ch not in rt["overridden"]]
+            if _fx_base:
+                # Channels under a running effect: change the look beneath it
+                # (a single-key dict write) and let the effect draw them.
+                under = [(ch, v) for ch, v in changed if ch in _fx_base]
+                for ch, v in under:
+                    _fx_base[ch] = v
+                sent.update(under)
+                changed = [(ch, v) for ch, v in changed if ch not in _fx_base]
             if changed:
                 try:
                     await _qlc_send_commands(_channel_commands(changed))
@@ -8957,9 +8981,26 @@ def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None) -> tuple[dic
     _cue_stack_cancel()
     rt["run"] += 1
     rt.update(stack_id=stack["id"], index=index, cue_id=cue["id"], blackout=False)
+    _cue_stack_effects(cue)
     _stack_task = _qlc_submit(_run_cue_stack_fade_async(rt["run"], cue, target))
     _emit_cue_stack_state()
     return _cue_stack_state(), None, 200
+
+
+def _cue_stack_effects(cue: dict) -> None:
+    """A cue's effect triggers (#146): stop first, then start, so a cue can
+    swap one effect for another. A missing effect is logged, not fatal."""
+    stop = cue.get("effects_stop")
+    if stop == "all":
+        _fx_stop(None)
+    else:
+        for ref in stop or []:
+            _fx_stop(ref)
+    for ref in cue.get("effects_start") or []:
+        try:
+            _fx_start(ref)
+        except EffectError as e:
+            print(f"[cue-stack] cue {cue.get('number')}: {e}")
 
 
 def _cue_stack_release() -> dict:
@@ -9156,6 +9197,304 @@ def cue_stack_release(stack_ref):
         return jsonify({"success": False, "error": f"{stack['name']} isn't the active cue stack",
                         "state": _cue_stack_state()}), 409
     return jsonify({"success": True, "state": _cue_stack_release()})
+
+
+# ---------------------------------------------------------------------------
+# Effects (#146) — see effects.py
+# ---------------------------------------------------------------------------
+#
+# Saved, named effects (dimmer wave/pulse, rainbow, two-colour fade) that
+# run on top of the look. One task on the QLC+ loop renders every running
+# effect each frame and writes only the channels that changed.
+#
+# Threading: the hub replaces _fx_running wholesale to start or stop an
+# effect, and the runner reads it each frame. _fx_base is the look under
+# the effects ({channel: level}); hub writes through set_channel_values()
+# and cue stack fade frames update it (instead of writing those channels),
+# so a cue changes the look underneath and the effect keeps moving on top.
+# Plain dict reads and single-key writes only: no green primitives on the
+# loop thread.
+
+EFFECTS_FILE = WORKSPACE_DIR / "effects.json"
+EFFECTS_FRAME_S = 0.04            # 25 frames a second, like the audio effects
+
+_fx_running: dict = {}            # effect id -> {"effect", "plan", "channels", "started"}
+_fx_base: dict = {}               # channel -> level underneath the running effects
+_fx_task = None
+_fx_taps: list = []
+_fx_tap_bpm: float | None = None
+
+
+def _load_effects() -> dict:
+    try:
+        data = json.loads(EFFECTS_FILE.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {"effects": [], "next_id": 1}
+    if not isinstance(data, dict) or not isinstance(data.get("effects"), list):
+        return {"effects": [], "next_id": 1}
+    data.setdefault("next_id", max((e.get("id", 0) for e in data["effects"]), default=0) + 1)
+    return data
+
+
+def _save_effects(data: dict) -> None:
+    EFFECTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    EFFECTS_FILE.write_text(json.dumps(data, indent=2))
+
+
+def _fx_plan(effect: dict) -> tuple[list, set]:
+    """The effect's fixtures in spread order, and the channels it writes."""
+    fixtures = get_workspace_fixtures()
+    ids = set(effect.get("fixtures") or [])
+    if effect.get("groups"):
+        ids |= {int(f["id"]) for f in _target_fixtures(effect["groups"])}
+    if ids:
+        fixtures = [f for f in fixtures if int(f["id"]) in ids]
+    positions = (_load_stage_layout() or {}).get("positions") or {}
+    ordered = effects.order_fixtures(fixtures, positions, effect["order"], effect["reverse"])
+    plan, channels = [], set()
+    for f in ordered:
+        fx = audio_react.plan_fixture(_fixture_roles(f), lambda off, f=f: _absolute_channel(f, off))
+        if effect["type"] in effects.DIMMER_TYPES:
+            chans = [fx["dimmer"]] if fx["dimmer"] else fx["brightness"]
+            if not chans:
+                continue
+        else:
+            if not fx["rgb"]:
+                continue
+            chans = list(fx["rgb"])
+        plan.append(fx)
+        channels.update(chans)
+    return plan, channels
+
+
+def _fx_audio_bpm() -> float | None:
+    try:
+        return _audio_engine.bpm_snapshot() or None
+    except Exception:
+        return None
+
+
+EFFECTS_IDLE_S = 0.25             # how often an idle runner looks for new effects
+
+
+async def _run_effects_async() -> None:
+    """Render every running effect. Once started it stays up and idles when
+    nothing runs, so a quick stop-then-start can never find a runner that's
+    on its way out."""
+    last_sent: dict = {}
+    cycles: dict = {}
+    last_t = time.time()
+    try:
+        while True:
+            now = time.time()
+            if not _fx_running:
+                last_sent.clear()
+                cycles.clear()
+                last_t = now
+                await asyncio.sleep(EFFECTS_IDLE_S)
+                continue
+            dt, last_t = now - last_t, now
+            merged: dict = {}
+            for eid, run in list(_fx_running.items()):
+                effect = run["effect"]
+                bpm = effects.bpm_for(effect, _fx_tap_bpm, _fx_audio_bpm())
+                cycles[eid] = effects.advance(cycles.get(eid, 0.0), dt, bpm, effect["beats"])
+                merged.update(effects.frame(effect, run["plan"], _fx_base, cycles[eid]))
+            for gone in [k for k in cycles if k not in _fx_running]:
+                cycles.pop(gone)
+            changed = [(ch, v) for ch, v in sorted(merged.items()) if last_sent.get(ch) != v]
+            if changed:
+                try:
+                    await _qlc_send_commands(_channel_commands(changed))
+                    last_sent.update(changed)
+                except Exception as exc:
+                    print(f"[effects] write failed: {type(exc).__name__}: {exc}")
+            await asyncio.sleep(EFFECTS_FRAME_S)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        print(f"[effects] error: {type(exc).__name__}: {exc}")
+
+
+def _fx_ensure_task() -> None:
+    global _fx_task
+    task = _fx_task
+    done = task is None or (hasattr(task, "done") and task.done())
+    if done:
+        _fx_task = _qlc_submit(_run_effects_async())
+
+
+class EffectError(ValueError):
+    pass
+
+
+def _fx_start(ref) -> dict:
+    """Start a saved effect (restart it if it's running). Raises EffectError."""
+    global _fx_running
+    effect = effects.find(_load_effects()["effects"], ref)
+    if effect is None:
+        raise EffectError(f"Effect not found: {ref}")
+    plan, channels = _fx_plan(effect)
+    if not plan:
+        kind = "a dimmer or colour" if effect["type"] in effects.DIMMER_TYPES else "RGB colour"
+        raise EffectError(f"None of {effect['name']}'s fixtures have {kind} channels")
+    new = [ch for ch in channels if ch not in _fx_base]
+    if new:
+        current = get_current_channel_values(max(new))
+        for ch in new:
+            _fx_base[ch] = int(current.get(ch, 0) or 0)
+    _fx_running = {**{k: v for k, v in _fx_running.items() if k != effect["id"]},
+                   effect["id"]: {"effect": effect, "plan": plan, "channels": channels, "started": time.time()}}
+    _fx_ensure_task()
+    _emit("effects", {"running": sorted(_fx_running)})
+    return {"id": effect["id"], "name": effect["name"], "fixtures": len(plan), "channels": len(channels)}
+
+
+def _fx_stop(ref=None, *, restore: bool = True) -> list:
+    """Stop one effect (or all with ref None). Channels no other effect uses
+    go back to the look underneath. Returns the names stopped."""
+    global _fx_running
+    if ref is None:
+        stopping = list(_fx_running.values())
+    else:
+        effect = effects.find([r["effect"] for r in _fx_running.values()], ref)
+        stopping = [_fx_running[effect["id"]]] if effect else []
+    if not stopping:
+        return []
+    ids = {r["effect"]["id"] for r in stopping}
+    _fx_running = {k: v for k, v in _fx_running.items() if k not in ids}
+    still = set().union(*(r["channels"] for r in _fx_running.values())) if _fx_running else set()
+    freed = sorted(set().union(*(r["channels"] for r in stopping)) - still)
+    restore_values = [(ch, _fx_base.pop(ch, 0)) for ch in freed]
+    if restore and restore_values:
+        set_channel_values(restore_values)
+    _emit("effects", {"running": sorted(_fx_running)})
+    return [r["effect"]["name"] for r in stopping]
+
+
+def _note_effect_base(channel_values) -> None:
+    """Hub-side writes to channels under an effect change the look beneath it."""
+    if not _fx_base:
+        return
+    for ch, val in channel_values:
+        try:
+            ch = int(ch)
+        except (TypeError, ValueError):
+            continue
+        if ch in _fx_base:
+            _fx_base[ch] = max(0, min(255, int(val)))
+
+
+def _fx_state() -> dict:
+    return {
+        "running": [{"id": r["effect"]["id"], "name": r["effect"]["name"],
+                     "bpm": effects.bpm_for(r["effect"], _fx_tap_bpm, _fx_audio_bpm())}
+                    for r in _fx_running.values()],
+        "tap_bpm": _fx_tap_bpm,
+        "audio_bpm": _fx_audio_bpm(),
+    }
+
+
+@app.route("/api/effects", methods=["GET"])
+def list_effects():
+    running = set(_fx_running)
+    return jsonify({"effects": [effects.public(e, e["id"] in running) for e in _load_effects()["effects"]],
+                    "types": effects.TYPES, **_fx_state()})
+
+
+@app.route("/api/effects", methods=["POST"])
+def create_effect():
+    """Save an effect. Body: {"name", "type", "groups", "fixtures", "speed":
+    {"mode": "bpm"|"tap"|"audio", "bpm"}, "beats", "size", "spread", "order",
+    "reverse", "colors"}. Add "start": true to run it straight away."""
+    body = request.get_json(silent=True)
+    effect, err = effects.normalize(body)
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+    data = _load_effects()
+    if len(data["effects"]) >= effects.MAX_EFFECTS:
+        return jsonify({"success": False, "error": "Too many effects"}), 400
+    if any(e["name"].lower() == effect["name"].lower() for e in data["effects"]):
+        return jsonify({"success": False, "error": f"An effect called {effect['name']} already exists"}), 409
+    effect = {"id": data["next_id"], **effect}
+    data["next_id"] += 1
+    data["effects"].append(effect)
+    _save_effects(data)
+    started = None
+    if body.get("start"):
+        try:
+            started = _fx_start(effect["id"])
+        except EffectError as e:
+            return jsonify({"success": False, "error": str(e), "effect": effects.public(effect)}), 400
+    return jsonify({"success": True, "effect": effects.public(effect, started is not None)})
+
+
+@app.route("/api/effects/<ref>", methods=["PATCH"])
+def update_effect(ref):
+    """Change a saved effect. A running one picks up the change at once."""
+    data = _load_effects()
+    effect = effects.find(data["effects"], ref)
+    if effect is None:
+        return jsonify({"success": False, "error": f"Effect not found: {ref}"}), 404
+    updated, err = effects.normalize(request.get_json(silent=True), existing=effect)
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+    if any(e["id"] != effect["id"] and e["name"].lower() == updated["name"].lower() for e in data["effects"]):
+        return jsonify({"success": False, "error": f"An effect called {updated['name']} already exists"}), 409
+    data["effects"] = [updated if e["id"] == effect["id"] else e for e in data["effects"]]
+    _save_effects(data)
+    running = effect["id"] in _fx_running
+    if running:
+        try:
+            _fx_start(effect["id"])
+        except EffectError as e:
+            _fx_stop(effect["id"])
+            return jsonify({"success": False, "error": str(e)}), 400
+    return jsonify({"success": True, "effect": effects.public(updated, running)})
+
+
+@app.route("/api/effects/<ref>", methods=["DELETE"])
+def delete_effect(ref):
+    data = _load_effects()
+    effect = effects.find(data["effects"], ref)
+    if effect is None:
+        return jsonify({"success": False, "error": f"Effect not found: {ref}"}), 404
+    _fx_stop(effect["id"])
+    data["effects"] = [e for e in data["effects"] if e["id"] != effect["id"]]
+    _save_effects(data)
+    return jsonify({"success": True})
+
+
+@app.route("/api/effects/<ref>/start", methods=["POST"])
+def start_effect(ref):
+    try:
+        started = _fx_start(ref)
+    except EffectError as e:
+        status = 404 if "not found" in str(e) else 400
+        return jsonify({"success": False, "error": str(e)}), status
+    return jsonify({"success": True, "started": started, **_fx_state()})
+
+
+@app.route("/api/effects/<ref>/stop", methods=["POST"])
+def stop_effect(ref):
+    """Stop one effect; its channels go back to the look underneath."""
+    stopped = _fx_stop(ref)
+    return jsonify({"success": True, "stopped": stopped, **_fx_state()})
+
+
+@app.route("/api/effects/stop", methods=["POST"])
+def stop_all_effects():
+    return jsonify({"success": True, "stopped": _fx_stop(None), **_fx_state()})
+
+
+@app.route("/api/effects/tap", methods=["POST"])
+def tap_effect_tempo():
+    """Tap tempo: call on every beat. Effects set to "tap" follow it."""
+    global _fx_taps, _fx_tap_bpm
+    _fx_taps, bpm = effects.tap_tempo(_fx_taps, time.time())
+    if bpm:
+        _fx_tap_bpm = bpm
+    return jsonify({"success": True, "taps": len(_fx_taps), **_fx_state()})
 
 
 # ---------------------------------------------------------------------------
@@ -9474,6 +9813,7 @@ def _snapshot_paths() -> dict:
         "osc.json": OSC_SETTINGS_FILE,
         "stage_layout.json": STAGE_LAYOUT_FILE,
         "audio_chases.json": AUDIO_CHASES_FILE,
+        "effects.json": EFFECTS_FILE,
         "palettes.json": PALETTES_FILE,
     }
 
@@ -10280,6 +10620,19 @@ def _midi_stack_back(stack_id) -> None:
         _cue_stack_go(stack["id"], "back")
 
 
+def _midi_effect_toggle(effect_id) -> None:
+    effect = effects.find(_load_effects()["effects"], effect_id)
+    if effect is None:
+        return
+    if effect["id"] in _fx_running:
+        _fx_stop(effect["id"])
+    else:
+        try:
+            _fx_start(effect["id"])
+        except EffectError as e:
+            log.warning("midi_effect_failed", effect=effect_id, error=str(e))
+
+
 def _midi_actions() -> dict:
     return {
         "set_channel_values": set_channel_values,
@@ -10288,6 +10641,7 @@ def _midi_actions() -> dict:
         "blackout": lambda: _do_blackout(None),
         "stack_go": _midi_stack_go,
         "stack_back": _midi_stack_back,
+        "effect_toggle": _midi_effect_toggle,
         "activate_scene": apply_existing_scene_live,
         "start_chase": _midi_start_chase,
         "stop_chase": _midi_stop_chase,
@@ -10540,6 +10894,33 @@ def _build_chat_tools() -> list[dict]:
             "description": "List saved scene functions in the workspace.",
             "input_schema": {"type": "object", "properties": {}, "required": []},
             "handler": lambda a: _call_self("GET", "/api/scenes"),
+        },
+        {
+            "name": "list_effects",
+            "description": "List saved effects (dimmer wave/pulse, rainbow, two-colour fade) and which are running.",
+            "input_schema": {"type": "object", "properties": {}, "required": []},
+            "handler": lambda a: _call_self("GET", "/api/effects"),
+        },
+        {
+            "name": "start_effect",
+            "description": "Start a saved effect on top of the current look, by name or id.",
+            "input_schema": {
+                "type": "object",
+                "properties": {"effect": {"type": "string", "description": "Effect name or id"}},
+                "required": ["effect"],
+            },
+            "handler": lambda a: _call_self("POST", f"/api/effects/{a['effect']}/start", {}),
+        },
+        {
+            "name": "stop_effect",
+            "description": "Stop an effect (or every effect if none is named); the look underneath comes back.",
+            "input_schema": {
+                "type": "object",
+                "properties": {"effect": {"type": "string", "description": "Effect name or id; omit for all"}},
+                "required": [],
+            },
+            "handler": lambda a: _call_self(
+                "POST", f"/api/effects/{a['effect']}/stop" if a.get("effect") else "/api/effects/stop", {}),
         },
         {
             "name": "list_palettes",
@@ -11812,6 +12193,15 @@ class _OscActions:
             log.warning("osc_cue_list_not_found", ref=ref)
             return
         _cue_list_external_time(cl, seconds)
+
+    def effect_start(self, ref):
+        try:
+            _fx_start(ref)
+        except EffectError as e:
+            log.warning("osc_effect_failed", ref=ref, error=str(e))
+
+    def effect_stop(self, ref):
+        _fx_stop(ref)
 
     def _resolve_cue_list(self, ref):
         if ref is not None:

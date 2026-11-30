@@ -46,6 +46,13 @@ and any follow.
 
 One stack is active at a time: the one that last got GO, Back or a jump.
 
+## Effects from cues
+
+A cue can start and stop effects ([EFFECTS.md](EFFECTS.md)) when it's
+fired, through the API or MCP: `"effects_start": ["Front wave"]`,
+`"effects_stop": ["Rainbow"]`, or `"effects_stop": "all"`. Stops happen
+first, so one cue can swap one effect for another.
+
 ## Palettes
 
 A palette is a named preset for one part of a look: **colour**, **intensity**

@@ -228,3 +228,18 @@ class TestStackActions:
 
     def test_not_on_a_fader(self):
         assert me.build_mapping({"input": {"type": "cc", "number": 1}, "action": {"type": "stack_go"}})[0] is None
+
+
+class TestEffectToggle:
+    def test_on_a_button_only(self):
+        m, err = me.build_mapping({"input": {"type": "note", "number": 60},
+                                   "action": {"type": "effect_toggle", "effect_id": "3"}})
+        assert err is None and m["action"] == {"type": "effect_toggle", "effect_id": "3"}
+        calls = []
+        me.dispatch_midi_message(_note(60), [m], {"effect_toggle": calls.append})
+        me.dispatch_midi_message(_note(60, 0), [m], {"effect_toggle": calls.append})
+        assert calls == ["3"]
+        assert me.build_mapping({"input": {"type": "cc", "number": 1},
+                                 "action": {"type": "effect_toggle", "effect_id": "3"}})[0] is None
+        assert "effect_id" in me.build_mapping({"input": {"type": "note", "number": 1},
+                                                "action": {"type": "effect_toggle"}})[1]

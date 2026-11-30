@@ -319,6 +319,9 @@ on the SlimPAR Pro W when asked for "soft warm light".
 | POST | `/api/cue_stacks/<id>/go` | GO to the next cue, or `{"cue": n}` to jump; fades run on the QLC+ loop |
 | POST | `/api/cue_stacks/<id>/back` | Fade back to the previous cue |
 | POST | `/api/cue_stacks/<id>/release` | Stop fades and follows, clear the position |
+| GET/POST | `/api/effects` | Effects (#146): saved effects and what's running / save one |
+| PATCH/DELETE | `/api/effects/<ref>` | Change / delete an effect |
+| POST | `/api/effects/<ref>/start`, `/stop`, `/api/effects/stop`, `/api/effects/tap` | Start / stop one / stop all / tap tempo |
 | GET/POST | `/api/palettes` | Palettes (#145): list with the cues using each / create (captures the live output unless `values` given) |
 | GET/PATCH/DELETE | `/api/palettes/<ref>` | Describe / rename or replace values / delete (`?force=1` when in use) |
 | POST | `/api/palettes/<ref>/record`, `/apply` | Re-capture from the live output / put on the rig |

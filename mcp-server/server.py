@@ -545,6 +545,59 @@ def cue_stack_release(cue_stack: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Effects (issue #146): movement layered on top of the look
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+def list_effects() -> dict:
+    """Saved effects, which are running, and the tap and audio tempos."""
+    return _get("/api/effects")
+
+
+@mcp.tool()
+def create_effect(name: str, type: str = "dimmer_wave", groups: list[str] | None = None,
+                  bpm: float = 60, speed_mode: str = "bpm", beats: float = 4, size: float = 1.0,
+                  spread: float = 1.0, order: str = "stage", reverse: bool = False,
+                  colors: list[str] | None = None, start: bool = False) -> dict:
+    """Save an effect that runs on top of the look.
+
+    type: "dimmer_wave" (smooth dip), "dimmer_pulse" (flash and decay),
+    "rainbow" or "two_color" (fade between two hex colours, e.g.
+    ["#ff3000", "#0040ff"]). One cycle lasts `beats` beats at `bpm`;
+    speed_mode "tap" or "audio" follows tap tempo or the audio BPM instead.
+    size 0-1 is how deep it goes; spread 0 moves every fixture together,
+    1 spreads one cycle across the line, in Stage-plan order left to right
+    (order="fixtures" for fixture order). start=True runs it at once."""
+    body = {"name": name, "type": type, "speed": {"mode": speed_mode, "bpm": bpm},
+            "beats": beats, "size": size, "spread": spread, "order": order,
+            "reverse": reverse, "start": start}
+    if groups:
+        body["groups"] = groups
+    if colors:
+        body["colors"] = colors
+    return _post("/api/effects", body)
+
+
+@mcp.tool()
+def start_effect(effect: str) -> dict:
+    """Start (or restart) a saved effect by name or id."""
+    return _post(f"/api/effects/{effect}/start", {})
+
+
+@mcp.tool()
+def stop_effect(effect: str | None = None) -> dict:
+    """Stop one effect, or every effect when none is named. Its channels go
+    back to the look underneath."""
+    return _post(f"/api/effects/{effect}/stop" if effect else "/api/effects/stop", {})
+
+
+@mcp.tool()
+def delete_effect(effect: str) -> dict:
+    """Delete a saved effect (stops it first if it's running)."""
+    return _delete(f"/api/effects/{effect}")
+
+
+# ---------------------------------------------------------------------------
 # Palettes (issue #145): shared presets that cue stack cues refer to
 # ---------------------------------------------------------------------------
 

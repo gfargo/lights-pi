@@ -997,6 +997,19 @@
             .pre-fx .pre-fx-flash { grid-column: 1 / -1; order: 5; }
         }
 
+        /* ── Effects (#146) ── */
+        .fx-tempo { display: inline-flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+        .fx-list { display: grid; gap: 0.35rem; }
+        .fx-on { font-size: var(--fs-meta); color: var(--signal-green); margin-left: 0.4rem; font-weight: 400; }
+        .fx-list code { font-family: var(--font-mono); font-size: var(--fs-meta); color: var(--paper-50); }
+        .fx-new { margin-top: 0.85rem; }
+        .fx-new summary { cursor: pointer; color: var(--paper-80); min-height: var(--hit); display: flex; align-items: center; }
+        .fx-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr)); gap: 0.6rem 0.75rem; margin: 0.5rem 0 0.75rem; }
+        .fx-form .field-label { display: grid; gap: 0.3rem; margin: 0; }
+        .fx-form input[type="range"] { width: 100%; }
+        .fx-color-pair { display: flex; gap: 0.5rem; }
+        .fx-color-pair input { width: 56px; height: 36px; background: none; border: 1px solid var(--rule-strong); padding: 2px; }
+
         /* ── RF scan (2.4 GHz WiFi vs wireless DMX) ── */
         .rf-spectrum {
             display: flex; align-items: flex-end; gap: 0.25rem;
@@ -2387,6 +2400,10 @@
                             <label class="field-label" for="midiStack">Cue stack</label>
                             <select class="field-input" id="midiStack"></select>
                         </div>
+                        <div data-for="effect_toggle">
+                            <label class="field-label" for="midiEffect">Effect</label>
+                            <select class="field-input" id="midiEffect"></select>
+                        </div>
                         <label class="field-label" for="midiName">Name <span class="field-hint">optional</span></label>
                         <input class="field-input" id="midiName" maxlength="60" placeholder="Front wash">
                         <div class="tool-actions">
@@ -2408,6 +2425,50 @@
         <div id="tools-tab" class="tab-content">
             <div class="section-title">Tools</div>
             <div class="panel-grid">
+
+            <div class="tool-panel span-2" data-eyebrow="Movement on top of the look">
+                <div class="tool-header">
+                    <span class="tool-title">Effects</span>
+                    <span class="fx-tempo">
+                        <span id="fxTempo" class="field-hint">Tap: –</span>
+                        <button class="btn-secondary btn-tiny" onclick="fxTap()" title="Tap on the beat; effects set to Tap follow it">Tap</button>
+                        <button class="btn-ghost btn-tiny" onclick="fxStopAll()">Stop all</button>
+                    </span>
+                </div>
+                <div id="fxList" class="fx-list"><p class="empty-state">Loading…</p></div>
+                <details class="fx-new">
+                    <summary>New effect</summary>
+                    <div class="fx-form">
+                        <label class="field-label">Name<input id="fxName" class="field-input" maxlength="60" placeholder="Front wave"></label>
+                        <label class="field-label">Type<select id="fxType" class="field-input" onchange="fxTypeChanged()">
+                            <option value="dimmer_wave">Dimmer wave</option>
+                            <option value="dimmer_pulse">Dimmer pulse</option>
+                            <option value="rainbow">Rainbow</option>
+                            <option value="two_color">Two-colour fade</option>
+                        </select></label>
+                        <label class="field-label">Fixtures<select id="fxGroup" class="field-input"><option value="">All fixtures</option></select></label>
+                        <label class="field-label">Speed<select id="fxSpeedMode" class="field-input">
+                            <option value="bpm">Set BPM</option>
+                            <option value="tap">Tap tempo</option>
+                            <option value="audio">Audio BPM</option>
+                        </select></label>
+                        <label class="field-label">BPM<input id="fxBpm" class="field-input" type="number" min="10" max="300" value="60"></label>
+                        <label class="field-label">Beats per cycle<input id="fxBeats" class="field-input" type="number" min="0.25" max="64" step="0.25" value="4"></label>
+                        <label class="field-label">Size <span id="fxSizeVal">100%</span><input id="fxSize" type="range" min="0" max="100" value="100" oninput="document.getElementById('fxSizeVal').textContent = this.value + '%'"></label>
+                        <label class="field-label">Spread <span id="fxSpreadVal">1 cycle</span><input id="fxSpread" type="range" min="0" max="200" value="100" oninput="document.getElementById('fxSpreadVal').textContent = (this.value / 100) + ' cycle'"></label>
+                        <label class="field-label">Order<select id="fxOrder" class="field-input">
+                            <option value="stage">Stage plan, left to right</option>
+                            <option value="fixtures">Fixture order</option>
+                        </select></label>
+                        <label class="field-label fx-colors" hidden>Colours<span class="fx-color-pair"><input id="fxColorA" type="color" value="#ff3000"><input id="fxColorB" type="color" value="#0040ff"></span></label>
+                    </div>
+                    <div class="tool-actions">
+                        <button class="btn-primary" onclick="fxCreate(true)">Save and start</button>
+                        <button class="btn-secondary" onclick="fxCreate(false)">Save</button>
+                    </div>
+                    <div id="fxResult" class="result-bar"></div>
+                </details>
+            </div>
 
             <div class="tool-panel" data-eyebrow="Colour temperature">
                 <div class="tool-header">
@@ -2822,7 +2883,7 @@
             else if (tabName === 'chases') loadChases();
             else if (tabName === 'audio')  initAudio();
             else if (tabName === 'midi')   initMidi();
-            else if (tabName === 'tools') populateToolsGroupSelects();
+            else if (tabName === 'tools') { populateToolsGroupSelects(); loadEffects(); }
             else if (tabName === 'diag')  { loadPreshow(); loadSnapshots(); loadSystemInfo(); loadRfSettings(); loadWorkspaces(); loadOscStatus(); }
             else if (tabName === 'chat')  { renderChatHistory(); loadConversations(); }
             if (tabName === 'diag') startOscPolling(); else stopOscPolling();
@@ -3183,6 +3244,106 @@
             if (!r.ok) { snapResult(d.error || 'Upload failed', false); return; }
             snapResult(`Added “${d.snapshot.name}”. Restore it to use it.`, true);
             loadSnapshots();
+        }
+
+        // ── Effects (#146) ──
+        let fxGroupsFilled = false;
+
+        async function loadEffects() {
+            const box = document.getElementById('fxList');
+            if (!box) return;
+            if (!fxGroupsFilled) {
+                fxGroupsFilled = true;
+                if (!allGroupsData.length) { try { await loadGroups(); } catch (e) { /* all fixtures still works */ } }
+                const sel = document.getElementById('fxGroup');
+                for (const g of allGroupsData) {
+                    const name = g.name || g;
+                    sel.insertAdjacentHTML('beforeend', `<option value="${escHtml(name)}">${escHtml(name)}</option>`);
+                }
+            }
+            try {
+                const d = await fetch('/api/effects').then(r => r.json());
+                fxRenderTempo(d);
+                const list = d.effects || [];
+                box.innerHTML = list.length ? list.map(e => {
+                    const speed = e.speed.mode === 'bpm' ? `${e.speed.bpm} BPM` : e.speed.mode === 'tap' ? 'tap tempo' : 'audio BPM';
+                    const where = e.groups.length ? e.groups.join(', ') : (e.fixtures.length ? `${e.fixtures.length} fixture(s)` : 'all fixtures');
+                    return `<div class="resource-row ${e.running ? 'playing' : ''}">
+                        <div class="resource-info">
+                            <div class="resource-name">${escHtml(e.name)}${e.running ? ' <span class="fx-on">running</span>' : ''}</div>
+                            <div class="resource-meta">${escHtml(e.type_label)}<span class="sep">·</span>${escHtml(where)}<span class="sep">·</span>${escHtml(speed)}, ${e.beats} beats<span class="sep">·</span><code>${escHtml(e.osc)}</code></div>
+                        </div>
+                        <div class="resource-actions">
+                            ${e.running
+                                ? `<button class="btn-stop btn-tiny" onclick="fxAct(${e.id}, 'stop')">■ Stop</button>`
+                                : `<button class="btn-go btn-tiny" onclick="fxAct(${e.id}, 'start')">▶ Start</button>`}
+                            <button class="btn-ghost btn-tiny" onclick="fxDelete(${e.id}, '${escJsAttr(e.name)}')" aria-label="Delete ${escHtml(e.name)}">✕</button>
+                        </div>
+                    </div>`;
+                }).join('') : '<p class="empty-state">No effects yet. Make one below: a wave across the front line, a slow rainbow, a pulse on the beat.</p>';
+            } catch (e) { box.innerHTML = '<p class="empty-state">Couldn’t load effects.</p>'; }
+        }
+
+        function fxRenderTempo(d) {
+            const parts = [`Tap: ${d.tap_bpm ? d.tap_bpm + ' BPM' : '–'}`];
+            if (d.audio_bpm) parts.push(`Audio: ${Math.round(d.audio_bpm)} BPM`);
+            document.getElementById('fxTempo').textContent = parts.join(' · ');
+        }
+
+        function fxSay(text, ok) {
+            const el = document.getElementById('fxResult');
+            el.className = 'result-bar ' + (ok === undefined ? '' : ok ? 'ok' : 'err');
+            el.textContent = text;
+        }
+
+        function fxTypeChanged() {
+            document.querySelector('.fx-colors').hidden = document.getElementById('fxType').value !== 'two_color';
+        }
+
+        async function fxCreate(start) {
+            const name = document.getElementById('fxName').value.trim();
+            if (!name) { fxSay('Give the effect a name', false); return; }
+            const type = document.getElementById('fxType').value;
+            const group = document.getElementById('fxGroup').value;
+            const body = {
+                name, type, start,
+                speed: { mode: document.getElementById('fxSpeedMode').value, bpm: parseFloat(document.getElementById('fxBpm').value) || 60 },
+                beats: parseFloat(document.getElementById('fxBeats').value) || 4,
+                size: (+document.getElementById('fxSize').value) / 100,
+                spread: (+document.getElementById('fxSpread').value) / 100,
+                order: document.getElementById('fxOrder').value,
+            };
+            if (group) body.groups = [group];
+            if (type === 'two_color') body.colors = [document.getElementById('fxColorA').value, document.getElementById('fxColorB').value];
+            const r = await fetch('/api/effects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok) { fxSay(d.error || 'Couldn’t save it', false); loadEffects(); return; }
+            document.getElementById('fxName').value = '';
+            fxSay(`Saved “${d.effect.name}”${start ? ' and started it' : ''}`, true);
+            loadEffects();
+        }
+
+        async function fxAct(id, op) {
+            const r = await fetch(`/api/effects/${id}/${op}`, { method: 'POST' });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok) alert(d.error || 'That didn’t work');
+            loadEffects();
+        }
+
+        async function fxStopAll() {
+            await fetch('/api/effects/stop', { method: 'POST' });
+            loadEffects();
+        }
+
+        async function fxTap() {
+            const d = await fetch('/api/effects/tap', { method: 'POST' }).then(r => r.json()).catch(() => null);
+            if (d) fxRenderTempo(d);
+        }
+
+        async function fxDelete(id, name) {
+            if (!confirm(`Delete the effect “${name}”?`)) return;
+            await fetch(`/api/effects/${id}`, { method: 'DELETE' });
+            loadEffects();
         }
 
         function escHtml(s) {
@@ -6332,7 +6493,7 @@
         const MIDI_ACTIONS = {
             cc:   [['channel', 'A fixture channel'], ['master', 'Master dimmer']],
             note: [['scene', 'Recall a scene'], ['chase_toggle', 'Start / stop a chase'], ['blackout', 'Blackout'],
-                   ['stack_go', 'Cue stack GO'], ['stack_back', 'Cue stack Back']],
+                   ['stack_go', 'Cue stack GO'], ['stack_back', 'Cue stack Back'], ['effect_toggle', 'Effect on/off']],
         };
 
         function midiNoteName(n) { return MIDI_NOTE_NAMES[n % 12] + (Math.floor(n / 12) - 1); }
@@ -6365,6 +6526,10 @@
                 return `Cue stack ${a.type === 'stack_go' ? 'GO' : 'Back'} · ${st ? st.name : (a.stack_id ? 'stack ' + a.stack_id : 'active stack')}`;
             }
             if (a.type === 'blackout') return 'Blackout';
+            if (a.type === 'effect_toggle') {
+                const fe = (midi.effects || []).find(x => String(x.id) === String(a.effect_id));
+                return `Effect on/off · ${fe ? fe.name : 'effect ' + a.effect_id}`;
+            }
             if (a.type === 'scene') {
                 const s = midi.scenes.find(x => String(x.id) === String(a.scene_id) || x.name === a.scene_id);
                 return `Scene · ${s ? s.name : a.scene_id}`;
@@ -6403,6 +6568,7 @@
                     fetch('/api/cue_stacks').then(r => r.json()).catch(() => ({})),
                 ]);
                 midi.stacks = st.cue_stacks || [];
+                midi.effects = ((await fetch('/api/effects').then(r => r.json()).catch(() => ({}))).effects) || [];
                 midi.mappings = m.mappings || [];
                 midi.fixtures = f.fixtures || [];
                 midi.scenes = s.scenes || s || [];
@@ -6546,6 +6712,10 @@
             document.getElementById('midiStack').innerHTML = '<option value="">The active cue stack</option>'
                 + midi.stacks.map(x => `<option value="${x.id}">${escHtml(x.name)}</option>`).join('');
             document.getElementById('midiStack').value = action.stack_id != null ? String(action.stack_id) : '';
+            document.getElementById('midiEffect').innerHTML = (midi.effects || []).length
+                ? midi.effects.map(x => `<option value="${x.id}">${escHtml(x.name)}</option>`).join('')
+                : '<option value="">No effects yet (Tools tab)</option>';
+            if (action.effect_id != null) document.getElementById('midiEffect').value = String(action.effect_id);
             document.getElementById('midiName').value = edit.name || '';
             document.getElementById('midiBindError').textContent = '';
             midiSyncBindFields();
@@ -6588,6 +6758,7 @@
                 action.out_max = parseInt(document.getElementById('midiOutMax').value, 10);
             } else if (type === 'scene') action.scene_id = document.getElementById('midiScene').value;
             else if (type === 'chase_toggle') action.chase_id = document.getElementById('midiChase').value;
+            else if (type === 'effect_toggle') action.effect_id = document.getElementById('midiEffect').value;
             else if (type === 'stack_go' || type === 'stack_back') {
                 const sid = document.getElementById('midiStack').value;
                 if (sid) action.stack_id = sid;

@@ -40,7 +40,7 @@ A snapshot is one `.zip` holding the whole show:
 - fixture groups,
 - MIDI bindings and OSC settings,
 - the stage plan and its floor-plan image,
-- audio chases and palettes.
+- audio chases, palettes and effects.
 
 **Save snapshot** stores one on the Pi (in `~/.qlcplus/snapshots/`), named
 and timestamped. **Restore** asks first, then:
