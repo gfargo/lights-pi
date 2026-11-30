@@ -118,8 +118,11 @@ def check_power(power: dict | None, events: dict | None = None) -> dict:
     if issues & {"throttled_now", "freq_capped_now"}:
         return _check("power", "Power", "fail", "The Pi is throttling right now (power or heat).")
     if events and events.get("last_day"):
-        counts = (f"{_plural(events['last_hour'], 'brown-out')} in the last hour, "
-                  f"{events['last_day']} in the last day")
+        if events.get("last_hour"):
+            counts = (f"{_plural(events['last_hour'], 'brown-out')} in the last hour, "
+                      f"{events['last_day']} in the last day")
+        else:
+            counts = f"{_plural(events['last_day'], 'brown-out')} in the last day, none in the last hour"
         if events.get("longest_s") is not None:
             counts += f" (longest {events['longest_s']:g} s)"
         return _check("power", "Power", "warn", f"{counts}. {fix}")
