@@ -99,3 +99,58 @@ def test_parse_nmcli():
     assert ps.parse_nmcli_wifi(out) == {"ssid": "Studio:5G", "signal": 71}
     assert ps.parse_nmcli_wifi("no:Other:30\n") is None
     assert ps.parse_nmcli_wifi("") is None
+
+
+KERNEL_LOG = """1796042000.10 lights kernel: hwmon hwmon1: Undervoltage detected!
+1796042004.60 lights kernel: hwmon hwmon1: Voltage normalised
+not a line
+1796045999.59 lights kernel: hwmon hwmon1: Undervoltage detected!
+1796046001.75 lights kernel: hwmon hwmon1: Voltage normalised
+1796048456.07 lights kernel: hwmon hwmon1: Undervoltage detected!
+"""
+
+
+def test_parse_voltage_events():
+    events = ps.parse_voltage_events(KERNEL_LOG)
+    assert [round(e["end"] - e["start"], 2) for e in events[:2]] == [4.5, 2.16]
+    assert events[2]["end"] is None
+    assert ps.parse_voltage_events("") == []
+
+
+def test_stray_normalised_is_ignored():
+    assert ps.parse_voltage_events("5 x: Voltage normalised\n") == []
+
+
+def test_summarize_voltage_events():
+    events = ps.parse_voltage_events(KERNEL_LOG)
+    s = ps.summarize_voltage_events(events, now=1796048460.0)
+    assert s["last_hour"] == 2 and s["last_day"] == 3
+    assert s["longest_s"] == 4.5
+    assert s["last_at"] == 1796048456.07
+    assert s["ongoing"] is True
+    assert ps.summarize_voltage_events(events, now=1796048456.07 + 7200)["ongoing"] is False
+    assert ps.summarize_voltage_events([], now=1)["last_day"] == 0
+
+
+def test_power_check_counts_brown_outs():
+    events = {"last_hour": 2, "last_day": 39, "longest_s": 6.0, "last_at": 1, "ongoing": False}
+    c = ps.check_power({"issues": ["undervoltage_since_boot"]}, events)
+    assert c["status"] == "warn"
+    assert c["detail"].startswith("2 brown-outs in the last hour, 39 in the last day (longest 6 s)")
+    one = ps.check_power({"issues": ["undervoltage_since_boot"]}, {**events, "last_hour": 1})
+    assert one["detail"].startswith("1 brown-out in the last hour")
+
+
+def test_power_check_falls_back_without_recent_events():
+    quiet = {"last_hour": 0, "last_day": 0, "longest_s": None, "last_at": None, "ongoing": False}
+    assert "since boot" in ps.check_power({"issues": ["undervoltage_since_boot"]}, quiet)["detail"]
+    assert ps.check_power({"issues": []}, quiet)["status"] == "ok"
+    assert ps.check_power({"issues": ["undervoltage_now"]}, {**quiet, "last_day": 3})["status"] == "fail"
+
+
+def test_qlc_check_warns_when_web_port_is_wedged():
+    health = {"qlc_ws": True, "qlc_bridge_ok": True}
+    assert ps.check_qlc(health, {"wedged": True})["status"] == "warn"
+    assert ps.check_qlc(health, {"wedged": False})["status"] == "ok"
+    assert ps.check_qlc(health)["status"] == "ok"
+    assert ps.check_qlc({"qlc_ws": False}, {"wedged": True})["status"] == "fail"

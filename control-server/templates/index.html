@@ -725,6 +725,14 @@
             box-shadow: inset 3px 0 0 var(--signal-green);
             padding: 0.75rem 1rem; margin-bottom: 1rem; display: flex; flex-direction: column; gap: 0.5rem;
         }
+        .resume-banner {
+            background: var(--ink-1); border: 1px solid var(--amber-tungsten);
+            box-shadow: inset 3px 0 0 var(--amber-tungsten);
+            padding: 0.75rem 1rem; margin: 0 0 1rem; display: flex; align-items: center; gap: 0.75rem 1rem; flex-wrap: wrap;
+            font-size: var(--fs-body); color: var(--paper);
+        }
+        .resume-banner .resume-text { flex: 1 1 260px; }
+        .resume-banner .resume-actions { display: flex; gap: 0.5rem; }
         .active-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; font-size: var(--fs-body); }
         .active-row .name { color: var(--signal-green); font-weight: 600; }
         .active-row .elapsed { color: var(--paper-80); font-family: var(--font-mono); font-size: var(--fs-small); }
@@ -1743,6 +1751,10 @@
                 Blackout
             </button>
         </div>
+
+        <!-- After the server restarts mid-show: what came back by itself and
+             what waits for Resume (GET/POST /api/show/resume). -->
+        <div id="resumeBanner" class="resume-banner" role="alert" style="display:none;"></div>
 
         <!-- Groups slide-out drawer (now interactive: create / delete / edit) -->
         <div class="drawer-overlay" id="drawerOverlay" onclick="closeDrawer()"></div>
@@ -8171,6 +8183,44 @@
             } catch (e) {}
         }
 
+        /* ── Resume after a restart (show_state.py) ── */
+        function fmtClock(ms) {
+            const t = Math.max(0, Math.floor(ms / 1000));
+            return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+        }
+
+        async function checkResume() {
+            const el = document.getElementById('resumeBanner');
+            let b;
+            try {
+                const r = await fetch('/api/show/resume', { cache: 'no-store' });
+                if (!r.ok) return;
+                b = await r.json();
+            } catch (e) { return; }
+            if (!b.pending || !b.plan) { el.style.display = 'none'; el.innerHTML = ''; return; }
+            const p = b.plan;
+            const running = [...p.effects.map(e => escHtml(e.name)),
+                ...p.cue_lists.map(cl => `${escHtml(cl.name)} (at ${fmtClock(cl.pos_ms)})`)];
+            const gap = p.age_s > 120 ? ` (the last save was ${Math.round(p.age_s / 60)} min before it)` : '';
+            el.innerHTML = `<span class="resume-text"><strong>The server restarted mid-show</strong>${gap}. ` +
+                (p.stack ? `${escHtml(p.stack.name)} is back on cue ${escHtml(String(p.stack.number ?? ''))}. ` : '') +
+                `Running before: ${running.join(', ')}. Cue lists come back paused.</span>` +
+                '<span class="resume-actions"><button class="btn-primary btn-tiny" onclick="answerResume(false)">Resume</button>' +
+                '<button class="btn-ghost btn-tiny" onclick="answerResume(true)">Dismiss</button></span>';
+            el.style.display = 'flex';
+        }
+
+        async function answerResume(dismiss) {
+            try {
+                const r = await fetch('/api/show/resume', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ dismiss }) });
+                const b = await r.json();
+                const errs = (b.result && b.result.errors) || [];
+                if (errs.length) alert(errs.join('\n'));
+            } catch (e) { /* the next check shows where it stands */ }
+            checkResume();
+        }
+
         /* ══════════════════════════════════════════════════════════════
            PWA — register service worker (silently no-op if unsupported)
            ══════════════════════════════════════════════════════════════ */
@@ -8192,6 +8242,8 @@
             // Health widget: initial check + 15s poll for service status.
             checkStatus();
             setInterval(checkStatus, 15000);
+            checkResume();
+            setInterval(checkResume, 15000);
 
             // First-paint data the user expects regardless of starting tab.
             loadScenes();

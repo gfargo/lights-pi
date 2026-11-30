@@ -99,6 +99,23 @@ performance. It runs a cue stack, or a timed cue list (below). It's a separate p
   a long show, also set the iPad's **Auto-Lock** to Never, or use Guided
   Access to stop anyone leaving the page.
 
+**After a restart.** The server saves where the show is (the cue stack's
+cue, Blackout, running effects, cue lists and their position) about once a
+second. If it restarts mid-show (a crash, a deploy, or the Pi rebooting
+after a brown-out):
+
+- the cue stack is back on its cue by itself, so the next GO is the right
+  one;
+- effects and cue lists that were running wait for you: show mode and the
+  main app show what was running, with **Hold to resume** (show mode) or
+  **Resume**, and **Dismiss**. Cue lists come back paused where they were
+  (to within 5 s), so you choose when they carry on;
+- if the show was in Blackout, it stays dark after a reboot instead of the
+  last look coming back up.
+
+Anything saved more than four hours earlier counts as a different day and
+isn't offered. `SHOW_RESUME=0` turns all of this off.
+
 **Timed cue lists in show mode.** Pick a cue list instead of a stack and
 the big button becomes **GO** (start from the top), **PAUSE** or **RESUME**.
 Now and Next show the last and coming cue with a countdown, the bar shows

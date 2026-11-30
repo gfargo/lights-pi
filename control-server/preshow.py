@@ -36,12 +36,17 @@ def check_dmx(health: dict) -> dict:
                   "No DMX interface found. Check the ENTTEC's USB cable.")
 
 
-def check_qlc(health: dict) -> dict:
+def check_qlc(health: dict, qlc_web: dict | None = None) -> dict:
+    """*qlc_web* is the watchdog's view of QLC+'s web port (qlc_watchdog.py)."""
     if not health.get("qlc_ws"):
         return _check("qlc_link", "QLC+ link", "fail", "Not connected to QLC+. Restart QLC+ from Diagnostics.")
     if not health.get("qlc_bridge_ok", True):
         return _check("qlc_link", "QLC+ link", "fail",
                       "Connected but not answering. Restart the control server.")
+    if qlc_web and qlc_web.get("wedged"):
+        return _check("qlc_link", "QLC+ link", "warn",
+                      "Connected, but QLC+ has stopped taking new connections, so a reconnect would fail. "
+                      "Restart QLC+ from Diagnostics before the show (the lights blink).")
     return _check("qlc_link", "QLC+ link", "ok", "Connected and answering")
 
 
@@ -61,15 +66,63 @@ def check_dmx_output(health: dict) -> dict:
     return _check("dmx_output", "DMX output", "ok", f"Last sent {_ago(age)}")
 
 
-def check_power(power: dict | None) -> dict:
+def parse_voltage_events(text: str) -> list:
+    """Brown-outs from the kernel log (`journalctl -k -o short-unix`), as
+    [{"start": t, "end": t | None}]. The Pi's hwmon driver logs
+    "Undervoltage detected!" and "Voltage normalised"; end is None while
+    one is still going (or the log was cut)."""
+    events: list = []
+    for line in (text or "").splitlines():
+        parts = line.split(None, 1)
+        if len(parts) < 2:
+            continue
+        try:
+            t = float(parts[0])
+        except ValueError:
+            continue
+        if "Undervoltage detected" in parts[1]:
+            events.append({"start": t, "end": None})
+        elif "Voltage normalised" in parts[1] and events and events[-1]["end"] is None:
+            events[-1]["end"] = t
+    return events
+
+
+def summarize_voltage_events(events: list, now: float) -> dict:
+    """Counts for the last hour and day, the longest dip and the latest one."""
+    def within(seconds):
+        return [e for e in events if now - e["start"] <= seconds]
+    day = within(86400)
+    lengths = [e["end"] - e["start"] for e in day if e["end"] is not None]
+    return {
+        "last_hour": len(within(3600)),
+        "last_day": len(day),
+        "longest_s": round(max(lengths), 1) if lengths else None,
+        "last_at": events[-1]["start"] if events else None,
+        "ongoing": bool(events) and events[-1]["end"] is None and now - events[-1]["start"] < 600,
+    }
+
+
+def _plural(n, word):
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def check_power(power: dict | None, events: dict | None = None) -> dict:
+    """*power* is the decoded `vcgencmd get_throttled`; *events* the brown-out
+    summary from the kernel log, when it could be read."""
     if power is None:
         return _check("power", "Power", "skip", "Not measurable here")
     issues = set(power.get("issues") or [])
+    fix = "Use the official 5.1 V supply and a short cable."
     if "undervoltage_now" in issues:
-        return _check("power", "Power", "fail",
-                      "Under-voltage right now. Use the official 5.1 V supply and a short cable.")
+        return _check("power", "Power", "fail", f"Under-voltage right now. {fix}")
     if issues & {"throttled_now", "freq_capped_now"}:
         return _check("power", "Power", "fail", "The Pi is throttling right now (power or heat).")
+    if events and events.get("last_day"):
+        counts = (f"{_plural(events['last_hour'], 'brown-out')} in the last hour, "
+                  f"{events['last_day']} in the last day")
+        if events.get("longest_s") is not None:
+            counts += f" (longest {events['longest_s']:g} s)"
+        return _check("power", "Power", "warn", f"{counts}. {fix}")
     if "undervoltage_since_boot" in issues:
         return _check("power", "Power", "warn",
                       "Under-voltage happened since boot. The supply may brown out during the show.")
@@ -145,15 +198,15 @@ def check_walk(fixtures: list, walk: dict) -> dict:
 
 def evaluate(facts: dict) -> dict:
     """The whole check. *facts* keys: health, fixtures, walk, power, temp_c,
-    disk, services, wifi, addresses (missing ones are treated as unknown)."""
+    disk, services, wifi, addresses, power_events, qlc_web (missing ones are treated as unknown)."""
     health = facts.get("health") or {}
     fixtures = facts.get("fixtures") or []
     checks = [
         check_dmx(health),
-        check_qlc(health),
+        check_qlc(health, facts.get("qlc_web")),
         check_workspace(health, len(fixtures)),
         check_dmx_output(health),
-        check_power(facts.get("power")),
+        check_power(facts.get("power"), facts.get("power_events")),
         check_temperature(facts.get("temp_c")),
         check_disk(facts.get("disk")),
         check_services(facts.get("services")),

@@ -99,6 +99,11 @@
         .banner.dark .hold-btn { color: #ffd6d6; border-color: rgba(255, 214, 214, 0.5); font-size: 1rem; min-height: 52px; }
         @keyframes pulse { 50% { opacity: 0.72; } }
         @media (prefers-reduced-motion: reduce) { .banner.down { animation: none; } }
+        .banner.resume { background: var(--ink-2); color: var(--text); border: 2px solid var(--amber-tungsten); text-align: left; display: grid; gap: 12px; }
+        .banner.resume .resume-actions { display: flex; gap: 12px; flex-wrap: wrap; }
+        .banner.resume .hold-btn, .banner.resume .plain-btn { font-size: 1rem; min-height: 52px; }
+        .banner.resume .plain-btn { background: transparent; color: inherit; border: 1px solid currentColor; border-radius: 10px; padding: 0 18px; opacity: .8; }
+        .banner.info { background: var(--ink-2); color: var(--text); }
         .banners { display: grid; gap: 8px; }
         .banners:empty { display: none; }
 
@@ -271,6 +276,7 @@
         $('connText').textContent = on ? 'Connected' : 'No connection';
         clearTimeout(upBannerTimer);
         if (on && was === false) {
+            resumePolls = 0;        // the server may have restarted while we were away
             upBannerTimer = setTimeout(() => { renderBanners(); }, 3000);
             renderBanners(true);
         } else {
@@ -292,12 +298,60 @@
                 (cur ? `<button class="hold hold-btn" id="restoreBtn">Hold to restore cue ${esc(cur.number_text)}</button>` : '<span style="font-weight:400;font-size:1rem">GO brings the lights back</span>') +
                 '</div>');
         }
+        if (resume && connected !== false) out.push(resumeBanner());
         const html = out.join('');
         if (html === lastBanners) return;   // don't reset a hold in progress
         lastBanners = html;
         $('banners').innerHTML = html;
         const restore = $('restoreBtn');
         if (restore) holdable(restore, 1000, () => send('go', { cue: state.current.id }));
+        const resumeBtn = $('resumeBtn');
+        if (resumeBtn) holdable(resumeBtn, 800, () => answerResume(false));
+        const dismissBtn = $('dismissResumeBtn');
+        if (dismissBtn) dismissBtn.onclick = () => answerResume(true);
+    }
+
+    // ── After a restart (show_state.py) ──
+    let resume = null;               // /api/show/resume when there's something to say
+    let resumePolls = 0;
+
+    function resumeBanner() {
+        const p = resume.plan;
+        const parts = [];
+        if (p.stack) parts.push(`${esc(p.stack.name)} is back on cue ${esc(p.stack.number ?? '')}.`);
+        const running = [...p.effects.map(e => esc(e.name)),
+            ...p.cue_lists.map(cl => `${esc(cl.name)} (at ${clock(cl.pos_ms)})`)];
+        if (!resume.pending) {
+            return `<div class="banner info" role="status">The lights server restarted. ${parts.join(' ')}</div>`;
+        }
+        if (running.length) parts.push(`Running before: ${running.join(', ')}.`);
+        return '<div class="banner resume" role="alert"><div><b>The lights server restarted.</b> ' + parts.join(' ') +
+            ' Cue lists come back paused.</div><div class="resume-actions">' +
+            '<button class="hold hold-btn" id="resumeBtn">Hold to resume</button>' +
+            '<button class="plain-btn" id="dismissResumeBtn">Dismiss</button></div></div>';
+    }
+
+    async function pollResume() {
+        try {
+            const r = await api('/api/show/resume');
+            if (!r.ok) return;
+            const b = r.body;
+            const recent = Date.now() / 1000 - b.server_started_at < 60;
+            resume = b.plan && (b.pending || (recent && !b.result && b.plan.stack)) ? b : null;
+            renderBanners();
+        } catch { /* next time */ }
+    }
+
+    async function answerResume(dismiss) {
+        try {
+            const r = await api('/api/show/resume', { method: 'POST', body: JSON.stringify({ dismiss }) }, 4000);
+            const res = r.body.result || {};
+            if (!dismiss && res.errors && res.errors.length) say(res.errors.join('. '));
+            else if (!dismiss) say("Resumed");
+        } catch { say("No answer from the lights"); }
+        resume = null;
+        renderBanners();
+        pollResume();
     }
 
     async function poll() {
@@ -306,6 +360,7 @@
             if (r.ok) {
                 lastOk = Date.now();
                 setConnected(true);
+                if (resumePolls++ % 20 === 0) pollResume();
                 if (isList()) await pollList();
                 apply(r.body);
             }
