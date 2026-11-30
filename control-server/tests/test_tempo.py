@@ -325,7 +325,7 @@ class TestStartTapRunnerRestart:
             lambda chase_id, teardown=True: teardown_flags.append(teardown) or False,
         )
         monkeypatch.setattr(app, "_start_qlc_loop", lambda: None)
-        monkeypatch.setattr(app.asyncio, "run_coroutine_threadsafe", lambda coro, loop: coro.close())
+        monkeypatch.setattr(app, "_qlc_submit", lambda coro: coro.close())
 
         app._start_tap_runner("7", [1, 6], 500.0)
 
@@ -334,7 +334,7 @@ class TestStartTapRunnerRestart:
     def test_scene_ids_recorded_for_teardown(self, monkeypatch):
         monkeypatch.setattr(app, "_stop_tap_runner", lambda chase_id, teardown=True: False)
         monkeypatch.setattr(app, "_start_qlc_loop", lambda: None)
-        monkeypatch.setattr(app.asyncio, "run_coroutine_threadsafe", lambda coro, loop: coro.close())
+        monkeypatch.setattr(app, "_qlc_submit", lambda coro: coro.close())
 
         app._start_tap_runner("7", [1, 6], 500.0)
 

@@ -481,12 +481,21 @@ def _serve(server):
     plain blocking recvfrom, so behaviour there is unchanged.
     """
     sock = server.socket
+    backoff = 0.0
     while True:
         try:
             data, client = sock.recvfrom(server.max_packet_size)
+            backoff = 0.0
         except OSError as e:
-            log.warning("osc_listener_recv_failed", error=str(e))
-            return
+            if sock.fileno() == -1:     # closed by stop(): the normal way out
+                return
+            # Anything else (e.g. ICMP port unreachable surfacing as an error,
+            # a network change) is transient: keep listening, backing off so
+            # a persistent error can't spin (#169).
+            backoff = min(5.0, backoff * 2 or 0.1)
+            log.warning("osc_listener_recv_failed", error=str(e), retry_in_s=backoff)
+            time.sleep(backoff)
+            continue
         try:
             server.finish_request((data, sock), client)
         except Exception as e:  # a bad packet must never kill the listener

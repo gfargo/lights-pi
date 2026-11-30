@@ -109,8 +109,12 @@ def parse(text: str) -> dict | None:
 
 
 def fresh(state: dict | None, now: float, max_age_s: float = MAX_AGE_S) -> bool:
-    """Saved recently enough to belong to the show that was interrupted."""
-    return bool(state) and 0 <= now - state["saved_at"] <= max_age_s
+    """Saved recently enough to belong to the show that was interrupted.
+
+    A file "from the future" means the clock is behind, not that the file is
+    stale: the Pi 3 has no RTC, so after a brown-out reboot its clock can run
+    behind the last save until NTP syncs (#163). That counts as fresh."""
+    return bool(state) and now - state["saved_at"] <= max_age_s
 
 
 def resume_plan(state: dict | None, *, now: float, stacks: list, effects: list, cue_lists: list,
@@ -120,7 +124,7 @@ def resume_plan(state: dict | None, *, now: float, stacks: list, effects: list, 
     (with "cues"), *effects* saved effects, *cue_lists* saved cue lists."""
     if not fresh(state, now, max_age_s) or is_idle(state):
         return None
-    plan: dict = {"saved_at": state["saved_at"], "age_s": int(now - state["saved_at"]),
+    plan: dict = {"saved_at": state["saved_at"], "age_s": max(0, int(now - state["saved_at"])),
                   "blackout": state["blackout"], "stack": None, "effects": [], "cue_lists": []}
     if state["stack"]:
         stack = next((s for s in stacks if s["id"] == state["stack"]["id"]), None)

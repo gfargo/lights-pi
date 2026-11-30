@@ -93,6 +93,7 @@
         <div class="error">{{ error }}</div>
         {% endif %}
         <form method="POST" action="/login">
+            <input type="hidden" name="next" value="{{ next or '/' }}">
             <label for="password">Password</label>
             <input type="password" id="password" name="password" autofocus required>
             <label class="remember">
