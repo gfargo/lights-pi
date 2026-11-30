@@ -30,6 +30,11 @@ details are on the [releases page](https://github.com/gfargo/lights-pi/releases)
 | Floor-plan uploads up to 8 MB, `deploy.sh` updates the MCP server | v2.19.0 |
 | MIDI tab: devices, live values, learn-to-bind, master and blackout (#26) | v2.20.0 |
 | Cue stacks: numbered cues fired with GO, fades, follows, record; MIDI/OSC/MCP triggers (#140) | v2.20.0 |
+| Show mode: a locked iPad page with GO, Blackout, a disconnect banner and keep-awake (#141) | v2.21.0 |
+| Pre-show check and one-step show snapshots (#143) | v2.21.0 |
+| Cue lists: pause, resume, start from any point, follow an external OSC clock (#142) | v2.21.0 |
+| Palettes: named colour, intensity and full-look presets cues refer to (#145) | v2.21.0 |
+| Effects: dimmer wave/pulse, rainbow, two-colour fade on top of the look (#146) | v2.21.0 |
 
 ## Open
 
@@ -42,10 +47,7 @@ that needs hands-on review with real hardware:
 
 Running a full-length show from the iPad:
 
-- [#141 Show mode](https://github.com/gfargo/lights-pi/issues/141): a locked screen for running the show, built on cue stacks.
-- [#142 Timeline transport](https://github.com/gfargo/lights-pi/issues/142): pause, resume, start from any point, external clock.
-- [#143 Pre-show check and snapshots](https://github.com/gfargo/lights-pi/issues/143).
-- [#144 Power and network reliability](https://github.com/gfargo/lights-pi/issues/144) (Pi 3 brown-outs).
-- [#145 Palettes](https://github.com/gfargo/lights-pi/issues/145) and [#146 Effects](https://github.com/gfargo/lights-pi/issues/146).
+- [#144 Power and network reliability](https://github.com/gfargo/lights-pi/issues/144): the studio Pi 3 still reports under-voltage; the pre-show check now flags it.
+- Show mode, the pre-show check, palettes and effects need a run on the real rig and the iPad.
 
 New ideas go to GitHub issues rather than this file.
