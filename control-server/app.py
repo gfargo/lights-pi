@@ -11281,13 +11281,27 @@ def _build_chat_tools() -> list[dict]:
         # ── Quick actions ────────────────────────────────────────────────
         {
             "name": "activate_scene",
-            "description": "Apply an existing saved scene immediately. Accepts scene name or numeric ID.",
+            "description": (
+                "Apply an existing saved scene. Accepts scene name or numeric ID. fade crossfades "
+                "('3s', or ms; '0' snaps); without it the scene's own fade-in is used."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {"scene": {"type": "string"}, "fade": {"type": "string"}},
+                "required": ["scene"],
+            },
+            "handler": lambda a: _call_self("POST", f"/api/scenes/{a['scene']}/activate",
+                                            {"fade": a["fade"]} if a.get("fade") not in (None, "") else {}),
+        },
+        {
+            "name": "update_scene_from_rig",
+            "description": "Replace a saved scene's levels with what the rig shows now (keeps its fixtures).",
             "input_schema": {
                 "type": "object",
                 "properties": {"scene": {"type": "string"}},
                 "required": ["scene"],
             },
-            "handler": lambda a: _call_self("POST", f"/api/scenes/{a['scene']}/activate"),
+            "handler": lambda a: _call_self("POST", f"/api/scenes/{a['scene']}/record", {}),
         },
         {
             "name": "apply_template",

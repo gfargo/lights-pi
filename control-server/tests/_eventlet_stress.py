@@ -16,6 +16,9 @@ scenarios:
   wedge  - block the loop thread; _qlc_run's watchdog must replace the loop.
   stack  - cue stack GO / Back / jump / release, hand-set channels and blackout
            from hub greenlets while fades and follows run on the loop thread.
+  fx     - effects started and stopped, scene look fades, cue stack GOs, hand-set
+           channels and blackout from hub greenlets, while the effects runner
+           and look fades run on the loop thread.
 """
 import eventlet
 
@@ -173,7 +176,47 @@ def _stack():
     return [eventlet.spawn(operator) for _ in range(3)] + [eventlet.spawn(hands)]
 
 
-SCENARIOS = {"log": _log_from_loop, "emit": _emit_from_loop, "calls": _calls, "wedge": _wedge, "stack": _stack}
+def _fx():
+    import tempfile
+    from pathlib import Path
+
+    import effects as fx_mod
+
+    tmp = Path(tempfile.mkdtemp())
+    app.EFFECTS_FILE = tmp / "effects.json"
+    app.STAGE_LAYOUT_FILE = tmp / "stage_layout.json"
+    defs = []
+    for i, etype in enumerate(("dimmer_wave", "dimmer_pulse", "rainbow", "two_color")):
+        e, err = fx_mod.normalize({"name": f"FX {i}", "type": etype, "speed": {"bpm": 240}, "beats": 1})
+        assert err is None, err
+        defs.append({"id": i + 1, **e})
+    app._save_effects({"effects": defs, "next_id": len(defs) + 1})
+    workers = _stack()                       # cue stack fades fighting the effects
+
+    def effector():
+        while time.monotonic() < deadline:
+            ref = random.randint(1, len(defs))
+            try:
+                if random.random() < 0.6:
+                    app._fx_start(ref)
+                else:
+                    app._fx_stop(ref if random.random() < 0.8 else None)
+            except app.EffectError:
+                pass
+            stats["ok"] += 1
+            eventlet.sleep(random.uniform(0, 0.04))
+
+    def fader():
+        while time.monotonic() < deadline:
+            look = [(c, random.randint(0, 255)) for c in range(1, 9)]
+            app._look_fade(look, random.choice([0, 30, 80]))
+            stats["ok"] += 1
+            eventlet.sleep(random.uniform(0, 0.05))
+    return workers + [eventlet.spawn(effector) for _ in range(2)] + [eventlet.spawn(fader)]
+
+
+SCENARIOS = {"log": _log_from_loop, "emit": _emit_from_loop, "calls": _calls, "wedge": _wedge, "stack": _stack,
+             "fx": _fx}
 workers = SCENARIOS[scenario]()
 
 watch_end = deadline + 20

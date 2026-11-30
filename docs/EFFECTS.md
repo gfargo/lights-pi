@@ -5,7 +5,8 @@ rainbow, a pulse on the beat. Effects are saved with a name, run on the Pi
 (the single writer to QLC+), and can run several at once on different
 fixtures. Stopping one puts its channels back to the look underneath.
 
-Make and run them under **Effects** on the **Tools** tab.
+Make, edit and run them under **Effects** on the **Tools** tab; **Edit** on a
+running effect applies the change straight away.
 
 ## Types
 

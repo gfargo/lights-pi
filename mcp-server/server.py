@@ -1164,6 +1164,27 @@ def rename_scene(
 
 
 @mcp.tool()
+def update_scene(scene: str, from_rig: bool = True, fade: str | None = None, all_fixtures: bool = False) -> dict:
+    """Change a saved scene without renaming it.
+
+    By default (from_rig=True) its levels become what the rig shows now (its
+    own fixtures, or every fixture with all_fixtures=True). fade sets the
+    scene's own fade-in ("2s", or ms; "0" snaps), used whenever it's
+    recalled without a fade of its own; pass from_rig=False to change only
+    the fade."""
+    if not from_rig and fade in (None, ""):
+        return {"success": False, "error": "Nothing to change: pass from_rig=True and/or fade"}
+    result: dict = {"success": True}
+    if from_rig:
+        result = _post(f"/api/scenes/{scene}/record", {"all": all_fixtures})
+        if not result.get("success"):
+            return result
+    if fade not in (None, ""):
+        result = _patch(f"/api/scenes/{scene}", {"fade": fade})
+    return result
+
+
+@mcp.tool()
 def duplicate_scene(scene: str, new_name: str) -> dict:
     """Copy an existing scene under a new name.
 
