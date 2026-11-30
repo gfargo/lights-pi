@@ -1515,6 +1515,9 @@
         .stk-status.err { color: var(--signal-red); }
         .stk-table { border-top: 1px solid var(--rule); margin-bottom: 1rem; }
         .stk-head-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+        .pal-head { margin-top: 1.5rem; }
+        .pal-new { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) auto; gap: 0.5rem; margin-bottom: 0.25rem; }
+        @media (max-width: 700px) { .pal-new { grid-template-columns: 1fr 1fr; } .pal-new #palName { grid-column: 1 / -1; } .pal-new button { grid-column: 1 / -1; } }
         .stk-head-actions a.btn-ghost { text-decoration: none; display: inline-flex; align-items: center; }
         a.more-item { text-decoration: none; color: inherit; }
         .stk-row {
@@ -1922,6 +1925,25 @@
                     </div>
                 </div>
                 <div id="stacksList" class="resource-list"><p class="empty-state">Loading cue stacks…</p></div>
+
+                <div class="cuelists-header pal-head">
+                    <div>
+                        <div class="section-title" id="palettesTitle">Palettes</div>
+                        <p class="hint">Named colour, intensity or full looks that cues refer to. Change one and every cue using it follows on its next GO.</p>
+                    </div>
+                </div>
+                <div class="pal-new" role="group" aria-labelledby="palettesTitle">
+                    <input type="text" id="palName" class="field-input" maxlength="60" placeholder="Name, e.g. Warm wash">
+                    <select id="palKind" class="field-input" aria-label="What it holds">
+                        <option value="color">Colour</option>
+                        <option value="intensity">Intensity</option>
+                        <option value="look">Full look</option>
+                    </select>
+                    <select id="palGroup" class="field-input" aria-label="Which fixtures"><option value="">All fixtures</option></select>
+                    <button class="btn-primary" onclick="palCreate()">Save current look</button>
+                </div>
+                <div id="palResult" class="result-bar"></div>
+                <div id="palettesList" class="resource-list"></div>
             </section>
 
             <section id="stackEditor" class="stk-editor" hidden aria-labelledby="stkName">
@@ -4362,6 +4384,7 @@
         function stkCueTitle(c) { return c ? `Cue ${c.number_text}${c.label ? ' · ' + c.label : ''}` : '—'; }
 
         async function loadCueStacks() {
+            loadPalettes();
             const box = document.getElementById('stacksList');
             try {
                 const d = await fetch('/api/cue_stacks').then(r => r.json());
@@ -4385,6 +4408,92 @@
                     </div>`;
                 }).join('');
             } catch (e) { box.innerHTML = '<p class="empty-state">Could not load cue stacks.</p>'; }
+        }
+
+        // ── Palettes (#145) ──
+        let allPalettes = [];
+
+        async function loadPalettes() {
+            try {
+                const d = await fetch('/api/palettes').then(r => r.json());
+                allPalettes = d.palettes || [];
+            } catch (e) { allPalettes = []; }
+            const box = document.getElementById('palettesList');
+            if (!box) return;
+            const groupSel = document.getElementById('palGroup');
+            if (groupSel && groupSel.options.length <= 1) {
+                if (!allGroupsData.length) { try { await loadGroups(); } catch (e) { /* all fixtures still works */ } }
+                for (const g of allGroupsData) {
+                    const name = g.name || g;
+                    groupSel.insertAdjacentHTML('beforeend', `<option value="${escHtml(name)}">${escHtml(name)}</option>`);
+                }
+            }
+            if (!allPalettes.length) { box.innerHTML = '<p class="empty-state">No palettes yet. Set the lights, pick what to keep, and press Save current look.</p>'; return; }
+            box.innerHTML = allPalettes.map(p => {
+                const users = p.used_by || [];
+                const scope = p.scope && p.scope.groups && p.scope.groups.length ? p.scope.groups.join(', ') : (p.scope && p.scope.fixtures && p.scope.fixtures.length ? `${p.scope.fixtures.length} fixture(s)` : 'all fixtures');
+                const usedText = users.length
+                    ? `<span class="sep">·</span><span title="${escHtml(users.map(u => `${u.stack} cue ${u.cue}${u.label ? ' ' + u.label : ''}`).join('\n'))}">used by ${users.length} cue${users.length !== 1 ? 's' : ''}: ${escHtml(users.slice(0, 3).map(u => `${u.stack} ${u.cue}`).join(', '))}${users.length > 3 ? '…' : ''}</span>`
+                    : '<span class="sep">·</span>not used yet';
+                return `<div class="resource-row">
+                    <div class="resource-info">
+                        <div class="resource-name">${escHtml(p.name)}</div>
+                        <div class="resource-meta">${escHtml(p.kind_label)}<span class="sep">·</span>${escHtml(scope)}<span class="sep">·</span>${p.channel_count} ch${usedText}</div>
+                    </div>
+                    <div class="resource-actions">
+                        <button class="btn-primary btn-tiny" onclick="palAct(${p.id}, 'apply')">Apply</button>
+                        <button class="btn-ghost btn-tiny" onclick="palAct(${p.id}, 'record')" title="Replace its levels with what the rig shows now">Update</button>
+                        <button class="btn-ghost btn-tiny" onclick="palRename(${p.id}, '${escJsAttr(p.name)}')">Rename</button>
+                        <button class="btn-ghost btn-tiny" onclick="palDelete(${p.id}, '${escJsAttr(p.name)}', ${users.length})" aria-label="Delete ${escHtml(p.name)}">✕</button>
+                    </div>
+                </div>`;
+            }).join('');
+        }
+
+        function palSay(text, ok) {
+            const el = document.getElementById('palResult');
+            el.className = 'result-bar ' + (ok === undefined ? '' : ok ? 'ok' : 'err');
+            el.textContent = text;
+        }
+
+        async function palCreate() {
+            const name = document.getElementById('palName').value.trim();
+            if (!name) { palSay('Give the palette a name', false); return; }
+            const group = document.getElementById('palGroup').value;
+            const body = { name, kind: document.getElementById('palKind').value };
+            if (group) body.groups = [group];
+            const r = await fetch('/api/palettes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok) { palSay(d.error || 'Couldn’t save it', false); return; }
+            document.getElementById('palName').value = '';
+            palSay(`Saved “${d.palette.name}” (${d.palette.channel_count} channels)`, true);
+            loadPalettes();
+        }
+
+        async function palAct(id, op) {
+            const r = await fetch(`/api/palettes/${id}/${op}`, { method: 'POST' });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok || d.success === false) { palSay(d.error || 'That didn’t work', false); return; }
+            const name = d.palette ? d.palette.name : '';
+            palSay(op === 'apply' ? `Applied “${name}”` : `Updated “${name}” from the rig. Its cues play the new levels on their next GO.`, true);
+            if (op === 'record') loadPalettes();
+        }
+
+        async function palRename(id, current) {
+            const name = prompt('Rename the palette', current);
+            if (!name || !name.trim() || name.trim() === current) return;
+            const r = await fetch(`/api/palettes/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.trim() }) });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok) { palSay(d.error || 'Couldn’t rename it', false); return; }
+            loadPalettes();
+        }
+
+        async function palDelete(id, name, users) {
+            const warn = users ? `\n\n${users} cue${users !== 1 ? 's use' : ' uses'} it and will show it as missing.` : '';
+            if (!confirm(`Delete the palette “${name}”?${warn}`)) return;
+            const r = await fetch(`/api/palettes/${id}${users ? '?force=1' : ''}`, { method: 'DELETE' });
+            if (!r.ok) palSay('Couldn’t delete it', false);
+            loadPalettes();
         }
 
         async function newCueStack() {
@@ -4412,6 +4521,7 @@
         async function openCueStack(id) {
             try {
                 if (!allScenesData.length) { try { await loadScenes(); } catch (e) { /* names still show */ } }
+                if (!allPalettes.length) await loadPalettes();
                 const d = await fetch(`/api/cue_stacks/${id}`).then(r => r.json());
                 if (!d.success) { alert(d.error || 'Could not open the cue stack'); return; }
                 stk = { id: d.cue_stack.id, name: d.cue_stack.name, cues: d.cue_stack.cues.map(c => ({ ...c })), dirty: false, state: d.state };
@@ -4445,6 +4555,21 @@
             const look = cue.look || {};
             const opts = [];
             if (look.values) opts.push(`<option value="__rec" selected>Recorded look (${Object.keys(look.values).length} ch)</option>`);
+            const pals = look.palettes || null;
+            if (pals && pals.length > 1) opts.push(`<option value="__multi" selected>${escHtml(cue.look_label || 'Several palettes')}</option>`);
+            if (allPalettes.length) {
+                opts.push('<optgroup label="Palettes">');
+                let palFound = false;
+                for (const p of allPalettes) {
+                    const sel = pals && pals.length === 1 && (String(p.id) === String(pals[0]) || p.name.toLowerCase() === String(pals[0]).toLowerCase());
+                    if (sel) palFound = true;
+                    opts.push(`<option value="pal:${p.id}"${sel ? ' selected' : ''}>Palette: ${escHtml(p.name)}</option>`);
+                }
+                if (pals && pals.length === 1 && !palFound) opts.push(`<option value="pal:${escHtml(String(pals[0]))}" selected>Missing palette ${escHtml(String(pals[0]))}</option>`);
+                opts.push('</optgroup><optgroup label="Scenes">');
+            } else if (pals && pals.length === 1) {
+                opts.push(`<option value="pal:${escHtml(String(pals[0]))}" selected>${escHtml(cue.look_label || 'Palette')}</option>`);
+            }
             let found = false;
             for (const s of allScenesData) {
                 const sel = look.scene_id != null && (String(s.id) === String(look.scene_id) || s.name === look.scene_id);
@@ -4452,6 +4577,7 @@
                 opts.push(`<option value="${escHtml(String(s.id))}"${sel ? ' selected' : ''}>${escHtml(s.name)}</option>`);
             }
             if (look.scene_id != null && !found) opts.unshift(`<option value="${escHtml(String(look.scene_id))}" selected>Missing: ${escHtml(String(look.scene_id))}</option>`);
+            if (allPalettes.length) opts.push('</optgroup>');
             return opts.join('');
         }
 
@@ -4488,7 +4614,10 @@
             const k = el.dataset.k;
             if (k === 'number') cue.number = el.value.trim();
             else if (k === 'label' || k === 'note') cue[k] = el.value;
-            else if (k === 'look') { if (el.value !== '__rec') cue.look = { scene_id: el.value }; }
+            else if (k === 'look') {
+                if (el.value.startsWith('pal:')) cue.look = { palettes: [el.value.slice(4)] };
+                else if (el.value !== '__rec' && el.value !== '__multi') cue.look = { scene_id: el.value };
+            }
             else {
                 const ms = stkMs(el.value);
                 el.classList.toggle('invalid', Number.isNaN(ms));

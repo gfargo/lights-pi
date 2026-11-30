@@ -142,6 +142,16 @@ with GO, each fading in over its own time. See [CUE_STACKS.md](CUE_STACKS.md).
 | `cue_stack_back`      | Fade back to the previous cue                                 |
 | `cue_stack_release`   | Stop fades/follows and clear the position                     |
 
+Palettes (#145) are shared presets that cue stack cues refer to by name.
+
+| Tool              | Effect                                                            |
+|-------------------|-------------------------------------------------------------------|
+| `list_palettes`   | Every palette, its levels and the cues that use it                |
+| `create_palette`  | Capture the live output (or given values) as a colour, intensity or full-look palette |
+| `update_palette`  | Rename, replace the values, or re-capture (`record=True`)         |
+| `apply_palette`   | Put a palette's levels on the rig now                             |
+| `delete_palette`  | Delete (refused while cues use it unless `force=True`)            |
+
 Before doors (#143): the pre-show check and show snapshots. See [PRESHOW.md](PRESHOW.md).
 
 | Tool                    | Effect                                                      |

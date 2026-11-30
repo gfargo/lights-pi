@@ -84,6 +84,16 @@ def _post(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
     return r.json()
 
 
+def _patch(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    r = _http().patch(path, json=payload or {})
+    if r.status_code >= 400:
+        try:
+            return {"success": False, "status_code": r.status_code, **r.json()}
+        except Exception:
+            return {"success": False, "status_code": r.status_code, "error": r.text}
+    return r.json()
+
+
 def _delete(path: str) -> dict[str, Any]:
     r = _http().delete(path)
     if r.status_code >= 400:
@@ -532,6 +542,63 @@ def cue_stack_release(cue_stack: str) -> dict:
     """Stop any fade or follow in progress and clear the stack's position.
     The lights stay as they are; follow with blackout() for dark."""
     return _post(f"/api/cue_stacks/{cue_stack}/release", {})
+
+
+# ---------------------------------------------------------------------------
+# Palettes (issue #145): shared presets that cue stack cues refer to
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+def list_palettes() -> dict:
+    """Every palette (named colour, intensity or full-look preset) with its
+    levels and the cue stack cues that use it."""
+    return _get("/api/palettes")
+
+
+@mcp.tool()
+def create_palette(name: str, kind: str = "look", groups: list[str] | None = None,
+                   fixtures: list[int] | None = None, values: dict | None = None) -> dict:
+    """Create a palette. kind: "color" (colour channels only), "intensity"
+    (dimmer, or the colour channels on fixtures without one) or "look" (every
+    channel). Without values it captures the live output on those fixtures
+    (all fixtures if no groups/fixtures). Cue stack cues use it with
+    {"palette": name} or look {"palettes": [name, ...]} (later ones win)."""
+    body: dict = {"name": name, "kind": kind}
+    if groups:
+        body["groups"] = groups
+    if fixtures:
+        body["fixtures"] = fixtures
+    if values:
+        body["values"] = values
+    return _post("/api/palettes", body)
+
+
+@mcp.tool()
+def update_palette(palette: str, name: str | None = None, values: dict | None = None,
+                   record: bool = False) -> dict:
+    """Rename a palette, replace its values ({channel: level}), or with
+    record=True re-capture it from the live output. Every cue using it plays
+    the change on its next GO."""
+    if record:
+        result = _post(f"/api/palettes/{palette}/record", {})
+        if not result.get("success") or (name is None and values is None):
+            return result
+        palette = str(result["palette"]["id"])
+    body = {k: v for k, v in (("name", name), ("values", values)) if v is not None}
+    return _patch(f"/api/palettes/{palette}", body) if body else _get(f"/api/palettes/{palette}")
+
+
+@mcp.tool()
+def apply_palette(palette: str) -> dict:
+    """Put a palette's levels on the rig now."""
+    return _post(f"/api/palettes/{palette}/apply", {})
+
+
+@mcp.tool()
+def delete_palette(palette: str, force: bool = False) -> dict:
+    """Delete a palette. Refused while cues use it unless force=True (those
+    cues then show it as missing)."""
+    return _delete(f"/api/palettes/{palette}" + ("?force=1" if force else ""))
 
 
 # ---------------------------------------------------------------------------
