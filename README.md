@@ -15,6 +15,7 @@
 ## 📋 Table of Contents
 
 - [Quick Start](#-quick-start)
+  - [Need help setting it up?](#need-help-setting-it-up)
 - [System Architecture](#-system-architecture)
 - [Hardware Requirements](#-hardware-requirements)
 - [Command Reference](#-command-reference)
@@ -100,6 +101,14 @@ WIFI2_SSID="StudioNet" WIFI2_PSK="studio-pass" \
 ./lightsctl.sh open-web
 # Opens http://lights.local:9999 (or https://lights.local/qlc/ if SSL configured)
 ```
+
+### Need help setting it up?
+
+Want help getting lights-pi running in your space? I offer personalized
+setup, installation and consulting: planning the rig and what to buy,
+getting it running on your Pi with your fixtures patched, and help
+afterwards. See [griffen.codes/consulting](https://griffen.codes/consulting/).
+The software stays free and MIT-licensed either way.
 
 ---
 
