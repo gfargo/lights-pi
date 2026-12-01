@@ -8,7 +8,7 @@ import pytest
 # Ensure control-server/ is on path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app import _is_auth_exempt, _login_rate_check, _verify_password
+from app import _is_auth_exempt, _login_rate_check, _rate_limit_key, _verify_password
 
 # ---------------------------------------------------------------------------
 # _verify_password — pure
@@ -91,6 +91,31 @@ class TestLoginRateCheck:
         assert retry_after == 0
 
 
+class TestRateLimitKey:
+    def test_remote_peer_keyed_by_address(self):
+        assert _rate_limit_key("10.0.0.5", None) == "10.0.0.5"
+
+    def test_remote_peer_cannot_pick_its_key_with_xff(self):
+        assert _rate_limit_key("10.0.0.5", "1.1.1.1") == "10.0.0.5"
+
+    def test_local_process_without_xff(self):
+        # The MCP server and other processes on the Pi.
+        assert _rate_limit_key("127.0.0.1", None) == "local"
+        assert _rate_limit_key("::1", "") == "local"
+
+    def test_proxied_request_keyed_by_client(self):
+        # tailscale serve → 127.0.0.1:5000 with X-Forwarded-For.
+        assert _rate_limit_key("127.0.0.1", "100.64.0.9") == "fwd:100.64.0.9"
+
+    def test_proxied_uses_last_hop_not_client_supplied(self):
+        # A client can prepend anything; the proxy appends the real address.
+        assert _rate_limit_key("127.0.0.1", "6.6.6.6, 100.64.0.9") == "fwd:100.64.0.9"
+
+    def test_garbage_address(self):
+        assert _rate_limit_key(None, None) == "unknown"
+        assert _rate_limit_key("not-an-ip", "1.2.3.4") == "not-an-ip"
+
+
 # ---------------------------------------------------------------------------
 # Flask integration — LIGHTS_PASSWORD set (auth enforced)
 # ---------------------------------------------------------------------------
@@ -162,6 +187,30 @@ class TestLoginRateLimitIntegration:
             assert r.status_code == 401
         r_locked = auth_client.post("/login", data={"password": "wrong"})
         assert r_locked.status_code == 429
+        _app_module._LOGIN_ATTEMPTS.clear()
+
+    def test_proxied_lockout_does_not_block_local_mcp(self, auth_client):
+        """Five wrong passwords over Tailscale HTTPS (loopback + XFF) lock that
+        visitor out, but the MCP server on loopback keeps working."""
+        import app as _app_module
+
+        _app_module._LOGIN_ATTEMPTS.clear()
+        proxied = {"X-Forwarded-For": "100.64.0.9"}
+        for _ in range(5):
+            r = auth_client.post("/login", data={"password": "wrong"}, headers=proxied)
+            assert r.status_code == 401
+        assert auth_client.post(
+            "/login", data={"password": "wrong"}, headers=proxied
+        ).status_code == 429
+        # Another tailnet device is unaffected.
+        assert auth_client.post(
+            "/login", data={"password": "wrong"}, headers={"X-Forwarded-For": "100.64.0.10"}
+        ).status_code == 401
+        # The MCP server (loopback, no XFF) still gets in with its token.
+        r_mcp = auth_client.get(
+            "/api/status", headers={"Authorization": "Bearer test-pw-123"}
+        )
+        assert r_mcp.status_code == 200
         _app_module._LOGIN_ATTEMPTS.clear()
 
 

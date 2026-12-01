@@ -598,7 +598,9 @@ FLASK_SECRET_KEY=$(openssl rand -hex 32)   # keeps sessions alive across restart
 
 - The web UI shows a login screen; the session is a signed, HttpOnly cookie
   ("Remember me" extends it to 30 days).
-- Five failed login attempts from an IP lock it out for 60 seconds.
+- Five failed login attempts from an IP lock it out for 60 seconds. Over
+  Tailscale HTTPS each device is counted separately, so one locked-out
+  browser doesn't lock out the others or the MCP server.
 - `/healthz` stays reachable without a login so the systemd watchdog keeps
   working.
 - Scripts and other programs can skip the login by sending

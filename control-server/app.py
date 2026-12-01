@@ -11,6 +11,7 @@ import concurrent.futures
 import contextlib
 import gzip
 import hmac
+import ipaddress
 import json
 import logging
 import math
@@ -262,6 +263,31 @@ def _login_rate_check(state: dict, ip: str, now: float) -> tuple[bool, int]:
     return True, 0
 
 
+def _rate_limit_key(remote_addr: str | None, forwarded_for: str | None) -> str:
+    """Whose failed attempts a request counts against.
+
+    `tailscale serve` (HTTPS on :5443) proxies to 127.0.0.1:5000, so every
+    HTTPS visitor arrives from loopback, the same address as the MCP server.
+    Keyed by remote_addr alone, five wrong passwords typed in a browser over
+    HTTPS would lock the MCP server out too. So a loopback request that came
+    through the proxy is keyed by the address the proxy added (the last
+    X-Forwarded-For entry; earlier entries are client-supplied), and a
+    loopback request with no X-Forwarded-For is a local process such as the
+    MCP server. X-Forwarded-For from a non-loopback peer is ignored: only
+    the local proxy is trusted to set it."""
+    addr = (remote_addr or "").strip()
+    try:
+        loopback = ipaddress.ip_address(addr).is_loopback
+    except ValueError:
+        return addr or "unknown"
+    if not loopback:
+        return addr
+    hops = [h.strip() for h in (forwarded_for or "").split(",") if h.strip()]
+    if hops:
+        return f"fwd:{hops[-1]}"
+    return "local"
+
+
 def _is_auth_exempt(path: str) -> bool:
     """Routes reachable without a session — login itself, static assets, and
     /healthz so the systemd watchdog keeps working."""
@@ -307,7 +333,7 @@ def _require_auth():
         else:
             # Same per-IP lockout as the login form. Checked before the
             # compare, so a locked-out IP can't keep guessing.
-            ip = request.remote_addr or "unknown"
+            ip = _rate_limit_key(request.remote_addr, request.headers.get("X-Forwarded-For"))
             now = time.time()
             allowed, retry_after = _login_rate_check(_LOGIN_ATTEMPTS, ip, now)
             if not allowed:
@@ -3572,7 +3598,7 @@ def login():
     if request.method == "GET":
         return render_template("login.html", error=None, next=nxt)
 
-    ip = request.remote_addr or "unknown"
+    ip = _rate_limit_key(request.remote_addr, request.headers.get("X-Forwarded-For"))
     now = time.time()
     allowed, retry_after = _login_rate_check(_LOGIN_ATTEMPTS, ip, now)
     if not allowed:
