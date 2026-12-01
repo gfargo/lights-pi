@@ -69,6 +69,11 @@ def clean_scope(raw) -> dict:
     return {"groups": groups[:50], "fixtures": sorted(set(fixtures))[:500]}
 
 
+# Names go into URLs (/api/palettes/<ref>); a "/" decodes back into a path
+# separator before Flask routes the request, so the item would be unreachable.
+NAME_SLASH_ERROR = 'name can\'t contain "/"'
+
+
 def clean_name(raw) -> str:
     return " ".join(str(raw or "").split())[:MAX_NAME]
 
@@ -83,6 +88,8 @@ def normalize(raw: dict, *, existing: dict | None = None) -> tuple[dict | None, 
     name = clean_name(raw["name"]) if "name" in raw else base.get("name", "")
     if not name:
         return None, "name is required"
+    if "name" in raw and "/" in name:
+        return None, NAME_SLASH_ERROR
     kind = raw.get("kind", base.get("kind", "look"))
     if kind not in KINDS:
         return None, "kind must be color, intensity or look"

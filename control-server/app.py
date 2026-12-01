@@ -11,6 +11,7 @@ import concurrent.futures
 import contextlib
 import gzip
 import hmac
+import ipaddress
 import json
 import logging
 import math
@@ -262,6 +263,31 @@ def _login_rate_check(state: dict, ip: str, now: float) -> tuple[bool, int]:
     return True, 0
 
 
+def _rate_limit_key(remote_addr: str | None, forwarded_for: str | None) -> str:
+    """Whose failed attempts a request counts against.
+
+    `tailscale serve` (HTTPS on :5443) proxies to 127.0.0.1:5000, so every
+    HTTPS visitor arrives from loopback, the same address as the MCP server.
+    Keyed by remote_addr alone, five wrong passwords typed in a browser over
+    HTTPS would lock the MCP server out too. So a loopback request that came
+    through the proxy is keyed by the address the proxy added (the last
+    X-Forwarded-For entry; earlier entries are client-supplied), and a
+    loopback request with no X-Forwarded-For is a local process such as the
+    MCP server. X-Forwarded-For from a non-loopback peer is ignored: only
+    the local proxy is trusted to set it."""
+    addr = (remote_addr or "").strip()
+    try:
+        loopback = ipaddress.ip_address(addr).is_loopback
+    except ValueError:
+        return addr or "unknown"
+    if not loopback:
+        return addr
+    hops = [h.strip() for h in (forwarded_for or "").split(",") if h.strip()]
+    if hops:
+        return f"fwd:{hops[-1]}"
+    return "local"
+
+
 def _is_auth_exempt(path: str) -> bool:
     """Routes reachable without a session — login itself, static assets, and
     /healthz so the systemd watchdog keeps working."""
@@ -307,7 +333,7 @@ def _require_auth():
         else:
             # Same per-IP lockout as the login form. Checked before the
             # compare, so a locked-out IP can't keep guessing.
-            ip = request.remote_addr or "unknown"
+            ip = _rate_limit_key(request.remote_addr, request.headers.get("X-Forwarded-For"))
             now = time.time()
             allowed, retry_after = _login_rate_check(_LOGIN_ATTEMPTS, ip, now)
             if not allowed:
@@ -3572,7 +3598,7 @@ def login():
     if request.method == "GET":
         return render_template("login.html", error=None, next=nxt)
 
-    ip = request.remote_addr or "unknown"
+    ip = _rate_limit_key(request.remote_addr, request.headers.get("X-Forwarded-For"))
     now = time.time()
     allowed, retry_after = _login_rate_check(_LOGIN_ATTEMPTS, ip, now)
     if not allowed:
@@ -4776,6 +4802,13 @@ def _normalize_fixture_ids(raw):
     return result
 
 
+def _name_slash_response():
+    """400 for a name with "/" in it. Names go into URLs (/api/groups/<name>,
+    /api/cue_lists/<name>, ...) and a "/" decodes back into a path separator
+    before Flask routes the request, so the item could never be reached."""
+    return jsonify({"success": False, "error": 'name can\'t contain "/"'}), 400
+
+
 @app.route("/api/groups", methods=["POST"])
 def create_group():
     """Create a new fixture group.
@@ -4791,6 +4824,8 @@ def create_group():
     name = (data.get("name") or "").strip()
     if not name:
         return jsonify({"success": False, "error": "name is required"}), 400
+    if "/" in name:
+        return _name_slash_response()
 
     groups = _load_groups()
     if name in groups:
@@ -4853,6 +4888,8 @@ def update_group(group_name):
     group = groups[group_name]
     new_name = (data.get("name") or "").strip()
     if new_name and new_name != group_name:
+        if "/" in new_name:
+            return _name_slash_response()
         if new_name in groups:
             return jsonify({
                 "success": False,
@@ -8709,6 +8746,8 @@ def create_cue_list():
     name = (body.get("name") or "").strip()
     if not name:
         return jsonify({"success": False, "error": "name is required"}), 400
+    if "/" in name:
+        return _name_slash_response()
 
     raw_cues = body.get("cues") or []
     if not isinstance(raw_cues, list) or not raw_cues:
@@ -8768,6 +8807,8 @@ def update_cue_list(cl_id_or_name):
 
     new_name = (body.get("name") or "").strip()
     if new_name and new_name.lower() != cl["name"].lower():
+        if "/" in new_name:
+            return _name_slash_response()
         if any(other["name"].lower() == new_name.lower() for other in data["cue_lists"] if other["id"] != cl["id"]):
             return jsonify({"success": False, "error": f"Cue list '{new_name}' already exists"}), 409
         cl["name"] = new_name
@@ -9523,6 +9564,8 @@ def create_cue_stack():
     name = str(body.get("name") or "").strip()[:80]
     if not name:
         return jsonify({"success": False, "error": "name is required"}), 400
+    if "/" in name:
+        return _name_slash_response()
     data = _load_cue_stacks()
     if any(s["name"].lower() == name.lower() for s in data["stacks"]):
         return jsonify({"success": False, "error": f"A cue stack called {name} already exists"}), 409
@@ -9562,6 +9605,8 @@ def update_cue_stack(stack_ref):
         name = str(body.get("name") or "").strip()[:80]
         if not name:
             return jsonify({"success": False, "error": "name can't be empty"}), 400
+        if "/" in name:
+            return _name_slash_response()
         if any(s is not stack and s["name"].lower() == name.lower() for s in data["stacks"]):
             return jsonify({"success": False, "error": f"A cue stack called {name} already exists"}), 409
         stack["name"] = name
