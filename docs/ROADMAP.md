@@ -44,6 +44,7 @@ details are on the [releases page](https://github.com/gfargo/lights-pi/releases)
 | Password mode for MCP and chat, MCP error messages, chat cue stack tools (#171–#174) | v2.24.0 |
 | Safe install scripts and deploy checks, CI and test gaps, main-app UI fixes (#175–#181) | v2.24.0 |
 | QLC+ watchdog checks its own link instead of polling QLC+ (#187) | v2.24.1 |
+| Per-device login lockout behind Tailscale HTTPS; "/" refused in names (#190) | v2.24.2 |
 
 ## Open
 

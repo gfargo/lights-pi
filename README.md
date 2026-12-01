@@ -1240,6 +1240,11 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.24.2 — Polish.** Over Tailscale HTTPS each device now has its own
+login lockout, so one browser typing the wrong password no longer locks out
+the MCP server. Names with "/" are refused when saving groups, cue lists,
+cue stacks, effects and palettes, since they could never be opened again.
+
 **v2.24.1 — Watchdog fix.** The QLC+ watchdog no longer polls QLC+'s web
 port, which was wedging QLC+ within about 15 minutes; it now watches the
 control server's own link and restarts QLC+ only when reconnecting fails.
