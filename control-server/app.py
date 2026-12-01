@@ -1771,6 +1771,41 @@ def apply_existing_scene_live(scene_id_or_name, fade_ms=None):
     }
 
 
+def _channels_values_stride(fields: list[str]) -> int:
+    """Fields per channel in a getChannelsValues reply. Pure.
+
+    QLC+ 4.14.1 sends <ch>|<value>|<type>; 4.14.2+ appends an override flag
+    (<ch>|<value>|<type>|<override>). Channel numbers are consecutive, so the
+    next channel number sits at index 3 or 4. The override flag is 0 or 1 and
+    channels start at 1, so index 3 can't be mistaken for channel 2.
+    """
+    try:
+        nxt = str(int(fields[0]) + 1)
+    except (ValueError, IndexError):
+        return 3
+    if len(fields) > 3 and fields[3] == nxt:
+        return 3
+    if len(fields) > 4 and fields[4] == nxt:
+        return 4
+    # A single channel: QLC+ drops the trailing separator, so the old format
+    # leaves 3 fields ("1|0|") and the new one 4 ("1|0||0").
+    return 4 if len(fields) == 4 else 3
+
+
+def _parse_channels_values(msg: str) -> dict[int, int]:
+    """Parse a QLC+API|getChannelsValues|... reply into {abs channel: value}.
+    Pure; accepts both the QLC+ 4.14.1 and the 4.14.2+ layouts."""
+    fields = (msg or "").split("|")[2:]
+    stride = _channels_values_stride(fields)
+    values = {}
+    for i in range(0, len(fields) - 1, stride):
+        try:
+            values[int(fields[i])] = int(fields[i + 1])
+        except (ValueError, IndexError):
+            continue
+    return values
+
+
 async def _fetch_channel_values(max_ch):
     """Fetch live channel values via the persistent QLC+ WebSocket."""
     values = {}
@@ -1784,15 +1819,7 @@ async def _fetch_channel_values(max_ch):
         print(f"channel_values fetch error: {type(e).__name__}: {e}")
         return values
 
-    parts = msg.split("|")
-    # QLC+ 4.14.1 live response starts channel/value groups at index 2:
-    # QLC+API|getChannelsValues|1|0||2|0||...
-    for i in range(2, len(parts) - 1, 3):
-        try:
-            values[int(parts[i])] = int(parts[i + 1])
-        except (ValueError, IndexError):
-            continue
-    return values
+    return _parse_channels_values(msg)
 
 
 def get_current_channel_values(max_ch=None):
