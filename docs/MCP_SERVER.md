@@ -312,7 +312,9 @@ The same password also protects the control server, which gates every
 `/api` route once it's set. The MCP server has no browser session, so it
 sends `Authorization: Bearer <LIGHTS_PASSWORD>` on every call to Flask, and
 Flask accepts that header (constant-time compare) as well as the login
-cookie (#171). Two things follow:
+cookie (#171). Wrong bearer tokens count toward the login form's per-IP
+lockout (5 failures in 60 s, then `429` with `Retry-After`). Two things
+follow:
 
 - **Set the same `LIGHTS_PASSWORD` in both `.env` files**
   (`~/control-server/.env` and `~/mcp-server/.env`), then restart both

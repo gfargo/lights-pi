@@ -267,6 +267,12 @@ def _is_auth_exempt(path: str) -> bool:
     return path in _AUTH_EXEMPT_PATHS or path.startswith("/static/")
 
 
+# WSGI environ key set only by _call_self's test client. An HTTP request can't
+# put a key into the environ (headers arrive as HTTP_*), so outside callers
+# can't claim it.
+_INTERNAL_CALL_ENVIRON_KEY = "lights_pi.internal_call"
+
+
 def _bearer_matches(header: str | None, expected: str | None) -> bool:
     """Constant-time check of an `Authorization: Bearer <token>` header
     against the shared password. False when no password is configured, so
@@ -285,13 +291,32 @@ def _require_auth():
     password is configured. No-op entirely in open mode (LIGHTS_PASSWORD unset).
 
     Programmatic callers (the MCP server, and the chat agent's _call_self)
-    send `Authorization: Bearer <LIGHTS_PASSWORD>` instead of a cookie (#171)."""
+    send `Authorization: Bearer <LIGHTS_PASSWORD>` instead of a cookie (#171).
+    Wrong bearer tokens count toward the login form's per-IP lockout."""
     if LIGHTS_PASSWORD is None:
         return None
     if _is_auth_exempt(request.path) or session.get("authed"):
         return None
-    if _bearer_matches(request.headers.get("Authorization"), LIGHTS_PASSWORD):
-        return None
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header.strip().lower().startswith("bearer"):
+        if request.environ.get(_INTERNAL_CALL_ENVIRON_KEY):
+            # _call_self: in-process, never counted or locked out.
+            if _bearer_matches(auth_header, LIGHTS_PASSWORD):
+                return None
+        else:
+            # Same per-IP lockout as the login form. Checked before the
+            # compare, so a locked-out IP can't keep guessing.
+            ip = request.remote_addr or "unknown"
+            now = time.time()
+            allowed, retry_after = _login_rate_check(_LOGIN_ATTEMPTS, ip, now)
+            if not allowed:
+                resp = jsonify({"error": "too many failed attempts", "retry_after": retry_after})
+                resp.headers["Retry-After"] = str(retry_after)
+                return resp, 429
+            if _bearer_matches(auth_header, LIGHTS_PASSWORD):
+                _LOGIN_ATTEMPTS.pop(ip, None)
+                return None
+            _LOGIN_ATTEMPTS.setdefault(ip, []).append(now)
     if request.path.startswith("/api/"):
         return jsonify({"error": "unauthorized"}), 401
     return redirect("/login")
@@ -11397,6 +11422,8 @@ def _call_self(method: str, path: str, body: dict | None = None) -> dict:
     on this in-process request."""
     headers = {"Authorization": f"Bearer {LIGHTS_PASSWORD}"} if LIGHTS_PASSWORD else {}
     with app.test_client() as client:
+        # Marks the request as in-process so the bearer lockout skips it.
+        client.environ_base[_INTERNAL_CALL_ENVIRON_KEY] = True
         if method == "GET":
             r = client.get(path, headers=headers)
         elif method == "POST":

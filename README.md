@@ -590,7 +590,8 @@ FLASK_SECRET_KEY=$(openssl rand -hex 32)   # keeps sessions alive across restart
 - `/healthz` stays reachable without a login so the systemd watchdog keeps
   working.
 - Scripts and other programs can skip the login by sending
-  `Authorization: Bearer <LIGHTS_PASSWORD>` with each request.
+  `Authorization: Bearer <LIGHTS_PASSWORD>` with each request. Wrong
+  tokens count toward the same per-IP lockout (429 with `Retry-After`).
 - The MCP server (`mcp-server/`) enforces the same `LIGHTS_PASSWORD` as a
   Bearer token on `/mcp`, and sends it to the control server on every tool
   call, so set it in `~/mcp-server/.env` too — see

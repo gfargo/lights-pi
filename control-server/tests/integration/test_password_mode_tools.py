@@ -21,6 +21,8 @@ def password_app(patched_app, monkeypatch):
     import app as app_module
 
     monkeypatch.setattr(app_module, "LIGHTS_PASSWORD", PASSWORD)
+    # Wrong-token attempts share the login form's per-IP record.
+    monkeypatch.setattr(app_module, "_LOGIN_ATTEMPTS", {})
     flask_app, recorded = patched_app
     flask_app.config["TESTING"] = True
     return app_module, flask_app, recorded
@@ -84,6 +86,75 @@ class TestRequireAuthWithBearer:
         with flask_app.test_client() as client:
             client.get("/api/status", headers={"Authorization": f"Bearer {PASSWORD}"})
             assert client.get("/api/status").status_code == 401
+
+
+class TestBearerRateLimit:
+    """Wrong bearer tokens share the login form's per-IP lockout."""
+
+    ATTACKER = {"REMOTE_ADDR": "10.0.0.66"}
+    OTHER = {"REMOTE_ADDR": "10.0.0.7"}
+
+    @staticmethod
+    def _get(client, token, environ):
+        return client.get("/api/status", headers={"Authorization": f"Bearer {token}"},
+                          environ_base=environ)
+
+    def _lock_out(self, app_module, client):
+        for _ in range(app_module._LOGIN_MAX_ATTEMPTS):
+            assert self._get(client, "wrong", self.ATTACKER).status_code == 401
+
+    def test_wrong_tokens_lead_to_429(self, password_app):
+        app_module, flask_app, _ = password_app
+        with flask_app.test_client() as client:
+            self._lock_out(app_module, client)
+            r = self._get(client, "wrong", self.ATTACKER)
+            assert r.status_code == 429
+            assert int(r.headers["Retry-After"]) >= 1
+            assert r.get_json()["error"] == "too many failed attempts"
+            # Locked out even with the right token, so guessing can't continue.
+            assert self._get(client, PASSWORD, self.ATTACKER).status_code == 429
+
+    def test_correct_token_from_another_ip_still_works(self, password_app):
+        app_module, flask_app, _ = password_app
+        with flask_app.test_client() as client:
+            self._lock_out(app_module, client)
+            assert self._get(client, PASSWORD, self.OTHER).status_code == 200
+
+    def test_lockout_expires(self, password_app, monkeypatch):
+        app_module, flask_app, _ = password_app
+        clock = [1_000_000.0]
+        monkeypatch.setattr(app_module.time, "time", lambda: clock[0])
+        with flask_app.test_client() as client:
+            self._lock_out(app_module, client)
+            assert self._get(client, PASSWORD, self.ATTACKER).status_code == 429
+            clock[0] += app_module._LOGIN_LOCKOUT_S + 1
+            assert self._get(client, PASSWORD, self.ATTACKER).status_code == 200
+
+    def test_requests_without_bearer_are_not_counted(self, password_app):
+        app_module, flask_app, _ = password_app
+        with flask_app.test_client() as client:
+            for _ in range(app_module._LOGIN_MAX_ATTEMPTS + 2):
+                assert client.get("/api/status", environ_base=self.ATTACKER).status_code == 401
+        assert app_module._LOGIN_ATTEMPTS == {}
+
+    def test_call_self_is_not_counted_or_locked(self, password_app):
+        app_module, _, _ = password_app
+        # Lock out loopback, where the test client's requests come from.
+        app_module._LOGIN_ATTEMPTS["127.0.0.1"] = [app_module.time.time()] * app_module._LOGIN_MAX_ATTEMPTS
+        result = app_module._call_self("GET", "/api/fixtures")
+        assert len(result["fixtures"]) == 2
+        assert len(app_module._LOGIN_ATTEMPTS["127.0.0.1"]) == app_module._LOGIN_MAX_ATTEMPTS
+
+    def test_outside_request_cannot_claim_internal(self, password_app):
+        app_module, flask_app, _ = password_app
+        with flask_app.test_client() as client:
+            r = client.get("/api/status", headers={
+                "Authorization": "Bearer wrong",
+                "lights_pi.internal_call": "1",
+                "X-Lights-Pi-Internal-Call": "1",
+            }, environ_base=self.ATTACKER)
+            assert r.status_code == 401
+        assert len(app_module._LOGIN_ATTEMPTS[self.ATTACKER["REMOTE_ADDR"]]) == 1
 
 
 # ---------------------------------------------------------------------------
