@@ -158,3 +158,9 @@ def test_qlc_check_warns_when_web_port_is_wedged():
     assert ps.check_qlc(health, {"wedged": False})["status"] == "ok"
     assert ps.check_qlc(health)["status"] == "ok"
     assert ps.check_qlc({"qlc_ws": False}, {"wedged": True})["status"] == "fail"
+
+
+def test_qlc_check_explains_a_wedge_when_the_link_is_down():
+    c = ps.check_qlc({"qlc_ws": False}, {"wedged": True})
+    assert c["status"] == "fail" and "stopped taking new connections" in c["detail"]
+    assert "stopped taking" not in ps.check_qlc({"qlc_ws": False}, {"wedged": False})["detail"]

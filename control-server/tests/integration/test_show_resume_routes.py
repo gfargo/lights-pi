@@ -192,3 +192,41 @@ def test_power_events_summary(rig, monkeypatch):
     monkeypatch.setattr(app_module, "execute_command",
                         lambda cmd: {"success": False, "output": "", "error": "No journal files were found."})
     assert app_module._power_events_summary(now=1100.0) is None
+
+
+def test_watchdog_opens_nothing_while_the_link_is_up(monkeypatch):
+    """#187: an HTTP probe every 30 s wedged QLC+. With the link up the check
+    must not touch QLC+ at all."""
+    import app as app_module
+    monkeypatch.setattr(app_module, "_qlc_link_ok", lambda: True)
+
+    def no_connect(*_a, **_k):
+        raise AssertionError("must not connect while the link is up")
+
+    monkeypatch.setattr(app_module, "_qlc_run", no_connect)
+    assert app_module._qlc_reachable() is True
+
+
+def test_watchdog_reconnects_only_when_the_link_is_down(monkeypatch):
+    import app as app_module
+    link = {"up": False}
+    calls = []
+    monkeypatch.setattr(app_module, "_qlc_link_ok", lambda: link["up"])
+
+    def run(coro, timeout=10):
+        calls.append(coro.cr_code.co_name)
+        coro.close()
+        link["up"] = True              # the reconnect worked
+
+    monkeypatch.setattr(app_module, "_qlc_run", run)
+    assert app_module._qlc_reachable() is True
+    assert calls == ["_ensure_qlc_ws"]
+
+    link["up"] = False
+
+    def fail(coro, timeout=10):
+        coro.close()
+        raise TimeoutError("timed out during opening handshake")
+
+    monkeypatch.setattr(app_module, "_qlc_run", fail)
+    assert app_module._qlc_reachable() is False
