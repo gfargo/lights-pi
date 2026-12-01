@@ -408,9 +408,15 @@ class TestFlaskMockIntegration:
         mock_dmx.reset()
         r = mock_client.post("/api/chases/102/start")
         assert r.status_code == 200
-        time.sleep(0.3)
-        state = mock_client.get("/debug/dmx-state").get_json()
-        assert any(v != 0 for v in state.values()), "expected the runner to light something up"
+        # The sample chase alternates a lit step and an all-zero step every
+        # 100 ms, so look for a lit frame rather than sampling one moment.
+        deadline = time.time() + 1.0
+        lit = False
+        while time.time() < deadline and not lit:
+            time.sleep(0.02)
+            state = mock_client.get("/debug/dmx-state").get_json()
+            lit = any(v != 0 for v in state.values())
+        assert lit, "expected the runner to light something up"
 
         mock_client.post("/api/chases/102/stop")
         time.sleep(0.2)  # let any in-flight step write settle before asserting
