@@ -1238,6 +1238,13 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.24.0 — Hardening.** Fixes from a full audit. **Blackout stops
+everything** (audio-react, chases, fades) and pauses running cue lists;
+GO no longer dips when the console is open; fade cues don't delay the show;
+data files survive a brown-out. Show mode's **Change stack** works,
+**password mode works with MCP and chat**, and install scripts never
+overwrite the Pi's `.env`.
+
 **v2.23.0 — Show-day resilience.** After a restart mid-show the cue stack
 comes back on the right cue, and show mode offers to **resume** running
 effects and cue lists (paused where they were). **Blackout survives a

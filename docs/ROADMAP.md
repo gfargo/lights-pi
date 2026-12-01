@@ -40,6 +40,9 @@ details are on the [releases page](https://github.com/gfargo/lights-pi/releases)
 | Effects in the cue stack editor, editing saved effects, copying cues | v2.22.0 |
 | Resume the show after a restart; Blackout survives a reboot | v2.23.0 |
 | Brown-out log in the pre-show check; QLC+ web watchdog (#144, software half) | v2.23.0 |
+| Audit fixes: complete blackout, QLC+ reply queue, atomic saves, show mode fixes (#161–#170) | v2.24.0 |
+| Password mode for MCP and chat, MCP error messages, chat cue stack tools (#171–#174) | v2.24.0 |
+| Safe install scripts and deploy checks, CI and test gaps, main-app UI fixes (#175–#181) | v2.24.0 |
 
 ## Open
 
