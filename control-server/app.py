@@ -25,6 +25,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import wave
 import xml.etree.ElementTree as ET
 from datetime import timedelta
@@ -319,6 +320,8 @@ def _require_auth():
             _LOGIN_ATTEMPTS.setdefault(ip, []).append(now)
     if request.path.startswith("/api/"):
         return jsonify({"error": "unauthorized"}), 401
+    if request.path not in ("/", ""):
+        return redirect(f"/login?next={urllib.parse.quote(request.path)}")
     return redirect("/login")
 
 
@@ -664,7 +667,7 @@ _qlc_loop_thread: threading.Thread = None  # type: ignore
 _qlc_loop_thread_ident: int = None  # type: ignore  # OS thread id of the loop thread
 _qlc_ws = None  # the actual websocket connection (lives on _qlc_loop)
 _qlc_ws_lock: asyncio.Lock = None  # type: ignore
-_qlc_pending_responses = {}  # request_id -> Future for QLC+API replies
+_qlc_pending_responses = {}  # reply marker -> deque of Futures, oldest first
 _last_dmx_write_ts: float = None  # type: ignore  # set after each successful send
 _ws_reconnect_count: int = 0  # monotonic count of successful (re)connections
 
@@ -869,7 +872,9 @@ class _LoopTask:
         return True
 
     def done(self) -> bool:
-        return self._done.is_set()
+        # A task on a loop that _restart_qlc_loop() abandoned never finishes;
+        # count it as done so callers start a fresh one (#166).
+        return self._done.is_set() or self._loop is not _qlc_loop
 
     def wait(self, timeout) -> bool:
         return _native_wait(self._done, timeout)
@@ -980,6 +985,29 @@ def _restart_qlc_loop(reason: str) -> None:
             pass
     log.error("qlc_loop_restarted", reason=reason, restarts=_qlc_loop_restarts)
     _start_qlc_loop()
+    _forget_loop_work()
+
+
+def _forget_loop_work() -> None:
+    """After a loop restart, drop the registries of work that ran on the old
+    loop: those tasks will never finish, so their cleanup never runs (#166).
+    Effects and audio-react restart on the new loop; cue lists and tap
+    chases are reported as stopped."""
+    global _audio_react_task
+    with _active_cue_lists_lock:
+        lost_lists = list(_active_cue_lists)
+        _active_cue_lists.clear()
+    lost_taps = list(_tap_runners)
+    _tap_runners.clear()
+    with _active_audio_chases_lock:
+        lost_taps += list(_active_audio_chases)
+        _active_audio_chases.clear()
+    if _fx_running:
+        _fx_ensure_task()
+    if _audio_react:
+        _audio_react_task = _qlc_submit(_run_audio_react_async(_audio_react))
+    if lost_lists or lost_taps:
+        log.warning("qlc_loop_work_lost", cue_lists=lost_lists, tap_chases=lost_taps)
 
 
 async def _ensure_qlc_ws():
@@ -1047,11 +1075,19 @@ async def _qlc_reader(ws):
     try:
         async for msg in ws:
             # Dispatch QLC+API responses to any pending request waiting on it
-            for key, fut in list(_qlc_pending_responses.items()):
-                if key in msg and not fut.done():
-                    fut.set_result(msg)
+            # QLC+ answers in order, so the oldest waiter for a marker gets
+            # the reply; several callers can wait on the same marker (#164).
+            for key, waiters in list(_qlc_pending_responses.items()):
+                if key not in msg:
+                    continue
+                while waiters:
+                    fut = waiters.popleft()
+                    if not fut.done():
+                        fut.set_result(msg)
+                        break
+                if not waiters:
                     _qlc_pending_responses.pop(key, None)
-                    break
+                break
     except Exception as e:
         print(f"QLC+ WebSocket reader exited: {type(e).__name__}: {e}")
     finally:
@@ -1097,32 +1133,25 @@ async def _qlc_request_reply(command, response_marker, timeout=2.0):
         return f"QLC+API|{response_marker}|OK"
     ws = await _ensure_qlc_ws()
     fut = asyncio.get_running_loop().create_future()
-    _qlc_pending_responses[response_marker] = fut
+    waiters = _qlc_pending_responses.setdefault(response_marker, collections.deque())
+    waiters.append(fut)
     try:
         async with _qlc_ws_lock:
             await ws.send(command)
         return await asyncio.wait_for(fut, timeout=timeout)
     finally:
-        _qlc_pending_responses.pop(response_marker, None)
+        # Remove only this caller's future; others may still be waiting.
+        try:
+            waiters.remove(fut)
+        except ValueError:
+            pass
+        if not waiters and _qlc_pending_responses.get(response_marker) is waiters:
+            _qlc_pending_responses.pop(response_marker, None)
 
 
 # ---------------------------------------------------------------------------
 # Public API used by the rest of app.py
 # ---------------------------------------------------------------------------
-
-# Global QLC+ WebSocket connection (legacy reference — no longer used directly,
-# kept for any external code that imports it)
-qlc_websocket = None
-
-
-async def connect_to_qlc():
-    """Legacy stub kept for compatibility — uses the persistent connection."""
-    try:
-        await _ensure_qlc_ws()
-        return True
-    except Exception:
-        return False
-
 
 async def send_qlc_command(command):
     """Send a single command to QLC+ via the persistent WebSocket."""
@@ -1138,16 +1167,6 @@ def set_channel_value(universe, address, value):
     """Set a single DMX channel via QLC+."""
     absolute_address = (universe * 512) + address
     return set_channel_values([(absolute_address, value)])
-
-
-def _run_async(coro):
-    """Compatibility shim. New code should use _qlc_run() for QLC+ work."""
-    loop = asyncio.new_event_loop()
-    try:
-        asyncio.set_event_loop(loop)
-        return loop.run_until_complete(coro)
-    finally:
-        loop.close()
 
 
 async def send_qlc_commands(commands):
@@ -1249,13 +1268,14 @@ async def _run_look_fade_async(state: dict, target: dict, fade_ms: int) -> None:
             frame = cue_stack.fade_frame(start, target, fade_ms, None, elapsed)
             changed = [(ch, v) for ch, v in sorted(frame.items())
                        if sent.get(ch) != v and ch not in state["overridden"]]
-            if _fx_base:
+            base = _fx_base  # one snapshot: the hub swaps the dict, never pops (#169)
+            if base:
                 # Channels under a running effect: move the look beneath it.
-                for ch, v in changed:
-                    if ch in _fx_base:
-                        _fx_base[ch] = v
-                sent.update((ch, v) for ch, v in changed if ch in _fx_base)
-                changed = [(ch, v) for ch, v in changed if ch not in _fx_base]
+                under = [(ch, v) for ch, v in changed if ch in base]
+                for ch, v in under:
+                    base[ch] = v
+                sent.update(under)
+                changed = [(ch, v) for ch, v in changed if ch not in base]
             if changed:
                 await _qlc_send_commands(_channel_commands(changed))
                 sent.update(changed)
@@ -1791,6 +1811,36 @@ def _proc_uptime_seconds() -> float | None:
         return None
 
 
+def _atomic_write_text(path, text: str) -> None:
+    """Write *text* to *path* so a power cut leaves the old file or the new
+    one, never half of one (#168): temp file in the same directory, fsync,
+    then rename over the original."""
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def _quarantine_corrupt(path) -> None:
+    """Move an unreadable data file aside before the caller starts from an
+    empty store, so the next save can't overwrite the only copy (#168)."""
+    path = Path(path)
+    dest = path.with_name(f"{path.name}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}")
+    try:
+        os.replace(path, dest)
+        log.error("data_file_unreadable", path=str(path), moved_to=str(dest))
+    except OSError as exc:
+        log.error("data_file_unreadable", path=str(path), error=str(exc))
+
+
 def _parse_last_look(text: str) -> dict[int, int]:
     """Parse a saved look file into {channel: value}. Invalid entries are
     dropped; anything unparseable yields {}."""
@@ -1925,7 +1975,7 @@ def _last_look_saver_loop():
                 continue
             last_look_file = _last_look_file()
             last_look_file.parent.mkdir(parents=True, exist_ok=True)
-            last_look_file.write_text(json.dumps({
+            _atomic_write_text(last_look_file, json.dumps({
                 "values": snap,
                 "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
             }))
@@ -2910,11 +2960,19 @@ def apply_strobe_live(rate, intensity=None, target_groups=None):
     }
 
 
+FADE_MAX_S = 600            # longest brightness fade an action may ask for (#167)
+_fade_gen = 0               # a full blackout bumps this; running fades stop (#161)
+
+
 async def _fade_brightness_async(channels, target_value, seconds, steps):
-    """Run a multi-step fade over the persistent QLC+ WebSocket."""
+    """Run a multi-step fade over the persistent QLC+ WebSocket. Stops early
+    when a full blackout bumps _fade_gen (a plain int read: loop-thread safe)."""
+    gen = _fade_gen
     ws = await _ensure_qlc_ws()
     try:
         for step in range(1, steps + 1):
+            if _fade_gen != gen:
+                return False
             ratio = step / steps
             commands = []
             for channel, start in channels:
@@ -2931,7 +2989,10 @@ async def _fade_brightness_async(channels, target_value, seconds, steps):
         return False
 
 
-def fade_brightness_live(target, duration, target_groups=None):
+def fade_brightness_live(target, duration, target_groups=None, *, wait=True):
+    """Fade brightness channels to *target* over *duration* seconds. With
+    wait=False (a cue list's fade cue) the fade runs on the QLC+ loop and this
+    returns at once, so it doesn't hold up the hub for the whole fade (#167)."""
     fixtures = _target_fixtures(target_groups)
     current = get_current_channel_values()
     channels = []
@@ -2942,11 +3003,21 @@ def fade_brightness_live(target, duration, target_groups=None):
             channels.append((absolute, current.get(absolute, 0)))
 
     try:
-        seconds = max(0, float(duration))
+        seconds = min(FADE_MAX_S, max(0, float(duration)))
     except (TypeError, ValueError):
+        seconds = 3
+    if seconds != seconds:  # NaN
         seconds = 3
     steps = max(1, min(30, math.ceil(seconds * 10)))
     target_value = _parse_level(target, default=0)
+
+    if not wait:
+        _qlc_submit(_fade_brightness_async(channels, target_value, seconds, steps))
+        return {
+            "success": True,
+            "output": f"Fading {len(channels)} brightness channels to {target_value} over {seconds:g}s",
+            "error": "",
+        }
 
     try:
         success = _qlc_run(
@@ -3204,8 +3275,11 @@ def call_ollama(system_prompt, user_prompt):
         raise Exception(f"Ollama API error: {str(e)}") from e
 
 
-def execute_lighting_action(action_data, target_groups=None):
+def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=False):
     """Execute the interpreted lighting action.
+
+    *from_cue_list* is set when a running cue list fires the cue: fades then
+    don't block, and a blackout cue doesn't pause the list that fired it.
 
     When running locally on the Pi (IS_LOCAL=True), generated scenes are
     rendered to a temporary XML file and applied immediately through QLC+
@@ -3380,7 +3454,13 @@ def execute_lighting_action(action_data, target_groups=None):
     elif action == "fade":
         duration = params.get("duration", "3")
         target = params.get("target", "0")
-        return fade_brightness_live(target, duration, target_groups=target_groups)
+        return fade_brightness_live(target, duration, target_groups=target_groups,
+                                    wait=not from_cue_list)
+
+    elif action == "blackout":
+        r = _do_blackout(target_groups or None, pause_cue_lists=not from_cue_list)
+        return {"success": r["success"], "output": f"Blackout: {r['channels_zeroed']} channels at 0",
+                "error": "" if r["success"] else "Blackout write failed"}
 
     elif action == "activate_scene":
         scene = params.get("scene") or params.get("name") or params.get("id")
@@ -3473,14 +3553,24 @@ def show_mode():
 # Auth — shared password + signed session cookie (issue #25)
 # ----------------------------------------------------------------------------
 
+def _safe_next(value) -> str:
+    """Where to go after logging in: a same-origin path only (never "//host"
+    or a URL), so the login page can't be used as an open redirect."""
+    value = (value or "").strip()
+    if not value.startswith("/") or value.startswith("//") or "\\" in value or ":" in value.split("?")[0]:
+        return "/"
+    return value
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
     """Login form. In open mode (no LIGHTS_PASSWORD) just bounce to /."""
+    nxt = _safe_next(request.values.get("next"))
     if LIGHTS_PASSWORD is None:
-        return redirect("/")
+        return redirect(nxt)
 
     if request.method == "GET":
-        return render_template("login.html", error=None)
+        return render_template("login.html", error=None, next=nxt)
 
     ip = request.remote_addr or "unknown"
     now = time.time()
@@ -3488,7 +3578,7 @@ def login():
     if not allowed:
         return render_template(
             "login.html",
-            error=f"Too many attempts. Try again in {retry_after}s.",
+            error=f"Too many attempts. Try again in {retry_after}s.", next=nxt,
         ), 429
 
     password = request.form.get("password", "")
@@ -3496,10 +3586,10 @@ def login():
         _LOGIN_ATTEMPTS.pop(ip, None)
         session["authed"] = True
         session.permanent = bool(request.form.get("remember"))
-        return redirect("/")
+        return redirect(nxt)
 
     _LOGIN_ATTEMPTS.setdefault(ip, []).append(now)
-    return render_template("login.html", error="Incorrect password"), 401
+    return render_template("login.html", error="Incorrect password", next=nxt), 401
 
 
 @app.route("/logout", methods=["GET", "POST"])
@@ -4642,6 +4732,7 @@ def _load_groups() -> dict:
     try:
         data = json.loads(gf.read_text())
     except json.JSONDecodeError:
+        _quarantine_corrupt(gf)
         return {}
     if isinstance(data, dict) and "groups" in data and isinstance(data["groups"], dict):
         groups = data["groups"]
@@ -4659,7 +4750,7 @@ def _save_groups(groups: dict) -> None:
     """Persist the groups dict in the canonical wrapped format."""
     gf = _groups_file()
     gf.parent.mkdir(parents=True, exist_ok=True)
-    gf.write_text(json.dumps({"groups": groups}, indent=2))
+    _atomic_write_text(gf, json.dumps({"groups": groups}, indent=2))
 
 
 def _existing_fixture_ids() -> set:
@@ -5131,7 +5222,7 @@ def _load_stage_layout() -> dict:
 def _save_stage_layout(layout: dict) -> None:
     """Persist the stage layout dict."""
     STAGE_LAYOUT_FILE.parent.mkdir(parents=True, exist_ok=True)
-    STAGE_LAYOUT_FILE.write_text(json.dumps(layout, indent=2))
+    _atomic_write_text(STAGE_LAYOUT_FILE, json.dumps(layout, indent=2))
 
 
 @app.route("/api/stage_layout", methods=["GET"])
@@ -5748,20 +5839,36 @@ def identify_fixture(fixture_id):
 # blackout — instant zero on all (or grouped) fixtures
 # ----------------------------------------------------------------------------
 
-def _do_blackout(target_groups=None):
+def _do_blackout(target_groups=None, *, pause_cue_lists=True):
     """Instantly drive every channel of the targeted fixtures to 0.
 
     Distinct from fade(target:0, duration:0) because it writes EVERY channel
     on the fixture (not just brightness-role channels), so any active strobe,
     macro, or color state is also cleared. Use for "kill it all" moments.
     """
+    global _fade_gen
     fixtures = _target_fixtures(target_groups)
     if target_groups is None:
-        # A full blackout also stops a cue stack fade or follow in progress,
-        # and any effect, so neither can bring the rig back up a moment later.
+        # A full blackout stops everything that could bring the rig back up a
+        # moment later (#161): a cue stack fade or follow, effects, look and
+        # brightness fades, audio-reactive lighting, tap and audio chases, and
+        # (unless a cue list's own cue fired it) running timed cue lists,
+        # which pause where they are so GO/resume carries on.
         _cue_stack_cancel()
         _fx_stop(None, restore=False)
         _look_cancel()
+        _fade_gen += 1
+        _stop_audio_react(restore=False)
+        for chase_id in list(_tap_runners):
+            _stop_tap_runner(chase_id, teardown=False)
+        with _active_audio_chases_lock:
+            audio_chases = list(_active_audio_chases)
+        for chase_key in audio_chases:
+            _stop_audio_chase(chase_key)
+        if pause_cue_lists:
+            for cl_id, entry in list(_active_cue_lists.items()):
+                if "clock" in entry and not entry["clock"]["paused"]:
+                    _cue_list_transport(cl_id, "pause")
 
     updates = []
     for fixture in fixtures:
@@ -6606,7 +6713,7 @@ def _load_rf_settings() -> dict:
 
 def _save_rf_settings(settings: dict) -> None:
     RF_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    RF_SETTINGS_FILE.write_text(json.dumps(settings, indent=2))
+    _atomic_write_text(RF_SETTINGS_FILE, json.dumps(settings, indent=2))
 
 
 def _wifi_channel_from_freq(freq_mhz):
@@ -7170,24 +7277,38 @@ def _start_tap_runner(chase_id: str, scene_ids: list, initial_step_ms: float) ->
         return False
     _stop_tap_runner(chase_id, teardown=False)  # cancel any existing runner for this chase
     _start_qlc_loop()  # ensure background event loop is running
+    # Resolve every step here on the hub, once: the loop thread must not
+    # re-parse the workspace on each step (#169).
+    steps = []
+    for scene_id in scene_ids:
+        try:
+            steps.append(_scene_channel_commands(scene_id))
+        except Exception as exc:
+            log.warning("tap_runner_step_unresolved", chase=str(chase_id), scene=scene_id,
+                        error=f"{type(exc).__name__}: {exc}")
+            steps.append([])
     state: dict = {"step_ms": float(initial_step_ms), "running": True, "scene_ids": list(scene_ids)}
     _tap_runners[str(chase_id)] = state
-    n = len(scene_ids)
+    _clear_blackout_flag()
+    n = len(steps)
 
     async def _loop() -> None:
         idx = 0
+        failed = False
         while state["running"]:
-            scene_id = scene_ids[idx % n]
+            commands = steps[idx % n]
             try:
-                commands = _scene_channel_commands(scene_id)
                 if commands:
                     await _qlc_send_commands(commands)
-            except Exception:
-                pass
+                failed = False
+            except Exception as exc:
+                if not failed:  # once per run of failures; the loop thread can't log
+                    print(f"[tap-runner {chase_id}] send failed: {type(exc).__name__}: {exc}")
+                failed = True
             await asyncio.sleep(max(0.01, state["step_ms"] / 1000.0))
             idx = (idx + 1) % n
 
-    asyncio.run_coroutine_threadsafe(_loop(), _qlc_loop)
+    state["task"] = _qlc_submit(_loop())
     return True
 
 
@@ -7203,6 +7324,8 @@ def _stop_tap_runner(chase_id: str, teardown: bool = True) -> bool:
     if not state:
         return False
     state["running"] = False
+    if state.get("task") is not None:
+        state["task"].cancel()
     if teardown:
         try:
             commands = _tap_runner_blackout_commands(state.get("scene_ids", []))
@@ -7830,6 +7953,7 @@ def _start_chase_by_ref(chase_id):
 
     ok, raw = set_function_status(int(fid), running=True)
     if ok:
+        _clear_blackout_flag()
         _emit("chase_started", {"chase_id": int(fid), "chase_name": name})
     return {
         "success": ok,
@@ -7980,6 +8104,7 @@ def _load_cue_lists() -> dict:
     try:
         data = json.loads(CUE_LISTS_FILE.read_text())
     except json.JSONDecodeError:
+        _quarantine_corrupt(CUE_LISTS_FILE)
         return {"next_id": 1, "cue_lists": []}
     if not isinstance(data, dict):
         return {"next_id": 1, "cue_lists": []}
@@ -7990,7 +8115,7 @@ def _load_cue_lists() -> dict:
 
 def _save_cue_lists(data: dict) -> None:
     CUE_LISTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    CUE_LISTS_FILE.write_text(json.dumps(data, indent=2))
+    _atomic_write_text(CUE_LISTS_FILE, json.dumps(data, indent=2))
 
 
 def _parse_time_ms(value) -> int | None:
@@ -8398,7 +8523,9 @@ def _fire_cue(cue_list_id, idx, action, action_data, groups) -> None:
     """Run one cue's action, reporting (not raising) failures so one bad cue
     doesn't stop the rest of the list."""
     try:
-        execute_lighting_action(action_data, target_groups=groups)
+        result = execute_lighting_action(action_data, target_groups=groups, from_cue_list=True)
+        if isinstance(result, dict) and not result.get("success", True):
+            print(f"[cue-list {cue_list_id}] cue #{idx} ({action}) failed: {result.get('error')}")
     except Exception as e:
         print(f"[cue-list {cue_list_id}] cue #{idx} ({action}) failed: {e}")
 
@@ -8499,6 +8626,11 @@ def _stop_cue_list(cl_id: int) -> bool:
     task = entry.get("task")
     if task is not None:
         task.cancel()
+    # The runner's own cleanup never runs if it is cancelled before it
+    # starts, so drop the entry here too (only if it's still this run's).
+    with _active_cue_lists_lock:
+        if _active_cue_lists.get(cl_id) is entry:
+            _active_cue_lists.pop(cl_id, None)
     return True
 
 
@@ -8972,7 +9104,7 @@ def put_cue_list_waveform(cl_id_or_name):
     if err:
         return jsonify({"success": False, "error": err}), 400
     CUE_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
-    _waveform_sidecar_path(cl["id"]).write_text(json.dumps(clean))
+    _atomic_write_text(_waveform_sidecar_path(cl["id"]), json.dumps(clean))
     cl["audio_file"] = clean["audio_file"]
     _save_cue_lists(data)
     return jsonify({
@@ -9062,7 +9194,10 @@ def _load_cue_stacks() -> dict:
         return {"next_id": 1, "stacks": []}
     try:
         data = json.loads(CUE_STACKS_FILE.read_text())
-    except (json.JSONDecodeError, OSError):
+    except json.JSONDecodeError:
+        _quarantine_corrupt(CUE_STACKS_FILE)
+        return {"next_id": 1, "stacks": []}
+    except OSError:
         return {"next_id": 1, "stacks": []}
     if not isinstance(data, dict):
         return {"next_id": 1, "stacks": []}
@@ -9073,7 +9208,7 @@ def _load_cue_stacks() -> dict:
 
 def _save_cue_stacks(data: dict) -> None:
     CUE_STACKS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    CUE_STACKS_FILE.write_text(json.dumps(data, indent=2))
+    _atomic_write_text(CUE_STACKS_FILE, json.dumps(data, indent=2))
 
 
 def _find_cue_stack(ref) -> tuple[dict, dict] | tuple[None, None]:
@@ -9179,6 +9314,15 @@ def _level_above_zero(value) -> bool:
         return False
 
 
+def _clear_blackout_flag() -> None:
+    """Something that lights the rig without a hub channel write (a QLC+
+    chase, an effect, audio-react, a tap chase) ends a blackout too, so show
+    mode and the saved show state stop saying BLACKOUT (#162)."""
+    if _stack_rt.get("blackout"):
+        _stack_rt["blackout"] = False
+        _emit_cue_stack_state()
+
+
 def _note_cue_stack_external_write(channel_values) -> None:
     """A hub-side write (console fader, scene, blackout) takes its channels
     away from a fade that is still running. Any level above 0 also ends a
@@ -9220,14 +9364,15 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
             frame = cue_stack.fade_frame(start, target, cue["fade_ms"], cue["fade_out_ms"], elapsed)
             changed = [(ch, v) for ch, v in frame.items()
                        if sent.get(ch) != v and ch not in rt["overridden"]]
-            if _fx_base:
+            base = _fx_base  # one snapshot: the hub swaps the dict, never pops (#169)
+            if base:
                 # Channels under a running effect: change the look beneath it
                 # (a single-key dict write) and let the effect draw them.
-                under = [(ch, v) for ch, v in changed if ch in _fx_base]
+                under = [(ch, v) for ch, v in changed if ch in base]
                 for ch, v in under:
-                    _fx_base[ch] = v
+                    base[ch] = v
                 sent.update(under)
-                changed = [(ch, v) for ch, v in changed if ch not in _fx_base]
+                changed = [(ch, v) for ch, v in changed if ch not in base]
             if changed:
                 try:
                     await _qlc_send_commands(_channel_commands(changed))
@@ -9559,7 +9704,10 @@ _fx_tap_bpm: float | None = None
 def _load_effects() -> dict:
     try:
         data = json.loads(EFFECTS_FILE.read_text())
-    except (OSError, json.JSONDecodeError):
+    except json.JSONDecodeError:
+        _quarantine_corrupt(EFFECTS_FILE)
+        return {"effects": [], "next_id": 1}
+    except OSError:
         return {"effects": [], "next_id": 1}
     if not isinstance(data, dict) or not isinstance(data.get("effects"), list):
         return {"effects": [], "next_id": 1}
@@ -9569,7 +9717,7 @@ def _load_effects() -> dict:
 
 def _save_effects(data: dict) -> None:
     EFFECTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    EFFECTS_FILE.write_text(json.dumps(data, indent=2))
+    _atomic_write_text(EFFECTS_FILE, json.dumps(data, indent=2))
 
 
 def _fx_plan(effect: dict) -> tuple[list, set]:
@@ -9677,6 +9825,7 @@ def _fx_start(ref) -> dict:
     _fx_running = {**{k: v for k, v in _fx_running.items() if k != effect["id"]},
                    effect["id"]: {"effect": effect, "plan": plan, "channels": channels, "started": time.time()}}
     _fx_ensure_task()
+    _clear_blackout_flag()
     _emit("effects", {"running": sorted(_fx_running)})
     return {"id": effect["id"], "name": effect["name"], "fixtures": len(plan), "channels": len(channels)}
 
@@ -9684,7 +9833,7 @@ def _fx_start(ref) -> dict:
 def _fx_stop(ref=None, *, restore: bool = True) -> list:
     """Stop one effect (or all with ref None). Channels no other effect uses
     go back to the look underneath. Returns the names stopped."""
-    global _fx_running
+    global _fx_running, _fx_base
     if ref is None:
         stopping = list(_fx_running.values())
     else:
@@ -9696,7 +9845,12 @@ def _fx_stop(ref=None, *, restore: bool = True) -> list:
     _fx_running = {k: v for k, v in _fx_running.items() if k not in ids}
     still = set().union(*(r["channels"] for r in _fx_running.values())) if _fx_running else set()
     freed = sorted(set().union(*(r["channels"] for r in stopping)) - still)
-    restore_values = [(ch, _fx_base.pop(ch, 0)) for ch in freed]
+    # Swap the dict instead of popping keys: the QLC+ loop thread may be
+    # writing a fade's level into the old one, and a pop between its "is this
+    # channel under an effect" check and its write would put the key back (#169).
+    base = _fx_base
+    restore_values = [(ch, base.get(ch, 0)) for ch in freed]
+    _fx_base = {ch: v for ch, v in base.items() if ch not in set(freed)}
     if restore and restore_values:
         set_channel_values(restore_values)
     _emit("effects", {"running": sorted(_fx_running)})
@@ -9842,7 +9996,10 @@ PALETTES_FILE = WORKSPACE_DIR / "palettes.json"
 def _load_palettes() -> dict:
     try:
         data = json.loads(PALETTES_FILE.read_text())
-    except (OSError, json.JSONDecodeError):
+    except json.JSONDecodeError:
+        _quarantine_corrupt(PALETTES_FILE)
+        return {"palettes": [], "next_id": 1}
+    except OSError:
         return {"palettes": [], "next_id": 1}
     if not isinstance(data, dict) or not isinstance(data.get("palettes"), list):
         return {"palettes": [], "next_id": 1}
@@ -9852,7 +10009,7 @@ def _load_palettes() -> dict:
 
 def _save_palettes(data: dict) -> None:
     PALETTES_FILE.parent.mkdir(parents=True, exist_ok=True)
-    PALETTES_FILE.write_text(json.dumps(data, indent=2))
+    _atomic_write_text(PALETTES_FILE, json.dumps(data, indent=2))
 
 
 def _resolve_palettes(refs) -> tuple[list, list]:
@@ -10098,9 +10255,7 @@ def _load_show_state() -> dict | None:
 
 def _write_show_state(state: dict) -> None:
     SHOW_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = SHOW_STATE_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state))
-    os.replace(tmp, SHOW_STATE_FILE)
+    _atomic_write_text(SHOW_STATE_FILE, json.dumps(state))
 
 
 def _save_show_state_if_changed() -> bool:
@@ -10134,7 +10289,8 @@ def _show_resume_init(now: float | None = None) -> dict | None:
     state = _load_show_state()
     plan = show_state.resume_plan(state, now=now, stacks=_load_cue_stacks()["stacks"],
                                   effects=_load_effects()["effects"], cue_lists=_load_cue_lists()["cue_lists"])
-    _show_resume.update(plan=plan, handled=not show_state.needs_action(plan), state=state, result=None)
+    _show_resume.update(plan=plan, handled=not show_state.needs_action(plan), state=state, result=None,
+                        offered_at=time.monotonic())
     if plan and plan["stack"] and _stack_rt["stack_id"] is None:
         _stack_rt.update(stack_id=plan["stack"]["id"], index=plan["stack"]["index"], cue_id=plan["stack"]["cue_id"])
     if plan and plan["blackout"]:
@@ -10156,10 +10312,17 @@ def _show_blacked_out(*, boot: bool) -> bool:
     return bool(_stack_rt.get("blackout"))
 
 
+def _show_resume_expired() -> bool:
+    """An offer nobody answered for MAX_AGE_S is a different show now (#169).
+    Monotonic, so an NTP jump after a cold boot doesn't expire it early."""
+    offered = _show_resume.get("offered_at")
+    return offered is not None and time.monotonic() - offered > show_state.MAX_AGE_S
+
+
 def _show_resume_public() -> dict:
     plan = _show_resume["plan"]
     return {
-        "pending": bool(plan) and not _show_resume["handled"],
+        "pending": bool(plan) and not _show_resume["handled"] and not _show_resume_expired(),
         "plan": plan,
         "result": _show_resume["result"],
         "server_started_at": START_TIME,
@@ -10170,7 +10333,7 @@ def _show_resume_apply(dismiss: bool = False) -> dict:
     """Resume (or dismiss) the effects and cue lists that were running."""
     global _show_state_written
     plan = _show_resume["plan"]
-    if not plan or _show_resume["handled"]:
+    if not plan or _show_resume["handled"] or _show_resume_expired():
         return {"success": False, "error": "Nothing to resume", **_show_resume_public()}
     _show_resume["handled"] = True
     _show_state_written = None          # write the live state next time, so it isn't offered again
@@ -10787,6 +10950,7 @@ def _start_audio_react(settings: dict) -> dict:
     cfg = {**settings, "plan": plan, "base": base}
     _audio_react = cfg
     _audio_react_task = _qlc_submit(_run_audio_react_async(cfg))
+    _clear_blackout_flag()
     return {"fixtures": len(plan), "channels": len(channels)}
 
 
@@ -10826,7 +10990,7 @@ def _load_audio_chases() -> dict:
 
 def _save_audio_chases(data: dict) -> None:
     AUDIO_CHASES_FILE.parent.mkdir(parents=True, exist_ok=True)
-    AUDIO_CHASES_FILE.write_text(json.dumps(data, indent=2))
+    _atomic_write_text(AUDIO_CHASES_FILE, json.dumps(data, indent=2))
 
 
 # ---------------------------------------------------------------------------
@@ -11130,7 +11294,7 @@ def _load_midi_mappings() -> list:
 
 def _save_midi_mappings(mappings: list) -> None:
     MIDI_MAPPINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    MIDI_MAPPINGS_FILE.write_text(json.dumps({"mappings": mappings}, indent=2))
+    _atomic_write_text(MIDI_MAPPINGS_FILE, json.dumps({"mappings": mappings}, indent=2))
 
 
 def _midi_resolve_channel(fixture_id, channel_offset):
@@ -13114,7 +13278,7 @@ def osc_settings():
     if err:
         return jsonify({"success": False, "error": err}), 400
     OSC_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    OSC_SETTINGS_FILE.write_text(json.dumps(settings, indent=2))
+    _atomic_write_text(OSC_SETTINGS_FILE, json.dumps(settings, indent=2))
     if _osc_feedback is not None:
         _osc_feedback.configure(settings["mode"], settings["host"], settings["port"])
     return jsonify({"success": True, **_osc_status()})

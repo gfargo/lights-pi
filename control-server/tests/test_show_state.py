@@ -123,5 +123,16 @@ def test_blackout_alone_is_reported():
 def test_fresh():
     s = _state()
     assert show_state.fresh(s, 1001)
-    assert not show_state.fresh(s, 999)          # a clock that went backwards
+    # The Pi 3 has no RTC: after a cold boot its clock can be behind the last
+    # save. That is still the interrupted show (#163).
+    assert show_state.fresh(s, 999)
+    assert show_state.fresh(s, s["saved_at"] - 3600)
+    assert not show_state.fresh(s, s["saved_at"] + show_state.MAX_AGE_S + 1)
     assert not show_state.fresh(None, 1001)
+
+
+def test_plan_age_is_never_negative_when_clock_is_behind():
+    s = _state()
+    plan = show_state.resume_plan(s, now=s["saved_at"] - 120, stacks=[], effects=[{"id": 3, "name": "Wave"}],
+                                  cue_lists=[])
+    assert plan is not None and plan["age_s"] == 0
