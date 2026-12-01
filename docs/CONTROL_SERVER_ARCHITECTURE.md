@@ -426,12 +426,15 @@ Valid actions match `execute_lighting_action`'s dispatcher: `apply_template`,
 - **QLC+ wedged after a previous bad version leaked sockets**: restart QLC+
   with `./lightsctl.sh restart`. The control server will reconnect on the
   next request.
-- **QLC+ stops accepting new connections after days of uptime** (seen on
-  the Pi; DMX and the open WebSocket keep working, so nothing looks wrong
-  until a reconnect fails): a watchdog (`qlc_watchdog.py`) probes port 9999
-  every 30 s. After three misses the pre-show check warns. If the control
-  server's own link is down too, it restarts `qlcplus-web` (at most once
-  every ten minutes) and the last look is put back. `QLC_WATCHDOG=0` /
+- **QLC+ stops accepting new connections** (seen on the Pi after days of
+  normal use, and within ~15 minutes when something connects every 30 s, so
+  it seems to break after a few dozen connections; DMX and the open
+  WebSocket keep working, so nothing looks wrong until a reconnect fails):
+  a watchdog (`qlc_watchdog.py`) checks the control server's own link every
+  30 s and opens nothing while it's up (#187). When the link is down it tries
+  to reconnect; after three failures with the service running it restarts
+  `qlcplus-web` (at most once every ten minutes) and the last look is put
+  back. `QLC_WATCHDOG=0` /
   `QLC_AUTO_RESTART=0` turn it off.
 - **The control server restarts mid-show**: where the show was is saved to
   `show_state.json` (`show_state.py`) and read back at startup. The cue

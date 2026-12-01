@@ -39,6 +39,10 @@ def check_dmx(health: dict) -> dict:
 def check_qlc(health: dict, qlc_web: dict | None = None) -> dict:
     """*qlc_web* is the watchdog's view of QLC+'s web port (qlc_watchdog.py)."""
     if not health.get("qlc_ws"):
+        if qlc_web and qlc_web.get("wedged"):
+            return _check("qlc_link", "QLC+ link", "fail",
+                          "Not connected: QLC+ has stopped taking new connections. The server restarts it "
+                          "within a couple of minutes (the lights blink), or restart QLC+ from Diagnostics.")
         return _check("qlc_link", "QLC+ link", "fail", "Not connected to QLC+. Restart QLC+ from Diagnostics.")
     if not health.get("qlc_bridge_ok", True):
         return _check("qlc_link", "QLC+ link", "fail",

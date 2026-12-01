@@ -1,22 +1,24 @@
 """Watch for QLC+'s web server wedging (see docs/CONTROL_SERVER_ARCHITECTURE.md).
 
-After days of uptime QLC+ can stop accepting new connections on its web
-port while DMX output and an already-open WebSocket carry on. Nothing looks
-wrong until the control server reconnects (a deploy or a crash), and then
-it can't. Only a QLC+ restart clears it, and that blinks the lights while
-the last look is put back.
+QLC+ can stop accepting new connections on its web port while DMX output
+and an already-open WebSocket carry on. Nothing looks wrong until the
+control server reconnects (a deploy or a crash), and then it can't. Only a
+QLC+ restart clears it, and that blinks the lights while the last look is
+put back.
 
-So: probe the port every PROBE_INTERVAL_S. A wedge is reported (pre-show
-check, an event) as soon as it's seen. QLC+ is restarted automatically only
-when the control server has lost its own link too, because then the lights
-can't be controlled anyway and a restart can only help. While the link
-still works, a restart is the operator's call.
+QLC+ seems to break after a few dozen connections, so the watchdog never
+opens any while the control server's own link is up: an HTTP probe every
+30 s wedged it within ~15 minutes (#187). Every PROBE_INTERVAL_S app.py
+checks its link and, only when the link is down, tries to reconnect it.
+Repeated failures with the service running count as a wedge, and QLC+ is
+restarted automatically (the lights can't be controlled anyway, so a restart
+can only help).
 
-Pure: app.py does the probing and the restarting.
+Pure: app.py does the checking and the restarting.
 """
 
 PROBE_INTERVAL_S = 30
-FAILS_BEFORE_WEDGED = 3          # about a minute and a half of no answer
+FAILS_BEFORE_WEDGED = 3          # about a minute and a half without a link
 RESTART_COOLDOWN_S = 600         # never restart QLC+ more than once in ten minutes
 
 

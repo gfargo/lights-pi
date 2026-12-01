@@ -10377,18 +10377,21 @@ def show_resume():
     return jsonify(result), (409 if result.get("error") == "Nothing to resume" else 200)
 
 
-def _qlc_web_probe(timeout: float = 3.0) -> bool:
-    """Does QLC+'s web server answer a new connection?"""
-    import urllib.error
-    import urllib.request
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{QLC_PORT}/", timeout=timeout) as resp:
-            resp.read(64)
+def _qlc_reachable(timeout: float = 8.0) -> bool:
+    """Can the control server talk to QLC+? While its own WebSocket is up the
+    answer is yes and nothing is opened. Only when the link is down does this
+    try to reconnect it, which the app needs anyway.
+
+    No periodic HTTP probe of QLC+'s web port: QLC+ stops accepting new
+    connections after a few dozen of them, and a probe every 30 s wedged it
+    within ~15 minutes on the studio Pi (#187)."""
+    if _qlc_link_ok():
         return True
-    except urllib.error.HTTPError:
-        return True                     # it answered, just not with 200
+    try:
+        _qlc_run(_ensure_qlc_ws(), timeout=timeout)
     except Exception:
         return False
+    return _qlc_link_ok()
 
 
 def _qlc_link_ok() -> bool:
@@ -10403,7 +10406,7 @@ def _qlc_link_ok() -> bool:
 def _qlc_watchdog_tick(now: float | None = None, *, probe=None, service_active=None, restart=None) -> str | None:
     global _qlc_watch
     now = time.time() if now is None else now
-    ok = (probe or _qlc_web_probe)()
+    ok = (probe or _qlc_reachable)()
     if service_active is None:
         active = ok or execute_command("systemctl is-active qlcplus-web.service")["output"].strip() == "active"
     else:
