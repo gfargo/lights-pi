@@ -4802,6 +4802,13 @@ def _normalize_fixture_ids(raw):
     return result
 
 
+def _name_slash_response():
+    """400 for a name with "/" in it. Names go into URLs (/api/groups/<name>,
+    /api/cue_lists/<name>, ...) and a "/" decodes back into a path separator
+    before Flask routes the request, so the item could never be reached."""
+    return jsonify({"success": False, "error": 'name can\'t contain "/"'}), 400
+
+
 @app.route("/api/groups", methods=["POST"])
 def create_group():
     """Create a new fixture group.
@@ -4817,6 +4824,8 @@ def create_group():
     name = (data.get("name") or "").strip()
     if not name:
         return jsonify({"success": False, "error": "name is required"}), 400
+    if "/" in name:
+        return _name_slash_response()
 
     groups = _load_groups()
     if name in groups:
@@ -4879,6 +4888,8 @@ def update_group(group_name):
     group = groups[group_name]
     new_name = (data.get("name") or "").strip()
     if new_name and new_name != group_name:
+        if "/" in new_name:
+            return _name_slash_response()
         if new_name in groups:
             return jsonify({
                 "success": False,
@@ -8735,6 +8746,8 @@ def create_cue_list():
     name = (body.get("name") or "").strip()
     if not name:
         return jsonify({"success": False, "error": "name is required"}), 400
+    if "/" in name:
+        return _name_slash_response()
 
     raw_cues = body.get("cues") or []
     if not isinstance(raw_cues, list) or not raw_cues:
@@ -8794,6 +8807,8 @@ def update_cue_list(cl_id_or_name):
 
     new_name = (body.get("name") or "").strip()
     if new_name and new_name.lower() != cl["name"].lower():
+        if "/" in new_name:
+            return _name_slash_response()
         if any(other["name"].lower() == new_name.lower() for other in data["cue_lists"] if other["id"] != cl["id"]):
             return jsonify({"success": False, "error": f"Cue list '{new_name}' already exists"}), 409
         cl["name"] = new_name
@@ -9549,6 +9564,8 @@ def create_cue_stack():
     name = str(body.get("name") or "").strip()[:80]
     if not name:
         return jsonify({"success": False, "error": "name is required"}), 400
+    if "/" in name:
+        return _name_slash_response()
     data = _load_cue_stacks()
     if any(s["name"].lower() == name.lower() for s in data["stacks"]):
         return jsonify({"success": False, "error": f"A cue stack called {name} already exists"}), 409
@@ -9588,6 +9605,8 @@ def update_cue_stack(stack_ref):
         name = str(body.get("name") or "").strip()[:80]
         if not name:
             return jsonify({"success": False, "error": "name can't be empty"}), 400
+        if "/" in name:
+            return _name_slash_response()
         if any(s is not stack and s["name"].lower() == name.lower() for s in data["stacks"]):
             return jsonify({"success": False, "error": f"A cue stack called {name} already exists"}), 409
         stack["name"] = name

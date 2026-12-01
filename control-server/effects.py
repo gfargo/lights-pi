@@ -69,6 +69,9 @@ def normalize(raw, *, existing: dict | None = None) -> tuple[dict | None, str | 
     name = " ".join(str(merged.get("name") or "").split())[:60]
     if not name:
         return None, "name is required"
+    if "name" in raw and "/" in name:
+        # Names go into URLs (/api/effects/<ref>), where "/" can't be routed.
+        return None, 'name can\'t contain "/"'
     etype = merged.get("type", "dimmer_wave")
     if etype not in TYPES:
         return None, f"type must be one of {', '.join(TYPES)}"
