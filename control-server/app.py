@@ -267,14 +267,56 @@ def _is_auth_exempt(path: str) -> bool:
     return path in _AUTH_EXEMPT_PATHS or path.startswith("/static/")
 
 
+# WSGI environ key set only by _call_self's test client. An HTTP request can't
+# put a key into the environ (headers arrive as HTTP_*), so outside callers
+# can't claim it.
+_INTERNAL_CALL_ENVIRON_KEY = "lights_pi.internal_call"
+
+
+def _bearer_matches(header: str | None, expected: str | None) -> bool:
+    """Constant-time check of an `Authorization: Bearer <token>` header
+    against the shared password. False when no password is configured, so
+    open mode never treats a header as meaningful."""
+    if not expected or not header:
+        return False
+    scheme, _, token = header.strip().partition(" ")
+    if scheme.lower() != "bearer":
+        return False
+    return hmac.compare_digest(token.strip().encode("utf-8"), expected.encode("utf-8"))
+
+
 @app.before_request
 def _require_auth():
     """Gate every non-exempt route behind the session cookie when a shared
-    password is configured. No-op entirely in open mode (LIGHTS_PASSWORD unset)."""
+    password is configured. No-op entirely in open mode (LIGHTS_PASSWORD unset).
+
+    Programmatic callers (the MCP server, and the chat agent's _call_self)
+    send `Authorization: Bearer <LIGHTS_PASSWORD>` instead of a cookie (#171).
+    Wrong bearer tokens count toward the login form's per-IP lockout."""
     if LIGHTS_PASSWORD is None:
         return None
     if _is_auth_exempt(request.path) or session.get("authed"):
         return None
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header.strip().lower().startswith("bearer"):
+        if request.environ.get(_INTERNAL_CALL_ENVIRON_KEY):
+            # _call_self: in-process, never counted or locked out.
+            if _bearer_matches(auth_header, LIGHTS_PASSWORD):
+                return None
+        else:
+            # Same per-IP lockout as the login form. Checked before the
+            # compare, so a locked-out IP can't keep guessing.
+            ip = request.remote_addr or "unknown"
+            now = time.time()
+            allowed, retry_after = _login_rate_check(_LOGIN_ATTEMPTS, ip, now)
+            if not allowed:
+                resp = jsonify({"error": "too many failed attempts", "retry_after": retry_after})
+                resp.headers["Retry-After"] = str(retry_after)
+                return resp, 429
+            if _bearer_matches(auth_header, LIGHTS_PASSWORD):
+                _LOGIN_ATTEMPTS.pop(ip, None)
+                return None
+            _LOGIN_ATTEMPTS.setdefault(ip, []).append(now)
     if request.path.startswith("/api/"):
         return jsonify({"error": "unauthorized"}), 401
     return redirect("/login")
@@ -11372,16 +11414,24 @@ def midi_state():
 def _call_self(method: str, path: str, body: dict | None = None) -> dict:
     """Dispatch into our own endpoints via Flask's test client.
     Lets chat tool handlers reuse endpoint validation / response shape
-    without re-implementing each one. Negligible perf cost (in-process)."""
+    without re-implementing each one. Negligible perf cost (in-process).
+
+    The test client carries no session cookie, so when a password is set it
+    authenticates the same way the MCP server does, with the bearer header
+    (#171). Nothing here is reachable from outside: the header only exists
+    on this in-process request."""
+    headers = {"Authorization": f"Bearer {LIGHTS_PASSWORD}"} if LIGHTS_PASSWORD else {}
     with app.test_client() as client:
+        # Marks the request as in-process so the bearer lockout skips it.
+        client.environ_base[_INTERNAL_CALL_ENVIRON_KEY] = True
         if method == "GET":
-            r = client.get(path)
+            r = client.get(path, headers=headers)
         elif method == "POST":
-            r = client.post(path, json=body or {})
+            r = client.post(path, json=body or {}, headers=headers)
         elif method == "PATCH":
-            r = client.patch(path, json=body or {})
+            r = client.patch(path, json=body or {}, headers=headers)
         elif method == "DELETE":
-            r = client.delete(path, json=body or {})
+            r = client.delete(path, json=body or {}, headers=headers)
         else:
             return {"success": False, "error": f"Unknown method: {method}"}
         try:
@@ -11390,9 +11440,24 @@ def _call_self(method: str, path: str, body: dict | None = None) -> dict:
             return {"success": r.status_code < 400, "status_code": r.status_code}
 
 
+def _q(name) -> str:
+    """URL-quote a scene / group / cue list / palette name for a path
+    segment, so '?', '#' or '/' in a name can't break the route (#172)."""
+    from urllib.parse import quote
+    return quote(str(name), safe="")
+
+
 def _build_chat_tools() -> list[dict]:
-    """Build the tool registry. Mirrors the MCP catalog so the agentic chat
-    feels identical to using Claude Desktop against the MCP server."""
+    """Build the chat agent's tool registry.
+
+    Covers the everyday part of the MCP catalog (mcp-server/server.py) rather
+    than all of it: discovery, looks, scenes, groups, chases, cue lists, cue
+    stacks, effects, palettes, the pre-show check and diagnostics. Left out on
+    purpose: raw DMX writes (set_channel, batch_action), workspace switching,
+    show snapshots and other admin tools. A few names predate the MCP ones and
+    are kept so saved conversations still replay (update_scene_from_rig is
+    MCP update_scene with from_rig=True; save_palette is create_palette).
+    rf_scan exists in both."""
 
     GROUPS_OPTIONAL = {
         "type": "array",
@@ -11434,7 +11499,7 @@ def _build_chat_tools() -> list[dict]:
                 "properties": {"effect": {"type": "string", "description": "Effect name or id"}},
                 "required": ["effect"],
             },
-            "handler": lambda a: _call_self("POST", f"/api/effects/{a['effect']}/start", {}),
+            "handler": lambda a: _call_self("POST", f"/api/effects/{_q(a['effect'])}/start", {}),
         },
         {
             "name": "stop_effect",
@@ -11445,7 +11510,7 @@ def _build_chat_tools() -> list[dict]:
                 "required": [],
             },
             "handler": lambda a: _call_self(
-                "POST", f"/api/effects/{a['effect']}/stop" if a.get("effect") else "/api/effects/stop", {}),
+                "POST", f"/api/effects/{_q(a['effect'])}/stop" if a.get("effect") else "/api/effects/stop", {}),
         },
         {
             "name": "list_palettes",
@@ -11461,7 +11526,7 @@ def _build_chat_tools() -> list[dict]:
                 "properties": {"palette": {"type": "string", "description": "Palette name or id"}},
                 "required": ["palette"],
             },
-            "handler": lambda a: _call_self("POST", f"/api/palettes/{a['palette']}/apply", {}),
+            "handler": lambda a: _call_self("POST", f"/api/palettes/{_q(a['palette'])}/apply", {}),
         },
         {
             "name": "save_palette",
@@ -11530,7 +11595,7 @@ def _build_chat_tools() -> list[dict]:
                 "properties": {"scene": {"type": "string"}, "fade": {"type": "string"}},
                 "required": ["scene"],
             },
-            "handler": lambda a: _call_self("POST", f"/api/scenes/{a['scene']}/activate",
+            "handler": lambda a: _call_self("POST", f"/api/scenes/{_q(a['scene'])}/activate",
                                             {"fade": a["fade"]} if a.get("fade") not in (None, "") else {}),
         },
         {
@@ -11541,7 +11606,7 @@ def _build_chat_tools() -> list[dict]:
                 "properties": {"scene": {"type": "string"}},
                 "required": ["scene"],
             },
-            "handler": lambda a: _call_self("POST", f"/api/scenes/{a['scene']}/record", {}),
+            "handler": lambda a: _call_self("POST", f"/api/scenes/{_q(a['scene'])}/record", {}),
         },
         {
             "name": "apply_template",
@@ -11733,7 +11798,7 @@ def _build_chat_tools() -> list[dict]:
                 "properties": {"scene": {"type": "string"}},
                 "required": ["scene"],
             },
-            "handler": lambda a: _call_self("GET", f"/api/scenes/{a['scene']}"),
+            "handler": lambda a: _call_self("GET", f"/api/scenes/{_q(a['scene'])}"),
         },
         {
             "name": "delete_scene",
@@ -11743,7 +11808,7 @@ def _build_chat_tools() -> list[dict]:
                 "properties": {"scene": {"type": "string"}},
                 "required": ["scene"],
             },
-            "handler": lambda a: _call_self("DELETE", f"/api/scenes/{a['scene']}"),
+            "handler": lambda a: _call_self("DELETE", f"/api/scenes/{_q(a['scene'])}"),
         },
         {
             "name": "rename_scene",
@@ -11757,7 +11822,7 @@ def _build_chat_tools() -> list[dict]:
                 },
                 "required": ["scene", "new_name"],
             },
-            "handler": lambda a: _call_self("PATCH", f"/api/scenes/{a['scene']}", {
+            "handler": lambda a: _call_self("PATCH", f"/api/scenes/{_q(a['scene'])}", {
                 "name": a["new_name"], **({"path": a["path"]} if "path" in a else {}),
             }),
         },
@@ -11772,7 +11837,7 @@ def _build_chat_tools() -> list[dict]:
                 },
                 "required": ["scene", "new_name"],
             },
-            "handler": lambda a: _call_self("POST", f"/api/scenes/{a['scene']}/duplicate", {
+            "handler": lambda a: _call_self("POST", f"/api/scenes/{_q(a['scene'])}/duplicate", {
                 "name": a["new_name"],
             }),
         },
@@ -11804,7 +11869,7 @@ def _build_chat_tools() -> list[dict]:
                 "properties": {"name": {"type": "string"}},
                 "required": ["name"],
             },
-            "handler": lambda a: _call_self("DELETE", f"/api/groups/{a['name']}"),
+            "handler": lambda a: _call_self("DELETE", f"/api/groups/{_q(a['name'])}"),
         },
         {
             "name": "update_group",
@@ -11819,7 +11884,7 @@ def _build_chat_tools() -> list[dict]:
                 },
                 "required": ["name"],
             },
-            "handler": lambda a: _call_self("PATCH", f"/api/groups/{a['name']}", {
+            "handler": lambda a: _call_self("PATCH", f"/api/groups/{_q(a['name'])}", {
                 **({"name": a["new_name"]} if "new_name" in a else {}),
                 **({"description": a["description"]} if "description" in a else {}),
                 **({"fixtures": a["fixtures"]} if "fixtures" in a else {}),
@@ -11836,7 +11901,7 @@ def _build_chat_tools() -> list[dict]:
                 },
                 "required": ["name", "fixtures"],
             },
-            "handler": lambda a: _call_self("POST", f"/api/groups/{a['name']}/fixtures", {
+            "handler": lambda a: _call_self("POST", f"/api/groups/{_q(a['name'])}/fixtures", {
                 "fixtures": a["fixtures"],
             }),
         },
@@ -11851,7 +11916,7 @@ def _build_chat_tools() -> list[dict]:
                 },
                 "required": ["name", "fixtures"],
             },
-            "handler": lambda a: _call_self("DELETE", f"/api/groups/{a['name']}/fixtures", {
+            "handler": lambda a: _call_self("DELETE", f"/api/groups/{_q(a['name'])}/fixtures", {
                 "fixtures": a["fixtures"],
             }),
         },
@@ -11865,7 +11930,7 @@ def _build_chat_tools() -> list[dict]:
                 "properties": {"chase": {"type": "string"}},
                 "required": ["chase"],
             },
-            "handler": lambda a: _call_self("GET", f"/api/chases/{a['chase']}"),
+            "handler": lambda a: _call_self("GET", f"/api/chases/{_q(a['chase'])}"),
         },
         {
             "name": "create_chase",
@@ -11904,7 +11969,7 @@ def _build_chat_tools() -> list[dict]:
                 "properties": {"chase": {"type": "string"}},
                 "required": ["chase"],
             },
-            "handler": lambda a: _call_self("DELETE", f"/api/chases/{a['chase']}"),
+            "handler": lambda a: _call_self("DELETE", f"/api/chases/{_q(a['chase'])}"),
         },
         {
             "name": "start_chase",
@@ -11914,7 +11979,7 @@ def _build_chat_tools() -> list[dict]:
                 "properties": {"chase": {"type": "string"}},
                 "required": ["chase"],
             },
-            "handler": lambda a: _call_self("POST", f"/api/chases/{a['chase']}/start"),
+            "handler": lambda a: _call_self("POST", f"/api/chases/{_q(a['chase'])}/start"),
         },
         {
             "name": "stop_chase",
@@ -11924,7 +11989,7 @@ def _build_chat_tools() -> list[dict]:
                 "properties": {"chase": {"type": "string"}},
                 "required": ["chase"],
             },
-            "handler": lambda a: _call_self("POST", f"/api/chases/{a['chase']}/stop"),
+            "handler": lambda a: _call_self("POST", f"/api/chases/{_q(a['chase'])}/stop"),
         },
 
         # ── Cue lists ────────────────────────────────────────────────────
@@ -11936,7 +12001,7 @@ def _build_chat_tools() -> list[dict]:
                 "properties": {"cue_list": {"type": "string"}},
                 "required": ["cue_list"],
             },
-            "handler": lambda a: _call_self("GET", f"/api/cue_lists/{a['cue_list']}"),
+            "handler": lambda a: _call_self("GET", f"/api/cue_lists/{_q(a['cue_list'])}"),
         },
         {
             "name": "create_cue_list",
@@ -11964,17 +12029,82 @@ def _build_chat_tools() -> list[dict]:
                 "properties": {"cue_list": {"type": "string"}},
                 "required": ["cue_list"],
             },
-            "handler": lambda a: _call_self("DELETE", f"/api/cue_lists/{a['cue_list']}"),
+            "handler": lambda a: _call_self("DELETE", f"/api/cue_lists/{_q(a['cue_list'])}"),
         },
         {
             "name": "go_cue_list",
-            "description": "GO — start cue list playback from the top. Sync with audio by triggering at track start.",
+            "description": (
+                "GO — start cue list playback from the top, or part-way through with at "
+                "('2:30', '150s' or ms). Sync with audio by triggering at track start."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "cue_list": {"type": "string"},
+                    "at": {"type": "string", "description": "Optional start point, e.g. '2:30'"},
+                },
+                "required": ["cue_list"],
+            },
+            "handler": lambda a: _call_self("POST", f"/api/cue_lists/{_q(a['cue_list'])}/go",
+                                            {"at": a["at"]} if a.get("at") not in (None, "") else {}),
+        },
+        {
+            "name": "pause_cue_list",
+            "description": "Pause a running cue list: the look and the elapsed time hold.",
             "input_schema": {
                 "type": "object",
                 "properties": {"cue_list": {"type": "string"}},
                 "required": ["cue_list"],
             },
-            "handler": lambda a: _call_self("POST", f"/api/cue_lists/{a['cue_list']}/go"),
+            "handler": lambda a: _call_self("POST", f"/api/cue_lists/{_q(a['cue_list'])}/pause", {}),
+        },
+        {
+            "name": "resume_cue_list",
+            "description": "Resume a paused cue list from where it stopped; the current cue's look is re-applied.",
+            "input_schema": {
+                "type": "object",
+                "properties": {"cue_list": {"type": "string"}},
+                "required": ["cue_list"],
+            },
+            "handler": lambda a: _call_self("POST", f"/api/cue_lists/{_q(a['cue_list'])}/resume", {}),
+        },
+        {
+            "name": "seek_cue_list",
+            "description": (
+                "Jump a running cue list to a time ('2:30', '150s' or ms), keeping it playing or "
+                "paused. The look for that moment is applied at once."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {"cue_list": {"type": "string"}, "at": {"type": "string"}},
+                "required": ["cue_list", "at"],
+            },
+            "handler": lambda a: _call_self("POST", f"/api/cue_lists/{_q(a['cue_list'])}/seek", {"at": a["at"]}),
+        },
+        {
+            "name": "update_cue_list",
+            "description": (
+                "Rename a cue list, change its description, or replace its cues. cues REPLACES the "
+                "whole array: read it with describe_cue_list, edit, and send it all back."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "cue_list": {"type": "string", "description": "Current name or id"},
+                    "new_name": {"type": "string"},
+                    "description": {"type": "string"},
+                    "cues": {
+                        "type": "array",
+                        "description": "Replacement cues, each with at/at_ms + scene/chase/action",
+                    },
+                },
+                "required": ["cue_list"],
+            },
+            "handler": lambda a: _call_self("PATCH", f"/api/cue_lists/{_q(a['cue_list'])}", {
+                **({"name": a["new_name"]} if "new_name" in a else {}),
+                **({"description": a["description"]} if "description" in a else {}),
+                **({"cues": a["cues"]} if "cues" in a else {}),
+            }),
         },
         {
             "name": "stop_cue_list",
@@ -11984,7 +12114,94 @@ def _build_chat_tools() -> list[dict]:
                 "properties": {"cue_list": {"type": "string"}},
                 "required": ["cue_list"],
             },
-            "handler": lambda a: _call_self("POST", f"/api/cue_lists/{a['cue_list']}/stop"),
+            "handler": lambda a: _call_self("POST", f"/api/cue_lists/{_q(a['cue_list'])}/stop"),
+        },
+
+        # ── Cue stacks (hand-fired numbered cues) ─────────────────────────
+        {
+            "name": "list_cue_stacks",
+            "description": "List cue stacks, plus the active stack's position (current cue, next cue, any fade).",
+            "input_schema": {"type": "object", "properties": {}, "required": []},
+            "handler": lambda a: _call_self("GET", "/api/cue_stacks"),
+        },
+        {
+            "name": "describe_cue_stack",
+            "description": "Every cue in a stack (number, label, look, fade/delay/follow) and the current position.",
+            "input_schema": {
+                "type": "object",
+                "properties": {"cue_stack": {"type": "string", "description": "Name or id"}},
+                "required": ["cue_stack"],
+            },
+            "handler": lambda a: _call_self("GET", f"/api/cue_stacks/{_q(a['cue_stack'])}"),
+        },
+        {
+            "name": "cue_stack_go",
+            "description": (
+                "GO: fade to the next cue in the stack (the first if it isn't running). Give cue "
+                "(a number like '12' or a cue id) to jump straight to it."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {"cue_stack": {"type": "string"}, "cue": {"type": "string"}},
+                "required": ["cue_stack"],
+            },
+            "handler": lambda a: _call_self("POST", f"/api/cue_stacks/{_q(a['cue_stack'])}/go",
+                                            {"cue": a["cue"]} if a.get("cue") not in (None, "") else {}),
+        },
+        {
+            "name": "cue_stack_back",
+            "description": "Back: fade to the previous cue in the stack, using that cue's own fade time.",
+            "input_schema": {
+                "type": "object",
+                "properties": {"cue_stack": {"type": "string"}},
+                "required": ["cue_stack"],
+            },
+            "handler": lambda a: _call_self("POST", f"/api/cue_stacks/{_q(a['cue_stack'])}/back", {}),
+        },
+        {
+            "name": "cue_stack_release",
+            "description": (
+                "Stop any fade or follow in the stack and clear its position. The lights stay as "
+                "they are; follow with blackout for dark."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {"cue_stack": {"type": "string"}},
+                "required": ["cue_stack"],
+            },
+            "handler": lambda a: _call_self("POST", f"/api/cue_stacks/{_q(a['cue_stack'])}/release", {}),
+        },
+
+        # ── Show running ─────────────────────────────────────────────────
+        {
+            "name": "preshow_check",
+            "description": (
+                "Is the rig ready for the show? Checks DMX, the QLC+ link, workspace, power, "
+                "temperature, disk, services, Wi-Fi and the fixture walk. Returns ready, a summary "
+                "and the problems."
+            ),
+            "input_schema": {"type": "object", "properties": {}, "required": []},
+            "handler": lambda a: _call_self("GET", "/api/preshow"),
+        },
+        {
+            "name": "resume_show",
+            "description": (
+                "After the lights server restarts mid-show: action 'check' says what was interrupted; "
+                "'resume' restarts those effects and brings cue lists back paused where they were; "
+                "'dismiss' forgets them. Only resume or dismiss when the user asked."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {"action": {"type": "string", "enum": ["check", "resume", "dismiss"]}},
+                "required": [],
+            },
+            "handler": lambda a: (
+                _call_self("GET", "/api/show/resume")
+                if a.get("action", "check") == "check"
+                else _call_self("POST", "/api/show/resume", {"dismiss": a.get("action") == "dismiss"})
+                if a.get("action") in ("resume", "dismiss")
+                else {"success": False, "error": "action must be check, resume or dismiss"}
+            ),
         },
 
         # ── Diagnostics ──────────────────────────────────────────────────
@@ -12011,17 +12228,21 @@ def _build_chat_tools() -> list[dict]:
             "name": "get_logs",
             "description": (
                 "Tail systemd journal for an allowlisted service: "
-                "qlcplus-web, lighting-control, lighting-mcp, nginx."
+                "qlcplus-web, lighting-control, lighting-mcp, nginx, dmx-monitor."
             ),
             "input_schema": {
                 "type": "object",
                 "properties": {
-                    "service": {"type": "string", "enum": ["qlcplus-web", "lighting-control", "lighting-mcp", "nginx"]},
+                    "service": {
+                        "type": "string",
+                        "enum": ["qlcplus-web", "lighting-control", "lighting-mcp", "nginx", "dmx-monitor"],
+                    },
                     "n": {"type": "integer", "minimum": 1, "maximum": 500},
                 },
                 "required": ["service"],
             },
-            "handler": lambda a: _call_self("GET", f"/api/diagnostics/logs/{a['service']}?n={a.get('n', 50)}"),
+            "handler": lambda a: _call_self(
+                "GET", f"/api/diagnostics/logs/{_q(a['service'])}?n={int(a.get('n', 50))}"),
         },
         {
             "name": "rf_scan",
@@ -12091,6 +12312,7 @@ _CHAT_SYSTEM_PROMPT = (
     "Prefer high-level abstractions (palette, color_temperature, apply_template, "
     "activate_scene) over low-level set_channel writes. "
     "When the user wants a 'show' or 'timed sequence', use cue lists. "
+    "When they step through numbered cues by hand (theatre-style GO), use cue stacks. "
     "When the user wants a looping motion sequence, use chases. "
     "For Kelvin requests, use color_temperature with the Kelvin number directly. "
     "Be concise — operators don't want long explanations, they want lights changed."

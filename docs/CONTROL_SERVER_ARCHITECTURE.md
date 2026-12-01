@@ -334,7 +334,7 @@ on the SlimPAR Pro W when asked for "soft warm light".
 | GET/DELETE | `/api/snapshots/<file>` | Download / delete a snapshot |
 | POST | `/api/snapshots/<file>/restore` | Replace the whole show (`{"confirm": true}`); saves the current show first |
 | GET/POST | `/api/show/resume` | After a restart: what was interrupted / resume it (`{"dismiss": true}` forgets it) |
-| POST | `/api/chat` | Agentic chat — server-side tool-use loop over Anthropic/OpenAI with access to ~39 tools |
+| POST | `/api/chat` | Agentic chat — server-side tool-use loop over Anthropic/OpenAI with access to 62 tools |
 
 ### `/api/chat` — agentic conversation
 
@@ -351,9 +351,17 @@ delete, fork). Long conversations are summarised every
 Tools internally dispatch via Flask's test client back into our own
 endpoints (`POST /api/blackout`, `POST /api/cue_lists/<id>/go`, etc.), so
 the chat agent behaves exactly the same as the MCP server (which is also
-a thin wrapper over the same endpoints). 39-tool curated registry built
-in `_build_chat_tools()`; mirrors the MCP catalog with a few power-user
-tools omitted (`set_channel`, `batch_action`).
+a thin wrapper over the same endpoints). 62-tool curated registry built
+in `_build_chat_tools()`: the everyday part of the 87-tool MCP catalog
+(looks, scenes, groups, chases, cue lists, cue stacks, effects, palettes,
+`preshow_check`, `resume_show`, diagnostics). Left out on purpose: raw
+DMX writes (`set_channel`, `batch_action`), workspace switching, show
+snapshots and other admin tools. Two older names are kept so saved
+conversations replay: `update_scene_from_rig` (MCP `update_scene` with
+`from_rig=True`) and `save_palette` (MCP `create_palette`). When
+`LIGHTS_PASSWORD` is set, the test-client calls carry
+`Authorization: Bearer <LIGHTS_PASSWORD>`, the same header the MCP server
+sends, since they have no session cookie.
 
 Provider support:
 

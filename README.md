@@ -601,8 +601,13 @@ FLASK_SECRET_KEY=$(openssl rand -hex 32)   # keeps sessions alive across restart
 - Five failed login attempts from an IP lock it out for 60 seconds.
 - `/healthz` stays reachable without a login so the systemd watchdog keeps
   working.
+- Scripts and other programs can skip the login by sending
+  `Authorization: Bearer <LIGHTS_PASSWORD>` with each request. Wrong
+  tokens count toward the same per-IP lockout (429 with `Retry-After`).
 - The MCP server (`mcp-server/`) enforces the same `LIGHTS_PASSWORD` as a
-  Bearer token on `/mcp` — see [MCP_SERVER.md](docs/MCP_SERVER.md#auth).
+  Bearer token on `/mcp`, and sends it to the control server on every tool
+  call, so set it in `~/mcp-server/.env` too — see
+  [MCP_SERVER.md](docs/MCP_SERVER.md#auth).
 
 This is a single shared password, not multi-user accounts — fine for a
 studio rig, not meant to survive being exposed to the open internet. If
@@ -1301,7 +1306,7 @@ history, and an optional shared password (`LIGHTS_PASSWORD`).
 ## 💬 Agentic Chat (v2.11+)
 
 The web UI's **Chat** tab is a full Claude/ChatGPT-style conversation where
-the LLM has access to ~39 of the MCP tools and can plan multi-step lighting
+the LLM has access to 62 of the 87 MCP tools and can plan multi-step lighting
 operations autonomously:
 
 > *"Set up three-point lighting with tungsten key, daylight fill, magenta back, and save it as 'photoshoot'."*
