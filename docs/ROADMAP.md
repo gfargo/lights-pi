@@ -43,6 +43,7 @@ details are on the [releases page](https://github.com/gfargo/lights-pi/releases)
 | Audit fixes: complete blackout, QLC+ reply queue, atomic saves, show mode fixes (#161–#170) | v2.24.0 |
 | Password mode for MCP and chat, MCP error messages, chat cue stack tools (#171–#174) | v2.24.0 |
 | Safe install scripts and deploy checks, CI and test gaps, main-app UI fixes (#175–#181) | v2.24.0 |
+| QLC+ watchdog checks its own link instead of polling QLC+ (#187) | v2.24.1 |
 
 ## Open
 

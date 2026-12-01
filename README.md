@@ -1238,6 +1238,10 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.24.1 — Watchdog fix.** The QLC+ watchdog no longer polls QLC+'s web
+port, which was wedging QLC+ within about 15 minutes; it now watches the
+control server's own link and restarts QLC+ only when reconnecting fails.
+
 **v2.24.0 — Hardening.** Fixes from a full audit. **Blackout stops
 everything** (audio-react, chases, fades) and pauses running cue lists;
 GO no longer dips when the console is open; fade cues don't delay the show;
