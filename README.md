@@ -555,7 +555,7 @@ cp .env.example .env
 | `LANDING_FOOTER_TEXT`   | `lights.local`           | Footer text on landing page          |
 | `AI_PROVIDER`           | `openai`                 | AI backend: `openai`, `anthropic`, or `ollama` |
 | `AI_API_KEY`            | _(none)_                 | API key (not needed for ollama)      |
-| `AI_MODEL`              | `gpt-4.1`                | Model name for the chosen provider (set it explicitly when `AI_PROVIDER=anthropic`: `claude-sonnet-4-6`) |
+| `AI_MODEL`              | `gpt-4.1` (OpenAI)       | Model name for the chosen provider (`claude-sonnet-4-6` when `AI_PROVIDER=anthropic`) |
 | `ANTHROPIC_MODEL`       | `claude-sonnet-4-6`      | Anthropic model override (used as a failover target or to pin a model) |
 | `OPENAI_MODEL`          | `gpt-4.1`                | OpenAI model override (same use)     |
 | `AI_PROVIDER_FAILOVER`  | _(none)_                 | Comma-separated provider order to try on failure, e.g. `anthropic,openai` |
