@@ -555,7 +555,10 @@ cp .env.example .env
 | `LANDING_FOOTER_TEXT`   | `lights.local`           | Footer text on landing page          |
 | `AI_PROVIDER`           | `openai`                 | AI backend: `openai`, `anthropic`, or `ollama` |
 | `AI_API_KEY`            | _(none)_                 | API key (not needed for ollama)      |
-| `AI_MODEL`              | `gpt-4.1`               | Model name for the chosen provider   |
+| `AI_MODEL`              | `gpt-4.1` (OpenAI)       | Model name for the chosen provider (`claude-sonnet-4-6` when `AI_PROVIDER=anthropic`) |
+| `ANTHROPIC_MODEL`       | `claude-sonnet-4-6`      | Anthropic model override (used as a failover target or to pin a model) |
+| `OPENAI_MODEL`          | `gpt-4.1`                | OpenAI model override (same use)     |
+| `AI_PROVIDER_FAILOVER`  | _(none)_                 | Comma-separated provider order to try on failure, e.g. `anthropic,openai` |
 | `AI_SCENE_STYLE`        | `complete`               | Default scene style                  |
 | `AI_SCENE_VARIATIONS`   | `1`                      | Default number of variations         |
 | `LIGHTS_PASSWORD`       | _(none)_                 | Shared login password. Unset = open mode (no auth) |
@@ -563,6 +566,15 @@ cp .env.example .env
 | `BRAND_NAME`            | `Lights Pi`              | Install name in the header, tab title and installed app (Pi `.env`) |
 | `BRAND_SHORT_NAME`      | _(derived)_              | Home-screen label, 12 characters max (Pi `.env`) |
 | `BRAND_ACCENT`          | `#ff6a1f`                | Action colour as a hex value (Pi `.env`) |
+| `BOOT_RESTORE`          | `1`                      | Put the last look back after a cold boot; `0` disables (Pi `.env`) |
+| `QLC_WATCHDOG`          | `1`                      | Watch the QLC+ link and report it in Diagnostics; `0` disables (Pi `.env`) |
+| `QLC_AUTO_RESTART`      | `1`                      | Let the watchdog restart a wedged QLC+; `0` reports only (Pi `.env`) |
+| `RF_HISTORY_INTERVAL_S` | `900`                    | Seconds between RF scans kept as history; `0` disables (Pi `.env`) |
+| `QLC_HOST`              | `localhost`              | Host of the QLC+ web socket; the port is `QLC_PORT` (Pi `.env`) |
+| `QLC_WORKSPACE`         | _(studio workspace)_     | Path to the `.qxw` workspace to use (Pi `.env`) |
+| `QLC_FIXTURE_DIR`       | _(none)_                 | Extra directory searched for `.qxf` fixture definitions (Pi `.env`) |
+| `MOCK_DMX_PERSIST`      | `0`                      | With `MOCK_DMX=1`, keep the scratch workspace between runs (Pi `.env`) |
+| `CONTROL_TLS_PORT`      | `5443`                   | HTTPS port added to the allowed origins for `tailscale-https` (Pi `.env`) |
 
 The control server reads its own settings (`AI_*`, `LIGHTS_PASSWORD`,
 `BRAND_*`, `MOCK_DMX`, `OSC_*`, `CHAT_DB_PATH`, ...) from
@@ -1207,7 +1219,7 @@ Add to your `.env` file:
 ```bash
 AI_PROVIDER=anthropic          # anthropic, openai, or ollama
 AI_API_KEY=sk-ant-...          # Your API key (not needed for ollama)
-AI_MODEL=claude-3-5-sonnet-20241022
+AI_MODEL=claude-sonnet-4-6
 AI_SCENE_STYLE=complete        # Default style
 AI_SCENE_VARIATIONS=1          # Default number of variations
 ```

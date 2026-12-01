@@ -76,7 +76,7 @@ control-server/         Flask app — the single writer to QLC+.
   gunicorn.conf.py      Production run config (one eventlet worker).
   static/               Per-install logo.* / theme.css; deploy.sh skips them.
   templates/index.html  Single-file UI: HTML + CSS tokens + vanilla JS.
-  tests/                pytest suite (~800 tests: pure helpers, integration/,
+  tests/                pytest suite (~1,600 tests: pure helpers, integration/,
                         eventlet stress test).
 mcp-server/             FastMCP wrapper. Calls control-server over localhost.
 scripts/                Provisioning + ops shells.
