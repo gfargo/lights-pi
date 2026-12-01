@@ -41,12 +41,17 @@ def _schema_type(prop: dict) -> str:
     return "string"
 
 
+# Tools that make no request with only their required arguments (they refuse
+# an empty change) get the smallest extra argument that makes them act.
+_EXTRA_ARGS = {"update_scene": {"fade": "2s"}}
+
+
 def _args_for(tool) -> dict:
     schema = tool.inputSchema or {}
     props = schema.get("properties", {})
     return {
-        name: _PLACEHOLDER[_schema_type(props[name])]
-        for name in schema.get("required", [])
+        **{name: _PLACEHOLDER[_schema_type(props[name])] for name in schema.get("required", [])},
+        **_EXTRA_ARGS.get(tool.name, {}),
     }
 
 

@@ -19,7 +19,13 @@ scenarios:
   fx     - effects started and stopped, scene look fades, cue stack GOs, hand-set
            channels and blackout from hub greenlets, while the effects runner
            and look fades run on the loop thread.
+  osc    - the OSC UDP listener started under the monkey-patch on a free port,
+           then a burst of packets; every one must be handled. A listener on a
+           non-green serve_forever loop starved the hub in Sep 2026 (#109):
+           the port bound but nothing was ever accepted.
 """
+import socketserver  # noqa: F401  (imported before the patch, as gunicorn does via logging.config)
+
 import eventlet
 
 eventlet.monkey_patch()
@@ -215,8 +221,50 @@ def _fx():
     return workers + [eventlet.spawn(effector) for _ in range(2)] + [eventlet.spawn(fader)]
 
 
+OSC_PACKETS = 20
+
+
+def _osc():
+    import socket
+
+    import osc_backend
+    from pythonosc.udp_client import SimpleUDPClient
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+
+    scenes = []
+
+    class Actions:
+        def __getattr__(self, name):
+            def noop(*a, **k):
+                return None
+            return noop
+
+        def activate_scene(self, name):
+            scenes.append(name)
+
+    cfg = osc_backend.OscConfig(enabled=True, listen_host="127.0.0.1", listen_port=port)
+    server = osc_backend.start_listener(cfg, Actions())
+    assert server is not None, "OSC listener failed to bind"
+    client = SimpleUDPClient("127.0.0.1", port)
+
+    def sender():
+        for i in range(OSC_PACKETS):
+            client.send_message(f"/scene/Stress{i}", 1)
+            eventlet.sleep(0.01)
+        # The listener must handle them from the hub, not on a starved loop.
+        wait_until = time.monotonic() + 5
+        while len(scenes) < OSC_PACKETS and time.monotonic() < wait_until:
+            eventlet.sleep(0.02)
+        stats["ok"] = len(scenes)
+    return [eventlet.spawn(sender)]
+
+
 SCENARIOS = {"log": _log_from_loop, "emit": _emit_from_loop, "calls": _calls, "wedge": _wedge, "stack": _stack,
-             "fx": _fx}
+             "fx": _fx, "osc": _osc}
 workers = SCENARIOS[scenario]()
 
 watch_end = deadline + 20
@@ -228,6 +276,8 @@ cross_thread = captured.getvalue().count("Cannot switch to a different thread")
 passed = alive and not cross_thread and not stuck
 if scenario == "wedge":
     passed = passed and stats["ok"] == 1 and app._qlc_loop_restarts == 1
+if scenario == "osc":
+    passed = passed and stats["ok"] == OSC_PACKETS
 print(f"RESULT scenario={scenario} passed={passed} loop_alive={alive} stuck={stuck} "
       f"cross_thread_switches={cross_thread} restarts={app._qlc_loop_restarts} stats={stats}",
       file=real_stderr)

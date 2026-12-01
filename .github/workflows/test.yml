@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
 
+# A new push to the same ref supersedes any run still in flight.
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   # ──────────────────────────────────────────────────────────────────
   # Python: pytest + ast.parse on both servers
@@ -15,6 +20,7 @@ jobs:
     # Pinned: on ubuntu-26.04 (ubuntu-latest from Nov 2026) aubio 0.4.9's C
     # extension fails to build from source, so pip install never finishes.
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -57,7 +63,8 @@ jobs:
   # ──────────────────────────────────────────────────────────────────
   js:
     name: Template inline JS
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
 
@@ -66,27 +73,33 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Extract inline <script> and node --check
+      - name: Extract inline <script> and node --check (index.html, show.html)
         run: |
           python3 - <<'PY'
           import re, sys
-          text = open('control-server/templates/index.html').read()
-          m = re.search(r'<script>(.*)</script>', text, re.DOTALL)
-          if not m:
-              print("No <script> block found")
-              sys.exit(1)
-          with open('/tmp/index.js', 'w') as f:
-              f.write(m.group(1))
-          print(f"Extracted {len(m.group(1))} chars of inline JS")
+          failed = False
+          for name in ('index', 'show'):
+              text = open(f'control-server/templates/{name}.html').read()
+              m = re.search(r'<script>(.*)</script>', text, re.DOTALL)
+              if not m:
+                  print(f"{name}.html: no <script> block found")
+                  failed = True
+                  continue
+              with open(f'/tmp/{name}.js', 'w') as f:
+                  f.write(m.group(1))
+              print(f"{name}.html: extracted {len(m.group(1))} chars of inline JS")
+          sys.exit(1 if failed else 0)
           PY
           node --check /tmp/index.js
+          node --check /tmp/show.js
 
   # ──────────────────────────────────────────────────────────────────
   # Shell: backup/restore smoke test (rclone fetch path)
   # ──────────────────────────────────────────────────────────────────
   shell:
     name: Backup/restore smoke test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -101,22 +114,24 @@ jobs:
   # ──────────────────────────────────────────────────────────────────
   html:
     name: HTML tag balance
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verify tag balance in templates/index.html
+      - name: Verify tag balance in templates (index, show, login)
         run: |
           python3 - <<'PY'
           import re, sys
-          text = open('control-server/templates/index.html').read()
           errors = []
-          for tag in ['div', 'script', 'style', 'button', 'select']:
-              # void elements are filtered separately; these aren't void
-              opens = len(re.findall(r'<' + tag + r'(?:\s|>)', text))
-              closes = text.count(f'</{tag}>')
-              if opens != closes:
-                  errors.append(f'<{tag}>: {opens} opens vs {closes} closes')
+          for name in ('index', 'show', 'login'):
+              text = open(f'control-server/templates/{name}.html').read()
+              for tag in ['div', 'script', 'style', 'button', 'select']:
+                  # void elements are filtered separately; these aren't void
+                  opens = len(re.findall(r'<' + tag + r'(?:\s|>)', text))
+                  closes = text.count(f'</{tag}>')
+                  if opens != closes:
+                      errors.append(f'{name}.html <{tag}>: {opens} opens vs {closes} closes')
           if errors:
               print('Tag balance errors:')
               for e in errors:

@@ -165,15 +165,15 @@ AI Scene Generation:
     --workspace <file>          use specific workspace file
 
 Natural Language Control:
-  control-install             install natural language control server
+  control-install [--force]   install control server (--force overwrites the Pi's .env)
   control-uninstall           uninstall control server
   control-status              show control server status
   control-logs                show control server logs
   control-restart             restart control server
-  env-sync                    sync local .env file to Pi and restart services
+  env-sync [--force]          push local .env to Pi as .env.new (--force overwrites the Pi's .env)
 
 MCP Server (LLM agent access):
-  mcp-install                 install MCP server (Streamable HTTP @ :5001/mcp)
+  mcp-install [--force]       install MCP server (:5001/mcp; --force overwrites the Pi's .env)
   mcp-uninstall               uninstall MCP server
   mcp-status                  show MCP server status
   mcp-logs                    show MCP server logs
@@ -1095,6 +1095,8 @@ function command_generate_from_template() {
 
 # Natural Language Control commands
 function command_control_install() {
+  source "${SCRIPT_DIR}/scripts/lib/env_push.sh"
+  parse_force_flag "$@"
   source "${SCRIPT_DIR}/scripts/services/control_server.sh"
   install_control_server
 }
@@ -1121,6 +1123,8 @@ function command_control_restart() {
 
 # MCP Server commands
 function command_mcp_install() {
+  source "${SCRIPT_DIR}/scripts/lib/env_push.sh"
+  parse_force_flag "$@"
   source "${SCRIPT_DIR}/scripts/services/mcp_server.sh"
   install_mcp_server
 }
@@ -1146,34 +1150,37 @@ function command_mcp_restart() {
 }
 
 function command_env_sync() {
+  source "${SCRIPT_DIR}/scripts/lib/env_push.sh"
+  parse_force_flag "$@"
   if [[ ! -f "${ENV_FILE}" ]]; then
     echo "Error: .env file not found at ${ENV_FILE}" >&2
     echo "Copy from .env.example and configure first" >&2
     return 1
   fi
-  
+
   echo "Syncing .env file to Pi..."
-  
-  # Copy to home directory
-  "${SCP_CMD[@]}" "${ENV_FILE}" "${PI_USER}@${PI_HOST}:~/"
-  echo "✓ Copied to ~/"
-  
+  push_env_file "${ENV_FILE}" ""
+
   # Copy to control-server directory if it exists
   if "${REMOTE_CMD[@]}" "test -d ~/control-server" 2>/dev/null; then
-    "${SCP_CMD[@]}" "${ENV_FILE}" "${PI_USER}@${PI_HOST}:~/control-server/"
-    echo "✓ Copied to ~/control-server/"
-    
-    # Restart control server if it's running
-    if "${REMOTE_CMD[@]}" "systemctl is-active --quiet lighting-control.service" 2>/dev/null; then
-      echo "Restarting control server..."
-      run_sudo systemctl restart lighting-control.service
-      echo "✓ Control server restarted"
+    push_env_file "${ENV_FILE}" "control-server"
+
+    if [[ "${FORCE:-0}" == "1" ]]; then
+      # Restart control server if it's running
+      if "${REMOTE_CMD[@]}" "systemctl is-active --quiet lighting-control.service" 2>/dev/null; then
+        echo "Restarting control server..."
+        run_sudo systemctl restart lighting-control.service
+        echo "✓ Control server restarted"
+      fi
     fi
   fi
-  
+
   echo ""
-  echo "Environment variables synced successfully!"
-  echo "The Pi will now use your local .env configuration."
+  if [[ "${FORCE:-0}" == "1" ]]; then
+    echo "Environment variables synced; the Pi now uses your local .env."
+  else
+    echo "Existing .env files were kept. Review any .env.new files on the Pi, merge, then restart."
+  fi
 }
 
 # Fixture Groups commands
@@ -1445,17 +1452,17 @@ case "$1" in
   generate-scene) shift; command_generate_scene "$@" ;;
   list-templates) command_list_templates ;;
   generate-from-template) shift; command_generate_from_template "$@" ;;
-  control-install) command_control_install ;;
+  control-install) shift; command_control_install "$@" ;;
   control-uninstall) command_control_uninstall ;;
   control-status) command_control_status ;;
   control-logs) command_control_logs ;;
   control-restart) command_control_restart ;;
-  mcp-install) command_mcp_install ;;
+  mcp-install) shift; command_mcp_install "$@" ;;
   mcp-uninstall) command_mcp_uninstall ;;
   mcp-status) command_mcp_status ;;
   mcp-logs) command_mcp_logs ;;
   mcp-restart) command_mcp_restart ;;
-  env-sync) command_env_sync ;;
+  env-sync) shift; command_env_sync "$@" ;;
   group-list) command_group_list ;;
   group-create) shift; command_group_create "$@" ;;
   group-delete) shift; command_group_delete "$@" ;;

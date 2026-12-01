@@ -82,14 +82,20 @@ prune_retention() {
   local monthly_keep=6
 
   # List snapshots oldest-first
-  local -a snapshots
-  mapfile -t snapshots < <(ls -1 "${BACKUP_DIR}"/lights-pi-backup-*.tar.gz 2>/dev/null | sort)
+  local -a snapshots=()
+  # (while-read rather than `mapfile`, which bash 3.2 on macOS lacks.)
+  local line
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && snapshots+=("$line")
+  done < <(ls -1 "${BACKUP_DIR}"/lights-pi-backup-*.tar.gz 2>/dev/null | sort)
   local total=${#snapshots[@]}
   [[ $total -le $daily_keep ]] && return 0
 
   # Newest-first order for keep-slot assignment
-  local -a newest_first
-  mapfile -t newest_first < <(printf '%s\n' "${snapshots[@]}" | sort -r)
+  local -a newest_first=()
+  while IFS= read -r line; do
+    newest_first+=("$line")
+  done < <(printf '%s\n' "${snapshots[@]}" | sort -r)
 
   local -a keep=()
   local -a daily_picks=()

@@ -58,7 +58,11 @@ def rig(flask_client, monkeypatch):
         "stack_id": None, "index": None, "cue_id": None, "run": 0,
         "fade": None, "following": False, "levels": {}, "overridden": set(), "blackout": False,
     })
-    return client, recorded, handles, live
+    yield client, recorded, handles, live
+    # Fades a test never ran would warn "coroutine ... was never awaited";
+    # close() is a no-op for ones that already finished.
+    for handle in handles:
+        handle.coro.close()
 
 
 def _run(handle):
