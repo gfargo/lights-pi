@@ -501,7 +501,7 @@ AI_PROVIDER = os.getenv("AI_PROVIDER", "openai")
 AI_API_KEY = os.getenv("AI_API_KEY", "")
 AI_MODEL = os.getenv(
     "AI_MODEL",
-    "gpt-4.1" if os.getenv("AI_PROVIDER", "openai") == "openai" else "claude-3-5-sonnet-20241022",
+    "gpt-4.1" if os.getenv("AI_PROVIDER", "openai") == "openai" else "claude-sonnet-4-6",
 )
 
 # Per-provider API keys — prefer explicit per-provider env vars; fall back to

@@ -31,31 +31,39 @@ function install_control_server() {
   echo "Setting up Python virtual environment..."
   "${REMOTE_CMD[@]}" "python3 -m venv ~/control-server-venv || true"
   
-  # Install Python dependencies in venv from requirements.txt
-  echo "Installing Python dependencies..."
-  # aubio 0.4.9's C extension trips -Wincompatible-pointer-types, which GCC
-  # 14+ (current Raspberry Pi OS) treats as a hard error instead of a
-  # warning. CFLAGS only affects packages that build from source — the
-  # rest of requirements.txt ships prebuilt wheels and ignores it.
-  "${REMOTE_CMD[@]}" "CFLAGS='-Wno-error=incompatible-pointer-types' ~/control-server-venv/bin/pip install -r ~/control-server/requirements.txt"
-  
-  # Copy control server files to Pi
+  # Copy control server files to Pi. rsync keeps per-install files (logo,
+  # theme, .env) and does not delete anything on the Pi.
   echo "Copying control server files to Pi..."
-  "${SCP_CMD[@]}" -r "${CONTROL_DIR}" "${PI_USER}@${PI_HOST}:/tmp/"
-  "${REMOTE_CMD[@]}" "mkdir -p ~/control-server && cp -r /tmp/control-server/* ~/control-server/ && rm -rf /tmp/control-server"
-  
+  local rsync_rsh="ssh ${SSH_OPTIONS[*]}"
+  "${REMOTE_CMD[@]}" "mkdir -p ~/control-server"
+  rsync -az -e "$rsync_rsh" \
+    --exclude='__pycache__' --exclude='*.pyc' --exclude='.git' \
+    --exclude='.env' --exclude='.env.new' \
+    --exclude='.pytest_cache' --exclude='.ruff_cache' \
+    --exclude='static/logo.*' --exclude='static/theme.css' \
+    "${CONTROL_DIR}/" "${PI_USER}@${PI_HOST}:~/control-server/"
+
   # Copy lightsctl.sh and scripts to Pi
   echo "Copying lightsctl.sh and scripts to Pi..."
   "${SCP_CMD[@]}" "${SCRIPT_DIR}/lightsctl.sh" "${PI_USER}@${PI_HOST}:~/"
   "${SCP_CMD[@]}" -r "${SCRIPT_DIR}/scripts" "${PI_USER}@${PI_HOST}:~/"
   "${REMOTE_CMD[@]}" "chmod +x ~/lightsctl.sh"
   
-  # Copy .env file
+  # Copy .env file (never clobbers an existing one without --force / FORCE=1)
   if [[ -f "${SCRIPT_DIR}/.env" ]]; then
-    echo "Copying .env file..."
-    "${SCP_CMD[@]}" "${SCRIPT_DIR}/.env" "${PI_USER}@${PI_HOST}:~/"
-    "${SCP_CMD[@]}" "${SCRIPT_DIR}/.env" "${PI_USER}@${PI_HOST}:~/control-server/"
+    source "${SCRIPT_DIR}/scripts/lib/env_push.sh"
+    push_env_file "${SCRIPT_DIR}/.env" ""
+    push_env_file "${SCRIPT_DIR}/.env" "control-server"
   fi
+
+  # Install Python dependencies (after the copy, so requirements.txt exists
+  # and is current)
+  echo "Installing Python dependencies..."
+  # aubio 0.4.9's C extension trips -Wincompatible-pointer-types, which GCC
+  # 14+ (current Raspberry Pi OS) treats as a hard error instead of a
+  # warning. CFLAGS only affects packages that build from source — the
+  # rest of requirements.txt ships prebuilt wheels and ignores it.
+  "${REMOTE_CMD[@]}" "CFLAGS='-Wno-error=incompatible-pointer-types' ~/control-server-venv/bin/pip install -r ~/control-server/requirements.txt"
   
   # Create systemd service
   echo "Creating systemd service..."
@@ -132,6 +140,7 @@ function restart_control_server() {
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   case "${1:-}" in
     install)
+      shift; source "${SCRIPT_DIR}/scripts/lib/env_push.sh"; parse_force_flag "$@"
       install_control_server
       ;;
     uninstall)

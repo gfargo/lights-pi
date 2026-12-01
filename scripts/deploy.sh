@@ -65,9 +65,24 @@ echo "--- Syncing Python dependencies ---"
 # feature's import) would otherwise crash-loop the service on restart with
 # no rsync-visible warning. pip install is idempotent/fast when nothing
 # changed, so this runs on every deploy rather than only on first install.
+# `set -e` so a failed install aborts the deploy before the restart.
 "${SSH_CMD[@]}" "${PI_USER}@${PI_HOST}" "
+  set -e
   ~/control-server-venv/bin/pip install -q -r ${PI_HOME}/control-server/requirements.txt
 "
+
+echo ""
+echo "--- Checking QLC+ before restart ---"
+# The control server holds the only QLC+ link. If QLC+'s web server is wedged
+# (port 9999 stops answering), restarting lighting-control drops that link.
+if ! "${SSH_CMD[@]}" "${PI_USER}@${PI_HOST}" "curl -s -m 5 -o /dev/null http://localhost:9999/"; then
+  echo "WARNING: QLC+'s web server on :9999 is not answering (wedged)."
+  echo "  Restarting lighting-control will drop the working QLC+ link."
+  echo "  The control server's watchdog (v2.23) will restart QLC+ within ~2 minutes;"
+  echo "  expect the lights to blink when it does."
+else
+  echo "✓ QLC+ web server answering on :9999"
+fi
 
 echo ""
 echo "--- Restarting control server ---"
@@ -75,20 +90,39 @@ echo "--- Restarting control server ---"
 # is about to die on an import error (it took ~4s to crash on 2026-09-19).
 # Poll /healthz instead and fail the deploy loudly if it never answers.
 "${SSH_CMD[@]}" "${PI_USER}@${PI_HOST}" "
+  set -e
+  hz=\$(mktemp)
+  trap 'rm -f \"\$hz\"' EXIT
   sudo systemctl restart lighting-control.service
+  up=0
   for i in \$(seq 1 20); do
     # 503 is fine here: it means Flask is up but a subsystem (QLC+ ws) is red,
     # which is a rig problem, not a deploy failure. Only no-answer is a failure.
-    code=\$(curl -s -o /tmp/healthz.json --max-time 3 -w '%{http_code}' http://localhost:5000/healthz 2>/dev/null || true)
+    code=\$(curl -s -o \"\$hz\" --max-time 3 -w '%{http_code}' http://localhost:5000/healthz 2>/dev/null || true)
     if [ \"\$code\" = 200 ] || [ \"\$code\" = 503 ]; then
-      echo \"✓ lighting-control.service serving (/healthz \$code after \${i}s): \$(cat /tmp/healthz.json)\"
-      exit 0
+      up=1
+      echo \"✓ lighting-control.service serving (/healthz \$code after \${i}s)\"
+      break
     fi
     sleep 1
   done
-  echo '✗ lighting-control.service did not become healthy within 20s'
-  echo \"   state: \$(systemctl is-active lighting-control.service)\"
-  journalctl -u lighting-control.service --since '30 sec ago' --no-pager | grep -v midi-listener | tail -25
+  if [ \"\$up\" != 1 ]; then
+    echo '✗ lighting-control.service did not become healthy within 20s'
+    echo \"   state: \$(systemctl is-active lighting-control.service)\"
+    journalctl -u lighting-control.service --since '30 sec ago' --no-pager | grep -v midi-listener | tail -25
+    exit 1
+  fi
+  # HTTP being up is not success: wait (up to ~180s) for the QLC+ link itself.
+  echo 'Waiting for /healthz to report qlc_ws: true (up to 180s)...'
+  for i in \$(seq 1 90); do
+    if curl -s --max-time 3 http://localhost:5000/healthz 2>/dev/null | tr -d ' ' | grep -q '\"qlc_ws\":true'; then
+      echo \"✓ QLC+ link up (qlc_ws: true after ~\$((i * 2))s)\"
+      exit 0
+    fi
+    sleep 2
+  done
+  echo '✗ qlc_ws is still not true after ~180s: the control server is up but cannot reach QLC+.'
+  echo \"   /healthz: \$(curl -s --max-time 3 http://localhost:5000/healthz 2>/dev/null)\"
   exit 1
 "
 
@@ -104,6 +138,7 @@ if "${SSH_CMD[@]}" "${PI_USER}@${PI_HOST}" "systemctl cat lighting-mcp.service >
     --exclude='.env' \
     mcp-server/ "${PI_USER}@${PI_HOST}:${PI_HOME}/mcp-server/"
   "${SSH_CMD[@]}" "${PI_USER}@${PI_HOST}" "
+    set -e
     ~/mcp-server-venv/bin/pip install -q --disable-pip-version-check -r ${PI_HOME}/mcp-server/requirements.txt
     sudo systemctl restart lighting-mcp.service
     for i in \$(seq 1 30); do

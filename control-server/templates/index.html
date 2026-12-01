@@ -922,11 +922,11 @@
         }
         input.strobe-slider::-webkit-slider-runnable-track {
             height: 10px; border: 1px solid var(--rule-strong);
-            background: linear-gradient(to right, #0a0a0a 0%, #facc15 50%, #f87171 100%);
+            background: linear-gradient(to right, var(--ink) 0%, var(--signal-amber) 50%, var(--signal-red) 100%);
         }
         input.strobe-slider::-moz-range-track {
             height: 10px; border: 1px solid var(--rule-strong);
-            background: linear-gradient(to right, #0a0a0a 0%, #facc15 50%, #f87171 100%);
+            background: linear-gradient(to right, var(--ink) 0%, var(--signal-amber) 50%, var(--signal-red) 100%);
         }
         input.kelvin-slider::-webkit-slider-thumb, input.strobe-slider::-webkit-slider-thumb {
             margin-top: -17px; border-width: 4px 13px; background-color: var(--paper);
@@ -1088,6 +1088,7 @@
             font-family: var(--font-mono); font-size: var(--fs-meta); color: var(--paper-80);
         }
         .chat-tool-summary { display: flex; align-items: center; gap: 0.5rem; cursor: pointer; user-select: none; min-height: 28px; }
+        .chat-tool-summary:focus-visible { outline: 2px solid var(--amber-tungsten); outline-offset: 2px; }
         .chat-tool-summary .tool-chev { color: var(--paper-50); font-size: var(--fs-meta); transition: transform 0.2s; }
         .chat-tool-block.open .tool-chev { transform: rotate(90deg); }
         .chat-tool-name { color: var(--paper); font-weight: 600; }
@@ -1816,7 +1817,7 @@
             <div class="more-sheet-head"><span>More</span><button class="drawer-close" onclick="closeMoreSheet()" aria-label="Close">✕</button></div>
             <button class="more-item" data-tab="stage" onclick="switchTab('stage')"><span class="more-item-text"><span>Stage</span><span class="more-item-hint">Fixtures on a plan of the room, live colour</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <button class="more-item" data-tab="cuelists" onclick="switchTab('cuelists')"><span class="more-item-text"><span>Cue lists</span><span class="more-item-hint">Timed shows, synced to audio</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
-            <a class="more-item" href="/show"><span class="more-item-text"><span>Show mode</span><span class="more-item-hint">Locked full screen GO for running a cue stack</span></span><span class="more-item-chev" aria-hidden="true">›</span></a>
+            <a class="more-item" href="/show"><span class="more-item-text"><span>Show mode</span><span class="more-item-hint">Locked full screen for running cue stacks and timed cue lists</span></span><span class="more-item-chev" aria-hidden="true">›</span></a>
             <button class="more-item" data-tab="audio" onclick="switchTab('audio')"><span class="more-item-text"><span>Audio</span><span class="more-item-hint">BPM detection and onset flash</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <button class="more-item" data-tab="midi" onclick="switchTab('midi')"><span class="more-item-text"><span>MIDI</span><span class="more-item-hint">Faders and buttons on a controller</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <button class="more-item" data-tab="tools" onclick="switchTab('tools')"><span class="more-item-text"><span>Tools</span><span class="more-item-hint">Kelvin, strobe, three-point palette</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
@@ -1986,7 +1987,7 @@
                         <p class="hint">Numbered cues you fire one at a time with GO, each with its own fade.</p>
                     </div>
                     <div class="stk-head-actions">
-                        <a class="btn-ghost" href="/show" title="A locked full-screen page for running a stack during the show">Show mode</a>
+                        <a class="btn-ghost" href="/show" title="A locked full-screen page for running cue stacks and timed cue lists during the show">Show mode</a>
                         <button class="btn-primary" onclick="newCueStack()">+ New cue stack</button>
                     </div>
                 </div>
@@ -3150,11 +3151,13 @@
                 } else {
                     btn.textContent = '❌';
                     btn.title = data.error || 'Save failed';
+                    btn.disabled = false;
                     alert('Save failed: ' + (data.error || 'Unknown error'));
                 }
             } catch (e) {
                 btn.textContent = '❌';
                 btn.title = e.message;
+                btn.disabled = false;
                 alert('Save failed: ' + e.message);
             }
         }
@@ -3276,6 +3279,8 @@
                 snapResult(`Restored “${d.restored}”.` + (d.qlc_restarted ? ' QLC+ is restarting; give it a few seconds.' : ''), true);
                 loadSnapshots();
                 setTimeout(() => { loadPreshow(); }, 4000);
+            } catch (e) {
+                snapResult('No answer — check Diagnostics. The restore may not have run.', false);
             } finally { btn.disabled = false; }
         }
 
@@ -3436,7 +3441,13 @@
 
         async function fxDelete(id, name) {
             if (!confirm(`Delete the effect “${name}”?`)) return;
-            await fetch(`/api/effects/${id}`, { method: 'DELETE' });
+            try {
+                const r = await fetch(`/api/effects/${id}`, { method: 'DELETE' });
+                if (!r.ok) {
+                    const d = await r.json().catch(() => ({}));
+                    alert(d.error || 'Couldn’t delete the effect');
+                }
+            } catch (e) { alert('No answer — check Diagnostics. The effect was not deleted.'); }
             loadEffects();
         }
 
@@ -3639,6 +3650,20 @@
            ══════════════════════════════════════ */
         let qlcWs = null;
         let fixtureData = [];
+        // Self-scheduling poller: one request in flight at a time, skips the
+        // fetch while the tab is hidden, and the next tick is only queued once
+        // the previous one finished (so a slow Pi can't pile requests up).
+        function makePoller(fn, ms) {
+            let timer = null, stopped = false;
+            const tick = async () => {
+                if (stopped) return;
+                if (!document.hidden) { try { await fn(); } catch (e) { /* next tick retries */ } }
+                if (!stopped) timer = setTimeout(tick, document.hidden ? Math.max(ms, 1000) : ms);
+            };
+            timer = setTimeout(tick, ms);
+            return { stop() { stopped = true; clearTimeout(timer); timer = null; } };
+        }
+
         let consolePollInterval = null;
         let consoleActive = false;
 
@@ -3704,13 +3729,11 @@
             stopConsolePolling();
             // Poll every 2s to catch changes made in SimpleDesk or other clients.
             // QLC+ doesn't broadcast CH| pushes for SimpleDesk changes to other WS clients.
-            consolePollInterval = setInterval(() => {
-                if (consoleActive) refreshChannelValues();
-            }, 2000);
+            consolePollInterval = makePoller(() => consoleActive ? refreshChannelValues() : null, 2000);
         }
 
         function stopConsolePolling() {
-            if (consolePollInterval) { clearInterval(consolePollInterval); consolePollInterval = null; }
+            if (consolePollInterval) { consolePollInterval.stop(); consolePollInterval = null; }
         }
 
         function applyAbsoluteValues(values) {
@@ -3790,14 +3813,26 @@
                 if (f) consoleBlind[String(f.address + channel + 1)] = parseInt(value, 10) || 0;
                 return;
             }
-            try {
-                await fetch('/api/channel', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ fixture_id: fixtureId, channel, value: parseInt(value) })
-                });
-            } catch (e) { console.error('Error setting channel:', e); }
+            // At most one POST in flight per channel; while it is out, only the
+            // latest slider value is kept and sent right after it lands.
+            const key = `${fixtureId}:${channel}`;
+            const st = channelSend[key] || (channelSend[key] = { busy: false, next: null });
+            if (st.busy) { st.next = value; return; }
+            st.busy = true;
+            let v = value;
+            while (v != null) {
+                try {
+                    await fetch('/api/channel', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ fixture_id: fixtureId, channel, value: parseInt(v) })
+                    });
+                } catch (e) { console.error('Error setting channel:', e); }
+                v = st.next; st.next = null;
+            }
+            st.busy = false;
         }
+        const channelSend = {};
 
         /* ══════════════════════════════════════
            Event listeners
@@ -3840,8 +3875,8 @@
             // No confirm dialog on purpose — operators need this fast.
             // Visual feedback: pulse the button red briefly.
             const btn = document.getElementById('blackoutBtn');
-            btn.style.background = '#f87171';
-            btn.style.color = '#0a0a0a';
+            btn.style.background = 'var(--signal-red)';
+            btn.style.color = 'var(--on-accent)';
             try {
                 const r = await fetch('/api/blackout', {
                     method: 'POST',
@@ -3934,10 +3969,10 @@
 
         function startStagePolling() {
             stopStagePolling();
-            stagePollTimer = setInterval(refreshStageColors, 2000);
+            stagePollTimer = makePoller(refreshStageColors, 2000);
         }
         function stopStagePolling() {
-            if (stagePollTimer) { clearInterval(stagePollTimer); stagePollTimer = null; }
+            if (stagePollTimer) { stagePollTimer.stop(); stagePollTimer = null; }
         }
 
         async function refreshStageColors() {
@@ -4369,8 +4404,14 @@
         }
 
         async function removeStagePlan() {
+            if (!confirm('Remove the floor plan image? The fixtures stay where they are.')) return;
             try {
-                await fetch('/api/stage/background', { method: 'DELETE' });
+                const r = await fetch('/api/stage/background', { method: 'DELETE' });
+                if (!r.ok) {
+                    const d = await r.json().catch(() => ({}));
+                    document.getElementById('stageStatus').textContent = d.error || 'Could not remove the floor plan.';
+                    return;
+                }
                 stage.plan = null;
                 renderStage();
                 applyStageColors(stage.fixtures);
@@ -4851,7 +4892,13 @@
 
         async function deleteCueStack(id, name) {
             if (!confirm(`Delete the cue stack "${name}" and all its cues?`)) return;
-            await fetch(`/api/cue_stacks/${id}`, { method: 'DELETE' });
+            try {
+                const r = await fetch(`/api/cue_stacks/${id}`, { method: 'DELETE' });
+                if (!r.ok) {
+                    const d = await r.json().catch(() => ({}));
+                    alert(d.error || 'Couldn’t delete the cue stack');
+                }
+            } catch (e) { alert('No answer — check Diagnostics. The cue stack was not deleted.'); }
             loadCueStacks();
         }
 
@@ -4875,14 +4922,15 @@
                 stkSetDirty(false);
                 stkRender();
                 stkRenderState();
-                clearInterval(stkPoll);
-                stkPoll = setInterval(stkPollState, 400);
+                if (stkPoll) stkPoll.stop();
+                stkPoll = makePoller(stkPollState, 400);
             } catch (e) { alert('Could not open the cue stack: ' + e.message); }
         }
 
         function closeCueStack() {
             if (stk && stk.dirty && !confirm('Discard unsaved changes to this cue stack?')) return;
-            clearInterval(stkPoll); stkPoll = null;
+            if (stkPoll) stkPoll.stop();
+            stkPoll = null;
             cancelAnimationFrame(stkRaf);
             stk = null;
             stkShowList(true);
@@ -5155,7 +5203,7 @@
                                    <button class="btn-stop btn-tiny" onclick="stopCueList(${cl.id})">■ Stop</button>`
                                 : `<button class="btn-go btn-tiny" onclick="goCueList(${cl.id})">▶ Go</button>`}
                             <button class="btn-ghost btn-tiny" onclick="openTimeline(${cl.id})">Edit</button>
-                            <button class="btn-ghost btn-tiny" onclick="deleteCueListConfirm(${cl.id}, '${escJsAttr(cl.name)}')">✕</button>
+                            <button class="btn-ghost btn-tiny" onclick="deleteCueListConfirm(${cl.id}, '${escJsAttr(cl.name)}')" aria-label="Delete cue list ${escHtml(cl.name)}">✕</button>
                         </div>
                     </div>`;
                 }).join('');
@@ -5303,7 +5351,7 @@
                     </select>` : `<input type="text" class="field-input" placeholder='blackout  or  strobe rate=8  or  fade target=0 duration=2'
                                   value="${escHtml(cue.value)}"
                                   onchange="cueListBuilderCues[${i}].value = this.value">`}
-                    <button type="button" class="remove-btn" onclick="removeBuilderCue(${i})" title="Remove">✕</button>
+                    <button type="button" class="remove-btn" onclick="removeBuilderCue(${i})" title="Remove cue ${i + 1}" aria-label="Remove cue ${i + 1}">✕</button>
                 </div>
             `).join('');
             // Populate chase dropdowns lazily
@@ -6419,7 +6467,7 @@
                         <div class="resource-actions">
                             <button class="btn-go btn-tiny" onclick="startChaseRow('${escJsAttr(c.name)}')">▶ Start</button>
                             <button class="btn-stop btn-tiny" onclick="stopChaseRow('${escJsAttr(c.name)}')">■ Stop</button>
-                            <button class="btn-ghost btn-tiny" onclick="deleteChaseConfirm('${escJsAttr(c.name)}')">✕</button>
+                            <button class="btn-ghost btn-tiny" onclick="deleteChaseConfirm('${escJsAttr(c.name)}')" aria-label="Delete chase ${escHtml(c.name)}">✕</button>
                         </div>
                     </div>`).join('');
             } catch (e) { console.error(e); }
@@ -6472,7 +6520,7 @@
                     <div class="step-actions">
                         <button onclick="moveChaseStep(${i}, -1)" title="Move up" ${i === 0 ? 'disabled' : ''}>▲</button>
                         <button onclick="moveChaseStep(${i}, 1)" title="Move down" ${i === chaseBuilderSteps.length - 1 ? 'disabled' : ''}>▼</button>
-                        <button onclick="removeChaseStep(${i})" title="Remove">✕</button>
+                        <button onclick="removeChaseStep(${i})" title="Remove step ${i + 1}" aria-label="Remove step ${i + 1}">✕</button>
                     </div>
                 </div>`).join('');
         }
@@ -7376,7 +7424,7 @@
                 }
                 grid.innerHTML = cards.join('') || '<p class="empty-state">No diagnostic data available.</p>';
             } catch (e) {
-                grid.innerHTML = `<p class="empty-state" style="color:#f87171;">Failed to load: ${escHtml(e.message)}</p>`;
+                grid.innerHTML = `<p class="empty-state" style="color:var(--signal-red);">Failed to load: ${escHtml(e.message)}</p>`;
             }
         }
 
@@ -7803,7 +7851,8 @@
                         const el = document.createElement('div');
                         el.className = 'chat-tool-block' + (isError ? ' error' : '');
                         el.innerHTML = `
-                            <div class="chat-tool-summary" onclick="this.parentElement.classList.toggle('open')">
+                            <div class="chat-tool-summary" role="button" tabindex="0" aria-expanded="false"
+                                 onclick="toggleToolBlock(this)" onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleToolBlock(this); }">
                                 <span class="tool-chev">▶</span>
                                 <span class="chat-tool-name">${escHtml(block.name)}</span>
                                 <span class="chat-tool-input">${escHtml(formatToolInputSummary(block.input))}</span>
@@ -7816,6 +7865,11 @@
 
             if (persist) chatHistory.push(msg);
             document.getElementById('chatPane').scrollTop = 1e9;
+        }
+
+        function toggleToolBlock(summary) {
+            const open = summary.parentElement.classList.toggle('open');
+            summary.setAttribute('aria-expanded', open ? 'true' : 'false');
         }
 
         function findToolResult(toolUseId) {
