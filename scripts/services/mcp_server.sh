@@ -34,19 +34,24 @@ function install_mcp_server() {
   echo "Setting up Python virtual environment..."
   "${REMOTE_CMD[@]}" "python3 -m venv ~/mcp-server-venv || true"
 
-  echo "Installing MCP server dependencies..."
-  "${REMOTE_CMD[@]}" "~/mcp-server-venv/bin/pip install --upgrade pip"
-  "${REMOTE_CMD[@]}" "~/mcp-server-venv/bin/pip install 'mcp[cli]>=1.2.0' 'httpx>=0.27.0'"
-
   echo "Copying MCP server files to Pi..."
-  "${SCP_CMD[@]}" -r "${MCP_DIR}" "${PI_USER}@${PI_HOST}:/tmp/"
-  "${REMOTE_CMD[@]}" "mkdir -p ~/mcp-server && cp -r /tmp/mcp-server/* ~/mcp-server/ && rm -rf /tmp/mcp-server"
+  local rsync_rsh="ssh ${SSH_OPTIONS[*]}"
+  "${REMOTE_CMD[@]}" "mkdir -p ~/mcp-server"
+  rsync -az -e "$rsync_rsh" \
+    --exclude='__pycache__' --exclude='*.pyc' \
+    --exclude='.env' --exclude='.env.new' \
+    "${MCP_DIR}/" "${PI_USER}@${PI_HOST}:~/mcp-server/"
 
   # Reuse the existing .env so MCP_BEARER_TOKEN / CONTROL_URL can be set there
+  # (an existing remote .env is kept unless --force / FORCE=1)
   if [[ -f "${SCRIPT_DIR}/.env" ]]; then
-    echo "Copying .env file..."
-    "${SCP_CMD[@]}" "${SCRIPT_DIR}/.env" "${PI_USER}@${PI_HOST}:~/mcp-server/"
+    source "${SCRIPT_DIR}/scripts/lib/env_push.sh"
+    push_env_file "${SCRIPT_DIR}/.env" "mcp-server"
   fi
+
+  echo "Installing MCP server dependencies..."
+  "${REMOTE_CMD[@]}" "~/mcp-server-venv/bin/pip install --upgrade pip"
+  "${REMOTE_CMD[@]}" "~/mcp-server-venv/bin/pip install -r ~/mcp-server/requirements.txt"
 
   echo "Creating systemd service..."
   cat > /tmp/${SERVICE_NAME} <<EOF
@@ -116,7 +121,7 @@ function restart_mcp_server() {
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   case "${1:-}" in
-    install)   install_mcp_server ;;
+    install)   shift; source "${SCRIPT_DIR}/scripts/lib/env_push.sh"; parse_force_flag "$@"; install_mcp_server ;;
     uninstall) uninstall_mcp_server ;;
     status)    status_mcp_server ;;
     logs)      logs_mcp_server ;;
