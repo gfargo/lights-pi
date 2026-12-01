@@ -48,16 +48,11 @@ details are on the [releases page](https://github.com/gfargo/lights-pi/releases)
 
 ## Open
 
-Several open issues have their backend shipped and are waiting on UI work
-that needs hands-on review with real hardware:
+- [#144 Power and network reliability](https://github.com/gfargo/lights-pi/issues/144): the studio Pi 3 still browns out (about 40 a day) and runs warm. The software half shipped in v2.23.0; the power supply and cooling remain.
 
-- [#26 MIDI controller input](https://github.com/gfargo/lights-pi/issues/26): the MIDI tab is built and tested with a virtual controller; it needs a check with a real one.
-- [#27 OSC](https://github.com/gfargo/lights-pi/issues/27): the generated TouchOSC layout ([PR #131](https://github.com/gfargo/lights-pi/pull/131)) needs a check on a real tablet, and a QLab cue check.
-- [#12 Audio reactivity](https://github.com/gfargo/lights-pi/issues/12): every mode is built; it needs a check with a real microphone.
+Built and tested in software, still to be tried on the real rig:
 
-Running a full-length show from the iPad:
-
-- [#144 Power and network reliability](https://github.com/gfargo/lights-pi/issues/144): the studio Pi 3 still browns out (about 40 a day) and runs warm; the software half shipped in v2.23.0, the power supply and cooling remain.
-- Show mode, the pre-show check, palettes and effects need a run on the real rig and the iPad.
+- Show mode, the pre-show check, palettes and effects, through a full-length show from the iPad.
+- MIDI with a real controller, the generated TouchOSC layout on a tablet, QLab cues over OSC, and audio reactivity with a real microphone. (#26, #27 and #12 are closed; their work shipped.)
 
 New ideas go to GitHub issues rather than this file.
