@@ -189,3 +189,43 @@ def test_cli_reports_server_errors(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(urllib.request, "urlopen", fail)
     assert tl.main(["http://pi:5000", str(tmp_path / "x.tosc")]) == 1
     assert "HTTP 500: workspace is broken" in capsys.readouterr().err
+
+
+def _frame(node):
+    r = _prop(node, "frame")
+    return tuple(int(r.find(k).text) for k in ("x", "y", "w", "h"))
+
+
+def test_pages_sit_below_the_tab_bar_and_everything_fits():
+    # TouchOSC places pages under the pager's tab bar and lays out their
+    # children relative to the page; anything past the page's edge is cut off.
+    scenes = [{"name": f"S{i}", "address": f"/scene/{i}"} for i in range(24)]
+    pager = _tree(scenes=scenes)[0].find("children/node")
+    bar = int(_prop(pager, "tabbarSize").text)
+    for page in pager.findall("children/node"):
+        assert _frame(page) == (0, bar, tl.WIDTH, tl.HEIGHT - bar)
+        _, _, pw, ph = _frame(page)
+        for child in page.findall("children/node"):
+            x, y, w, h = _frame(child)
+            assert x >= 0 and y >= 0 and x + w <= pw and y + h <= ph, _prop(child, "name").text
+
+
+def test_tab_names_have_visible_colours():
+    # Unset, TouchOSC draws the tabs and their text fully transparent.
+    pager = _tree()[0].find("children/node")
+    for page in pager.findall("children/node"):
+        for key in ("tabColorOff", "tabColorOn", "textColorOff", "textColorOn"):
+            assert float(_prop(page, key).find("a").text) > 0, key
+
+
+def test_fader_labels_put_the_channel_first():
+    faders = [{"name": "SlimPAR Pro H USB [1]\nDimmer", "address": "/fixture/0/0"},
+              {"name": "Solo", "address": "/fixture/1/0"}]
+    labels = _labels(_tree(faders=faders))
+    assert "Dimmer" in labels and "SlimPAR Pro H\u2026" in labels and "Solo" in labels
+    assert not any("\n" in t for t in labels)
+
+
+def test_shorten():
+    assert tl._shorten("SlimPAR Pro H USB [1]", 14) == "SlimPAR Pro H\u2026"
+    assert tl._shorten("Par 64", 14) == "Par 64"

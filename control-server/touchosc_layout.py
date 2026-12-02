@@ -25,11 +25,15 @@ import uuid
 import zlib
 
 WIDTH, HEIGHT = 1024, 768
+TABBAR = 48                   # the pager's tab bar, across the top
+PAGE_H = HEIGHT - TABBAR      # TouchOSC puts each page below the tab bar;
+                              # a page's children are placed relative to it
 MARGIN, GAP = 16, 12
-TOP = 64                      # below the pager's tab bar
+TOP = MARGIN
 SIDE_W = 216                  # right-hand column: master, cues, blackout
 SCENES_PER_PAGE = 24          # 4 columns × 6 rows
 FADERS = 8
+FIXTURE_CHARS = 14            # what fits under a fader at text size 10
 
 # Colours (RGBA 0–1). Accent matches the web UI's --amber-tungsten.
 INK = (0.04, 0.04, 0.04, 1.0)
@@ -140,21 +144,26 @@ def _side_column(page: str, with_cues: bool) -> list[str]:
     """Master fader, cue GO / STOP and blackout down the right edge."""
     x = WIDTH - MARGIN - SIDE_W
     out = [_label(f"{page}.master.label", "MASTER", (x, TOP, SIDE_W, 28), size=14, color=MUTED)]
-    fader_bottom = 520 if with_cues else 600
+    fader_bottom = 472 if with_cues else 552
     out.append(_fader(f"{page}.master", "/master", (x + 60, TOP + 36, 96, fader_bottom - TOP - 36)))
     if with_cues:
         half = (SIDE_W - GAP) / 2
-        out += _labelled_button(f"{page}.cue.go", "GO", "/cue/go", (x, 536, half, 64), GREEN)
-        out += _labelled_button(f"{page}.cue.stop", "STOP", "/cue/stop", (x + half + GAP, 536, half, 64), PAPER)
-    top = 616
+        out += _labelled_button(f"{page}.cue.go", "GO", "/cue/go", (x, 488, half, 64), GREEN)
+        out += _labelled_button(f"{page}.cue.stop", "STOP", "/cue/stop", (x + half + GAP, 488, half, 64), PAPER)
+    top = 568
     out += _labelled_button(f"{page}.blackout", "BLACKOUT", "/blackout",
-                            (x, top, SIDE_W, HEIGHT - MARGIN - top), RED, size=20)
+                            (x, top, SIDE_W, PAGE_H - MARGIN - top), RED, size=20)
     return out
 
 
 def _page(name: str, tab: str, children: list[str]) -> str:
-    return _node("GROUP", name, (0, 0, WIDTH, HEIGHT), props=[
+    # Tab colours are transparent unless set, which hides the tab names.
+    return _node("GROUP", name, (0, TABBAR, WIDTH, PAGE_H), props=[
         _prop("s", "tabLabel", tab),
+        _prop("c", "tabColorOff", PANEL),
+        _prop("c", "tabColorOn", ACCENT),
+        _prop("c", "textColorOff", MUTED),
+        _prop("c", "textColorOn", INK),
         _prop("c", "color", INK),
         _prop("b", "background", True),
     ], children=children)
@@ -164,7 +173,7 @@ def _button_page(name, tab, items, kind_color, toggle, with_cues) -> str:
     grid_w = WIDTH - 2 * MARGIN - SIDE_W - GAP
     rows = 6
     children = []
-    for item, frame in zip(items, _grid(len(items), 4, rows, MARGIN, TOP, grid_w, HEIGHT - TOP - MARGIN),
+    for item, frame in zip(items, _grid(len(items), 4, rows, MARGIN, TOP, grid_w, PAGE_H - TOP - MARGIN),
                            strict=False):
         children += _labelled_button(f"{name}.{item['address']}", item["name"], item["address"],
                                      frame, kind_color, toggle=toggle)
@@ -175,12 +184,24 @@ def _button_page(name, tab, items, kind_color, toggle, with_cues) -> str:
     return _page(name, tab, children)
 
 
+def _shorten(text: str, limit: int) -> str:
+    """*text* cut to *limit* characters with an ellipsis. TouchOSC centres a
+    label and clips both ends, which loses the start of a long name."""
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "\u2026"
+
+
 def _fader_page(faders: list[dict]) -> str:
     grid_w = WIDTH - 2 * MARGIN - SIDE_W - GAP
     children = []
-    frames = list(_grid(FADERS, FADERS, 1, MARGIN, TOP, grid_w, HEIGHT - TOP - MARGIN))
+    frames = list(_grid(FADERS, FADERS, 1, MARGIN, TOP, grid_w, PAGE_H - TOP - MARGIN))
     for i, (fader, (x, y, w, h)) in enumerate(zip(faders[:FADERS], frames, strict=False)):
-        children.append(_label(f"faders.{i}.label", fader["name"], (x, y, w, 40), size=12, color=MUTED))
+        # "Fixture\nChannel": the channel on top, where it's readable at this
+        # width, and the fixture under it, smaller. Labels show one line.
+        fixture, _, channel = fader["name"].rpartition("\n")
+        children.append(_label(f"faders.{i}.label", channel, (x, y, w, 24), size=14))
+        if fixture:
+            children.append(_label(f"faders.{i}.fixture", _shorten(fixture, FIXTURE_CHARS),
+                                   (x, y + 24, w, 20), size=10, color=MUTED))
         children.append(_fader(f"faders.{i}", fader["address"], (x, y + 48, w, h - 48)))
     if not faders:
         children.append(_label("faders.empty", "No fixtures in this workspace yet",
@@ -212,7 +233,7 @@ def layout_xml(scenes: list[dict], chases: list[dict], faders: list[dict],
 
     pager = _node("PAGER", "pages", (0, 0, WIDTH, HEIGHT), props=[
         _prop("b", "tabbar", True),
-        _prop("i", "tabbarSize", 48),
+        _prop("i", "tabbarSize", TABBAR),
         _prop("c", "color", PANEL),
     ], children=pages)
     root = _node("GROUP", title, (0, 0, WIDTH, HEIGHT), props=[
