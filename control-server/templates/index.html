@@ -7398,6 +7398,13 @@
                 if (data.uptime_human) {
                     cards.push(`<div class="system-card"><div class="sc-label">Uptime</div><div class="sc-value">${data.uptime_human}</div></div>`);
                 }
+                if (data.qlc && data.qlc.version) {
+                    const bad = data.qlc.connection_fix === false;
+                    const detail = bad
+                        ? 'Stops accepting connections after 30. Run ./lightsctl.sh update-qlc'
+                        : (data.qlc.connection_fix ? 'Connection fix included' : '');
+                    cards.push(`<div class="system-card ${bad ? 'warn' : ''}"><div class="sc-label">QLC+</div><div class="sc-value">${escHtml(data.qlc.version.split('-')[0])}</div><div class="sc-detail" title="${escHtml(data.qlc.version)}">${escHtml(detail)}</div></div>`);
+                }
                 if (data.usb && data.usb.dmx_related && data.usb.dmx_related.length) {
                     cards.push(`<div class="system-card"><div class="sc-label">DMX USB</div><div class="sc-value">✓ ${data.usb.dmx_related.length}</div><div class="sc-detail">${escHtml(data.usb.dmx_related[0]).slice(0, 50)}…</div></div>`);
                 }

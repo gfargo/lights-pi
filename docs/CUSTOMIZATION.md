@@ -129,7 +129,8 @@ virtual console layout. It lives on the Pi at `~/.qlcplus/default.qxw`.
 
 ### Version Compatibility
 
-The Pi runs **QLC+ 4.14.1**. If you edit workspaces on a desktop running QLC+
+The Pi runs **QLC+ 4.14** (setup installs lights-pi's 4.14.4 build; see
+[QLC+ version](#qlc-version) below). If you edit workspaces on a desktop running QLC+
 5.x, the file format is incompatible. Key differences:
 
 | Feature | QLC+ 4.x | QLC+ 5.x |
@@ -146,6 +147,29 @@ workspaces by:
 2. Removing `<BeatGenerator>` elements
 3. Removing `<Palette>` elements
 4. Adding a `<SimpleDesk><Engine/></SimpleDesk>` section before `</Workspace>`
+
+### QLC+ version
+
+Debian and Raspberry Pi OS trixie ship QLC+ 4.14.1, whose web server stops
+accepting connections after its 30th. The control server then can't reach
+QLC+ until `qlcplus-web` restarts. Upstream fixed it in 4.14.2, but trixie
+has no newer package that installs on it.
+
+So setup installs QLC+ 4.14.4 built for trixie, from the lights-pi
+[`qlcplus-4.14.4-lightspi1`](https://github.com/gfargo/lights-pi/releases/tag/qlcplus-4.14.4-lightspi1)
+release, and holds the packages so `apt upgrade` leaves them alone. The
+installer (`scripts/qlcplus/install-on-pi.sh`) checks each package against a
+pinned SHA-256. If it can't download them, it falls back to the distro
+package and says so.
+
+- **Upgrade an existing Pi:** `./lightsctl.sh update-qlc`. It does nothing if
+  the Pi already has this build or newer.
+- **Check:** Pi-health shows the QLC+ version and warns when it lacks the fix.
+- **Rebuild the packages:** `bash scripts/qlcplus/build-debs.sh dist/qlcplus`
+  on a machine with Docker. It builds upstream 4.14.4 with trixie's own Qt 5
+  packaging, from source files on deb.debian.org checked by SHA-256.
+- **Go back to the distro package:**
+  `sudo apt-mark unhold qlcplus qlcplus-data && sudo apt-get install --allow-downgrades qlcplus=4.14.1-1 qlcplus-data=4.14.1-1`.
 
 The `scripts/debug/` directory has tools for workspace diagnostics:
 - `fix_qlc_workspace_autoload.sh` — Ensures autostart.qxw is a real file
