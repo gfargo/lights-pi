@@ -106,10 +106,17 @@ The port must match the port TouchOSC listens on (its "receive port",
 2. Load a layout. The quickest is the one made for your workspace:
    **Diagnostics → OSC → Download layout (.tosc)**. It has:
    - **Scenes**: a button for every scene (more pages past 24), the
-     master fader, cue **GO** / **STOP** and a red **BLACKOUT**;
-   - **Faders**: eight faders on the first eight channels, labelled with
-     fixture and channel, plus master and blackout;
+     master fader, cue **GO** / **STOP** and a red **BLACKOUT**. GO and
+     STOP send `/cue/go` and `/cue/stop`, so they run the cue list, not a
+     cue stack, and only when the workspace has one cue list;
+   - **Faders**: eight faders on the first eight channels, each labelled
+     with the channel name and the fixture under it, plus master and
+     blackout;
    - **Chases** (when the workspace has any): a toggle per chase.
+
+   Names too long for a button end in "…" on the label. Buttons send the
+   scene's number (`/scene/6`), so a shortened label still fires the
+   right scene.
 
    It's laid out for an iPad in landscape (1024 × 768) and is generated
    from the workspace loaded when you download it, so download it again
