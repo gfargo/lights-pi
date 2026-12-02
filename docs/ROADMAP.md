@@ -50,7 +50,7 @@ details are on the [releases page](https://github.com/gfargo/lights-pi/releases)
 
 - [#144 Power and network reliability](https://github.com/gfargo/lights-pi/issues/144): the studio Pi 3 still browns out (about 40 a day) and runs warm. The software half shipped in v2.23.0; the power supply and cooling remain.
 
-Built and tested in software, still to be tried on the real rig:
+Built and tested in software, still to be tried on the real rig ([RIG_RUN_SHEET.md](RIG_RUN_SHEET.md) does it in one sitting):
 
 - Show mode, the pre-show check, palettes and effects, through a full-length show from the iPad.
 - MIDI with a real controller, QLab cues over OSC, and audio reactivity with a real microphone. (#26, #27 and #12 are closed; their work shipped.)
