@@ -67,7 +67,7 @@ Provisioning:
   disable-password-auth         disable SSH password login (run add-key first)
   static-ip <ip/prefix> <gw>   set a static IP on the active wlan0 profile
   update                        apt update && apt upgrade on the Pi
-  update-qlc                    upgrade only the qlcplus package and restart service
+  update-qlc                    install lights-pi's fixed QLC+ build and restart it
 
 Service:
   status                        systemd status for ${SERVICE}
@@ -574,8 +574,16 @@ function command_disable_password_auth() {
 }
 
 function command_update_qlc() {
+  # Installs lights-pi's QLC+ build (see scripts/qlcplus/install-on-pi.sh);
+  # trixie's own 4.14.1 stops accepting web connections after 30.
+  local script_local="${SCRIPT_DIR}/scripts/qlcplus/install-on-pi.sh"
+  local script_remote="/tmp/qlcplus-install.sh"
+  "${SCP_CMD[@]}" "$script_local" "${PI_USER}@${PI_HOST}:${script_remote}"
   run_sudo apt-get update -q
-  run_sudo apt-get install -y --only-upgrade qlcplus
+  local rc=0
+  run_sudo bash "${script_remote}" || rc=$?
+  run rm -f "${script_remote}"
+  [[ $rc -eq 0 ]] || return "$rc"
   command_restart
 }
 

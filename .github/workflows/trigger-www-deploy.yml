@@ -12,6 +12,9 @@ on:
 
 jobs:
   trigger-www-deploy:
+    # Only lights-pi version releases (v*); package-only releases such as
+    # qlcplus-4.14.4-lightspi1 don't change anything the site shows.
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
     steps:
       - name: Trigger Vercel deploy hook

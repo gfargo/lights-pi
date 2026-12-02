@@ -6374,6 +6374,27 @@ _THROTTLED_BITS = (
 )
 
 
+def _qlc_package_status(version: str | None) -> dict | None:
+    """Whether an installed qlcplus package has the web-server connection fix.
+
+    QLC+ before 4.14.2 stops accepting web connections after its 30th
+    (upstream 371deebde4), which wedges the control server until QLC+ is
+    restarted. lights-pi's own builds (version containing "lightspi") carry
+    the fix, including the patched 4.14.1. Pure; `version` is the Debian
+    package version from dpkg-query, e.g. "4.14.1-1" or "4.14.4-0+lightspi1".
+    """
+    version = (version or "").strip()
+    if not version:
+        return None
+    upstream = version.split(":", 1)[-1].split("-", 1)[0].split("~", 1)[0]
+    try:
+        parts = tuple(int(p) for p in upstream.split(".")[:3])
+    except ValueError:
+        return {"version": version, "connection_fix": None}
+    fixed = "lightspi" in version or parts >= (4, 14, 2)
+    return {"version": version, "connection_fix": fixed}
+
+
 def _decode_throttled(raw: str) -> dict | None:
     """Decode `vcgencmd get_throttled` output (e.g. "throttled=0x50005").
 
@@ -6567,6 +6588,13 @@ def diagnostics_system():
     # Previous-boot forensics — did the last boot end without a shutdown
     # sequence (power loss / watchdog reset / hang)?
     out["boot"] = _boot_history() if IS_LOCAL else None
+
+    # Installed QLC+ package, and whether it has the web-server fix.
+    if IS_LOCAL:
+        q = execute_command("dpkg-query -W -f='${Version}' qlcplus")
+        out["qlc"] = _qlc_package_status(q["output"]) if q["success"] else None
+    else:
+        out["qlc"] = None
 
     # Service status for the three units (only when local).
     # Distinguishes "not_installed" (unit file missing) from "inactive"

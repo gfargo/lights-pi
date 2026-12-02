@@ -14,6 +14,14 @@ PI_HOSTNAME="${PI_HOSTNAME:-lights}"
 QLC_PORT="${QLC_PORT:-9999}"
 PI_MODEL="${PI_MODEL:-}"  # Can be set to "3" or "4" to skip detection
 
+# Installs lights-pi's QLC+ build (trixie's 4.14.1 wedges after 30 web
+# connections). Embedded in the SSH session below, so no extra login.
+QLC_INSTALLER="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/qlcplus/install-on-pi.sh"
+if [[ ! -f "$QLC_INSTALLER" ]]; then
+  echo "Missing ${QLC_INSTALLER}" >&2
+  exit 1
+fi
+
 if [[ -z "$PI_HOST" ]]; then
   echo "Set PI_HOST to the Pi's IP or hostname (e.g., 192.168.1.50)."
   exit 1
@@ -147,16 +155,15 @@ if [[ \${_dns_ok} -eq 0 ]]; then
 fi
 
 echo "[5/9] Install QLC+ (best effort)"
-if apt-cache show qlcplus >/dev/null 2>&1; then
-  apt-get install -y qlcplus || {
-    echo "  Install failed; refreshing package lists and retrying..."
-    apt-get update -q
-    apt-get install -y qlcplus || echo "  QLC+ install failed. Run: sudo apt-get install -y qlcplus after network is stable."
-  }
-else
-  echo "QLC+ not found via apt on this image."
-  echo "We'll still set up the service assuming /usr/bin/qlcplus exists after you install it."
-fi
+cat > /tmp/qlcplus-install.sh <<'QLCINSTALL'
+$(cat "${QLC_INSTALLER}")
+QLCINSTALL
+bash /tmp/qlcplus-install.sh || {
+  echo "  Install failed; refreshing package lists and retrying..."
+  apt-get update -q
+  bash /tmp/qlcplus-install.sh || echo "  QLC+ install failed. Once the network is stable, run: ./lightsctl.sh update-qlc"
+}
+rm -f /tmp/qlcplus-install.sh
 
 echo "[6/9] Create QLC+ systemd service (headless web UI)"
 SERVICE_FILE="/etc/systemd/system/qlcplus-web.service"
@@ -199,12 +206,12 @@ systemctl enable qlcplus-web.service
 # Allow the lights-pi user to restart qlcplus-web.service without a password
 # so the workspace-switching route can restart QLC+ after swapping default.qxw.
 SUDOERS_DROP="/etc/sudoers.d/lights-pi-qlc"
-cat > "${SUDOERS_DROP}" <<SUDOERS
+cat > "\${SUDOERS_DROP}" <<SUDOERS
 # Narrow NOPASSWD grant for lights-pi workspace switching
 ${PI_USER} ALL=(root) NOPASSWD: /bin/systemctl restart qlcplus-web.service
 SUDOERS
-chmod 0440 "${SUDOERS_DROP}"
-visudo -cf "${SUDOERS_DROP}" && echo "  ✓ sudoers drop-in created" || { rm "${SUDOERS_DROP}"; echo "  ✗ sudoers syntax error — removed, restart grant skipped"; }
+chmod 0440 "\${SUDOERS_DROP}"
+visudo -cf "\${SUDOERS_DROP}" && echo "  ✓ sudoers drop-in created" || { rm "\${SUDOERS_DROP}"; echo "  ✗ sudoers syntax error — removed, restart grant skipped"; }
 
 # Create autostart.qxw symlink so QLC+ loads the workspace automatically.
 # QLC+ checks for ~/.qlcplus/autostart.qxw on startup in --nogui --web mode.

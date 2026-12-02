@@ -206,7 +206,7 @@ add-key [pubkey]              # Install local SSH public key on the Pi
 disable-password-auth         # Disable SSH password login (run add-key first)
 static-ip <ip/prefix> <gw>   # Set a static IP on the active wlan0 profile
 update                        # apt update && apt upgrade on the Pi
-update-qlc                    # Upgrade only the qlcplus package and restart service
+update-qlc                    # Install lights-pi's fixed QLC+ build and restart it
 ```
 
 **What `setup` does:**
@@ -781,7 +781,7 @@ Then redeploy: `./lightsctl.sh landing-deploy`
 
 ### QLC+ Workspace Compatibility
 
-The Pi runs QLC+ **4.14.1**. Workspaces saved from QLC+ 5.x will not load
+The Pi runs QLC+ **4.14** (4.x). Workspaces saved from QLC+ 5.x will not load
 (the web UI appears blank). Convert by changing the version tag, removing
 `BeatGenerator` and `Palette` elements. See [docs/CUSTOMIZATION.md](docs/CUSTOMIZATION.md#qlc-workspace)
 for details.
@@ -1099,10 +1099,27 @@ Do **not** add networks with `wpa_cli` or by editing `/etc/wpa_supplicant/wpa_su
 </details>
 
 <details>
+<summary><b>Lights stop responding until QLC+ is restarted</b></summary>
+
+QLC+ 4.14.1, the version in Debian and Raspberry Pi OS trixie, stops
+accepting web connections after its 30th. Scenes then fail with "via
+WebSocket" errors until `qlcplus-web` restarts. Setup installs a fixed
+4.14.4 build; to upgrade a Pi set up earlier:
+
+```bash
+./lightsctl.sh update-qlc
+```
+
+Pi-health shows the installed QLC+ version and warns when it lacks the fix.
+See [docs/CUSTOMIZATION.md](docs/CUSTOMIZATION.md#qlc-version).
+
+</details>
+
+<details>
 <summary><b>QLC+ web UI loads blank (no fixtures or scenes)</b></summary>
 
 This usually means the workspace file is in QLC+ 5.x format but the Pi runs
-4.14.1. Check the version:
+QLC+ 4.14. Check the version:
 
 ```bash
 ssh pi@lights.local "head -10 ~/.qlcplus/default.qxw"
@@ -1116,7 +1133,7 @@ If you see `<Version>5.x.x</Version>`, the workspace needs converting:
 
 See [docs/CUSTOMIZATION.md](docs/CUSTOMIZATION.md#qlc-workspace) for full details.
 
-Also verify autostart.qxw is a **real file** (not a symlink — QLC+ 4.14.1
+Also verify autostart.qxw is a **real file** (not a symlink — QLC+ 4.14
 ignores symlinks):
 
 ```bash
