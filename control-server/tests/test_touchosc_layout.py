@@ -120,8 +120,15 @@ def test_empty_workspace_still_builds():
 
 
 def test_awkward_names_survive():
-    scenes = [{"name": "Rock & Roll <loud> ]]> end", "address": "/scene/9"}]
-    assert "Rock & Roll <loud> ]]> end" in _labels(_tree(scenes=scenes))
+    scenes = [{"name": "R&R <loud> ]]> end", "address": "/scene/9"}]
+    assert "R&R <loud> ]]> end" in _labels(_tree(scenes=scenes))
+
+
+def test_long_scene_names_are_shortened_but_keep_their_address():
+    name = "Center Party Purple Blue Strobe"
+    root = _tree(scenes=[{"name": name, "address": "/scene/40"}], chases=[])
+    assert "Center Party Purple B\u2026" in _labels(root)
+    assert ("scenes1./scene/40", "/scene/40") in _controls(root, "BUTTON")
 
 
 def test_output_is_stable():

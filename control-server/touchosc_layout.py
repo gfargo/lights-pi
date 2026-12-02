@@ -34,6 +34,7 @@ SIDE_W = 216                  # right-hand column: master, cues, blackout
 SCENES_PER_PAGE = 24          # 4 columns × 6 rows
 FADERS = 8
 FIXTURE_CHARS = 14            # what fits under a fader at text size 10
+BUTTON_CHARS = 22             # what fits on a scene or chase button at size 16
 
 # Colours (RGBA 0–1). Accent matches the web UI's --amber-tungsten.
 INK = (0.04, 0.04, 0.04, 1.0)
@@ -175,7 +176,8 @@ def _button_page(name, tab, items, kind_color, toggle, with_cues) -> str:
     children = []
     for item, frame in zip(items, _grid(len(items), 4, rows, MARGIN, TOP, grid_w, PAGE_H - TOP - MARGIN),
                            strict=False):
-        children += _labelled_button(f"{name}.{item['address']}", item["name"], item["address"],
+        children += _labelled_button(f"{name}.{item['address']}", _shorten(item["name"], BUTTON_CHARS),
+                                     item["address"],
                                      frame, kind_color, toggle=toggle)
     if not items:
         children.append(_label(f"{name}.empty", "No scenes in this workspace yet",
@@ -186,7 +188,8 @@ def _button_page(name, tab, items, kind_color, toggle, with_cues) -> str:
 
 def _shorten(text: str, limit: int) -> str:
     """*text* cut to *limit* characters with an ellipsis. TouchOSC centres a
-    label and clips both ends, which loses the start of a long name."""
+    label and clips both ends, which loses the start of a long name. Only the
+    label is shortened; the OSC address is the scene's own."""
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "\u2026"
 
 
