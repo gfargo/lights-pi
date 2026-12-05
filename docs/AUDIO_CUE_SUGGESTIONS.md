@@ -102,7 +102,7 @@ there's nothing to install or build:
 | Builds | The slow (2 s) loudness climbing ≥ 6 dB over ≥ 4 s without falling back 1.5 dB, cut at the next drop; or the high band climbing ≥ 8 dB over a steadier level (a riser) | `findSections` |
 | Cues | Analysis + mapping → suggestions, de-duplicated and capped at 400 | `proposeCues` |
 
-Tests: `node --test 'control-server/tests/js/*.test.js'` (synthetic click
+Tests: `node --test control-server/tests/js/*.test.js` (synthetic click
 tracks, tones in each band, kicks against hats, a drifting tempo, a
 song-shaped signal and a riser, plus the mapping rules; CI runs them in the
 JS job).

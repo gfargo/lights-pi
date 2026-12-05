@@ -94,7 +94,7 @@ jobs:
           node --check /tmp/show.js
 
       - name: Unit tests for the browser-side JS (audio cue suggestions)
-        run: node --test 'control-server/tests/js/*.test.js'
+        run: node --test control-server/tests/js/*.test.js
 
   # ──────────────────────────────────────────────────────────────────
   # Shell: backup/restore smoke test (rclone fetch path)

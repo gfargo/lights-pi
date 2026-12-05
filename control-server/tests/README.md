@@ -17,7 +17,7 @@ All tests run together. CI runs the same suite on Python 3.11, 3.12 and 3.13
 Browser-side modules in `static/js/` have node tests in `js/`:
 
 ```bash
-node --test 'control-server/tests/js/*.test.js'
+node --test control-server/tests/js/*.test.js
 ```
 
 ---

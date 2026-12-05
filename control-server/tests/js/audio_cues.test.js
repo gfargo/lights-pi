@@ -1,4 +1,4 @@
-// Tests for static/js/audio_cues.js. Run: node --test control-server/tests/js/
+// Tests for static/js/audio_cues.js. Run: node --test control-server/tests/js/*.test.js
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
