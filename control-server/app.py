@@ -9407,6 +9407,24 @@ def _preview_time(body, key, default):
     return float(ms), None
 
 
+def _preview_live_levels() -> tuple[dict | None, str | None]:
+    """The rig's current levels, to start a preview from: (levels, None), or
+    (None, why) when they can't be read. Read-only (getChannelsValues). An
+    empty read means the read failed, not that the rig is dark, as for the
+    boot restore. Effects and chases running on the rig are caught as they
+    are at this moment; the preview doesn't carry them on."""
+    if _qlc_consecutive_timeouts >= 2:
+        # QLC+ isn't answering: don't make every edit wait out the read's timeout.
+        return None, "QLC+ isn't answering, so the preview starts from dark"
+    try:
+        values = get_current_channel_values()
+    except Exception as e:      # noqa: BLE001 - any failure means: start dark
+        return None, f"Couldn't read the rig ({e}), so the preview starts from dark"
+    if not values:
+        return None, "Couldn't read the rig's levels, so the preview starts from dark"
+    return {int(ch): max(0, min(255, int(v))) for ch, v in values.items()}, None
+
+
 @app.route("/api/preview/frames", methods=["POST"])
 def preview_frames():
     """Simulate cues on a virtual rig. Read-only: never writes to QLC+.
@@ -9417,7 +9435,9 @@ def preview_frames():
                                     # with "cues" too, the cues win
          "start_ms": 0, "end_ms": 60000,   # default: 0 to the last cue + 5 s
          "step_ms": 100,            # sample spacing; grows to fit 3000 frames
-         "bpm": 124}                # optional tempo for tap/audio-speed effects
+         "bpm": 124,                # optional tempo for tap/audio-speed effects
+         "initial": "live"}         # optional: start from the rig's current
+                                    # levels instead of dark ("dark", default)
 
     Returns ``fixtures`` (id, name, x, y, z, placed, rotation) and ``room``
     for drawing, then ``frames``: one entry per sample, each a list with one
@@ -9426,7 +9446,10 @@ def preview_frames():
     that fired (index into the cues sent, time, notes about anything that
     couldn't be shown). ``cuts`` are the times something changed at once (a
     cue fired or a chase stepped): the browser doesn't blend samples across
-    them. The simulation starts from a dark rig at 0.
+    them. The simulation starts from a dark rig at 0, or with ``initial:
+    "live"`` from the levels the rig shows now: read once from QLC+, never
+    written. ``initial`` in the reply says which it used; when the read
+    fails it falls back to dark and ``initial_note`` says why.
     """
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
@@ -9471,10 +9494,19 @@ def preview_frames():
             return jsonify({"success": False,
                             "error": f"bpm must be {effects.MIN_BPM:g}-{effects.MAX_BPM:g}"}), 400
 
+    initial_req = body.get("initial") or "dark"
+    if initial_req not in ("dark", "live"):
+        return jsonify({"success": False, "error": 'initial must be "dark" or "live"'}), 400
+
     try:
         fixtures = get_workspace_fixtures()
     except Exception as e:
         return jsonify({"success": False, "error": f"Could not read the fixtures: {e}"}), 500
+    initial, initial_note, levels = "dark", None, None
+    if initial_req == "live":
+        levels, initial_note = _preview_live_levels()
+        if levels is not None:
+            initial = "live"
     info = {str(f["id"]): _fixture_channels_info(f) for f in fixtures}
     strobe_ch = []
     for f in fixtures:
@@ -9482,7 +9514,7 @@ def preview_frames():
         strobe_ch.append(_absolute_channel(f, off) if isinstance(off, int) else None)
     room, placed = _preview_fixture_layout(fixtures, _load_stage_layout())
 
-    sim = preview_sim.Sim(_preview_resolver(fixtures), bpm=bpm)
+    sim = preview_sim.Sim(_preview_resolver(fixtures), initial=levels, bpm=bpm)
     frames = []
     for _t, out in sim.run(cues, start_ms=start_ms, end_ms=end_ms, step_ms=step_ms):
         colours = _live_fixture_colors(fixtures, out, lambda f: info[str(f["id"])])
@@ -9502,6 +9534,8 @@ def preview_frames():
         "events": [{**e, "at": _format_time_ms(e["at_ms"])} for e in sim.events],
         "cuts": [t for t in sim.cuts if start_ms <= t <= end_ms],
         "cue_errors": cue_errors,
+        "initial": initial,
+        "initial_note": initial_note,
     })
 
 
