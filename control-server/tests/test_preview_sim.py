@@ -390,38 +390,131 @@ def test_real_three_is_served_gzipped():
     assert len(r.data) < 250_000
 
 
-class TestCueListAudio:
-    """GET /api/cue_lists/<id>/audio: the drawer's play-along source."""
+WAV = b"RIFF\x24\x00\x00\x00WAVEfmt " + bytes(200)
+MP3 = b"ID3\x04\x00" + bytes(300)
 
-    def _setup(self, monkeypatch, client, tmp_path, audio_file):
+
+class TestSniffAudio:
+    @pytest.mark.parametrize("head,ext", [
+        (WAV[:16], "wav"), (MP3[:16], "mp3"), (b"\xff\xfb\x90\x00", "mp3"), (b"\xff\xf1\x50\x80", "aac"),
+        (b"fLaC\x00\x00", "flac"), (b"OggS\x00\x02", "ogg"), (b"\x00\x00\x00\x20ftypM4A ", "m4a"),
+        (b"\x1a\x45\xdf\xa3\x01", "webm"),
+        (b"<!doctype html>", None), (b"", None), (b"\x7fELF\x02\x01", None),
+    ])
+    def test_formats(self, head, ext):
+        assert app._sniff_audio(head) == ext
+
+
+class TestCueListAudio:
+    """/api/cue_lists/<id>/audio: the song stored on the Pi for the drawer to
+    play along (on any device, after a reload too)."""
+
+    @pytest.fixture
+    def store(self, monkeypatch, client, tmp_path):
         audio_dir = tmp_path / "audio"
         audio_dir.mkdir()
         monkeypatch.setattr(app, "CUE_AUDIO_DIR", audio_dir)
-        monkeypatch.setattr(app, "_find_cue_list",
-                            lambda ref: (None, {"id": 3, "name": "Song", "audio_file": audio_file})
-                            if str(ref) in ("3", "Song") else (None, None))
+        monkeypatch.setattr(app, "CUE_LISTS_FILE", tmp_path / "cue_lists.json")
+        monkeypatch.setattr(app, "_stop_cue_list", lambda *a, **k: None)
+        app._save_cue_lists({"next_id": 4, "cue_lists": [
+            {"id": 3, "name": "Song", "description": "", "duration_ms": 0, "cues": [], "audio_file": "take 1.wav"}]})
         return audio_dir
 
-    def test_serves_the_file_with_ranges(self, monkeypatch, client, tmp_path):
-        d = self._setup(monkeypatch, client, tmp_path, "song.wav")
-        (d / "song.wav").write_bytes(b"RIFF" + bytes(range(96)))
+    def cl(self):
+        return app._load_cue_lists()["cue_lists"][0]
+
+    def put(self, client, body):
+        return client.put("/api/cue_lists/3/audio", data=body, content_type="application/octet-stream")
+
+    def test_upload_then_serve_with_ranges(self, client, store):
+        r = self.put(client, WAV)
+        assert r.status_code == 200, r.get_json()
+        assert r.get_json()["format"] == "wav" and r.get_json()["bytes"] == len(WAV)
+        assert (store / "cue_list_3.song.wav").read_bytes() == WAV
+        assert self.cl()["audio_stored"] == "cue_list_3.song.wav"
+        assert self.cl()["audio_file"] == "take 1.wav"           # the name the timeline shows is kept
         r = client.get("/api/cue_lists/3/audio")
-        assert r.status_code == 200 and r.data.startswith(b"RIFF")
-        assert r.mimetype.startswith("audio/")
+        assert r.status_code == 200 and r.data == WAV and r.mimetype.startswith("audio/")
         assert r.headers["Cache-Control"] == "no-cache"
         r = client.get("/api/cue_lists/3/audio", headers={"Range": "bytes=4-7"})
-        assert r.status_code == 206 and r.data == bytes([0, 1, 2, 3])
+        assert r.status_code == 206 and r.data == WAV[4:8]
+        assert not list(store.glob(".upload-*"))
 
-    def test_waveform_only_is_404(self, monkeypatch, client, tmp_path):
-        self._setup(monkeypatch, client, tmp_path, "picked-in-browser.mp3")
+    def test_bigger_than_the_1mb_request_limit(self, client, store):
+        big = WAV + bytes(3 * 1024 * 1024)
+        assert self.put(client, big).status_code == 200
+        assert (store / "cue_list_3.song.wav").stat().st_size == len(big)
+
+    def test_replacing_with_another_format_drops_the_old_file(self, client, store):
+        self.put(client, WAV)
+        assert self.put(client, MP3).status_code == 200
+        assert sorted(p.name for p in store.iterdir()) == ["cue_list_3.song.mp3"]
+        assert client.get("/api/cue_lists/3/audio").data == MP3
+
+    def test_not_audio_is_refused(self, client, store):
+        r = self.put(client, b"<!doctype html><script>alert(1)</script>")
+        assert r.status_code == 415
+        assert not list(store.iterdir())
+        assert "audio_stored" not in self.cl()
+
+    def test_too_big_is_refused_before_reading(self, monkeypatch, client, store):
+        monkeypatch.setattr(app, "CUE_AUDIO_MAX_BYTES", 100)
+        assert self.put(client, WAV).status_code == 413
+        assert not list(store.iterdir())
+
+    def test_not_enough_space(self, monkeypatch, client, store):
+        monkeypatch.setattr(app.shutil, "disk_usage", lambda p: type("U", (), {"free": 1024})())
+        assert self.put(client, WAV).status_code == 507
+        assert not list(store.iterdir())
+
+    def test_delete_keeps_the_waveform_name(self, client, store):
+        self.put(client, WAV)
+        assert client.delete("/api/cue_lists/3/audio").status_code == 200
+        assert not list(store.iterdir())
+        assert self.cl()["audio_file"] == "take 1.wav" and "audio_stored" not in self.cl()
         assert client.get("/api/cue_lists/3/audio").status_code == 404
 
-    def test_no_audio_or_unknown_list_is_404(self, monkeypatch, client, tmp_path):
-        self._setup(monkeypatch, client, tmp_path, None)
+    def test_detaching_or_a_new_song_drops_the_stored_one(self, client, store):
+        self.put(client, WAV)
+        wave = {"audio_file": "take 2.wav", "resolution_ms": 50, "peaks": [[0.5, 0.2]]}
+        assert client.put("/api/cue_lists/3/waveform", json=wave).status_code == 200
+        assert not (store / "cue_list_3.song.wav").exists()
+        self.put(client, WAV)
+        wave["resolution_ms"] = 100                               # same song, new waveform: kept
+        client.put("/api/cue_lists/3/waveform", json=wave)
+        assert (store / "cue_list_3.song.wav").exists()
+        assert client.delete("/api/cue_lists/3/waveform").status_code == 200
+        assert not (store / "cue_list_3.song.wav").exists()
+
+    def test_renaming_the_audio_or_deleting_the_list_drops_it(self, client, store):
+        self.put(client, WAV)
+        client.patch("/api/cue_lists/3", json={"audio_file": "other.mp3"})
+        assert not list(store.glob("cue_list_3.song.*"))
+        self.put(client, WAV)
+        assert client.delete("/api/cue_lists/3").status_code == 200
+        assert not list(store.glob("cue_list_3.song.*"))
+
+    def test_waveform_reports_the_song_version(self, client, store):
+        client.put("/api/cue_lists/3/waveform", json={"audio_file": "take 1.wav", "resolution_ms": 50, "peaks": [[0.5, 0.2]]})
+        assert client.get("/api/cue_lists/3/waveform").get_json()["audio_version"] is None
+        self.put(client, WAV)
+        v1 = client.get("/api/cue_lists/3/waveform").get_json()["audio_version"]
+        self.put(client, WAV + b"x")
+        assert v1 and client.get("/api/cue_lists/3/waveform").get_json()["audio_version"] not in (None, v1)
+
+    def test_a_file_placed_by_hand_is_served(self, client, store):
+        (store / "take 1.wav").write_bytes(WAV)
+        assert client.get("/api/cue_lists/3/audio").data == WAV
+
+    def test_none_or_unknown_list_is_404(self, client, store):
         assert client.get("/api/cue_lists/3/audio").status_code == 404
         assert client.get("/api/cue_lists/9/audio").status_code == 404
+        assert self.put(client, b"").status_code in (400, 411)
 
-    def test_paths_outside_the_audio_dir_are_refused(self, monkeypatch, client, tmp_path):
-        self._setup(monkeypatch, client, tmp_path, "../secret.wav")
-        (tmp_path / "secret.wav").write_bytes(b"RIFFsecret")
+    def test_paths_outside_the_audio_dir_are_refused(self, client, store, tmp_path):
+        data = app._load_cue_lists()
+        data["cue_lists"][0]["audio_file"] = "../secret.wav"
+        data["cue_lists"][0]["audio_stored"] = "../secret.wav"
+        app._save_cue_lists(data)
+        (tmp_path / "secret.wav").write_bytes(WAV)
         assert client.get("/api/cue_lists/3/audio").status_code == 404

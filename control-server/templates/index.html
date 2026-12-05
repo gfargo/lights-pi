@@ -6473,6 +6473,7 @@
                     peaks: data.peaks,
                 } : null;
                 tl.audioFile = data.audio_file || tl.audioFile;
+                tl.audioVersion = data.audio_version || null;
             } catch (e) { if (tl && tl.id === id) tl.wave = null; }
             if (!tl || tl.id !== id) return;
             tlAudioLabel();
@@ -6482,7 +6483,8 @@
         function tlAudioLabel() {
             const name = tl && tl.audioFile;
             document.getElementById('tlAudioName').textContent = name || 'None';
-            document.getElementById('tlAudioName').title = name || '';
+            document.getElementById('tlAudioName').title = !name ? ''
+                : tl.audioVersion ? `${name}: saved on the Pi` : `${name}: only the waveform is on the Pi; re-attach to save the song`;
             document.getElementById('tlAudioPick').textContent = name ? 'Replace…' : 'Attach…';
             document.getElementById('tlAudioRemove').hidden = !name;
         }
@@ -6517,6 +6519,26 @@
             const old = tlAudioLocal.get(id);
             if (old) URL.revokeObjectURL(old.url);
             tlAudioLocal.delete(id);
+        }
+
+        /* Save the song on the Pi (PUT /api/cue_lists/<id>/audio, the file as
+           the body), so the virtual rig plays it along on any device and
+           after a reload. Resolves to the new audio_version. */
+        function tlUploadSong(id, file, onProgress) {
+            return new Promise((resolve, reject) => {
+                const xhr = new XMLHttpRequest();
+                xhr.open('PUT', `/api/cue_lists/${encodeURIComponent(id)}/audio`);
+                xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+                xhr.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total); };
+                xhr.onload = () => {
+                    let data = null;
+                    try { data = JSON.parse(xhr.responseText); } catch (e) { /* not JSON */ }
+                    if (xhr.status === 200 && data && data.success) resolve(data.audio_version || null);
+                    else reject(new Error((data && data.error) || `HTTP ${xhr.status}`));
+                };
+                xhr.onerror = () => reject(new Error('the connection dropped'));
+                xhr.send(file);
+            });
         }
 
         async function timelineAttachAudio(input) {
@@ -6555,7 +6577,21 @@
                 tl.wave = { resolution_ms: resolution, audio_duration_ms: durationMs, peaks: peaks.map(([peak, rms]) => ({ peak, rms })) };
                 tlAudioLabel();
                 timelineFit();
-                tlSetStatus(`Attached ${file.name} (${tlFormat(durationMs)}). The Pi stores the waveform only: for the show, play the audio from your own source and press Go with it. ◫ Virtual rig plays it along in this browser.`);
+                tl.audioVersion = null;
+                tlAudioLabel();
+                const what = `Attached ${file.name} (${tlFormat(durationMs)})`;
+                tlSetStatus(`${what}. Saving the song on the Pi…`);
+                try {
+                    const v = await tlUploadSong(id, file, (f) => {
+                        if (tl && tl.id === id) tlSetStatus(`${what}. Saving the song on the Pi… ${Math.round(f * 100)}%`);
+                    });
+                    if (!tl || tl.id !== id) return;
+                    tl.audioVersion = v;
+                    tlAudioLabel();
+                    tlSetStatus(`${what}, saved on the Pi: ◫ Virtual rig plays it along on any device. The Pi never plays it; for the show, play it from your own source and press Go with it.`);
+                } catch (e) {
+                    if (tl && tl.id === id) tlSetStatus(`${what}, but the song couldn't be saved on the Pi (${e.message}). The waveform is kept, and the virtual rig plays it along in this browser only.`, true);
+                }
             } catch (e) {
                 tlSetStatus(`Couldn't read ${file.name}: ${e.message || e}. Try a WAV or MP3.`, true);
             }
@@ -6825,7 +6861,8 @@
                     return bpm >= 10 && bpm <= 300 ? bpm : null;
                 },
                 cursor: () => (tl && tl.cursorMs >= 0 ? tl.cursorMs : null),
-                audio: () => (tl && tl.audioFile ? { id: tl.id, name: tl.audioFile } : null),
+                audio: () => (tl && tl.audioFile ? { id: tl.id, name: tl.audioFile, version: tl.audioVersion || null } : null),
+                audioSaved: (id, v) => { if (tl && tl.id === id) { tl.audioVersion = v; tlAudioLabel(); } },
                 end: () => (tl ? tlTotalMs() : null),
                 onTime: (ms) => {
                     if (!tl) return;
@@ -7094,11 +7131,23 @@
            file on the Pi (/api/cue_lists/<id>/audio, only when it's in
            ~/.qlcplus/audio), else one picked in the drawer. While it plays,
            the preview's clock is the song's, so the two can't drift. */
+        function rigPreviewAudioLocal(a) {
+            const local = a ? tlAudioLocal.get(a.id) : null;
+            return local && local.name === a.name ? local.url : '';
+        }
+
+        // Changes when the song to play changes: attached, replaced, saved on the Pi.
+        function rigPreviewAudioKeyFor(src) {
+            const a = src && src.audio ? src.audio() : null;
+            if (!a) return '';
+            const local = rigPreviewAudioLocal(a);     // played first, so the Pi's copy doesn't matter then
+            return local ? `${a.id}|${a.name}|${local}` : `${a.id}|${a.name}|pi:${a.version || ''}`;
+        }
+
         function rigPreviewAudioSetup() {
             const a = rp.src && rp.src.audio ? rp.src.audio() : null;
-            const local = a ? tlAudioLocal.get(a.id) : null;
-            const localUrl = local && local.name === a.name ? local.url : '';
-            const key = a ? `${a.id}|${a.name}|${localUrl}` : '';
+            const localUrl = rigPreviewAudioLocal(a);
+            const key = rigPreviewAudioKeyFor(rp.src);
             if (key === rp.audioKey) return;
             rigPreviewAudioDrop();
             rp.audioKey = key;
@@ -7106,12 +7155,14 @@
             mute.hidden = true; pick.hidden = true;
             if (!a) return;
             if (localUrl) { rigPreviewAudioUse(localUrl, a); return; }
-            // The name in the URL: a different song never comes from the browser's cache.
-            rigPreviewAudioUse(`/api/cue_lists/${encodeURIComponent(a.id)}/audio?name=${encodeURIComponent(a.name)}`, a, () => {
-                // Not on the Pi: the waveform came from a file in someone's browser.
+            const missing = () => {
+                // Only the waveform is on the Pi (attached before songs were saved there).
                 pick.hidden = false;
-                pick.title = `Pick ${a.name} to play it along (it stays in this browser; nothing is uploaded)`;
-            });
+                pick.title = `Pick ${a.name} to play it along; it's saved on the Pi for next time`;
+            };
+            if (!a.version) { missing(); return; }
+            // The version in the URL: a replaced song never comes from the browser's cache.
+            rigPreviewAudioUse(`/api/cue_lists/${encodeURIComponent(a.id)}/audio?v=${encodeURIComponent(a.version)}`, a, missing);
         }
 
         function rigPreviewAudioUse(url, a, onMissing) {
@@ -7155,6 +7206,16 @@
             tlAudioKeep(a.id, a.name, file);
             rp.audioKey = null;
             rigPreviewAudioSetup();
+            // Save it on the Pi too, so it's there after a reload and on other devices.
+            const src = rp.src;
+            rigPreviewStatus('Saving the song on the Pi…');
+            tlUploadSong(a.id, file, (f) => { if (rp.src === src) rigPreviewStatus(`Saving the song on the Pi… ${Math.round(f * 100)}%`); })
+                .then((v) => {
+                    if (src && src.audioSaved) src.audioSaved(a.id, v);
+                    if (rp.src !== src) return;
+                    rigPreviewStatus('Song saved on the Pi: it plays along on any device now.');
+                })
+                .catch((e) => { if (rp.src === src) rigPreviewStatus(`Couldn't save the song on the Pi (${e.message}); it plays along in this browser only.`, true); });
         }
 
         function rigPreviewAudioStart() {

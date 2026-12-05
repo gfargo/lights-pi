@@ -30,20 +30,37 @@ A drawer slides up from the bottom of the screen:
 
 ### Playing the song along
 
-When the cue list has audio, **▶ Play** plays the song too, in this browser
-(never through the Pi), and the preview follows the song's clock so the two
-can't drift; scrubbing and the ruler move both. **♪ Song** mutes it (remembered
-per browser). Past the end of the song the preview carries on silently to the
-last cue. Where the song comes from:
+When the cue list has a song, **▶ Play** plays it too, in this browser, and
+the preview follows the song's clock so the two can't drift; scrubbing and the
+ruler move both. **♪ Song** mutes it (remembered per browser). Past the end of
+the song the preview carries on silently to the last cue. On an iPad the song
+starts from the tap on Play, as iOS requires.
 
-1. The file you attached in the timeline, this page session. The Pi keeps only
-   the waveform, so after a reload the drawer offers **♪ Load song…** instead:
-   pick the same file (it stays in the browser; nothing is uploaded).
-2. A file on the Pi in `~/.qlcplus/audio/` named like the cue list's
-   `audio_file`, served by `GET /api/cue_lists/<id>/audio` (byte ranges, so it
-   seeks).
+**Songs are saved on the Pi.** Attaching a song in the timeline (**Audio →
+Attach…**) draws its waveform in the browser and then uploads the file, so the
+virtual rig can play it on any device and after a reload. The status line
+shows the upload's progress. Hover the song's name in the timeline to see
+whether it's saved on the Pi.
 
-On an iPad the song starts from the tap on Play, as iOS requires.
+- Stored as `~/.qlcplus/audio/cue_list_<id>.song.<ext>`; the cue list keeps
+  the name you attached it under. WAV, MP3, AAC/M4A, FLAC, Ogg or WebM, told
+  apart by the file's content. Up to 100 MB (`CUE_AUDIO_MAX_MB` in `.env`),
+  and the upload is refused when it would leave less than 256 MB free.
+- Attaching another song replaces it; removing the audio (✕), renaming it or
+  deleting the cue list deletes it.
+- Songs attached before this was added have only their waveform on the Pi.
+  The drawer then shows **♪ Load song…**: pick the file and it's saved on the
+  Pi too, so you only do it once.
+- A file placed by hand in `~/.qlcplus/audio/` under the cue list's audio name
+  is played too.
+- `lightsctl.sh backup` includes `~/.qlcplus`, so songs are backed up and
+  restored with everything else, and backups grow by their size.
+
+**The Pi never plays the song.** It stores the file and sends it to the
+browser that asks, and only while a virtual rig drawer is open. The live cue
+list runner (**Go**) has no audio in it, so for a show, play the song from the
+sound system as usual: nothing changes on the Pi, and keeping a song attached
+costs it nothing while the show runs.
 - Snaps and blackouts show as cuts: the browser blends between samples only
   where nothing fired in between, so a cue at 4.05 s doesn't fade in over
   the 100 ms sample step.

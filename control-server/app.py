@@ -27,6 +27,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import uuid
 import wave
 import xml.etree.ElementTree as ET
 from datetime import timedelta
@@ -8948,8 +8949,9 @@ def update_cue_list(cl_id_or_name):
     if "audio_file" in body:
         new_audio = (body.get("audio_file") or "").strip() or None
         if new_audio != cl.get("audio_file"):
-            # A waveform drawn from the old file would now be wrong.
+            # A waveform drawn from the old file would now be wrong, and so would its song.
             _waveform_sidecar_path(cl["id"]).unlink(missing_ok=True)
+            _drop_stored_audio(cl)
         cl["audio_file"] = new_audio
 
     if "cues" in body:
@@ -8990,6 +8992,7 @@ def delete_cue_list(cl_id_or_name):
         return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
     _stop_cue_list(cl["id"])
     _waveform_sidecar_path(cl["id"]).unlink(missing_ok=True)
+    _drop_stored_audio(cl)
     data["cue_lists"] = [c for c in data["cue_lists"] if c["id"] != cl["id"]]
     _save_cue_lists(data)
     return jsonify({"success": True, "deleted": {"id": cl["id"], "name": cl["name"]}})
@@ -9471,7 +9474,8 @@ def cue_list_waveform(cl_id_or_name):
 
     stored = _load_waveform_sidecar(cl["id"])
     if stored is not None:
-        return jsonify({"success": True, "duration_ms": cl.get("duration_ms", 0), **stored})
+        return jsonify({"success": True, "duration_ms": cl.get("duration_ms", 0), **stored,
+                        "audio_version": _audio_version(cl)})
 
     audio_path = _audio_file_path(cl)
     if audio_path is None or not audio_path.exists():
@@ -9499,28 +9503,172 @@ def cue_list_waveform(cl_id_or_name):
         "resolution_ms": 50,
         "duration_ms": cl.get("duration_ms", 0),
         "peaks": peaks,
+        "audio_version": _audio_version(cl),
     })
+
+
+# Songs stored on the Pi. The timeline uploads the song it decoded so the
+# virtual rig drawer can play it along on any device, after a reload too.
+# Playback only ever happens in a browser: the Pi stores and serves the
+# file, never plays it, and the live cue list runner doesn't touch audio.
+CUE_AUDIO_MAX_BYTES = int(float(os.environ.get("CUE_AUDIO_MAX_MB", "100")) * 1024 * 1024)
+CUE_AUDIO_MIN_FREE_BYTES = 256 * 1024 * 1024    # keep this much of the SD card free
+_STORED_AUDIO_RE = re.compile(r"^cue_list_\d+\.song\.(mp3|wav|flac|ogg|m4a|aac|webm)$")
+
+
+def _sniff_audio(head: bytes) -> str | None:
+    """The audio format from a file's first bytes, as an extension, or None.
+
+    The stored file's extension (and so the type it's served as) comes from
+    here, never from the uploaded name."""
+    if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+        return "wav"
+    if head[:4] == b"fLaC":
+        return "flac"
+    if head[:4] == b"OggS":
+        return "ogg"
+    if head[4:8] == b"ftyp":
+        return "m4a"
+    if head[:4] == b"\x1a\x45\xdf\xa3":
+        return "webm"
+    if head[:3] == b"ID3":
+        return "mp3"
+    if len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0:
+        # MPEG audio frame sync: layer bits 00 mean ADTS AAC, else MP3.
+        return "aac" if (head[1] & 0x06) == 0 else "mp3"
+    return None
+
+
+def _stored_audio_path(cl: dict) -> Path | None:
+    """The song uploaded for this cue list, if there is one on disk."""
+    name = cl.get("audio_stored")
+    if not name or not _STORED_AUDIO_RE.match(name) or not name.startswith(f"cue_list_{int(cl['id'])}."):
+        return None
+    path = CUE_AUDIO_DIR / name
+    return path if path.is_file() else None
+
+
+def _drop_stored_audio(cl: dict) -> None:
+    """Delete the uploaded song (the waveform and file name are separate)."""
+    path = _stored_audio_path(cl)
+    if path is not None:
+        path.unlink(missing_ok=True)
+    cl.pop("audio_stored", None)
+
+
+def _cue_list_audio_source(cl: dict) -> Path | None:
+    """What /audio serves: the uploaded song, else a file placed by hand in
+    CUE_AUDIO_DIR under the cue list's audio_file name."""
+    path = _stored_audio_path(cl)
+    if path is not None:
+        return path
+    path = _audio_file_path(cl)
+    return path if path is not None and path.is_file() else None
+
+
+def _audio_version(cl: dict) -> str | None:
+    """Changes whenever the song served changes (for the browser's cache)."""
+    path = _cue_list_audio_source(cl)
+    if path is None:
+        return None
+    st = path.stat()
+    return f"{st.st_mtime_ns:x}-{st.st_size:x}"
 
 
 @app.route("/api/cue_lists/<cl_id_or_name>/audio", methods=["GET"])
 def cue_list_audio(cl_id_or_name):
-    """Stream a cue list's audio file, for the virtual rig drawer to play
-    along with its preview (in the browser; nothing reaches the Pi's output).
+    """Stream a cue list's song, for the virtual rig drawer to play along with
+    its preview (in the browser; nothing plays on the Pi).
 
-    Only a file that is on the Pi, in CUE_AUDIO_DIR, can be served. Most
-    timelines attach audio in the browser and keep only its waveform here,
-    so a 404 is normal: the drawer then plays a copy picked in the browser.
+    Serves the song uploaded with PUT, else a file placed by hand in
+    CUE_AUDIO_DIR. 404 when there's neither (the waveform alone is kept).
     Byte ranges are honoured so the browser can seek.
     """
     _, cl = _find_cue_list(cl_id_or_name)
     if cl is None:
         return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
-    path = _audio_file_path(cl)
-    if path is None or not path.is_file():
-        return jsonify({"success": False, "error": "No audio file for this cue list on the Pi"}), 404
+    path = _cue_list_audio_source(cl)
+    if path is None:
+        return jsonify({"success": False, "error": "No song for this cue list on the Pi"}), 404
     resp = send_file(path, conditional=True, max_age=0)
     resp.headers["Cache-Control"] = "no-cache"
     return resp
+
+
+@app.route("/api/cue_lists/<cl_id_or_name>/audio", methods=["PUT"])
+def put_cue_list_audio(cl_id_or_name):
+    """Store the cue list's song on the Pi, so it plays along on any device.
+
+    The body is the file itself (not a form), streamed to disk. Up to
+    CUE_AUDIO_MAX_MB (default 100); the 1 MB limit on other requests doesn't
+    apply here. WAV, MP3, AAC/M4A, FLAC, Ogg or WebM, told apart by content.
+    Replaces any song stored before. The waveform is separate (PUT
+    /waveform); this doesn't change the cue list's audio_file name.
+    """
+    data, cl = _find_cue_list(cl_id_or_name)
+    if cl is None:
+        return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
+    length = request.content_length
+    if not length:
+        return jsonify({"success": False, "error": "Send the song as the request body, with a Content-Length"}), 411
+    limit_mb = CUE_AUDIO_MAX_BYTES // (1024 * 1024)
+    if length > CUE_AUDIO_MAX_BYTES:
+        return jsonify({"success": False, "error": f"The song is larger than {limit_mb} MB (CUE_AUDIO_MAX_MB)"}), 413
+    CUE_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+    free = shutil.disk_usage(CUE_AUDIO_DIR).free
+    if free - length < CUE_AUDIO_MIN_FREE_BYTES:
+        msg = f"Not enough space on the Pi for this song ({free // (1024 * 1024)} MB free)"
+        return jsonify({"success": False, "error": msg}), 507
+    request.max_content_length = CUE_AUDIO_MAX_BYTES
+    tmp = CUE_AUDIO_DIR / f".upload-{int(cl['id'])}-{uuid.uuid4().hex}.part"
+    written, head = 0, b""
+    try:
+        with open(tmp, "wb") as out:
+            while True:
+                chunk = request.stream.read(64 * 1024)
+                if not chunk:
+                    break
+                if len(head) < 16:
+                    head = (head + chunk)[:16]
+                written += len(chunk)
+                if written > CUE_AUDIO_MAX_BYTES:
+                    raise ValueError(f"The song is larger than {limit_mb} MB (CUE_AUDIO_MAX_MB)")
+                out.write(chunk)
+        if written != length:
+            raise ValueError("The upload was cut short")
+        ext = _sniff_audio(head)
+        if ext is None:
+            tmp.unlink(missing_ok=True)
+            msg = "That doesn't look like a WAV, MP3, AAC/M4A, FLAC, Ogg or WebM file"
+            return jsonify({"success": False, "error": msg}), 415
+        name = f"cue_list_{int(cl['id'])}.song.{ext}"
+        old = _stored_audio_path(cl)
+        os.replace(tmp, CUE_AUDIO_DIR / name)
+        if old is not None and old.name != name:
+            old.unlink(missing_ok=True)
+    except ValueError as e:
+        tmp.unlink(missing_ok=True)
+        return jsonify({"success": False, "error": str(e)}), 400
+    except OSError as e:
+        tmp.unlink(missing_ok=True)
+        log.warning("cue_audio_store_failed", cue_list_id=cl["id"], error=str(e))
+        return jsonify({"success": False, "error": f"Couldn't store the song: {e}"}), 500
+    cl["audio_stored"] = name
+    _save_cue_lists(data)
+    log.info("cue_audio_stored", cue_list_id=cl["id"], bytes=written, format=ext)
+    return jsonify({"success": True, "bytes": written, "format": ext, "audio_version": _audio_version(cl)})
+
+
+@app.route("/api/cue_lists/<cl_id_or_name>/audio", methods=["DELETE"])
+def delete_cue_list_audio(cl_id_or_name):
+    """Delete the stored song only (frees space); the waveform and the
+    cue list's audio_file name stay."""
+    data, cl = _find_cue_list(cl_id_or_name)
+    if cl is None:
+        return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
+    _drop_stored_audio(cl)
+    _save_cue_lists(data)
+    return jsonify({"success": True})
 
 
 # Waveforms decoded in the browser. The timeline editor decodes the show's
@@ -9612,6 +9760,8 @@ def put_cue_list_waveform(cl_id_or_name):
         return jsonify({"success": False, "error": err}), 400
     CUE_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     _atomic_write_text(_waveform_sidecar_path(cl["id"]), json.dumps(clean))
+    if clean["audio_file"] != cl.get("audio_file"):
+        _drop_stored_audio(cl)      # a different song: the browser uploads the new one next
     cl["audio_file"] = clean["audio_file"]
     _save_cue_lists(data)
     return jsonify({
@@ -9629,6 +9779,7 @@ def delete_cue_list_waveform(cl_id_or_name):
     if cl is None:
         return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
     _waveform_sidecar_path(cl["id"]).unlink(missing_ok=True)
+    _drop_stored_audio(cl)
     cl["audio_file"] = None
     _save_cue_lists(data)
     return jsonify({"success": True, "audio_file": None})
