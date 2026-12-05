@@ -10021,6 +10021,15 @@ def list_effects():
                     "types": effects.TYPES, **_fx_state()})
 
 
+@app.route("/api/effects/<ref>", methods=["GET"])
+def get_effect(ref):
+    """One saved effect by id or name, with whether it's running."""
+    effect = effects.find(_load_effects()["effects"], ref)
+    if effect is None:
+        return jsonify({"success": False, "error": f"Effect not found: {ref}"}), 404
+    return jsonify({"success": True, "effect": effects.public(effect, effect["id"] in _fx_running)})
+
+
 def _fx_link_palettes(effect: dict) -> str | None:
     """Store a colour cycle's palettes as ids, so renaming one keeps the
     effect. Returns an error when one doesn't exist. A random-mode cycle
@@ -10068,7 +10077,13 @@ def create_effect():
 
 @app.route("/api/effects/<ref>", methods=["PATCH"])
 def update_effect(ref):
-    """Change a saved effect. A running one picks up the change at once."""
+    """Change a saved effect. A running one picks up the change at once.
+
+    Body: any of the fields create_effect takes ("name", "type", "groups",
+    "fixtures", "speed", "beats", "size", "spread", "order", "reverse",
+    "colors", "palettes", "hold", "mode", "seed"); the rest stay as they
+    are. "speed" is replaced whole. {"reshuffle": true} gives a random-mode
+    colour cycle a new seed: a new order and pace for every fixture."""
     data = _load_effects()
     effect = effects.find(data["effects"], ref)
     if effect is None:

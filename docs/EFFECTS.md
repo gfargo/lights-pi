@@ -94,14 +94,16 @@ the effect still shows.
   works) and `/effects/stop` stops them all. The Tools tab shows each
   effect's address.
 - **MIDI:** bind a button to **Effect on/off** on the MIDI tab.
-- **Agents (MCP):** `list_effects`, `create_effect`, `start_effect`,
-  `stop_effect`, `delete_effect`. **Chat:** "start the front wave".
+- **Agents (MCP):** `list_effects`, `describe_effect`, `create_effect`,
+  `update_effect`, `reshuffle_effect`, `start_effect`, `stop_effect`,
+  `delete_effect`, `tap_tempo`. **Chat:** "start the front wave".
 
 ## API
 
 | Method | Path | |
 |---|---|---|
 | GET | `/api/effects` | Saved effects, which are running, tap and audio tempo |
+| GET | `/api/effects/<id or name>` | One effect, with `running` |
 | POST | `/api/effects` | Save one (`name`, `type`, `groups`/`fixtures`, `speed: {mode, bpm}`, `beats`, `size`, `spread`, `order`, `reverse`, `colors`; a colour cycle also takes `palettes`, `hold` and `speed: {mode: "time", seconds}`; `start: true` runs it) |
 | PATCH / DELETE | `/api/effects/<id or name>` | Change (a running effect picks it up at once) / delete |
 | POST | `/api/effects/<ref>/start`, `/stop` | Start (or restart) / stop one |
