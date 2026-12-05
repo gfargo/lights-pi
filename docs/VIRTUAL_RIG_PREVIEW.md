@@ -65,6 +65,15 @@ costs it nothing while the show runs.
   where nothing fired in between, so a cue at 4.05 s doesn't fade in over
   the 100 ms sample step.
 
+**From the live look** (in the footer, remembered per browser) starts the
+preview from what the rig shows now instead of dark, so a cue list that
+assumes a look is already up plays as it would live: a first cue's fade comes
+from that look, not from black. The Pi reads the rig's levels for this and
+never changes them. They're read again when you tick it, open the drawer or
+edit a cue. Effects or chases running on the rig are caught as they are at
+that moment, and don't carry on in the preview. If QLC+ can't be read, the
+preview starts from dark and the drawer says so.
+
 While the drawer is open, **Preview on the rig** is switched off, so scrubbing
 the timeline doesn't move the real lights. It goes back to how it was when the
 drawer closes; tick it again if you want both.
@@ -106,7 +115,7 @@ cost the Pi nothing.
 
 ### Limits
 
-- The simulation starts from a dark rig at 0:00.
+- The simulation starts at 0:00, from a dark rig or the live look.
 - **Generate scene** and **template** cues make their scene with the AI or
   `lightsctl` when they fire, so the preview can't show them; it says so.
 - Last writer wins on a channel, as on the mock bus. A QLC+ chase running on
@@ -122,7 +131,8 @@ POST /api/preview/frames
  "cue_list": 3,                 # or a stored cue list; with "cues", the cues win
  "start_ms": 0, "end_ms": 60000,   # default: 0 to the last cue + 5 s
  "step_ms": 100,                # sample spacing; grows to fit 3000 frames
- "bpm": 124}                    # optional tempo for tap/audio-speed effects
+ "bpm": 124,                    # optional tempo for tap/audio-speed effects
+ "initial": "live"}             # optional: start from the rig's levels now (read only)
 ```
 
 Returns `room` (metres), `background` (the plan image's version or null),
@@ -131,8 +141,9 @@ Returns `room` (metres), `background` (the plan image's version or null),
 or `null` when it's the same as the frame before), `events` (each cue that
 fired, with `notes` about anything it couldn't show), `cuts` (times
 something changed at once, a cue firing or a chase stepping, so a player
-doesn't blend across them) and `cue_errors` (cues that didn't parse; the rest
-are still previewed).
+doesn't blend across them), `cue_errors` (cues that didn't parse; the rest
+are still previewed), and `initial` (`"dark"` or `"live"`, what it started
+from) with `initial_note` saying why when a live read fell back to dark.
 
 ## three.js
 

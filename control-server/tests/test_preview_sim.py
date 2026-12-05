@@ -518,3 +518,56 @@ class TestCueListAudio:
         app._save_cue_lists(data)
         (tmp_path / "secret.wav").write_bytes(WAV)
         assert client.get("/api/cue_lists/3/audio").status_code == 404
+
+
+class TestInitialLiveLook:
+    """initial: "live" starts the preview from the rig's levels: read once,
+    never written. The other tripwires stay armed throughout."""
+
+    BLUE = {1: 0, 2: 0, 3: 255, 8: 255, 9: 0, 10: 0, 11: 255}    # both fixtures blue, Pro H dimmer up
+
+    @pytest.fixture
+    def live(self, monkeypatch, client):
+        reads = []
+
+        def read(max_ch=None):
+            reads.append(max_ch)
+            return dict(self.BLUE)
+        monkeypatch.setattr(app, "get_current_channel_values", read)
+        monkeypatch.setattr(app, "_qlc_consecutive_timeouts", 0)
+        return reads
+
+    def test_dark_by_default_and_the_rig_is_not_read(self, client):
+        code, data = post(client, {"cues": [], "end_ms": 1000})
+        assert code == 200 and data["initial"] == "dark" and data["initial_note"] is None
+        assert frame_at(data, 0) == [[0, 0, 0, 0, 0.0], [0, 0, 0, 0, 0.0]]
+
+    def test_starts_from_the_live_look(self, client, live):
+        code, data = post(client, {"cues": [], "end_ms": 1000, "initial": "live"})
+        assert code == 200 and data["initial"] == "live" and data["initial_note"] is None
+        assert frame_at(data, 0)[0][:3] == [0, 0, 255]
+        assert frame_at(data, 0)[1][:3] == [0, 0, 255]
+        assert live == [None]                                     # read once per preview
+
+    def test_a_fade_starts_from_the_live_look(self, client, live):
+        code, data = post(client, {"cues": [{"at": 1000, "scene": "Red wash", "fade": 1000}],
+                                   "end_ms": 3000, "initial": "live"})
+        assert code == 200
+        r, g, b = frame_at(data, 1500)[0][:3]
+        assert 100 < r < 160 and 100 < b < 160 and g == 0       # halfway from blue to red
+        assert frame_at(data, 2500)[0][:3] == [255, 0, 0]
+
+    def test_qlc_not_answering_starts_dark_without_reading(self, monkeypatch, client):
+        monkeypatch.setattr(app, "_qlc_consecutive_timeouts", 3)  # the tripwire on the read stays armed
+        code, data = post(client, {"cues": [], "end_ms": 1000, "initial": "live"})
+        assert code == 200 and data["initial"] == "dark" and "isn't answering" in data["initial_note"]
+        assert frame_at(data, 0)[0][:3] == [0, 0, 0]
+
+    def test_a_failed_read_starts_dark(self, monkeypatch, client, live):
+        monkeypatch.setattr(app, "get_current_channel_values", lambda max_ch=None: {})
+        code, data = post(client, {"cues": [], "end_ms": 1000, "initial": "live"})
+        assert data["initial"] == "dark" and "Couldn't read" in data["initial_note"]
+
+    def test_bad_initial_is_refused(self, client):
+        code, data = post(client, {"cues": [], "initial": "yesterday"})
+        assert code == 400 and "initial" in data["error"]

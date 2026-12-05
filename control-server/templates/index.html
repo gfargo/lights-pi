@@ -1904,6 +1904,7 @@
         .rp-tick.note { background: var(--signal-amber); }
         .rp-clock { font-family: var(--font-mono); font-size: var(--fs-small); color: var(--paper-80); min-width: 9.5rem; }
         .rp-src { font-size: var(--fs-meta); color: var(--paper-60); }
+        .rp-live-look { display: inline-flex; align-items: center; gap: 0.3rem; font-size: var(--fs-meta); color: var(--paper-80); cursor: pointer; }
         .rp-sug { display: inline-flex; align-items: center; gap: 0.3rem; font-size: var(--fs-meta); color: var(--arc-cyan); cursor: pointer; }
         .rp-status { font-size: var(--fs-meta); color: var(--paper-60); flex-basis: 100%; min-height: 1.2em; margin: 0; }
         .rp-audio { position: relative; display: inline-flex; align-items: center; cursor: pointer; }
@@ -3108,6 +3109,7 @@
                 ♪ Load song…
                 <input class="tl-file" type="file" accept="audio/*" onchange="rigPreviewPickAudio(this)">
             </label>
+            <label class="rp-live-look" title="Start the preview from what the rig shows now instead of dark. The rig is only read, never changed; it's read again when you tick this, open the drawer or edit a cue."><input type="checkbox" id="rpLiveLook" onchange="rigPreviewLiveLook(this.checked)"> From the live look</label>
             <label class="rp-sug" id="rpSugWrap" hidden><input type="checkbox" id="rpSug" checked onchange="rigPreviewRefresh(true)"> <span id="rpSugLabel">Suggestions</span></label>
             <p id="rpStatus" class="rp-status" role="status"></p>
         </div>
@@ -7659,6 +7661,7 @@
             const live = document.getElementById('tlLive');
             if (live) { rp.liveWas = live.checked; live.checked = false; }
             rigPreviewWire();
+            document.getElementById('rpLiveLook').checked = localStorage.getItem('lightsPi.rpLiveLook') === '1';
             const at = src.cursor();
             rp.t = at != null ? at : 0;
             rigPreviewSetView(rp.view);
@@ -7697,6 +7700,12 @@
             s.classList.toggle('warn', !!warn);
         }
 
+        // Start from the rig's current levels (read on the Pi, never written) or from dark.
+        function rigPreviewLiveLook(on) {
+            localStorage.setItem('lightsPi.rpLiveLook', on ? '1' : '0');
+            rigPreviewRefresh(true);
+        }
+
         /* ── data ── */
         function rigPreviewRequest() {
             const src = rp.src;
@@ -7712,6 +7721,7 @@
             if (end) body.end_ms = Math.round(end);
             const bpm = src.bpm();
             if (bpm) body.bpm = Math.round(bpm * 10) / 10;
+            if (document.getElementById('rpLiveLook').checked) body.initial = 'live';
             return { body, ownCount: cues.length, sugCount: withSug ? sug.length : 0 };
         }
 
@@ -7768,7 +7778,9 @@
             rigPreviewTicks(data, req);
             const notes = (data.events || []).filter(e => e.notes && e.notes.length);
             const errs = data.cue_errors || [];
-            if (notes.length || errs.length) {
+            if (data.initial_note) {
+                rigPreviewStatus(data.initial_note + '.', true);
+            } else if (notes.length || errs.length) {
                 const first = notes.length ? `${notes[0].at}: ${notes[0].notes[0]}` : `cue ${errs[0].index + 1}: ${errs[0].error}`;
                 const n = notes.length + errs.length;
                 rigPreviewStatus(`${n} cue${n === 1 ? '' : 's'} can't be shown (${first}${n > 1 ? ', …' : ''}).`, true);
