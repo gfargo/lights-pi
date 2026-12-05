@@ -12,9 +12,12 @@ module plays those ops on a simulated universe over time:
 An op is a tuple:
 
     ("set", pairs)                    instant write (colour, brightness, strobe…)
-    ("look", pairs, fade_ms)          crossfade from where the channels are now,
+    ("look", pairs, fade_ms[, fade_out_ms])
+                                      crossfade from where the channels are now,
                                       like app._look_fade: a new look stops the
-                                      previous look's fade where it got to
+                                      previous look's fade where it got to.
+                                      With fade_out_ms, channels going down take
+                                      that long (a cue stack fade)
     ("fade", pairs, fade_ms)          brightness fade (the "fade" action), runs
                                       alongside the look
     ("blackout", pairs, full)         pairs at 0; a full blackout also stops
@@ -29,9 +32,18 @@ An op is a tuple:
 
 Last writer wins on a channel, as on the mock bus. Running effects draw on
 top of the look underneath, as the effects runner does.
+
+Cue stacks: set_stack(cues) with cues already resolved by app.py
+({"id", "pairs", "fade_ms", "fade_out_ms", "delay_ms", "follow_ms",
+"fx_ops", "note"}), then cues {"at_ms", "stack_go": index} in run() GO to
+that cue as app._cue_stack_go does: effects stop and start on the GO, a fade
+in progress stops where it got to, the look fades in after delay_ms, and
+follow_ms after the fade ends the next cue GOes by itself.
 """
+import heapq
+
 import effects
-from cue_stack import fade_frame
+from cue_stack import fade_frame, fade_length_ms
 
 MIN_STEP_MS = 20          # finest sample step the endpoint accepts
 MIN_CHASE_STEP_MS = 20    # a chase step never lasts less (app._MOCK_CHASE_MIN_STEP_S)
@@ -53,6 +65,10 @@ class Sim:
         self.effects: dict = {}               # effect id -> {"effect", "plan", "t0"}
         self.chases: dict = {}                # key -> {"steps", "order", "next_at", "count"}
         self.events: list = []                # [{"at_ms", "index", "notes": [...]}]
+        self.stack: list | None = None        # resolved cue stack cues (set_stack)
+        self.stack_run = 0                    # bumped by each GO: older delays/follows lapse
+        self.pending: list = []               # heap of (at, seq, kind, run, index)
+        self._seq = 0
         # Times something changed at once (a cue fired, a chase stepped). The
         # browser doesn't blend between two samples across one of these, so a
         # snap to a scene or a blackout shows as a cut, not a 100 ms fade.
@@ -65,7 +81,7 @@ class Sim:
     # ── state ──────────────────────────────────────────────────────────
     @staticmethod
     def _fade_at(fade: dict, t: float) -> dict:
-        return fade_frame(fade["start"], fade["target"], fade["ms"], None, t - fade["t0"])
+        return fade_frame(fade["start"], fade["target"], fade["ms"], fade.get("out"), t - fade["t0"])
 
     def base_at(self, t: float) -> dict:
         """The look under any effects at *t*: levels with fades in progress."""
@@ -87,12 +103,12 @@ class Sim:
 
     def _settle(self, t: float) -> None:
         """Fold finished fades into the levels."""
-        if self.look and t - self.look["t0"] >= self.look["ms"]:
+        if self.look and t - self.look["t0"] >= self.look["len"]:
             self.levels.update(self.look["target"])
             self.look = None
         keep = []
         for fade in self.fades:
-            if t - fade["t0"] >= fade["ms"]:
+            if t - fade["t0"] >= fade["len"]:
                 self.levels.update(fade["target"])
             else:
                 keep.append(fade)
@@ -115,17 +131,22 @@ class Sim:
     @staticmethod
     def _pairs(pairs) -> dict:
         out = {}
-        for ch, v in pairs or []:
+        for ch, v in (pairs.items() if isinstance(pairs, dict) else pairs or []):
             try:
                 out[int(ch)] = _clamp(v)
             except (TypeError, ValueError):
                 continue
         return out
 
-    def _start_fade(self, pairs: dict, ms: float, t: float) -> dict | None:
+    def _start_fade(self, pairs: dict, ms: float, t: float, out: float | None = None) -> dict | None:
         start = self.base_at(t)
-        fade = {"start": {ch: start.get(ch, 0) for ch in pairs}, "target": dict(pairs), "t0": t, "ms": max(0.0, ms)}
-        return fade if fade["ms"] > 0 else None
+        fade = {"start": {ch: start.get(ch, 0) for ch in pairs}, "target": dict(pairs), "t0": t,
+                "ms": max(0.0, ms), "out": None if out is None else max(0.0, out)}
+        if fade["out"] is None:
+            fade["len"] = fade["ms"]
+        else:
+            fade["len"] = fade_length_ms(fade["start"], fade["target"], fade["ms"], fade["out"])
+        return fade if fade["len"] > 0 else None
 
     # ── ops ────────────────────────────────────────────────────────────
     def apply(self, op: tuple, t: float) -> str | None:
@@ -141,7 +162,7 @@ class Sim:
                 self._freeze(self.look, t)
                 self.look = None
             self._take(pairs, t)
-            fade = self._start_fade(pairs, op[2] or 0, t)
+            fade = self._start_fade(pairs, op[2] or 0, t, op[3] if len(op) > 3 else None)
             if fade:
                 self.look = fade
             else:
@@ -185,6 +206,52 @@ class Sim:
             return f"unknown op {kind!r}"
         return None
 
+    # ── cue stacks ─────────────────────────────────────────────────────
+    def set_stack(self, cues: list) -> None:
+        self.stack = list(cues)
+
+    def _schedule(self, at: float, kind: str, index: int) -> None:
+        self._seq += 1
+        heapq.heappush(self.pending, (at, self._seq, kind, self.stack_run, index))
+
+    def stack_go(self, index: int, t: float, *, via: str = "go", go: int | None = None) -> None:
+        """GO to stack cue *index* at *t*, as app._cue_stack_go does."""
+        cue = self.stack[index] if self.stack and 0 <= index < len(self.stack) else None
+        if cue is None or not cue.get("pairs"):
+            why = "no such cue" if cue is None else (cue.get("note") or "this cue has no look")
+            self.events.append({"at_ms": t, "index": go, "cue": index, "via": via, "moved": False, "notes": [why]})
+            return
+        self.stack_run += 1
+        self.pending = []                  # a delay or follow still waiting lapses
+        if self.look:                      # the fade in progress stops where it got to
+            self._freeze(self.look, t)
+            self.look = None
+        self._cut(t)
+        notes = [n for n in (self.apply(op, t) for op in cue.get("fx_ops") or []) if n]
+        self._schedule(t + (cue.get("delay_ms") or 0), "fade", index)
+        self.events.append({"at_ms": t, "index": go, "cue": index, "via": via, "moved": True, "notes": notes})
+
+    def _stack_fade(self, index: int, at: float) -> None:
+        cue = self.stack[index]
+        self._settle(at)
+        self._cut(at)
+        self.apply(("look", cue["pairs"], cue.get("fade_ms") or 0, cue.get("fade_out_ms")), at)
+        if cue.get("follow_ms") is not None and index + 1 < len(self.stack):
+            length = self.look["len"] if self.look else 0
+            self._schedule(at + length + cue["follow_ms"], "follow", index + 1)
+
+    def _step_pending(self, t: float) -> None:
+        """Run every delayed fade and follow due by *t*, chases in between, in time order."""
+        while self.pending and self.pending[0][0] <= t:
+            at, _seq, kind, run, index = heapq.heappop(self.pending)
+            if run != self.stack_run:
+                continue
+            self._step_chases(at)
+            if kind == "fade":
+                self._stack_fade(index, at)
+            else:
+                self.stack_go(index, at, via="follow")
+
     def _next_chase_at(self) -> float | None:
         times = [c["next_at"] for c in self.chases.values()]
         return min(times) if times else None
@@ -212,6 +279,9 @@ class Sim:
     def fire(self, index: int, cue: dict, t: float) -> None:
         """Fire a cue at *t*: resolve it against the levels now, play its ops."""
         self._advance(t)
+        if "stack_go" in cue:
+            self.stack_go(cue["stack_go"], t, go=index)
+            return
         try:
             ops = self.resolve(cue, self.base_at(t)) or []
         except Exception as e:      # one bad cue must not stop the preview
@@ -221,7 +291,8 @@ class Sim:
         self.events.append({"at_ms": t, "index": index, "notes": notes})
 
     def _advance(self, t: float) -> None:
-        """Bring chases and fades up to *t*."""
+        """Bring delayed stack fades, follows, chases and fades up to *t*."""
+        self._step_pending(t)
         self._step_chases(t)
         self._settle(t)
 

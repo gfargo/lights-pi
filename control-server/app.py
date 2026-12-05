@@ -9439,6 +9439,17 @@ def preview_frames():
          "initial": "live"}         # optional: start from the rig's current
                                     # levels instead of dark ("dark", default)
 
+    Or a cue stack, GOne by hand in the drawer without going live:
+        {"stack": {"cues": [...]},  # the stack's cues (unsaved edits fine)
+         "cue_stack": 2,            # or a stored stack (id or name)
+         "gos": [{"at_ms": 0, "cue": "a1b2c3d4"}, ...]}   # GO / Back / jump:
+                                    # the cue (id or number) each press went to
+    Stack cues play as the live runner plays them (delay, fade and fade-out
+    times, follows, effect starts and stops); ``stack`` in the reply lists
+    them (id, number_text, label) and each event has ``cue`` (an index into
+    it), ``via`` ("go" or "follow") and ``moved`` (false when a cue had no
+    look, so the GO did nothing, as live).
+
     Returns ``fixtures`` (id, name, x, y, z, placed, rotation) and ``room``
     for drawing, then ``frames``: one entry per sample, each a list with one
     ``[r, g, b, level, strobe_hz]`` per fixture in ``fixtures`` order, or
@@ -9455,6 +9466,8 @@ def preview_frames():
     if not isinstance(body, dict):
         return jsonify({"success": False, "error": "Body must be a JSON object"}), 400
 
+    if "stack" in body or "cue_stack" in body:
+        return _preview_stack_frames(body)
     cue_list = None
     if body.get("cue_list") not in (None, ""):
         _, cue_list = _find_cue_list(body["cue_list"])
@@ -9472,6 +9485,12 @@ def preview_frames():
 
     last = max((c["at_ms"] for c in cues), default=0)
     default_end = max(last + PREVIEW_DEFAULT_TAIL_MS, (cue_list or {}).get("duration_ms") or 0, 1000)
+    return _preview_run(body, cues, cue_errors, default_end)
+
+
+def _preview_run(body: dict, cues: list, cue_errors: list, default_end: float, stack=None):
+    """Simulate *cues* (and a resolved cue *stack*, when given) for
+    /api/preview/frames and build its reply."""
     start_ms, err = _preview_time(body, "start_ms", 0.0)
     end_ms, err2 = _preview_time(body, "end_ms", float(default_end))
     step_ms, err3 = _preview_time(body, "step_ms", float(PREVIEW_DEFAULT_STEP_MS))
@@ -9514,7 +9533,10 @@ def preview_frames():
         strobe_ch.append(_absolute_channel(f, off) if isinstance(off, int) else None)
     room, placed = _preview_fixture_layout(fixtures, _load_stage_layout())
 
-    sim = preview_sim.Sim(_preview_resolver(fixtures), initial=levels, bpm=bpm)
+    resolve = _preview_resolver(fixtures)
+    sim = preview_sim.Sim(resolve, initial=levels, bpm=bpm)
+    if stack is not None:
+        sim.set_stack([_preview_stack_cue(c, resolve) for c in stack])
     frames = []
     for _t, out in sim.run(cues, start_ms=start_ms, end_ms=end_ms, step_ms=step_ms):
         colours = _live_fixture_colors(fixtures, out, lambda f: info[str(f["id"])])
@@ -9536,7 +9558,72 @@ def preview_frames():
         "cue_errors": cue_errors,
         "initial": initial,
         "initial_note": initial_note,
+        **({"stack": [{"id": c["id"], "number_text": cue_stack.format_cue_number(c["number"]),
+                       "label": c.get("label") or ""} for c in stack]} if stack is not None else {}),
     })
+
+
+def _preview_stack_cue(cue: dict, resolve) -> dict:
+    """A cue stack cue resolved for preview_sim.Sim.set_stack: its look's
+    levels now (as _cue_stack_go reads them at GO) and its effect triggers as
+    ops, stops first, as _cue_stack_effects runs them."""
+    try:
+        pairs = _cue_look_values(cue)
+    except Exception as e:      # noqa: BLE001 - one bad look must not stop the preview
+        pairs, note = {}, f"could not read the look: {e}"
+    else:
+        number = cue_stack.format_cue_number(cue["number"])
+        note = None if pairs else f"Cue {number} has no look: {_cue_look_label(cue)}"
+    fx = []
+    stop = cue.get("effects_stop")
+    for ref in (["all"] if stop == "all" else stop or []):
+        fx += resolve({"action": "stop_effect", "parameters": {"effect": ref}}, {})
+    for ref in cue.get("effects_start") or []:
+        fx += resolve({"action": "start_effect", "parameters": {"effect": ref}}, {})
+    return {"id": cue["id"], "pairs": pairs, "note": note, "fx_ops": fx,
+            "fade_ms": cue.get("fade_ms") or 0, "fade_out_ms": cue.get("fade_out_ms"),
+            "delay_ms": cue.get("delay_ms") or 0, "follow_ms": cue.get("follow_ms")}
+
+
+def _preview_stack_frames(body: dict):
+    """/api/preview/frames for a cue stack: see preview_frames."""
+    if "cues" in body:
+        return jsonify({"success": False, "error": "Send cues or a cue stack, not both"}), 400
+    raw = None
+    if isinstance(body.get("stack"), dict):
+        raw = body["stack"].get("cues")
+    elif body.get("cue_stack") not in (None, ""):
+        _, stored = _find_cue_stack(body["cue_stack"])
+        if stored is None:
+            return jsonify({"success": False, "error": f"Cue stack not found: {body['cue_stack']}"}), 404
+        raw = stored.get("cues", [])
+    else:
+        return jsonify({"success": False, "error": "stack must be an object with cues"}), 400
+    stack, cue_errors = cue_stack.normalize_cues(raw if raw is not None else [], _parse_time_ms)
+    if not isinstance(raw, list):
+        return jsonify({"success": False, "error": "stack cues must be an array"}), 400
+    gos = body.get("gos") or []
+    if not isinstance(gos, list):
+        return jsonify({"success": False, "error": "gos must be an array"}), 400
+    cues, last = [], 0.0
+    for i, go in enumerate(gos[:5000]):
+        if not isinstance(go, dict):
+            cue_errors.append({"index": i, "error": "each GO must be an object", "go": True})
+            continue
+        at = _parse_time_ms(go.get("at_ms", go.get("at")))
+        index = cue_stack.find_cue_index(stack, go.get("cue"))
+        if at is None or at < 0:
+            cue_errors.append({"index": i, "error": "at_ms must be a time", "go": True})
+        elif index is None:
+            cue_errors.append({"index": i, "error": f"no cue {go.get('cue')} in the stack", "go": True})
+        else:
+            cues.append({"at_ms": float(at), "stack_go": index})
+            last = max(last, float(at))
+    # Long enough for the last GO's cue and its follows to play out.
+    chain = sum((c.get("delay_ms") or 0) + max(c.get("fade_ms") or 0, c.get("fade_out_ms") or 0)
+                + (c.get("follow_ms") or 0) for c in stack)
+    default_end = last + min(chain, 10 * 60 * 1000) + PREVIEW_DEFAULT_TAIL_MS
+    return _preview_run(body, cues, cue_errors, default_end, stack=stack)
 
 
 @app.route("/api/cue_lists/<cl_id_or_name>/waveform", methods=["GET"])

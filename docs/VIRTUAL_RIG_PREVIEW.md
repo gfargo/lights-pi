@@ -82,6 +82,25 @@ Edits show up within a second, saved or not. Drag the grip at the
 top of the drawer to make it taller or shorter. On a phone the drawer sits
 above the Blackout button and the tab bar.
 
+### Cue stacks
+
+A cue stack's editor has its own **◫ Virtual rig**
+button. The drawer opens with **GO**, **Back**, a menu to jump to any cue
+and **↺** to start over. Pressing them steps through the stack on the
+virtual rig only: nothing goes to QLC+, and the live stack's position
+doesn't move.
+
+- A GO works as it does live: effects stop and start on the GO, the fade
+  before it stops where it got to, the cue waits its delay, then fades from
+  there (fade-out time for channels going down), and a follow time GOes the
+  next cue by itself.
+- Each GO is pinned to the moment it was pressed. Scrub back and press GO
+  again and the GOs after that moment are dropped.
+- Next to the clock: the cue it's on, "(follow)" when a follow got there,
+  and "(didn't GO)" for a cue with no look (a missing scene, say), which
+  doesn't move anything, as live.
+- Unsaved edits are previewed; cues are matched by number.
+
 ### Suggested cues
 
 When the timeline has cues suggested from its audio (**Suggest cues…**, PR
@@ -121,7 +140,6 @@ cost the Pi nothing.
 - Last writer wins on a channel, as on the mock bus. A QLC+ chase running on
   the real rig may mix with direct channel writes differently.
 - Beams are drawn at a fixed 40°; there's no pan, tilt or zoom.
-- Cue stacks aren't previewed yet (a GO in the drawer that doesn't go live).
 
 ### API
 
@@ -134,6 +152,20 @@ POST /api/preview/frames
  "bpm": 124,                    # optional tempo for tap/audio-speed effects
  "initial": "live"}             # optional: start from the rig's levels now (read only)
 ```
+
+For a cue stack, send `stack` (`{"cues": [...]}`, unsaved is fine) or
+`cue_stack` (a stored stack's id or name) instead of `cues`, plus the GOs:
+
+```http
+POST /api/preview/frames
+{"cue_stack": 8,
+ "gos": [{"at_ms": 0, "cue": "1"}, {"at_ms": 4000, "cue": 3}]}   # cue: number or id
+```
+
+Each GO's event carries `index` (which GO), `cue` (stack index), `via`
+(`"go"` or `"follow"`) and `moved`. The reply adds `stack` (`id`,
+`number_text`, `label` per cue). GOs that don't parse or name no cue go
+to `cue_errors` with `"go": true`.
 
 Returns `room` (metres), `background` (the plan image's version or null),
 `fixtures` (`id`, `name`, `x`, `y`, `z`, `placed`, `rotation`), `start_ms`,
