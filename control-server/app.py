@@ -9834,10 +9834,13 @@ def _fx_plan(effect: dict) -> tuple[list, set]:
     plan, channels = [], set()
     for f in ordered:
         fx = audio_react.plan_fixture(_fixture_roles(f), lambda off, f=f: _absolute_channel(f, off))
+        fx["id"] = int(f["id"])
         if sources is not None and fx["rgb"]:
             fx["cycle"] = effects.cycle_colors_for(fx["rgb"], sources)
             if len(fx["cycle"]) < 2:
                 continue
+            if effect.get("mode") == "random":
+                fx.update(effects.random_cycle(fx["cycle"], effect.get("seed"), fx["id"]))
         if effect["type"] in effects.DIMMER_TYPES:
             chans = [fx["dimmer"]] if fx["dimmer"] else fx["brightness"]
             if not chans:
@@ -10020,7 +10023,10 @@ def list_effects():
 
 def _fx_link_palettes(effect: dict) -> str | None:
     """Store a colour cycle's palettes as ids, so renaming one keeps the
-    effect. Returns an error when one doesn't exist."""
+    effect. Returns an error when one doesn't exist. A random-mode cycle
+    without a seed gets one here, kept until it's reshuffled."""
+    if effect.get("type") == "color_cycle" and effect.get("mode") == "random" and not effect.get("seed"):
+        effect["seed"] = random.randint(1, effects.MAX_SEED)
     if not effect.get("palettes"):
         return None
     found, missing = _resolve_palettes(effect["palettes"])

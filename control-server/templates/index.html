@@ -2521,7 +2521,12 @@
                         <label class="field-label fx-beat"><span id="fxBeatsLabel">Beats per cycle</span><input id="fxBeats" class="field-input" type="number" min="0.25" max="64" step="0.25" value="4"></label>
                         <label class="field-label fx-cycle" hidden>Hold at each colour <span id="fxHoldVal">0%</span><input id="fxHold" type="range" min="0" max="95" value="0" oninput="document.getElementById('fxHoldVal').textContent = this.value + '%'"></label>
                         <label class="field-label fx-size">Size <span id="fxSizeVal">100%</span><input id="fxSize" type="range" min="0" max="100" value="100" oninput="document.getElementById('fxSizeVal').textContent = this.value + '%'"></label>
-                        <label class="field-label">Spread <span id="fxSpreadVal">1 cycle</span><input id="fxSpread" type="range" min="0" max="200" value="100" oninput="document.getElementById('fxSpreadVal').textContent = (this.value / 100) + ' cycle'"></label>
+                        <label class="field-label fx-cycle" hidden>Each fixture<select id="fxCycleMode" class="field-input" onchange="fxCycleModeChanged()">
+                            <option value="together">Together</option>
+                            <option value="chase">Chase (spread)</option>
+                            <option value="random">Random order and pace</option>
+                        </select></label>
+                        <label class="field-label fx-spread">Spread <span id="fxSpreadVal">1 cycle</span><input id="fxSpread" type="range" min="0" max="200" value="100" oninput="document.getElementById('fxSpreadVal').textContent = (this.value / 100) + ' cycle'"></label>
                         <label class="field-label">Order<select id="fxOrder" class="field-input">
                             <option value="stage">Stage plan, left to right</option>
                             <option value="fixtures">Fixture order</option>
@@ -2531,7 +2536,7 @@
                             <option value="colors">A list of colours</option>
                             <option value="palettes">Colour palettes</option>
                         </select></label>
-                        <div class="field-label fx-cycle fx-cycle-row" hidden><span>Colours, in order<span class="field-hint">fades through each in turn, then back to the first</span></span>
+                        <div class="field-label fx-cycle fx-cycle-row" hidden><span>Colours, in order<span class="field-hint" id="fxCycleHint">fades through each in turn, then back to the first</span></span>
                             <span id="fxCycleColors" class="fx-color-pair fx-cycle-list"></span>
                             <span id="fxCyclePalettes" class="fx-color-pair fx-cycle-list" hidden></span>
                         </div>
@@ -3356,15 +3361,19 @@
                         ? escHtml(e.palettes.map(palName).join(' → '))
                         : e.colors.map(c => `<span class="fx-swatch" style="background:${escHtml(c)}"></span>`).join(''));
                     const where = e.groups.length ? e.groups.join(', ') : (e.fixtures.length ? `${e.fixtures.length} fixture(s)` : 'all fixtures');
+                    const cycleMode = e.mode || (e.spread > 0 ? 'chase' : 'together');
+                    const random = isCycle && cycleMode === 'random';
+                    const how = !isCycle ? '' : random ? 'random per fixture' : cycleMode;
                     return `<div class="resource-row ${e.running ? 'playing' : ''}">
                         <div class="resource-info">
                             <div class="resource-name">${escHtml(e.name)}${e.running ? ' <span class="fx-on">running</span>' : ''}</div>
-                            <div class="resource-meta">${escHtml(e.type_label)}${swatches ? ' ' + swatches : ''}<span class="sep">·</span>${escHtml(where)}<span class="sep">·</span>${escHtml(speed)}<span class="sep">·</span><code>${escHtml(e.osc)}</code></div>
+                            <div class="resource-meta">${escHtml(e.type_label)}${swatches ? ' ' + swatches : ''}<span class="sep">·</span>${escHtml(where)}${how ? `<span class="sep">·</span>${how}` : ''}<span class="sep">·</span>${escHtml(speed)}<span class="sep">·</span><code>${escHtml(e.osc)}</code></div>
                         </div>
                         <div class="resource-actions">
                             ${e.running
                                 ? `<button class="btn-stop btn-tiny" onclick="fxAct(${e.id}, 'stop')">■ Stop</button>`
                                 : `<button class="btn-go btn-tiny" onclick="fxAct(${e.id}, 'start')">▶ Start</button>`}
+                            ${random ? `<button class="btn-ghost btn-tiny" onclick="fxReshuffle(${e.id})" title="New random order and pace for every fixture">Reshuffle</button>` : ''}
                             <button class="btn-ghost btn-tiny" onclick="fxEdit(${e.id})">Edit</button>
                             <button class="btn-ghost btn-tiny" onclick="fxDelete(${e.id}, '${escJsAttr(e.name)}')" aria-label="Delete ${escHtml(e.name)}">✕</button>
                         </div>
@@ -3394,9 +3403,15 @@
             if (picked === true && cycle) {
                 // A colour cycle usually runs on seconds or minutes, all fixtures together.
                 document.getElementById('fxSpeedMode').value = 'time';
+                document.getElementById('fxCycleMode').value = 'together';
                 document.getElementById('fxSpread').value = 0;
                 document.getElementById('fxSpread').dispatchEvent(new Event('input'));
             }
+            const cycleMode = document.getElementById('fxCycleMode').value;
+            document.querySelector('.fx-spread').hidden = cycle && cycleMode !== 'chase';
+            document.getElementById('fxCycleHint').textContent = cycleMode === 'random'
+                ? 'each fixture shuffles these into its own loop, at its own pace (±20%)'
+                : 'fades through each in turn, then back to the first';
             document.querySelector('.fx-colors').hidden = type !== 'two_color';
             document.querySelectorAll('.fx-cycle').forEach(el => { el.hidden = !cycle; });
             document.querySelector('.fx-cycle-opt').hidden = !cycle;
@@ -3412,6 +3427,22 @@
             document.getElementById('fxCyclePalettes').hidden = !fromPalettes;
             if (cycle && !document.querySelector('#fxCycleColors input')) fxCycleSetColors(FX_CYCLE_DEFAULT);
             if (cycle && fromPalettes && !document.querySelector('#fxCyclePalettes select')) fxCycleSetPalettes([]);
+        }
+
+        function fxCycleModeChanged() {
+            const spread = document.getElementById('fxSpread');
+            if (document.getElementById('fxCycleMode').value === 'chase' && +spread.value === 0) {
+                spread.value = 100;
+                spread.dispatchEvent(new Event('input'));
+            }
+            fxTypeChanged();
+        }
+
+        async function fxReshuffle(id) {
+            const r = await fetch(`/api/effects/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reshuffle: true }) });
+            const d = await r.json().catch(() => ({}));
+            fxSay(r.ok ? `Reshuffled “${d.effect.name}”${d.effect.running ? ': every fixture has a new order and pace' : ''}` : (d.error || 'Couldn’t reshuffle it'), r.ok);
+            loadEffects();
         }
 
         function fxCycleSetColors(colors) {
@@ -3475,6 +3506,7 @@
                 set('fxHold', Math.round((e.hold || 0) * 100));
                 document.getElementById('fxHold').dispatchEvent(new Event('input'));
                 set('fxCycleSource', e.palettes && e.palettes.length ? 'palettes' : 'colors');
+                set('fxCycleMode', e.mode || (e.spread > 0 ? 'chase' : 'together'));
                 fxCycleSetColors(e.colors && e.colors.length ? e.colors : FX_CYCLE_DEFAULT);
                 fxCycleSetPalettes(e.palettes || []);
             }
@@ -3517,6 +3549,8 @@
                 const step = (parseFloat(document.getElementById('fxStep').value) || 30) * (+document.getElementById('fxStepUnit').value);
                 body.speed.seconds = Math.round(step * 10) / 10;
                 body.hold = (+document.getElementById('fxHold').value) / 100;
+                body.mode = document.getElementById('fxCycleMode').value;
+                if (body.mode === 'together') body.spread = 0;
                 if (document.getElementById('fxCycleSource').value === 'palettes') {
                     body.palettes = [...document.querySelectorAll('#fxCyclePalettes select')].map(s => s.value).filter(Boolean);
                     if (body.palettes.length < 2) { fxSay('Pick at least two colour palettes (save some under Palettes first)', false); return; }

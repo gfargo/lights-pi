@@ -25,10 +25,18 @@ each step spent holding the colour before fading to the next:
     {"type": "color_cycle", "colors": ["#0030ff", "#00a0a0", "#00ff40"],
      "palettes": [],                          # or palette ids, used instead of colors
      "speed": {"mode": "time", "bpm": 60, "seconds": 30},
-     "hold": 0.5, "spread": 0}                # spread 0: every fixture in unison
+     "hold": 0.5, "spread": 0,                # spread 0: every fixture in unison
+     "mode": "together",                      # "chase" uses spread; "random": see below
+     "seed": None}                            # random mode: set when saved, kept until reshuffled
+
+In random mode every fixture runs its own loop: its own shuffled order of
+the same colours, its own pace (within ±PACE_VARIATION of the time per
+colour) and its own starting point, all drawn from the effect's seed and
+the fixture's id, so a restart or a save doesn't change them.
 """
 import colorsys
 import math
+import random
 
 TYPES = {
     "dimmer_wave": "Dimmer wave",
@@ -44,6 +52,9 @@ CYCLE_SPEED_MODES = SPEED_MODES + ("time",)   # a colour cycle can also run on s
 MIN_STEP_S, MAX_STEP_S = 0.5, 3600.0          # one colour step: half a second to an hour
 MAX_CYCLE_COLORS = 16
 MAX_HOLD = 0.95
+CYCLE_MODES = ("together", "chase", "random")
+PACE_VARIATION = 0.2                          # random mode: each fixture runs 0.8x-1.2x the set pace
+MAX_SEED = 2 ** 31 - 1
 ORDERS = ("stage", "fixtures")
 MIN_BPM, MAX_BPM = 10.0, 300.0
 MAX_EFFECTS = 200
@@ -163,7 +174,27 @@ def _normalize_cycle(merged: dict, speed: dict) -> tuple[dict | None, str | None
                 or not all(_hex(c) for c in colors)):
             return None, f"colors must be 2-{MAX_CYCLE_COLORS} hex colours like #0030ff"
         colors = ["#{:02x}{:02x}{:02x}".format(*_hex(c)) for c in colors]
-    return {"seconds": seconds, "hold": hold, "colors": colors, "palettes": refs}, None
+    mode = merged.get("mode")
+    if mode in (None, ""):
+        mode = "chase" if (_num(merged.get("spread"), 0.0, 0, 4) or 0) > 0 else "together"
+    if mode not in CYCLE_MODES:
+        return None, "mode must be together, chase or random"
+    seed = merged.get("seed")
+    if merged.get("reshuffle"):
+        seed = None                           # app.py draws a new one
+    if seed in (None, ""):
+        seed = None
+    else:
+        if isinstance(seed, bool):
+            return None, f"seed must be a whole number 1-{MAX_SEED}"
+        try:
+            seed = int(seed)
+        except (TypeError, ValueError):
+            return None, f"seed must be a whole number 1-{MAX_SEED}"
+        if not 1 <= seed <= MAX_SEED:
+            return None, f"seed must be a whole number 1-{MAX_SEED}"
+    return {"seconds": seconds, "hold": hold, "colors": colors, "palettes": refs,
+            "mode": mode, "seed": seed}, None
 
 
 def find(effects: list, ref) -> dict | None:
@@ -285,6 +316,53 @@ def cycle_color(colors: list, p: float, hold: float = 0.0) -> tuple | None:
     return tuple(a[k] + (b[k] - a[k]) * t for k in range(3))
 
 
+def _no_repeats(seq: list) -> bool:
+    """True when no colour follows itself, the last into the first included."""
+    n = len(seq)
+    return n < 2 or all(seq[i] != seq[(i + 1) % n] for i in range(n))
+
+
+def shuffle_colors(colors: list, rng: random.Random, tries: int = 50) -> list:
+    """*colors* in a random order where no colour follows itself, around the
+    loop seam too. Only impossible when one colour is more than half the
+    list; then the colours are spread out as evenly as they can be."""
+    seq = list(colors)
+    if len(seq) < 2:
+        return seq
+    for _ in range(tries):
+        rng.shuffle(seq)
+        if _no_repeats(seq):
+            return seq
+    # Fallback: deal the colours, most common first, into every other slot.
+    counts: dict = {}
+    for c in seq:
+        counts[c] = counts.get(c, 0) + 1
+    ordered = [c for c, _ in sorted(counts.items(), key=lambda kv: -kv[1]) for _ in range(counts[c])]
+    out: list = [None] * len(seq)
+    slots = list(range(0, len(seq), 2)) + list(range(1, len(seq), 2))
+    for slot, c in zip(slots, ordered, strict=True):
+        out[slot] = c
+    return out
+
+
+def random_cycle(colors: list, seed: int | None, key) -> dict:
+    """One fixture's own loop in random mode: its colour order, its pace
+    (a multiplier on the time per colour, within ±PACE_VARIATION) and where
+    in the loop it starts. Stable for the same seed and fixture *key*."""
+    rng = random.Random(f"{seed or 0}:{key}")
+    order = shuffle_colors(colors, rng)
+    pace = 1.0 + rng.uniform(-PACE_VARIATION, PACE_VARIATION)
+    return {"cycle": order, "pace": pace, "offset": rng.random()}
+
+
+def cycle_phase(effect: dict, fx: dict, cycles: float, index: int, count: int) -> float:
+    """Where fixture *index* is in a colour cycle's loop (0-1)."""
+    mode = effect.get("mode", "chase")
+    if mode == "random":
+        return (cycles / max(fx.get("pace", 1.0), 0.01) + fx.get("offset", 0.0)) % 1.0
+    return phase(cycles, effect["spread"] if mode == "chase" else 0.0, index, count)
+
+
 def palette_swatch(values: dict, rgb_plans: list) -> tuple | None:
     """A colour palette's colour for a fixture it doesn't cover: the colour
     it gives the first RGB fixture it does cover (*rgb_plans* is every
@@ -365,8 +443,11 @@ def frame(effect: dict, plan: list, base: dict, cycles: float) -> dict:
                 r, g, b = colorsys.hsv_to_rgb(p, size, 1.0)
                 rgb = (r * 255, g * 255, b * 255)
             elif etype == "color_cycle":
-                rgb = cycle_color(fx.get("cycle") or [hx for c in effect["colors"] if (hx := _hex(c))],
-                                  p, effect.get("hold", 0.0))
+                cols = fx.get("cycle") or [hx for c in effect["colors"] if (hx := _hex(c))]
+                if effect.get("mode") == "random" and "pace" not in fx:
+                    fx = {**fx, **random_cycle(cols, effect.get("seed"), fx.get("id", i))}
+                    cols = fx["cycle"]
+                rgb = cycle_color(cols, cycle_phase(effect, fx, cycles, i, count), effect.get("hold", 0.0))
                 if rgb is None:
                     continue
             else:

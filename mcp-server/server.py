@@ -577,7 +577,7 @@ def create_effect(name: str, type: str = "dimmer_wave", groups: list[str] | None
                   spread: float | None = None, order: str = "stage", reverse: bool = False,
                   colors: list[str] | None = None, palettes: list[str] | None = None,
                   seconds_per_color: float | None = None, hold: float = 0.0,
-                  start: bool = False) -> dict:
+                  each_fixture: str | None = None, start: bool = False) -> dict:
     """Save an effect that runs on top of the look.
 
     type: "dimmer_wave" (smooth dip), "dimmer_pulse" (flash and decay),
@@ -592,8 +592,12 @@ def create_effect(name: str, type: str = "dimmer_wave", groups: list[str] | None
     size 0-1 is how deep it goes; spread 0 moves every fixture together,
     1 spreads one cycle across the line, in Stage-plan order left to right
     (order="fixtures" for fixture order). Spread defaults to 1, or 0 for a
-    color_cycle. A color_cycle with spread 1 makes
-    the colours chase across the rig. start=True runs it at once."""
+    color_cycle. For a color_cycle, each_fixture is "together" (unison,
+    the default), "chase" (the colours travel across the rig by spread) or
+    "random" (every fixture loops through the same colours in its own
+    shuffled order at its own pace, ±20%, so they drift and rarely line up;
+    the shuffle is saved with the effect and kept until it's reshuffled on
+    the Tools tab). start=True runs it at once."""
     speed = {"mode": speed_mode, "bpm": bpm}
     if type == "color_cycle" and seconds_per_color is not None:
         speed = {"mode": "time", "bpm": bpm, "seconds": seconds_per_color}
@@ -604,6 +608,10 @@ def create_effect(name: str, type: str = "dimmer_wave", groups: list[str] | None
         body["spread"] = spread
     if type == "color_cycle":
         body["hold"] = hold
+        if each_fixture:
+            body["mode"] = each_fixture
+            if each_fixture == "chase" and spread is None:
+                body["spread"] = 1.0
     if groups:
         body["groups"] = groups
     if colors:

@@ -196,3 +196,23 @@ def test_color_cycle_from_colours_and_palettes(rig):
     _ok(client.post("/api/effects", json={"name": "Thin", "type": "color_cycle", "fixtures": [2],
                                            "palettes": ["Deep blue", "Dim"]}))
     assert "two colour palettes" in _ok(client.post("/api/effects/thin/start"), status=400)["error"]
+
+
+def test_color_cycle_random_mode_keeps_its_seed_until_reshuffled(rig):
+    client, _, _, app_module = rig
+    made = _ok(client.post("/api/effects", json={
+        "name": "Drift", "type": "color_cycle", "mode": "random", "fixtures": [2],
+        "colors": ["#0030ff", "#00a0a0", "#00ff40"], "speed": {"mode": "time", "seconds": 60}}))["effect"]
+    seed = made["seed"]
+    assert isinstance(seed, int) and seed > 0
+    saved = _ok(client.patch("/api/effects/drift", json={"hold": 0.4}))["effect"]
+    assert saved["seed"] == seed                                 # a save doesn't reshuffle
+    _ok(client.post("/api/effects/drift/start"))
+    fixture = app_module._fx_running[made["id"]]["plan"][0]
+    assert fixture["id"] == 2 and 0.8 <= fixture["pace"] <= 1.2 and len(fixture["cycle"]) == 3
+    before = (fixture["cycle"], fixture["pace"])
+    _ok(client.post("/api/effects/drift/start"))                 # a restart: same loop
+    again = app_module._fx_running[made["id"]]["plan"][0]
+    assert (again["cycle"], again["pace"]) == before
+    new = _ok(client.patch("/api/effects/drift", json={"reshuffle": True}))["effect"]
+    assert new["seed"] != seed and new["running"]

@@ -173,7 +173,7 @@ def test_color_cycle_frame_unison_and_chase():
     assert out == {2: 0, 3: 48, 4: 255, 12: 0, 13: 48, 14: 255, 22: 0, 23: 48, 24: 255}   # unison
     # Spread 1 over three fixtures and three colours: one colour apart, so
     # the colours chase across the rig.
-    chase = {**e, "spread": 1.0}
+    chase = {**e, "spread": 1.0, "mode": "chase"}
     out = fx.frame(chase, RGB_PLAN, {}, 0.0)
     assert (out[2], out[3], out[4]) == BLUE
     assert (out[12], out[13], out[14]) == GREEN                 # one step behind: the last colour
@@ -198,3 +198,72 @@ def test_color_cycle_from_palettes_per_fixture_and_swatch():
     e = _effect(type="color_cycle", palettes=["1", "2"])
     out = fx.frame(e, plan, {}, 0.0)
     assert (out[2], out[3], out[4]) == TEAL and (out[12], out[13], out[14]) == GREEN
+
+
+# --- Colour cycle: random per-fixture mode ------------------------------
+
+SEA = [BLUE, TEAL, GREEN, (0, 128, 192), (40, 0, 255)]
+
+
+def test_normalize_cycle_modes_and_seed():
+    assert _effect(type="color_cycle", colors=["#00f", "#0f0"])["mode"] == "together"
+    assert _effect(type="color_cycle", colors=["#00f", "#0f0"], spread=1)["mode"] == "chase"
+    r = _effect(type="color_cycle", colors=["#00f", "#0f0"], mode="random", seed=1234)
+    assert r["mode"] == "random" and r["seed"] == 1234
+    assert _effect(type="color_cycle", colors=["#00f", "#0f0"], mode="random")["seed"] is None  # app.py draws one
+    again, _ = fx.normalize({"hold": 0.2}, existing={**r, "id": 4})
+    assert again["seed"] == 1234                                  # a save keeps the seed
+    reshuffled, _ = fx.normalize({"reshuffle": True}, existing={**r, "id": 4})
+    assert reshuffled["seed"] is None and "reshuffle" not in reshuffled
+    for raw, frag in [({"mode": "wild"}, "mode"), ({"seed": 0}, "seed"), ({"seed": "x"}, "seed"),
+                      ({"seed": True}, "seed"), ({"seed": 2 ** 31}, "seed")]:
+        out, err = fx.normalize({"name": "C", "type": "color_cycle", "colors": ["#00f", "#0f0"], **raw})
+        assert out is None and frag in err, (raw, err)
+
+
+def test_random_cycle_is_deterministic_per_seed_and_fixture():
+    a = fx.random_cycle(SEA, 42, 7)
+    assert a == fx.random_cycle(SEA, 42, 7)                       # same seed, same fixture: same loop
+    assert sorted(a["cycle"]) == sorted(SEA)                      # the same colours, reordered
+    others = [fx.random_cycle(SEA, 42, k) for k in range(1, 13)]
+    assert len({tuple(o["cycle"]) for o in others}) > 3           # fixtures get different orders
+    assert len({round(o["pace"], 6) for o in others}) == len(others)
+    assert fx.random_cycle(SEA, 43, 7) != a                       # a reshuffle changes it
+
+
+def test_random_cycle_never_repeats_a_colour_back_to_back():
+    dupes = [BLUE, BLUE, TEAL, GREEN, GREEN, (0, 128, 192)]       # repeats in the list itself
+    for seed in range(1, 300):
+        for colors in (SEA, dupes, [BLUE, TEAL]):
+            seq = fx.random_cycle(colors, seed, seed % 5)["cycle"]
+            assert sorted(seq) == sorted(colors)
+            assert all(seq[i] != seq[(i + 1) % len(seq)] for i in range(len(seq))), (seed, seq)
+    # Impossible (one colour is most of the list): still uses every colour, spread out.
+    seq = fx.shuffle_colors([BLUE, BLUE, BLUE, TEAL], fx.random.Random(1))
+    assert sorted(seq) == sorted([BLUE, BLUE, BLUE, TEAL])
+
+
+def test_random_paces_stay_within_bounds():
+    lo, hi = 1 - fx.PACE_VARIATION, 1 + fx.PACE_VARIATION
+    paces = [fx.random_cycle(SEA, seed, k)["pace"] for seed in range(1, 60) for k in range(8)]
+    assert all(lo <= p <= hi for p in paces)
+    assert min(paces) < 0.9 and max(paces) > 1.1                  # they really do vary
+    offsets = [fx.random_cycle(SEA, 9, k)["offset"] for k in range(8)]
+    assert all(0 <= o < 1 for o in offsets)
+
+
+def test_random_mode_frame_fixtures_drift_apart():
+    e = _effect(type="color_cycle", colors=["#0030ff", "#00a0a0", "#00ff40", "#0080c0"],
+                mode="random", seed=99)
+    plan = [{**p, "id": k} for k, p in enumerate(RGB_PLAN)]
+    first = fx.frame(e, plan, {}, 0.0)
+    assert first == fx.frame(e, plan, {}, 0.0)                    # deterministic
+    colours = {(first[r], first[g], first[b]) for r, g, b in (fx_["rgb"] for fx_ in plan)}
+    assert len(colours) > 1                                       # not in unison
+    # Precomputed (as app.py does) and computed in the frame agree.
+    pre = [{**p, **fx.random_cycle([fx._hex(c) for c in e["colors"]], 99, p["id"])} for p in plan]
+    for cycles in (0.0, 0.37, 2.9):
+        assert fx.frame(e, pre, {}, cycles) == fx.frame(e, plan, {}, cycles)
+    # Each fixture's own loop: it comes back to its start after pace cycles.
+    p0 = pre[0]
+    assert fx.cycle_phase(e, p0, p0["pace"] * 3, 0, 3) == pytest.approx(p0["offset"])

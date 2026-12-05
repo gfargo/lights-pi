@@ -53,10 +53,19 @@ crossfades to the next, and the last fades back to the first.
 - **Hold at each colour:** the share of each step that sits on the colour
   before fading on. 0% fades all the time; 50% with 2 minutes a colour
   holds for a minute, then fades for a minute.
-- **Spread:** 0 (the default) moves every fixture together. Above 0 the
-  colours chase across the rig: at 1, one whole loop is spread across the
-  line, so with three colours on three fixtures each fixture is one colour
-  ahead of the next.
+- **Each fixture:**
+  - **Together** (the default): every fixture shows the same colour.
+  - **Chase:** the colours travel across the rig, set by **Spread**. At 1,
+    one whole loop is spread across the line, so with three colours on
+    three fixtures each fixture is one colour ahead of the next.
+  - **Random:** every fixture runs its own loop through the same colours
+    (or palettes): its own shuffled order, its own pace (within ±20% of
+    the time per colour) and its own starting point, so the rig drifts and
+    fixtures rarely line up. A fixture never gets the same colour twice in
+    a row, including from the end of its loop back to the start (unless
+    one colour fills more than half the list). The randomness comes from a
+    seed saved with the effect, so a restart or a save keeps every
+    fixture's loop; **Reshuffle** on the effect's row picks a new seed.
 
 Size does nothing for a colour cycle.
 
@@ -104,8 +113,12 @@ A colour cycle:
 ```json
 {"name": "Sea", "type": "color_cycle", "groups": ["back"],
  "colors": ["#0030ff", "#00a0a0", "#00ff40"],
- "speed": {"mode": "time", "seconds": 120}, "hold": 0.5, "spread": 0}
+ "speed": {"mode": "time", "seconds": 120}, "hold": 0.5, "mode": "together"}
 ```
+
+`mode` is `together`, `chase` (uses `spread`) or `random`. A random cycle
+gets a `seed` when it's saved; PATCH `{"reshuffle": true}` draws a new one
+(or set `seed` yourself, 1 to 2147483647, to bring back a shuffle you liked).
 
 Use `"palettes": ["Deep blue", "Teal", 7]` (names or ids, at least two)
 instead of `colors` to take the colours from palettes; they're stored as
