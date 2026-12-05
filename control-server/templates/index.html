@@ -857,17 +857,19 @@
         .tl-menu button.danger:hover { color: var(--signal-red); }
 
         /* Suggested cues (from the audio), shown but not yet added */
-        .tl-content.has-suggest { height: 214px; }
-        .tl-suggest { position: absolute; left: 0; right: 0; top: 180px; height: 30px; }
+        .tl-content.has-suggest { height: 228px; }
+        /* Two rows: spans (builds) on top, single moments below, so neither hides the other. */
+        .tl-suggest { position: absolute; left: 0; right: 0; top: 180px; height: 44px; }
         .tl-suggest[hidden] { display: none; }
         .tl-sug {
-            position: absolute; top: 0; height: 100%; min-width: 14px; padding: 0 0.3rem;
+            position: absolute; top: 0; height: 100%; min-width: 14px; min-height: 0; padding: 0 0.3rem;
             background: var(--suggest-faint); border: 1px dashed var(--suggest); color: var(--suggest);
             font-family: var(--font-mono); font-size: var(--fs-meta); line-height: 1; text-align: left;
             white-space: nowrap; overflow: visible; display: flex; align-items: center; cursor: pointer;
         }
         .tl-sug > span { overflow: hidden; text-overflow: ellipsis; }
-        .tl-sug.point { width: 14px; padding: 0; justify-content: center; margin-left: -7px; }
+        .tl-sug.span { top: 0; height: 20px; }
+        .tl-sug.point { top: 22px; height: 22px; width: 14px; padding: 0; justify-content: center; margin-left: -7px; }
         .tl-sug::before {
             content: ""; position: absolute; left: -1px; bottom: calc(100% + 1px); height: 80px;
             border-left: 1px dashed var(--suggest-soft); pointer-events: none;
@@ -891,19 +893,26 @@
         .tl-chip.on { border-color: var(--suggest); color: var(--suggest); }
         .sug-source { font-size: var(--fs-small); color: var(--paper-80); margin: 0.5rem 0 0.25rem; }
         .sug-summary { font-family: var(--font-mono); font-size: var(--fs-small); color: var(--suggest); margin: 0 0 0.75rem; }
-        .sug-rows { display: flex; flex-direction: column; gap: 0.5rem; }
-        .sug-row {
-            display: grid; grid-template-columns: 9rem 9rem 1fr; gap: 0.5rem; align-items: center;
-            padding: 0.5rem 0; border-top: 1px solid var(--rule);
-        }
-        .sug-row .sug-kind { font-weight: 600; font-size: var(--fs-body); }
-        .sug-row .sug-count { display: block; font-weight: 400; font-family: var(--font-mono); font-size: var(--fs-meta); color: var(--paper-50); }
-        .sug-row .sug-extra { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; font-size: var(--fs-small); color: var(--paper-60); }
-        .sug-row .sug-extra label { display: inline-flex; align-items: center; gap: 0.35rem; }
-        .sug-row .sug-extra input.field-input { width: 5em; min-height: 36px; }
-        .sug-row .sug-extra select.field-input { width: auto; min-height: 36px; }
-        .sug-row .sug-hint { grid-column: 1 / -1; font-size: var(--fs-meta); color: var(--paper-50); margin: 0; }
-        .sug-row .field-input { min-height: 40px; }
+        .sug-rows { display: flex; flex-direction: column; }
+        .sug-row { display: flex; flex-direction: column; gap: 0.4rem; padding: 0.65rem 0; border-top: 1px solid var(--rule); }
+        .sug-row.unavailable { opacity: 0.55; }
+        .sug-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
+        .sug-kind { font-weight: 600; font-size: var(--fs-body); }
+        .sug-glyph { display: inline-block; min-width: 1.4em; text-align: center; font-family: var(--font-mono); color: var(--suggest); border: 1px dashed var(--suggest); margin-right: 0.35rem; }
+        .sug-count { margin-left: 0.5rem; font-weight: 400; font-family: var(--font-mono); font-size: var(--fs-meta); color: var(--paper-50); }
+        .sug-opts, .sug-layer { display: flex; flex-wrap: wrap; gap: 0.4rem 0.6rem; align-items: center; font-size: var(--fs-small); color: var(--paper-60); }
+        .sug-layers { display: flex; flex-direction: column; gap: 0.35rem; }
+        .sug-layer { padding: 0.35rem 0.5rem; background: var(--ink); border: 1px solid var(--rule); border-left: 2px solid var(--suggest-soft); }
+        .sug-layer.unset { border-left-color: var(--signal-amber); }
+        .sug-layer label, .sug-opts label { display: inline-flex; align-items: center; gap: 0.35rem; }
+        .sug-layer .field-input, .sug-opts .field-input { min-height: 36px; width: auto; }
+        .sug-layer input.field-input { width: 4.5em; }
+        .sug-layer .sug-type { width: 8.5rem; }
+        .sug-layer .sug-value { min-width: 10rem; max-width: 16rem; }
+        .sug-layer .sug-note { font-size: var(--fs-meta); color: var(--paper-40); }
+        .sug-layer .sug-remove { margin-left: auto; }
+        .sug-add { align-self: flex-start; }
+        .sug-hint { font-size: var(--fs-meta); color: var(--paper-50); margin: 0; }
         .sug-empty { color: var(--signal-amber); font-size: var(--fs-small); }
 
         /* ── Chase step list ── */
@@ -1375,9 +1384,7 @@
             .tl-toolbar .btn-tiny, .tl-head-actions .btn-tiny, .tl-inspector .btn-tiny { min-height: var(--hit); }
             .tl-head-actions { justify-content: flex-start; }
             .tl-inspector-row { grid-template-columns: 1fr 1fr; }
-            .sug-row { grid-template-columns: 1fr 1fr; }
-            .sug-row .sug-kind { grid-column: 1 / -1; }
-            .sug-row .sug-extra { grid-column: 1 / -1; }
+            .sug-layer .sug-type, .sug-layer .sug-value { width: 100%; max-width: none; }
             .tl-inspector-row > :last-child { grid-column: 1 / -1; }
             .tl-grip { width: 28px; left: -8px; }
             .cue-row {
@@ -6622,6 +6629,8 @@
             tlSetStatus(`Reading ${file.name}…`);
             try {
                 const buffer = await tlDecodeAudio(file);
+                tlSetStatus(`Analysing ${file.name}…`);
+                await new Promise(res => setTimeout(res, 30));
                 const durationMs = Math.round(buffer.duration * 1000);
                 const resolution = Math.max(50, Math.ceil(durationMs / TL.WAVE_MAX_BUCKETS));
                 const peaks = tlComputePeaks(buffer, resolution);
@@ -6662,22 +6671,31 @@
            reads the decoded audio or the stored waveform and proposes cues. Nothing
            goes to the rig, and nothing is saved until the cues are added and saved. */
         const SUG_KINDS = {
-            drop:     { label: 'Drops',      glyph: 'D', hint: 'Sudden jumps in loudness, like a chorus or drop landing.' },
-            pullback: { label: 'Pull-backs', glyph: 'P', hint: 'Where it falls quiet: a breakdown, a verse, the end.' },
-            build:    { label: 'Builds',     glyph: 'B', hint: 'Loudness climbing over several seconds. Scenes and palettes fade across the whole build; a strobe runs to its end.' },
-            hit:      { label: 'Hits',       glyph: 'H', hint: 'The strongest single hits (drums, accents), nudged onto the beat.' },
-            beat:     { label: 'Beats',      glyph: '•', hint: 'On the beat grid, in the louder parts only.' },
+            drop:     { label: 'Drops',          glyph: 'D', hint: 'Sudden jumps in loudness, like a chorus or drop landing. The hover says which band jumped most (a bass drop, say).' },
+            pullback: { label: 'Pull-backs',     glyph: 'P', hint: 'Where it falls quiet: a breakdown, a verse, the end.' },
+            build:    { label: 'Builds',         glyph: 'B', hint: 'Loudness climbing for 4 s or more, or a riser in the highs. Fades, intensity, strobes and effects last the whole build.' },
+            hit:      { label: 'Hits',           glyph: 'H', hint: 'The strongest single hits across the whole spectrum, nudged onto the beat.' },
+            low:      { label: 'Kick / bass',    glyph: 'K', hint: 'Hits in the lows (30–150 Hz): kick drums and bass notes, nudged onto the beat.', band: true },
+            mid:      { label: 'Snare / mids',   glyph: 'S', hint: 'Hits in the mids (150 Hz–2 kHz): snares, claps, stabs, vocal entries.', band: true },
+            high:     { label: 'Hats / highs',   glyph: 'C', hint: 'Hits in the highs (2–8 kHz): hi-hats, cymbals, shakers.', band: true },
+            beat:     { label: 'Beats',          glyph: '•', hint: 'The tracked beat (it follows small tempo drifts), in the louder parts only.' },
         };
         const SUG_TYPES = [
-            ['off', 'Nothing'], ['scene', 'Scene'], ['palette', 'Palette'], ['effect', 'Start effect'],
-            ['stop_effect', 'Stop effect'], ['strobe', 'Strobe'], ['blackout', 'Blackout'],
+            ['scene', 'Scene'], ['palette', 'Palette'], ['intensity', 'Intensity'], ['strobe', 'Strobe'],
+            ['effect', 'Effect'], ['stop_effect', 'Stop effect'], ['blackout', 'Blackout'],
         ];
+        const SUG_LAYER_DEFAULTS = {
+            scene: { value: '', fade_ms: 0 }, palette: { value: '', fade_ms: 0 },
+            intensity: { level: 100, fade_ms: 0, back_level: '', length_ms: 250 },
+            strobe: { rate: 12, length_ms: 150 }, effect: { value: '', length_ms: 0 },
+            stop_effect: { value: '' }, blackout: {},
+        };
         const SUG_STORE = 'lightsPi.suggestMapping';
 
         function tlSugMapping() {
-            const base = AudioCues.defaultMapping();
             let saved = {};
             try { saved = JSON.parse(localStorage.getItem(SUG_STORE) || '{}') || {}; } catch (e) { saved = {}; }
+            const base = AudioCues.normalizeMapping(saved);
             const known = {
                 scene: new Set(allScenesData.map(x => x.name)),
                 palette: new Set(allPalettes.map(x => x.name)),
@@ -6685,10 +6703,8 @@
             };
             known.stop_effect = known.effect;
             for (const k of Object.keys(base)) {
-                const m = { ...base[k], ...(saved[k] || {}) };
                 // A scene/palette/effect that no longer exists falls back to "pick one".
-                if (known[m.type] && m.value && !known[m.type].has(m.value)) m.value = '';
-                base[k] = m;
+                base[k].layers = base[k].layers.map(l => (known[l.type] && l.value && !known[l.type].has(l.value) ? { ...l, value: '' } : l));
             }
             return base;
         }
@@ -6743,6 +6759,9 @@
             try {
                 const buffer = await tlDecodeAudio(file);
                 if (tl !== ed) return;
+                document.getElementById('sugSource').textContent = `Analysing ${file.name}…`;
+                await new Promise(res => setTimeout(res, 30));
+                if (tl !== ed) return;
                 tl.audioEnv = { env: tlAudioEnvelope(buffer), name: file.name };
                 tlSugAnalyse();
                 tlRenderSuggestDialog();
@@ -6759,6 +6778,40 @@
             return first + list.map(x => `<option value="${escHtml(x.name)}" ${x.name === value ? 'selected' : ''}>${escHtml(x.name)}</option>`).join('');
         }
 
+        // One layer's controls. Numbers are stored as ms; fades are typed in seconds.
+        function tlSugLayerHtml(kind, i, layer) {
+            const isBuild = kind === 'build';
+            const at = `'${kind}',${i}`;
+            const typeOpts = SUG_TYPES.map(([v, label]) => `<option value="${v}" ${v === layer.type ? 'selected' : ''}>${label}</option>`).join('');
+            const parts = [`<select class="field-input sug-type" aria-label="${SUG_KINDS[kind].label} layer ${i + 1}: what it does" onchange="tlSugLayerType(${at},this.value)">${typeOpts}</select>`];
+            const num = (field, value, unit, label, conv = 'ms') => {
+                const shown = value === '' || value == null ? '' : conv === 's' ? value / 1000 : value;
+                const parse = conv === 's' ? `this.value===''?'':Math.max(0,Math.round(parseFloat(this.value)*1000))||0` : `this.value===''?'':Math.max(0,parseFloat(this.value))||0`;
+                return `<label>${label} <input class="field-input" inputmode="decimal" value="${shown}" onchange="tlSugLayerSet(${at},'${field}',${parse})">${unit ? ' ' + unit : ''}</label>`;
+            };
+            if (['scene', 'palette', 'effect', 'stop_effect'].includes(layer.type)) {
+                parts.push(`<select class="field-input sug-value" aria-label="${SUG_KINDS[kind].label} layer ${i + 1}: which" onchange="tlSugLayerSet(${at},'value',this.value)">${tlSugValueOptions(layer.type, layer.value)}</select>`);
+            }
+            if (layer.type === 'scene' || layer.type === 'palette') parts.push(isBuild ? '<span>fades over the build</span>' : num('fade_ms', layer.fade_ms || 0, 's', 'Fade', 's'));
+            if (layer.type === 'effect') parts.push(isBuild ? '<span>for the build</span>' : num('length_ms', layer.length_ms || 0, 's', 'Stop after', 's') + '<span class="sug-note">0 = keep running</span>');
+            if (layer.type === 'strobe') {
+                parts.push(num('rate', layer.rate || 12, 'Hz', 'Rate'));
+                parts.push(isBuild ? '<span>for the build</span>' : num('length_ms', layer.length_ms || 150, 'ms', 'for'));
+            }
+            if (layer.type === 'intensity') {
+                parts.push(num('level', layer.level != null ? layer.level : 100, '%', 'To'));
+                if (isBuild) parts.push('<span>over the build</span>');
+                else {
+                    parts.push(num('fade_ms', layer.fade_ms || 0, 's', 'over', 's'));
+                    parts.push(num('back_level', layer.back_level, '%', 'then back to'));
+                    parts.push(num('length_ms', layer.length_ms || 250, 'ms', 'after'));
+                }
+            }
+            const ready = !['scene', 'palette', 'effect'].includes(layer.type) || layer.value;
+            return `<div class="sug-layer${ready ? '' : ' unset'}">${parts.join('')}
+                    <button class="btn-ghost btn-tiny sug-remove" onclick="tlSugRemoveLayer(${at})" aria-label="Remove this layer">✕</button></div>`;
+        }
+
         function tlRenderSuggestDialog() {
             const a = tl.sugAnalysis;
             const r = a.result;
@@ -6766,64 +6819,90 @@
             document.getElementById('sugPickLabel').textContent = a.fine ? 'Analyse another file…' : 'Analyse the audio file…';
             const { counts, suggestions } = AudioCues.proposeCues(r, tl.sugMapping);
             const tempo = r.tempo && r.tempo.bpm ? `≈ ${Math.round(r.tempo.bpm)} BPM${r.tempo.confidence < 0.15 ? ' (unsure)' : ''}` : 'no steady beat found';
-            document.getElementById('sugSummary').textContent =
-                `${tlFormat(r.durationMs)} · ${tempo} · ${counts.drop} drop${counts.drop === 1 ? '' : 's'} · ${counts.build} build${counts.build === 1 ? '' : 's'} · ${counts.pullback} pull-back${counts.pullback === 1 ? '' : 's'} · ${counts.hit} hits`;
+            const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+            let summary = `${tlFormat(r.durationMs)} · ${tempo} · ${plural(counts.drop, 'drop')} · ${plural(counts.build, 'build')} · ${plural(counts.pullback, 'pull-back')}`;
+            if (r.bandOnsets) summary += ` · onsets: ${r.bandOnsets.low.length} low, ${r.bandOnsets.mid.length} mid, ${r.bandOnsets.high.length} high`;
+            document.getElementById('sugSummary').textContent = summary;
             const rows = Object.keys(SUG_KINDS).map(kind => {
                 const info = SUG_KINDS[kind];
                 const m = tl.sugMapping[kind];
-                const typeOpts = SUG_TYPES.map(([v, label]) => `<option value="${v}" ${v === m.type ? 'selected' : ''}>${label}</option>`).join('');
-                const needsValue = ['scene', 'palette', 'effect', 'stop_effect'].includes(m.type);
-                const value = needsValue
-                    ? `<select class="field-input" aria-label="${info.label}: which ${m.type.replace('_', ' ')}" onchange="tlSugSet('${kind}','value',this.value)">${tlSugValueOptions(m.type, m.value)}</select>`
-                    : '<span></span>';
-                const extras = [];
-                if ((m.type === 'scene' || m.type === 'palette') && kind !== 'build') {
-                    extras.push(`<label>Fade <input class="field-input" inputmode="decimal" value="${m.fade_ms ? m.fade_ms / 1000 : 0}" onchange="tlSugSet('${kind}','fade_ms',Math.max(0,Math.round(parseFloat(this.value||'0')*1000))||0)"> s</label>`);
+                const used = suggestions.filter(s => s.kind === kind).length;
+                const unavailable = info.band && !r.bandOnsets;
+                let countText = unavailable ? 'needs the audio file' : `${counts[kind]} found`;
+                if (!unavailable) {
+                    if (!m.layers.length) countText += ' · off';
+                    else if (!used && counts[kind]) countText += ' · set up a layer';
+                    else if (used !== counts[kind]) countText += ` · ${used} used`;
                 }
-                if (m.type === 'strobe') {
-                    extras.push(`<label>Rate <input class="field-input" inputmode="numeric" value="${m.rate || 12}" onchange="tlSugSet('${kind}','rate',Math.min(20,Math.max(1,parseInt(this.value,10)||12)))"> Hz</label>`);
-                    if (kind !== 'build') extras.push(`<label>for <input class="field-input" inputmode="numeric" value="${m.length_ms || 150}" onchange="tlSugSet('${kind}','length_ms',Math.max(50,parseInt(this.value,10)||150))"> ms</label>`);
-                }
-                if (kind === 'hit') {
+                const opts = [];
+                if (['hit', 'low', 'mid', 'high'].includes(kind)) {
                     const sens = m.sensitivity || 'medium';
-                    extras.push(`<label>How many <select class="field-input" onchange="tlSugSet('hit','sensitivity',this.value)">
-                        <option value="low" ${sens === 'low' ? 'selected' : ''}>Few (biggest only)</option>
-                        <option value="medium" ${sens === 'medium' ? 'selected' : ''}>Some</option>
-                        <option value="high" ${sens === 'high' ? 'selected' : ''}>Many</option></select></label>`);
+                    opts.push(`<label>How many <select class="field-input" onchange="tlSugKindSet('${kind}','sensitivity',this.value)">
+                        ${[['low', 'Few (biggest only)'], ['medium', 'Some'], ['high', 'Many'], ['all', 'Nearly all']].map(([v, l]) => `<option value="${v}" ${v === sens ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`);
                 }
                 if (kind === 'beat') {
                     const every = +m.every || 4;
-                    extras.push(`<label>Every <select class="field-input" onchange="tlSugSet('beat','every',parseInt(this.value,10))">
+                    opts.push(`<label>Every <select class="field-input" onchange="tlSugKindSet('beat','every',parseInt(this.value,10))">
                         ${[1, 2, 4, 8].map(n => `<option value="${n}" ${n === every ? 'selected' : ''}>${n === 4 ? '4 beats (bar)' : n === 1 ? 'beat' : n + ' beats'}</option>`).join('')}</select></label>`);
                 }
-                const used = suggestions.filter(s => s.kind === kind).length;
-                let countText = `${counts[kind]} found`;
-                if (m.type === 'off') countText += ' · off';
-                else if (needsValue && m.type !== 'stop_effect' && !m.value) countText += ' · pick one';
-                else if (used !== counts[kind]) countText += ` · ${used} used`;
-                return `<div class="sug-row">
-                        <div class="sug-kind">${info.label}<span class="sug-count">${countText}</span></div>
-                        <select class="field-input" aria-label="${info.label}: what to do" onchange="tlSugSet('${kind}','type',this.value)">${typeOpts}</select>
-                        ${value}
-                        ${extras.length ? `<div class="sug-extra">${extras.join('')}</div>` : ''}
+                const layers = m.layers.map((l, i) => tlSugLayerHtml(kind, i, l)).join('');
+                return `<div class="sug-row${unavailable ? ' unavailable' : ''}">
+                        <div class="sug-head">
+                            <div class="sug-kind"><span class="sug-glyph">${info.glyph}</span> ${info.label}<span class="sug-count">${countText}</span></div>
+                            <div class="sug-opts">${opts.join('')}</div>
+                        </div>
+                        <div class="sug-layers">${layers}</div>
+                        <button class="btn-ghost btn-tiny sug-add" onclick="tlSugAddLayer('${kind}')">+ ${m.layers.length ? 'Layer' : 'Do something'}</button>
                         <p class="sug-hint">${info.hint}</p>
                     </div>`;
             }).join('');
             document.getElementById('sugRows').innerHTML = rows;
             const total = suggestions.length;
-            document.getElementById('sugFooterNote').textContent = total ? '' : 'Nothing to show yet: pick what at least one kind does.';
+            document.getElementById('sugFooterNote').textContent = total ? '' : 'Nothing to show yet: give at least one kind a layer.';
             const btn = document.getElementById('sugShow');
             btn.disabled = !total;
             btn.textContent = total ? `Show ${total} on the timeline` : 'Show on timeline';
         }
 
-        function tlSugSet(kind, field, value) {
+        function tlSugChanged() { tlSugSaveMapping(); tlRenderSuggestDialog(); }
+
+        function tlSugKindSet(kind, field, value) {
             if (!tl || !tl.sugMapping) return;
-            const m = { ...tl.sugMapping[kind], [field]: value };
-            if (field === 'type') m.value = '';
-            tl.sugMapping[kind] = m;
-            tlSugSaveMapping();
-            tlRenderSuggestDialog();
+            tl.sugMapping[kind] = { ...tl.sugMapping[kind], [field]: value };
+            tlSugChanged();
+        }
+
+        function tlSugLayerSet(kind, i, field, value) {
+            if (!tl || !tl.sugMapping) return;
+            const layers = tl.sugMapping[kind].layers.slice();
+            layers[i] = { ...layers[i], [field]: value };
+            tl.sugMapping[kind] = { ...tl.sugMapping[kind], layers };
+            tlSugChanged();
+        }
+
+        function tlSugLayerType(kind, i, type) {
+            if (!tl || !tl.sugMapping) return;
+            const layers = tl.sugMapping[kind].layers.slice();
+            layers[i] = { type, ...SUG_LAYER_DEFAULTS[type] };
+            tl.sugMapping[kind] = { ...tl.sugMapping[kind], layers };
+            tlSugChanged();
+        }
+
+        function tlSugAddLayer(kind) {
+            if (!tl || !tl.sugMapping) return;
+            // A sensible first layer per kind; later layers default to a strobe.
+            const first = { drop: 'scene', pullback: 'scene', build: 'intensity', hit: 'strobe', low: 'intensity', mid: 'strobe', high: 'palette', beat: 'palette' }[kind];
+            const type = tl.sugMapping[kind].layers.length ? 'strobe' : first;
+            const layer = { type, ...SUG_LAYER_DEFAULTS[type] };
+            if (type === 'intensity' && kind !== 'build') { layer.back_level = 70; layer.length_ms = 200; }
+            tl.sugMapping[kind] = { ...tl.sugMapping[kind], layers: [...tl.sugMapping[kind].layers, layer] };
+            tlSugChanged();
+        }
+
+        function tlSugRemoveLayer(kind, i) {
+            if (!tl || !tl.sugMapping) return;
+            tl.sugMapping[kind] = { ...tl.sugMapping[kind], layers: tl.sugMapping[kind].layers.filter((_, j) => j !== i) };
+            tlSugChanged();
         }
 
         function timelineShowSuggestions() {
@@ -6838,8 +6917,15 @@
 
         function tlSugSummaryText(s) {
             const info = SUG_KINDS[s.kind];
-            const what = s.cues.map(c => tlCueLabel(c)).join(', then ');
-            return `${info.label.replace(/s$/, '')} at ${tlFormat(s.at_ms)}${s.end_ms ? ' to ' + tlFormat(s.end_ms) : ''}: ${what}`;
+            const what = s.cues.map(c => (c.at_ms !== s.at_ms ? `at ${tlFormat(c.at_ms)} ` : '') + tlCueLabel(c)).join(', ');
+            let name = info.label.replace(/s$/, '');
+            const bands = s.info && s.info.bands;
+            if (bands && (s.kind === 'drop' || s.kind === 'pullback')) {
+                const [band, db] = Object.entries(bands).sort((x, y) => (s.kind === 'drop' ? y[1] - x[1] : x[1] - y[1]))[0];
+                name += ` (mostly the ${band === 'low' ? 'bass' : band === 'mid' ? 'mids' : 'highs'}, ${db > 0 ? '+' : ''}${db} dB)`;
+            }
+            if (s.kind === 'build' && s.info && s.info.riser) name += ' (a riser in the highs)';
+            return `${name} at ${tlFormat(s.at_ms)}${s.end_ms ? ' to ' + tlFormat(s.end_ms) : ''}: ${what}`;
         }
 
         function tlRenderSuggest() {
@@ -6861,7 +6947,7 @@
                 const span = s.end_ms != null ? Math.max(14, tlX(s.end_ms) - left) : null;
                 const title = tlSugSummaryText(s) + (s.accepted ? '. Click to skip it.' : '. Skipped; click to keep it.');
                 const text = span != null && span > 60 ? `${info.glyph} ${tlCueLabel(s.cues[0])}` : info.glyph;
-                return `<button type="button" class="tl-sug kind-${s.kind}${span == null ? ' point' : ''}${s.accepted ? '' : ' skipped'}"
+                return `<button type="button" class="tl-sug kind-${s.kind}${span == null ? ' point' : ' span'}${s.accepted ? '' : ' skipped'}"
                             style="left:${left}px;${span != null ? `width:${span}px;` : ''}" aria-pressed="${s.accepted}"
                             title="${escHtml(title)}" aria-label="${escHtml(title)}" onclick="timelineToggleSuggestion('${s.id}')"><span>${escHtml(text)}</span></button>`;
             }).join('');

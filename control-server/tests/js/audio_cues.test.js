@@ -28,13 +28,57 @@ function synth(seconds, { bpm = 120, bed = () => 0.05, click = () => 0.6, offset
     return x;
 }
 
+test('fft: a pure tone lands in its bin', () => {
+    const N = 64, re = new Float64Array(N), im = new Float64Array(N);
+    for (let i = 0; i < N; i++) re[i] = Math.cos(2 * Math.PI * 5 * i / N);
+    AC._fft(re, im);
+    const mag = Array.from(re, (r, i) => Math.hypot(r, im[i]));
+    assert.ok(Math.abs(mag[5] - N / 2) < 1e-9 && Math.abs(mag[59] - N / 2) < 1e-9);
+    assert.ok(mag.every((v, i) => i === 5 || i === 59 || v < 1e-9));
+});
+
 test('envelopeFromChannels: one frame per hop, RMS of a constant', () => {
     const x = new Float32Array(SR).fill(0.5);
     const env = AC.envelopeFromChannels([x], SR, 10);
     assert.equal(env.rms.length, 100);
     assert.equal(env.hopMs, 10);
     assert.ok(Math.abs(env.rms[50] - 0.5) < 1e-6);
-    assert.ok(env.hp[50] < 1e-6, 'a constant has no high-pass energy');
+    assert.ok(env.flux.high[50] < 1e-6, 'a constant has no onsets');
+});
+
+test('envelopeFromChannels: tones land in their band; 44.1 kHz is decimated', () => {
+    const sr = 44100, n = sr;
+    const tone = (hz) => Float32Array.from({ length: n }, (_, i) => 0.5 * Math.sin(2 * Math.PI * hz * i / sr));
+    const share = (env, f) => { const b = env.bands; const t = b.low[f] + b.mid[f] + b.high[f]; return [b.low[f] / t, b.mid[f] / t, b.high[f] / t]; };
+    const low = AC.envelopeFromChannels([tone(80)], sr, 10);
+    const mid = AC.envelopeFromChannels([tone(800)], sr, 10);
+    const high = AC.envelopeFromChannels([tone(5000)], sr, 10);
+    assert.ok(Math.abs(low.hopMs - 10) < 0.1);
+    assert.ok(share(low, 50)[0] > 0.9, 'an 80 Hz tone is in the low band');
+    assert.ok(share(mid, 50)[1] > 0.9, 'an 800 Hz tone is in the mid band');
+    assert.ok(share(high, 50)[2] > 0.9, 'a 5 kHz tone is in the high band');
+    assert.ok(Math.abs(high.centroid[50] - 5000) < 200, `centroid ${high.centroid[50]}`);
+});
+
+test('band onsets: kicks show in the low band, hats in the high band', () => {
+    const sr = 22050, secs = 8, n = sr * secs;
+    const x = new Float32Array(n);
+    const r = rng(3);
+    for (let i = 0; i < n; i++) x[i] = 0.002 * r();
+    const kicks = [500, 1500, 2500, 3500, 4500, 5500, 6500];
+    const hats = [1000, 2000, 3000, 4000, 5000, 6000, 7000];
+    for (const ms of kicks) { const s0 = Math.round(ms / 1000 * sr); for (let k = 0; k < 4000; k++) x[s0 + k] += 0.8 * Math.exp(-k / 1200) * Math.sin(2 * Math.PI * 60 * k / sr); }
+    for (const ms of hats) {
+        const s0 = Math.round(ms / 1000 * sr);
+        let prev = 0;
+        for (let k = 0; k < 1500; k++) { const v = r(); x[s0 + k] += 0.3 * Math.exp(-k / 300) * (v - prev); prev = v; }
+    }
+    const a = AC.analyse(AC.envelopeFromChannels([x], sr, 10));
+    const near = (list, targets) => targets.filter(t => list.some(o => Math.abs(o.ms - t) <= 30)).length;
+    assert.ok(near(a.bandOnsets.low, kicks) >= 6, `low onsets ${JSON.stringify(a.bandOnsets.low.map(o => o.ms))}`);
+    assert.ok(near(a.bandOnsets.high, hats) >= 6, `high onsets ${JSON.stringify(a.bandOnsets.high.map(o => o.ms))}`);
+    const strongLow = a.bandOnsets.low.filter(o => o.strength > 0.3).map(o => o.ms);
+    assert.ok(near(strongLow.map(ms => ({ ms })), hats) <= 1, 'hats barely register as kicks');
 });
 
 test('envelopeFromChannels: averages channels to mono', () => {
@@ -43,12 +87,13 @@ test('envelopeFromChannels: averages channels to mono', () => {
     assert.ok(env.rms[3] < 1e-6, 'opposite channels cancel');
 });
 
-test('envelopeFromPeaks: accepts objects and pairs, no high-pass band', () => {
+test('envelopeFromPeaks: accepts objects and pairs, no spectrum', () => {
     const a = AC.envelopeFromPeaks([{ peak: 0.9, rms: 0.4 }, { peak: 0.2, rms: 0.1 }], 50);
     const b = AC.envelopeFromPeaks([[0.9, 0.4], [0.2, 0.1]], 50);
     assert.deepEqual(Array.from(a.rms).map(v => +v.toFixed(3)), [0.4, 0.1]);
     assert.deepEqual(Array.from(b.rms).map(v => +v.toFixed(3)), [0.4, 0.1]);
-    assert.equal(a.hp, null);
+    assert.equal(a.flux, null);
+    assert.equal(a.bands, null);
     assert.equal(a.hopMs, 50);
 });
 
@@ -85,6 +130,23 @@ for (const bpm of [96, 120, 128, 140]) {
         assert.ok(near.length >= grid.length * 0.8, `${near.length}/${grid.length} beats on the clicks`);
     });
 }
+
+test('trackBeats: follows a tempo that drifts (a fixed grid would not)', () => {
+    // 120 → 128 BPM over 40 s.
+    const secs = 40, n = Math.round(secs * SR), x = new Float32Array(n), r = rng(11);
+    const clicks = [];
+    for (let t = 0.1; t < secs - 0.5;) { clicks.push(t * 1000); t += 60 / (120 + 8 * t / secs); }
+    for (let i = 0; i < n; i++) x[i] = 0.02 * r();
+    for (const ms of clicks) { const s0 = Math.round(ms / 1000 * SR); for (let k = 0; k < 400 && s0 + k < n; k++) x[s0 + k] += 0.6 * Math.exp(-k / 60) * r(); }
+    const a = AC.analyse(AC.envelopeFromChannels([x], SR, 10));
+    const onClick = (ms) => clicks.some(c => Math.abs(c - ms) <= 40);
+    const tracked = a.beats.map(b => b.ms);
+    const grid = AC.beatGrid(a.tempo, a.durationMs);
+    const tShare = tracked.filter(onClick).length / tracked.length;
+    const gShare = grid.filter(onClick).length / grid.length;
+    assert.ok(tShare >= 0.9, `tracked beats on clicks: ${tShare}`);
+    assert.ok(tShare > gShare, `tracker ${tShare} should beat the fixed grid ${gShare}`);
+});
 
 test('estimateTempo: too short or silent gives no tempo', () => {
     assert.equal(AC.estimateTempo(new Float32Array(100), 10).bpm, null);
@@ -136,6 +198,7 @@ test('analyse works from stored 50 ms peaks too (coarser, loudness only)', () =>
     }
     const a = AC.analyse(AC.envelopeFromPeaks(peaks, 50));
     assert.equal(a.fine, false);
+    assert.equal(a.bandOnsets, null);
     assert.equal(a.drops.length, 1);
     assert.ok(Math.abs(a.drops[0].ms - 20000) <= 700);
     assert.ok(Math.abs(a.tempo.bpm - 120) <= 2, `tempo ${a.tempo.bpm}`);
@@ -148,7 +211,7 @@ test('analyse: duration, tempo, beats flagged loud in the loud part', () => {
     assert.equal(a.drops.length, 1);
     assert.ok(Math.abs(a.drops[0].ms - 20000) <= 40, `drop lands on the 20 s hit, got ${a.drops[0].ms}`);
     const loudIn = a.beats.filter(b => b.loud).map(b => b.ms);
-    assert.ok(loudIn.every(ms => ms > 12000 && ms < 34500), 'only the build/drop part is loud');
+    assert.ok(loudIn.every(ms => ms > 11500 && ms < 34500), 'only the build/drop part is loud');
     assert.ok(a.beats.filter(b => b.downbeat).length >= Math.floor(a.beats.length / 4));
 });
 
@@ -217,7 +280,7 @@ test('proposeCues: palette, effects, blackout and pull-back fade', () => {
     assert.deepEqual(suggestions.find(s => s.kind === 'drop').cues[0], { at_ms: 20000, action: 'start_effect', parameters: { effect: 'Pulse' } });
     assert.deepEqual(suggestions.find(s => s.kind === 'pullback').cues[0], { at_ms: 40000, action: 'apply_palette', parameters: { palette: 'Blue wash', fade_ms: 2500 } });
     assert.equal(suggestions.find(s => s.kind === 'hit').cues[0].action, 'blackout');
-    const stop = AC.cuesFor({ type: 'stop_effect', value: '' }, 1000, null);
+    const stop = AC.cuesForLayer({ type: 'stop_effect', value: '' }, 1000, null);
     assert.deepEqual(stop, [{ at_ms: 1000, action: 'stop_effect', parameters: {} }]);
 });
 
@@ -243,4 +306,94 @@ test('proposeCues: sorted by time, all accepted, unique ids', () => {
     for (let i = 1; i < suggestions.length; i++) assert.ok(suggestions[i].at_ms >= suggestions[i - 1].at_ms);
     assert.ok(suggestions.every(s => s.accepted));
     assert.equal(new Set(suggestions.map(s => s.id)).size, suggestions.length);
+});
+
+/* ── layers, intensity, timed effects, band kinds ── */
+
+test('normalizeMapping: the first single-action shape becomes one layer; off becomes none', () => {
+    const m = AC.normalizeMapping({ drop: { type: 'scene', value: 'Full', fade_ms: 0 }, hit: { type: 'off', sensitivity: 'high' }, beat: { type: 'palette', value: 'W', every: 2 } });
+    assert.deepEqual(m.drop.layers, [{ type: 'scene', value: 'Full', fade_ms: 0 }]);
+    assert.deepEqual(m.hit.layers, []);
+    assert.equal(m.hit.sensitivity, 'high');
+    assert.equal(m.beat.every, 2);
+    assert.deepEqual(m.low.layers, [], 'band kinds start with nothing');
+});
+
+test('layers stack: a drop = scene + effect + strobe, in layer order', () => {
+    const mapping = { drop: { layers: [
+        { type: 'scene', value: 'Full' },
+        { type: 'effect', value: 'Rainbow' },
+        { type: 'strobe', rate: 15, length_ms: 400 },
+    ] }, hit: { layers: [] } };
+    const drop = AC.proposeCues(fake, mapping).suggestions.find(s => s.kind === 'drop');
+    assert.deepEqual(drop.cues, [
+        { at_ms: 20000, action: 'activate_scene', parameters: { scene: 'Full' } },
+        { at_ms: 20000, action: 'start_effect', parameters: { effect: 'Rainbow' } },
+        { at_ms: 20000, action: 'strobe', parameters: { rate: 15 } },
+        { at_ms: 20400, action: 'strobe', parameters: { rate: 'off' } },
+    ]);
+});
+
+test('a layer that is not set up yet is skipped, the rest still fire', () => {
+    const cues = AC.cuesFor({ layers: [{ type: 'scene', value: '' }, { type: 'blackout' }] }, 500, null);
+    assert.deepEqual(cues, [{ at_ms: 500, action: 'blackout', parameters: {} }]);
+    assert.equal(AC.cuesFor({ layers: [{ type: 'scene', value: '' }] }, 500, null), null);
+});
+
+test('intensity: fade the current look, optionally back after a while', () => {
+    assert.deepEqual(AC.cuesForLayer({ type: 'intensity', level: 100, fade_ms: 0 }, 1000, null),
+        [{ at_ms: 1000, action: 'fade', parameters: { target: '100%', duration: '0' } }]);
+    assert.deepEqual(AC.cuesForLayer({ type: 'intensity', level: 100, fade_ms: 50, back_level: 60, length_ms: 250 }, 1000, null), [
+        { at_ms: 1000, action: 'fade', parameters: { target: '100%', duration: '0.05' } },
+        { at_ms: 1250, action: 'fade', parameters: { target: '60%', duration: '0.3' } },
+    ]);
+    // On a build it rises over the whole build and doesn't come back.
+    assert.deepEqual(AC.cuesForLayer({ type: 'intensity', level: 100, back_level: 50, length_ms: 200 }, 12000, 7900),
+        [{ at_ms: 12000, action: 'fade', parameters: { target: '100%', duration: '7.9' } }]);
+});
+
+test('effect layer: runs until stopped, for a set time, or for the build', () => {
+    assert.deepEqual(AC.cuesForLayer({ type: 'effect', value: 'Pulse' }, 0, null), [{ at_ms: 0, action: 'start_effect', parameters: { effect: 'Pulse' } }]);
+    assert.deepEqual(AC.cuesForLayer({ type: 'effect', value: 'Pulse', length_ms: 2000 }, 1000, null).map(c => [c.at_ms, c.action]), [[1000, 'start_effect'], [3000, 'stop_effect']]);
+    assert.deepEqual(AC.cuesForLayer({ type: 'effect', value: 'Pulse' }, 12000, 7900).map(c => [c.at_ms, c.action]), [[12000, 'start_effect'], [19900, 'stop_effect']]);
+});
+
+test('band kinds: kicks, mids and hats each get their own moments; kicks snap to the beat', () => {
+    const a = { ...fake, bandOnsets: {
+        low: [{ ms: 8030, strength: 1 }, { ms: 10010, strength: 1 }],
+        mid: [{ ms: 9000, strength: 1 }],
+        high: [{ ms: 8270, strength: 1 }, { ms: 20100, strength: 1 }],
+    } };
+    const mapping = {
+        hit: { layers: [] }, drop: { layers: [{ type: 'scene', value: 'Full' }] },
+        low: { layers: [{ type: 'intensity', level: 100, fade_ms: 0 }], sensitivity: 'all' },
+        mid: { layers: [{ type: 'strobe' }], sensitivity: 'all' },
+        high: { layers: [{ type: 'palette', value: 'Ice' }], sensitivity: 'all' },
+    };
+    const { suggestions, counts } = AC.proposeCues(a, mapping);
+    const at = (kind) => suggestions.filter(s => s.kind === kind).map(s => s.at_ms);
+    assert.deepEqual(at('low'), [8000, 10000], 'kicks snapped onto the beat');
+    assert.deepEqual(at('mid'), [9000]);
+    assert.deepEqual(at('high'), [8270], 'the 20.1 s hat gives way to the drop');
+    assert.equal(counts.high, 2);
+});
+
+test('band kinds need the decoded audio: none from the stored waveform', () => {
+    const { counts } = AC.proposeCues({ ...fake, bandOnsets: null }, { low: { layers: [{ type: 'blackout' }] } });
+    assert.equal(counts.low, 0);
+});
+
+test('findSections: a riser in the highs over a steady level counts as a build', () => {
+    const sr = 22050, secs = 30, n = sr * secs, x = new Float32Array(n), r = rng(5);
+    // Steady mid-range bed; 8–18 s a high-passed noise riser climbs ~25 dB, cut at 18 s.
+    for (let i = 0; i < n; i++) x[i] = 0.2 * Math.sin(2 * Math.PI * 300 * i / sr);
+    let prev = 0;
+    for (let i = Math.round(8 * sr); i < Math.round(18 * sr); i++) {
+        const t = i / sr - 8;
+        const v = r(); x[i] += Math.pow(10, (-50 + t * 2.5) / 20) * (v - prev); prev = v;
+    }
+    const s = AC.findSections(AC.envelopeFromChannels([x], sr, 10));
+    const riser = s.builds.find(b => b.riser);
+    assert.ok(riser, JSON.stringify(s.builds));
+    assert.ok(riser.startMs >= 6000 && riser.startMs <= 12000 && riser.endMs >= 15000 && riser.endMs <= 18500, JSON.stringify(riser));
 });
