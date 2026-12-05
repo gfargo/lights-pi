@@ -629,7 +629,9 @@
         const at = Math.max(0, Math.round(atMs));
         const span = spanMs != null ? Math.max(0, Math.round(spanMs)) : null;
         const fadeMs = span != null ? span : (+layer.fade_ms || 0);
-        const withFade = (base) => (fadeMs > 0 ? { ...base, fade_ms: Math.round(fadeMs) } : base);
+        // Always explicit: a cue without fade_ms takes the scene's own
+        // fade-in, so a drop set to 0 s would not snap.
+        const withFade = (base) => ({ ...base, fade_ms: Math.max(0, Math.round(fadeMs)) });
         switch (layer.type) {
             case 'scene': return layer.value ? [{ at_ms: at, action: 'activate_scene', parameters: withFade({ scene: layer.value }) }] : null;
             case 'palette': return layer.value ? [{ at_ms: at, action: 'apply_palette', parameters: withFade({ palette: layer.value }) }] : null;
