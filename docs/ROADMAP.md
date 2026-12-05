@@ -45,6 +45,10 @@ details are on the [releases page](https://github.com/gfargo/lights-pi/releases)
 | Safe install scripts and deploy checks, CI and test gaps, main-app UI fixes (#175–#181) | v2.24.0 |
 | QLC+ watchdog checks its own link instead of polling QLC+ (#187) | v2.24.1 |
 | Per-device login lockout behind Tailscale HTTPS; "/" refused in names (#190) | v2.24.2 |
+| Show tab: cue stacks first, scene picker, drag reorder, timeline → stack (#198) | v2.25.0 |
+| Virtual rig preview in 2D and 3D, with the song, live look and cue stacks (#202, #206, #207, #209) | v2.25.0 |
+| Suggested cues from a song's drops, builds and hits (#200, #208, #210) | v2.25.0 |
+| Colour cycle effect, random per fixture; MCP effect tools (#199) | v2.25.0 |
 
 ## Open
 

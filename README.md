@@ -1270,6 +1270,14 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.25.0 — Programming the show.** The Cue lists tab is now **Show**,
+with hand-run cue stacks first: build one by tapping scenes in run order,
+drag cues to reorder, or turn a timeline into a stack. A **virtual rig**
+drawer plays timelines and stacks in 2D or 3D, with the song, without
+touching the lights. **Suggest cues** finds the drops, builds and hits in
+a song, and the new **Colour cycle** effect drifts through several colours
+or palettes, in step or at random per fixture.
+
 **v2.24.2 — Polish.** Over Tailscale HTTPS each device now has its own
 login lockout, so one browser typing the wrong password no longer locks out
 the MCP server. Names with "/" are refused when saving groups, cue lists,
