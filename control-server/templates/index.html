@@ -1854,7 +1854,10 @@
             color: var(--paper-60); font: inherit; font-size: var(--fs-small); cursor: pointer;
         }
         .rp-seg button[aria-pressed="true"] { background: var(--ink-3); color: var(--paper); }
-        #tlVirtual[aria-pressed="true"] { border-color: var(--arc-cyan); color: var(--arc-cyan); }
+        #tlVirtual[aria-pressed="true"], #stkVirtual[aria-pressed="true"] { border-color: var(--arc-cyan); color: var(--arc-cyan); }
+        .rp-stack { display: inline-flex; align-items: center; gap: 0.4rem; }
+        .rp-stack[hidden] { display: none; }
+        .rp-stack select { max-width: 10rem; }
         .rp-body { position: relative; flex: 1 1 auto; min-height: 0; margin: 0 var(--gutter); }
         .rp-view { position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; }
         .rp-view[hidden] { display: none; }
@@ -2244,6 +2247,8 @@
                     <div class="tl-title"><div id="stkName" class="section-title"></div></div>
                     <div class="tl-head-actions">
                         <span class="tl-dirty" id="stkDirty" hidden>Unsaved changes</span>
+                        <button id="stkVirtual" class="btn-secondary btn-tiny" onclick="stkToggleVirtual()" aria-pressed="false"
+                                title="GO through this stack on a virtual rig: nothing reaches the lights or the live stack">◫ Virtual rig</button>
                         <button class="btn-ghost btn-tiny" onclick="stkRevert()">Revert</button>
                         <button class="btn-primary btn-tiny" id="stkSave" onclick="stkSave()" disabled>Save</button>
                     </div>
@@ -3098,6 +3103,12 @@
         </div>
         <div class="rp-foot">
             <button type="button" class="btn-secondary btn-tiny" id="rpPlay" onclick="rigPreviewPlayPause()" aria-label="Play the preview">▶ Play</button>
+            <span class="rp-stack" id="rpStack" hidden>
+                <button type="button" class="btn-secondary btn-tiny" onclick="rigPreviewStackGo('back')" title="Back one cue, in the preview only">Back</button>
+                <button type="button" class="btn-go btn-tiny" id="rpStackGo" onclick="rigPreviewStackGo('next')" title="GO the next cue, in the preview only: the rig and the live stack don't move">GO</button>
+                <select id="rpStackJump" class="field-input btn-tiny" aria-label="Jump to a cue, in the preview only" onchange="rigPreviewStackJump(this)"><option value="">Jump to…</option></select>
+                <button type="button" class="btn-ghost btn-tiny" onclick="rigPreviewStackRestart()" title="Forget the GOs pressed here and start again from the top">↺ Restart</button>
+            </span>
             <div class="rp-scrub">
                 <div class="rp-ticks" id="rpTicks"></div>
                 <input type="range" id="rpTime" min="0" max="10000" step="10" value="0" aria-label="Preview time" oninput="rigPreviewSeek(+this.value, true)">
@@ -5547,6 +5558,7 @@
 
         function closeCueStack() {
             if (stk && stk.dirty && !confirm('Discard unsaved changes to this cue stack?')) return;
+            rigPreviewClose();
             if (stkPoll) stkPoll.stop();
             stkPoll = null;
             cancelAnimationFrame(stkRaf);
@@ -7600,6 +7612,7 @@
             sig: null, seq: 0, timer: null, raf: null, three: null, liveWas: null, cueTimes: [],
             cuts: [], now: [], nowKey: null, sel: null,
             audio: null, audioKey: null, audioAt: -1, audioAtTs: 0,
+            gos: [], goCount: 0, playAfterLoad: false,
         };
 
         function timelineToggleVirtual() {
@@ -7609,6 +7622,7 @@
 
         function tlPreviewSource() {
             return {
+                kind: 'timeline', button: 'tlVirtual',
                 label: () => (tl ? tl.name : ''),
                 cues: () => (tl ? tlSorted().map(tlToApi) : []),
                 // #200 suggestions: [{ cues, accepted }]; skipped ones stay out.
@@ -7654,12 +7668,15 @@
             document.body.classList.add('rp-open');
             const h = parseFloat(localStorage.getItem('lightsPi.rpH'));
             if (h >= RP.MIN_H && h <= RP.MAX_H) document.documentElement.style.setProperty('--rp-h', (h * 100) + 'vh');
-            const btn = document.getElementById('tlVirtual');
+            const btn = document.getElementById(src.button);
             if (btn) btn.setAttribute('aria-pressed', 'true');
             // Programming away from the rig: stop scrubbing from moving the real lights
             // while the drawer is open (put back as it was on close).
-            const live = document.getElementById('tlLive');
+            const live = src.kind === 'timeline' ? document.getElementById('tlLive') : null;
             if (live) { rp.liveWas = live.checked; live.checked = false; }
+            rp.gos = []; rp.goCount = 0; rp.playAfterLoad = false;
+            document.getElementById('rpStack').hidden = src.kind !== 'stack';
+            if (src.kind === 'stack') document.getElementById('rpSugWrap').hidden = true;
             rigPreviewWire();
             document.getElementById('rpLiveLook').checked = localStorage.getItem('lightsPi.rpLiveLook') === '1';
             const at = src.cursor();
@@ -7688,8 +7705,9 @@
             const live = document.getElementById('tlLive');
             if (live && rp.liveWas != null) live.checked = rp.liveWas;
             rp.liveWas = null;
-            const btn = document.getElementById('tlVirtual');
+            const btn = rp.src ? document.getElementById(rp.src.button) : null;
             if (btn) btn.setAttribute('aria-pressed', 'false');
+            rp.gos = []; rp.goCount = 0; rp.playAfterLoad = false;
             rp.src = null; rp.data = null; rp.frames = null; rp.cuts = []; rp.now = []; rp.nowKey = null;
             rigPreviewSelect(null);
         }
@@ -7698,6 +7716,95 @@
             const s = document.getElementById('rpStatus');
             s.textContent = text;
             s.classList.toggle('warn', !!warn);
+        }
+
+        /* ── cue stacks (#204): GO, Back and jump in the drawer, never live ──
+           Each press is logged with the preview time it was pressed at; the
+           Pi plays the stack from that log as the live runner would (delays,
+           fades, fade-outs, follows, effects) and the drawer plays it back.
+           Pressing GO after scrubbing back replaces the presses after it. */
+        function stkPreviewSource() {
+            const id = stk && stk.id;
+            return {
+                kind: 'stack', button: 'stkVirtual',
+                label: () => (stk ? stk.name : ''),
+                request: () => ({
+                    body: { stack: { cues: stk && stk.id === id ? stk.cues : [] }, gos: rp.gos.slice() },
+                    ownCount: rp.gos.length, sugCount: 0,
+                }),
+                suggested: () => null, bpm: () => null, audio: () => null,
+                cursor: () => 0, end: () => null, onTime: () => {},
+            };
+        }
+
+        function stkToggleVirtual() {
+            if (rp.open) { rigPreviewClose(); return; }
+            if (stk) rigPreviewOpen(stkPreviewSource());
+        }
+
+        function rigPreviewStackLabel(stack, e) {
+            const c = stack[e.cue];
+            const name = c ? `Cue ${c.number_text}${c.label ? ' · ' + c.label : ''}` : 'Cue ?';
+            if (e.moved === false) return `${name} (didn't GO)`;
+            return e.via === 'follow' ? `${name} (follow)` : name;
+        }
+
+        function rigPreviewStackOptions(stack) {
+            const sel = document.getElementById('rpStackJump');
+            const html = '<option value="">Jump to…</option>' + stack.map(c =>
+                `<option value="${escHtml(c.number_text)}">${escHtml(c.number_text)}${c.label ? ' · ' + escHtml(c.label) : ''}</option>`).join('');
+            if (sel.innerHTML !== html) sel.innerHTML = html;
+        }
+
+        // The stack cue (by number: cues not saved yet have no id) the preview
+        // is on at t: the last one a GO or follow moved to, counting presses
+        // not simulated yet.
+        function rigPreviewStackAt(t) {
+            let best = null;
+            for (const e of (rp.data && rp.data.events) || []) {
+                if (e.moved && e.at_ms <= t && rp.data.stack[e.cue] && (!best || e.at_ms >= best.at)) {
+                    best = { at: e.at_ms, num: parseFloat(rp.data.stack[e.cue].number_text) };
+                }
+            }
+            rp.gos.forEach((g, k) => {
+                if (k >= rp.goCount && g.at_ms <= t && (!best || g.at_ms >= best.at)) best = { at: g.at_ms, num: parseFloat(g.cue) };
+            });
+            return best ? best.num : null;
+        }
+
+        function rigPreviewStackPress(number) {
+            const t = Math.round(rp.t);
+            rp.gos = rp.gos.filter(g => g.at_ms <= t);
+            rp.goCount = Math.min(rp.goCount, rp.gos.length);
+            rp.gos.push({ at_ms: t, cue: String(number) });
+            rp.playAfterLoad = true;
+            rigPreviewRefresh(true);
+        }
+
+        function rigPreviewStackGo(direction) {
+            if (!stk || !stk.cues.length) { rigPreviewStatus('This stack has no cues yet.', true); return; }
+            const cues = stk.cues.slice().sort((a, b) => parseFloat(a.number) - parseFloat(b.number));
+            const cur = rigPreviewStackAt(rp.t);
+            const i = cur == null ? -1 : cues.findIndex(c => parseFloat(c.number) === cur);
+            const target = direction === 'back' ? i - 1 : i + 1;
+            if (direction === 'back' && i < 0) { rigPreviewStatus('Nothing to go back to yet.'); return; }
+            if (target < 0) { rigPreviewStatus('Already on the first cue.'); return; }
+            if (target >= cues.length) { rigPreviewStatus('Already on the last cue.'); return; }
+            rigPreviewStackPress(cues[target].number);
+        }
+
+        function rigPreviewStackJump(sel) {
+            const id = sel.value;
+            sel.value = '';
+            if (id) rigPreviewStackPress(id);
+        }
+
+        function rigPreviewStackRestart() {
+            rp.gos = []; rp.goCount = 0;
+            rp.playing = false;
+            rigPreviewPlayLabel();
+            rp.t = 0;
+            rigPreviewRefresh(true);
         }
 
         // Start from the rig's current levels (read on the Pi, never written) or from dark.
@@ -7709,6 +7816,13 @@
         /* ── data ── */
         function rigPreviewRequest() {
             const src = rp.src;
+            if (src.request) {
+                const r = src.request();
+                r.body.start_ms = 0;
+                r.body.step_ms = RP.STEP_MS;
+                if (document.getElementById('rpLiveLook').checked) r.body.initial = 'live';
+                return r;
+            }
             const cues = src.cues();
             const sug = src.suggested();
             const wrap = document.getElementById('rpSugWrap');
@@ -7761,9 +7875,12 @@
             rp.end = data.end_ms;
             rp.cuts = Array.isArray(data.cuts) ? data.cuts : [];
             const sent = req.body.cues;
+            rp.goCount = data.stack ? req.ownCount : 0;
             rp.now = (data.events || []).map(e => ({
-                at: e.at_ms, sug: e.index >= req.ownCount, label: rigPreviewCueLabel(sent[e.index]),
+                at: e.at_ms, sug: !data.stack && e.index >= req.ownCount,
+                label: data.stack ? rigPreviewStackLabel(data.stack, e) : rigPreviewCueLabel(sent[e.index]),
             })).sort((a, b) => a.at - b.at);
+            if (data.stack) rigPreviewStackOptions(data.stack);
             rp.nowKey = null;
             if (relayout) {
                 const n = selId == null ? -1 : data.fixtures.findIndex(f => f.id === selId);
@@ -7772,9 +7889,9 @@
             const range = document.getElementById('rpTime');
             range.max = String(Math.round(data.end_ms));
             rp.t = Math.min(rp.t, data.end_ms);
-            document.getElementById('rpSrc').textContent = rp.src.label()
-                ? `${rp.src.label()} · ${req.ownCount} cue${req.ownCount === 1 ? '' : 's'}${req.sugCount ? ` + ${req.sugCount} suggested` : ''}`
-                : '';
+            document.getElementById('rpSrc').textContent = !rp.src.label() ? ''
+                : data.stack ? `${rp.src.label()} · ${data.stack.length} cue${data.stack.length === 1 ? '' : 's'}`
+                : `${rp.src.label()} · ${req.ownCount} cue${req.ownCount === 1 ? '' : 's'}${req.sugCount ? ` + ${req.sugCount} suggested` : ''}`;
             rigPreviewTicks(data, req);
             const notes = (data.events || []).filter(e => e.notes && e.notes.length);
             const errs = data.cue_errors || [];
@@ -7792,6 +7909,14 @@
             }
             if (relayout) { rigPreview2dBuild(); if (rp.three) rigPreview3dBuild(); }
             rigPreviewDraw();
+            if (rp.playAfterLoad && !rp.playing) {
+                // A GO in the drawer runs in real time, as on the rig.
+                rp.playAfterLoad = false;
+                rp.playing = true;
+                rp.lastTs = performance.now();
+                rigPreviewPlayLabel();
+                rigPreviewTick();
+            }
         }
 
         function rigPreviewTicks(data, req) {

@@ -571,3 +571,107 @@ class TestInitialLiveLook:
     def test_bad_initial_is_refused(self, client):
         code, data = post(client, {"cues": [], "initial": "yesterday"})
         assert code == 400 and "initial" in data["error"]
+
+
+# ── cue stacks: GO in the drawer without going live (#204) ──────────────────
+
+def stack_cue(cid, pairs, fade=0, out=None, delay=0, follow=None, fx=None, note=None):
+    return {"id": cid, "pairs": dict(pairs), "fade_ms": fade, "fade_out_ms": out, "delay_ms": delay,
+            "follow_ms": follow, "fx_ops": fx or [], "note": note}
+
+
+def run_stack(stack, gos, end_ms, step_ms=50, **kw):
+    sim = Sim(by_ops, **kw)
+    sim.set_stack(stack)
+    cues = [{"at_ms": at, "stack_go": i} for at, i in gos]
+    return sim, dict(sim.run(cues, start_ms=0, end_ms=end_ms, step_ms=step_ms))
+
+
+class TestStackSim:
+    def test_go_fades_in(self):
+        _, out = run_stack([stack_cue("a", {1: 200}, fade=1000)], [(0, 0)], 1500)
+        assert out[0][1] == 0 and out[500][1] == 100 and out[1000][1] == 200
+
+    def test_fade_out_time_for_channels_going_down(self):
+        stack = [stack_cue("a", {1: 200}), stack_cue("b", {1: 0, 2: 200}, fade=2000, out=0)]
+        _, out = run_stack(stack, [(0, 0), (1000, 1)], 3500)
+        assert out[1000][1] == 0                 # down: the fade-out time (a snap)
+        assert out[2000][2] == 100               # up: the fade time
+        assert out[3000][2] == 200
+
+    def test_delay_waits_before_the_fade(self):
+        _, out = run_stack([stack_cue("a", {1: 255}, delay=500)], [(0, 0)], 1000)
+        assert out[450].get(1, 0) == 0 and out[500][1] == 255
+
+    def test_follow_goes_on_by_itself(self):
+        stack = [stack_cue("a", {1: 200}, fade=1000, follow=500), stack_cue("b", {2: 255})]
+        sim, out = run_stack(stack, [(0, 0)], 2500)
+        assert out[1450].get(2, 0) == 0 and out[1500][2] == 255
+        assert [(e["at_ms"], e["cue"], e["via"]) for e in sim.events] == [(0, 0, "go"), (1500, 1, "follow")]
+
+    def test_a_go_stops_the_fade_where_it_got_to(self):
+        stack = [stack_cue("a", {1: 200}, fade=1000), stack_cue("b", {2: 255})]
+        _, out = run_stack(stack, [(0, 0), (500, 1)], 2000)
+        assert out[2000][1] == 100 and out[2000][2] == 255
+
+    def test_a_go_cancels_a_waiting_follow_and_delay(self):
+        stack = [stack_cue("a", {1: 200}, fade=1000, follow=500), stack_cue("b", {2: 255}),
+                 stack_cue("c", {3: 255}, delay=1000)]
+        sim, out = run_stack(stack, [(0, 0), (1200, 2), (1300, 0)], 4000)
+        assert [e["via"] for e in sim.events] == ["go", "go", "go", "follow"]   # only cue a's second follow
+        assert out[4000].get(3, 0) == 0          # c's delayed fade never came
+
+    def test_a_cue_without_a_look_does_nothing(self):
+        stack = [stack_cue("a", {1: 200}), stack_cue("b", {}, note="Cue 2 has no look: Missing scene 9")]
+        sim, out = run_stack(stack, [(0, 0), (500, 1)], 1000)
+        assert out[1000][1] == 200
+        assert sim.events[1]["moved"] is False and "no look" in sim.events[1]["notes"][0]
+
+    def test_effects_stop_then_start_on_the_go(self):
+        fx = [("note", "stopped all"), ("note", "started wave")]
+        sim, _ = run_stack([stack_cue("a", {1: 1}, fx=fx)], [(0, 0)], 100)
+        assert sim.events[0]["notes"] == ["stopped all", "started wave"]
+
+    def test_cuts_at_the_go_and_the_fade_start(self):
+        sim, _ = run_stack([stack_cue("a", {1: 255}, delay=250)], [(0, 0)], 500)
+        assert sim.cuts == [0, 250]
+
+
+STACK = [
+    {"id": "c1", "number": 1, "label": "Red", "look": {"scene_id": "5"}, "fade_ms": 1000, "follow_ms": 500},
+    {"id": "c2", "number": 2, "label": "Dark", "look": {"values": {"1": 0, "2": 0, "3": 0}}, "fade_ms": 0},
+    {"id": "c3", "number": 3, "label": "Gone", "look": {"scene_id": "99"}},
+]
+
+
+class TestStackEndpoint:
+    def test_go_and_follow(self, client):
+        code, data = post(client, {"stack": {"cues": STACK}, "gos": [{"at_ms": 0, "cue": "c1"}],
+                                   "end_ms": 3000, "step_ms": 100})
+        assert code == 200, data
+        assert [c["id"] for c in data["stack"]] == ["c1", "c2", "c3"]
+        assert 120 < frame_at(data, 500)[0][0] < 136              # halfway into the 1 s fade
+        assert frame_at(data, 1400)[0][:3] == [255, 0, 0]
+        assert frame_at(data, 1500)[0][:3] == [0, 0, 0]          # cue 2 followed at 1 s + 0.5 s
+        assert [(e["cue"], e["via"]) for e in data["events"]] == [(0, "go"), (1, "follow")]
+
+    def test_a_missing_scene_is_a_note_and_the_go_does_nothing(self, client):
+        gos = [{"at_ms": 0, "cue": 2}, {"at_ms": 500, "cue": "c3"}]
+        code, data = post(client, {"stack": {"cues": STACK}, "gos": gos, "end_ms": 1000})
+        ev = data["events"][-1]
+        assert ev["moved"] is False and "no look" in ev["notes"][0]
+
+    def test_bad_gos_are_reported(self, client):
+        gos = [{"at_ms": 0, "cue": "nope"}, {"cue": "c1"}]
+        code, data = post(client, {"stack": {"cues": STACK}, "gos": gos, "end_ms": 1000})
+        assert code == 200 and len(data["cue_errors"]) == 2 and not data["events"]
+
+    def test_stored_stack(self, client, monkeypatch, tmp_path):
+        monkeypatch.setattr(app, "CUE_STACKS_FILE", tmp_path / "cue_stacks.json")
+        app._save_cue_stacks({"next_id": 2, "stacks": [{"id": 1, "name": "Act 1", "cues": STACK}]})
+        code, data = post(client, {"cue_stack": "Act 1", "gos": [{"at_ms": 0, "cue": 2}], "end_ms": 500})
+        assert code == 200 and data["events"][0]["cue"] == 1
+        assert post(client, {"cue_stack": "Nope", "gos": []})[0] == 404
+
+    def test_cues_and_a_stack_together_is_refused(self, client):
+        assert post(client, {"cues": [], "stack": {"cues": STACK}})[0] == 400
