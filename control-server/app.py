@@ -65,6 +65,7 @@ import fixture_definitions
 import midi_engine
 import palettes
 import preshow
+import preview_sim
 import qlc_watchdog
 import show_snapshot
 import show_state
@@ -2287,15 +2288,22 @@ def _target_fixtures(target_groups=None):
     return [fixture for fixture in fixtures if str(fixture["id"]) in fixture_ids]
 
 
-def apply_brightness_live(value, target_groups=None):
-    fixtures = _target_fixtures(target_groups)
-    current = get_current_channel_values()
+def _brightness_updates(value, fixtures, current) -> list:
+    """(channel, level) pairs for adjust_brightness. Pure: *current* is the
+    level of each channel now (absolute or relative "+50" values use it)."""
     updates = []
     for fixture in fixtures:
         roles = _fixture_roles(fixture)
         for offset in roles.get("brightness", []):
             absolute = _absolute_channel(fixture, offset)
             updates.append((absolute, _parse_level(value, current.get(absolute), default=200)))
+    return updates
+
+
+def apply_brightness_live(value, target_groups=None):
+    fixtures = _target_fixtures(target_groups)
+    current = get_current_channel_values()
+    updates = _brightness_updates(value, fixtures, current)
     success = set_channel_values(updates)
     if success and target_groups is None and updates:
         # Un-grouped brightness change = "master" — notify OSC/SSE clients
@@ -2323,12 +2331,12 @@ COLOR_PRESETS = {
 }
 
 
-def apply_color_live(color, intensity=None, target_groups=None):
+def _color_updates(color, intensity, fixtures, current) -> tuple[str, list]:
+    """(colour name, (channel, level) pairs) for adjust_color. Pure: the
+    live action and the virtual preview both use it."""
     color_key = str(color or "white").strip().lower()
     preset = COLOR_PRESETS.get(color_key, COLOR_PRESETS["white"])
     relative = str(intensity or "").strip().startswith(("+", "-"))
-    fixtures = _target_fixtures(target_groups)
-    current = get_current_channel_values()
     updates = []
 
     # Roles whose values we set explicitly from the color preset
@@ -2370,7 +2378,13 @@ def apply_color_live(color, intensity=None, target_groups=None):
                 if offset in color_offsets or offset in keep_offsets:
                     continue
                 updates.append((_absolute_channel(fixture, offset), 0))
+    return color_key, updates
 
+
+def apply_color_live(color, intensity=None, target_groups=None):
+    fixtures = _target_fixtures(target_groups)
+    current = get_current_channel_values()
+    color_key, updates = _color_updates(color, intensity, fixtures, current)
     success = set_channel_values(updates)
     return {
         "success": success,
@@ -2557,12 +2571,27 @@ def apply_color_temperature_live(kelvin, intensity=None, target_groups=None):
             "error": f"Invalid kelvin value: {kelvin!r}",
         }
     k = max(1800.0, min(10000.0, k))
+    fixtures = _target_fixtures(target_groups)
+    updates, per_fixture_notes, rgb = _cct_updates(k, intensity, fixtures)
+    success = set_channel_values(updates)
+    return {
+        "success": success,
+        "output": f"Applied {k:.0f}K to {len(per_fixture_notes)} fixture(s) ({len(updates)} channels)",
+        "error": "" if success else f"Failed to apply {k:.0f}K via WebSocket",
+        "kelvin": k,
+        "rgb": list(rgb),
+        "fixtures": per_fixture_notes,
+    }
 
+
+def _cct_updates(k: float, intensity, fixtures) -> tuple[list, list, tuple]:
+    """(updates, per-fixture notes, display rgb) for a Kelvin white on
+    *fixtures*. Pure: the live action and the virtual preview share it.
+    *k* is already clamped to 1800–10000."""
     intensity_scale = _parse_level(intensity, default=255) / 255 if intensity is not None else 1.0
     intensity_scale = max(0.0, min(1.0, intensity_scale))
     master_intensity = round(255 * intensity_scale)
 
-    fixtures = _target_fixtures(target_groups)
     updates = []
     per_fixture_notes = []
 
@@ -2680,16 +2709,7 @@ def apply_color_temperature_live(kelvin, intensity=None, target_groups=None):
             if offset in color_offsets or offset in keep_offsets:
                 continue
             updates.append((_absolute_channel(fixture, offset), 0))
-
-    success = set_channel_values(updates)
-    return {
-        "success": success,
-        "output": f"Applied {k:.0f}K to {len(per_fixture_notes)} fixture(s) ({len(updates)} channels)",
-        "error": "" if success else f"Failed to apply {k:.0f}K via WebSocket",
-        "kelvin": k,
-        "rgb": list(rgb),
-        "fixtures": per_fixture_notes,
-    }
+    return updates, per_fixture_notes, rgb
 
 
 # ----------------------------------------------------------------------------
@@ -2906,36 +2926,13 @@ def _strobe_dmx_value(rate) -> int:
     return int(round(_STROBE_DMX_REST_FLOOR + (clamped / _STROBE_MAX_HZ) * span))
 
 
-def apply_strobe_live(rate, intensity=None, target_groups=None):
-    """Strobe targeted fixtures at the given rate.
-
-    Args:
-        rate: 0–20 Hz, or "off"/"0" to stop. Above 20Hz clamps to 20Hz.
-        intensity: Optional brightness level (0-255 / "%" / "+/-") applied
-                   to the fixture's dimmer / brightness-tracking channels
-                   so the strobe is visible. If None, brightness is left
-                   alone (operator wants to strobe at whatever's currently lit).
-        target_groups: Optional group names to limit the strobe. Omit to
-                       target every fixture in the workspace.
-
-    Fixtures without a dedicated strobe channel are skipped and listed in
-    the response. Use blackout() and adjust_color() / batch_action for
-    fixtures that need brightness-cycled "strobe" effects instead.
-    """
-    fixtures = _target_fixtures(target_groups)
-    if not fixtures:
-        return {
-            "success": False,
-            "output": "",
-            "error": "No fixtures matched the request",
-        }
-
+def _strobe_updates(rate, intensity, fixtures) -> tuple[int, list, list]:
+    """(strobe DMX value, updates, per-fixture report) for a strobe on
+    *fixtures*. Pure: the live action and the virtual preview share it."""
     dmx_value = _strobe_dmx_value(rate)
     rest = (dmx_value == 0)
-
     updates = []
     per_fixture = []
-
     for fixture in fixtures:
         roles = _fixture_roles(fixture)
         strobe_offset = roles.get("strobe")
@@ -2977,6 +2974,35 @@ def apply_strobe_live(rate, intensity=None, target_groups=None):
             "status": "applied",
             "applied": applied,
         })
+    return dmx_value, updates, per_fixture
+
+
+def apply_strobe_live(rate, intensity=None, target_groups=None):
+    """Strobe targeted fixtures at the given rate.
+
+    Args:
+        rate: 0–20 Hz, or "off"/"0" to stop. Above 20Hz clamps to 20Hz.
+        intensity: Optional brightness level (0-255 / "%" / "+/-") applied
+                   to the fixture's dimmer / brightness-tracking channels
+                   so the strobe is visible. If None, brightness is left
+                   alone (operator wants to strobe at whatever's currently lit).
+        target_groups: Optional group names to limit the strobe. Omit to
+                       target every fixture in the workspace.
+
+    Fixtures without a dedicated strobe channel are skipped and listed in
+    the response. Use blackout() and adjust_color() / batch_action for
+    fixtures that need brightness-cycled "strobe" effects instead.
+    """
+    fixtures = _target_fixtures(target_groups)
+    if not fixtures:
+        return {
+            "success": False,
+            "output": "",
+            "error": "No fixtures matched the request",
+        }
+
+    dmx_value, updates, per_fixture = _strobe_updates(rate, intensity, fixtures)
+    rest = (dmx_value == 0)
 
     skipped = sum(1 for f in per_fixture if f["status"] == "skipped")
     applied_count = sum(1 for f in per_fixture if f["status"] == "applied")
@@ -7692,18 +7718,20 @@ _MOCK_CHASE_MIN_STEP_S = 0.02
 _mock_chase_random = random.Random()
 
 
-def _chase_index_sequence(n: int, run_order: str):
+def _chase_index_sequence(n: int, run_order: str, rng=None):
     """Yield step indices in playback order for the given run_order.
 
     Loop: 0..n-1 repeating. SingleShot: 0..n-1 once. PingPong: bounces
     forward then back without repeating the endpoints. Random: an endless
-    stream of `_mock_chase_random.randrange(n)` picks.
+    stream of `randrange(n)` picks from *rng* (default the mock chase RNG;
+    the virtual preview passes a seeded one so it's repeatable).
     """
     if n <= 0:
         return
     if run_order == "Random":
+        rng = rng or _mock_chase_random
         while True:
-            yield _mock_chase_random.randrange(n)
+            yield rng.randrange(n)
     elif run_order == "PingPong":
         while True:
             yield from range(n)
@@ -9064,6 +9092,319 @@ def preview_cue_list(cl_id_or_name):
         return jsonify({"success": False, "error": f"Failed to apply cue: {e}"}), 500
 
     return jsonify({"success": True, "at_ms": at_ms, "applied": _serialize_cue(cue)})
+
+
+# ----------------------------------------------------------------------------
+# Virtual rig preview — what cues would do, without writing to QLC+
+# ----------------------------------------------------------------------------
+#
+# POST /api/preview/frames plays cues on a simulated universe (preview_sim)
+# and returns each fixture's colour, level and strobe rate over time, for the
+# preview drawer's 2D plan and 3D view. Nothing here writes to QLC+, starts a
+# chase or effect, or emits an event: each cue is resolved into the channel
+# writes the live action would make, using the same helpers the live actions
+# use (_color_updates, _cct_updates, _strobe_updates, _brightness_updates,
+# scene_to_channel_values, palettes, _fx_plan + effects.py), and the timing follows
+# the cue list runner (cues in time order, scene/palette fades like
+# _look_fade, chase steps like the mock chase runner).
+
+PREVIEW_MAX_FRAMES = 3000                 # per request; the step grows to fit
+PREVIEW_MAX_SPAN_MS = 2 * 60 * 60 * 1000  # two hours
+PREVIEW_DEFAULT_STEP_MS = 100
+PREVIEW_DEFAULT_TAIL_MS = 5000            # shown after the last cue
+PREVIEW_DEFAULT_HEIGHT_M = 3.0            # fixtures hang this high in 3D unless set
+PREVIEW_UNSIMULATED = {
+    "generate_scene": "makes a new scene with the AI when it fires, so there's nothing to show yet",
+    "apply_template": "builds its scene with lightsctl when it fires, so there's nothing to show yet",
+}
+
+
+def _strobe_hz(dmx) -> float:
+    """Strobe rate a strobe channel level means: the inverse of
+    _strobe_dmx_value (0–9 rest, 10–255 → 0–20 Hz)."""
+    try:
+        v = int(dmx)
+    except (TypeError, ValueError):
+        return 0.0
+    if v < _STROBE_DMX_REST_FLOOR:
+        return 0.0
+    span = _STROBE_DMX_MAX - _STROBE_DMX_REST_FLOOR
+    return max(0.0, (v - _STROBE_DMX_REST_FLOOR) / span * _STROBE_MAX_HZ)
+
+
+def _preview_chase_steps(chase) -> tuple[list, str]:
+    """A chase's steps as preview_sim wants them, timed like the mock runner
+    (a step's own fade/hold, else the chase's, else 500 ms / 2 s)."""
+    info = _describe_chase_full(chase)
+    speed = info.get("speed") or {}
+    steps = []
+    for step in info["steps"]:
+        scene = _find_scene_element(step.get("scene_id")) if step.get("scene_id") is not None else None
+        pairs = scene_to_channel_values(scene) if scene is not None else []
+        hold = step["hold_ms"] if step["hold_ms"] >= 0 else (speed.get("hold_ms") or 2000)
+        fade = step["fade_in_ms"] if step["fade_in_ms"] >= 0 else (speed.get("fade_in_ms") or 500)
+        steps.append({"pairs": pairs, "fade_ms": fade, "hold_ms": hold})
+    return steps, info.get("run_order", "Loop")
+
+
+def _preview_resolver(fixtures: list):
+    """resolve(cue, levels) -> ops for preview_sim, caching workspace lookups
+    for the request. Mirrors execute_lighting_action's dispatch."""
+    by_id = {str(f["id"]): f for f in fixtures}
+    cache: dict = {}
+
+    def targets(groups):
+        ids = _group_fixture_ids(groups)
+        return list(fixtures) if ids is None else [by_id[i] for i in sorted(ids) if i in by_id]
+
+    def cached(key, fn):
+        if key not in cache:
+            cache[key] = fn()
+        return cache[key]
+
+    def fade_param(params):
+        fade = params.get("fade_ms", params.get("fade"))
+        return _parse_time_ms(fade) if fade not in (None, "") else None
+
+    def resolve(cue, levels):
+        action = cue["action"]
+        params = cue.get("parameters") or {}
+        groups = cue.get("groups")
+        if action == "activate_scene":
+            ref = params.get("scene") or params.get("name") or params.get("id")
+            scene = cached(("scene", str(ref)), lambda: _find_scene_element(ref))
+            if scene is None:
+                return [("note", f"scene not found: {ref}")]
+            pairs = cached(("scene_pairs", str(ref)), lambda: scene_to_channel_values(scene))
+            fade = fade_param(params)
+            return [("look", pairs, _scene_fade_in_ms(scene) if fade is None else fade)]
+        if action == "apply_palette":
+            ref = params.get("palette") or params.get("name") or params.get("id")
+            palette = palettes.find(cached("palettes", lambda: _load_palettes()["palettes"]), ref)
+            if palette is None:
+                return [("note", f"palette not found: {ref}")]
+            pairs = sorted((int(ch), int(v)) for ch, v in palette["values"].items())
+            return [("look", pairs, fade_param(params) or 0)]
+        if action == "adjust_color":
+            _, updates = _color_updates(params.get("color", "white"), params.get("intensity", "200"),
+                                        targets(groups), levels)
+            return [("set", updates)]
+        if action == "adjust_brightness":
+            return [("set", _brightness_updates(params.get("value", "+50"), targets(groups), levels))]
+        if action == "color_temperature":
+            try:
+                k = max(1800.0, min(10000.0, float(params.get("kelvin") or params.get("k"))))
+            except (TypeError, ValueError):
+                return [("note", "colour temperature needs a kelvin value")]
+            updates, _, _ = _cct_updates(k, params.get("intensity"), targets(groups))
+            return [("set", updates)]
+        if action == "palette":
+            assignments = params.get("assignments")
+            if not isinstance(assignments, dict) or not assignments:
+                return [("note", "palette needs assignments")]
+            ops = []
+            for group, raw in assignments.items():
+                routing = _normalize_palette_value(raw)
+                if "error" in routing:
+                    ops.append(("note", f"{group}: {routing['error']}"))
+                elif "kelvin" in routing:
+                    k = max(1800.0, min(10000.0, routing["kelvin"]))
+                    ops.append(("set", _cct_updates(k, routing.get("intensity"), targets([group]))[0]))
+                else:
+                    ops.append(("set", _color_updates(routing["color"], routing.get("intensity"),
+                                                      targets([group]), levels)[1]))
+            return ops
+        if action == "strobe":
+            if params.get("rate") is None:
+                return [("note", "strobe needs a rate")]
+            _, updates, per_fixture = _strobe_updates(params["rate"], params.get("intensity"), targets(groups))
+            ops = [("set", updates)]
+            if not updates:
+                ops.append(("note", "none of these fixtures has a strobe channel"))
+            return ops
+        if action == "fade":
+            try:
+                seconds = min(FADE_MAX_S, max(0.0, float(params.get("duration", "3"))))
+            except (TypeError, ValueError):
+                seconds = 3.0
+            if seconds != seconds:
+                seconds = 3.0
+            target = _parse_level(params.get("target", "0"), default=0)
+            chans = [(_absolute_channel(f, off), target)
+                     for f in targets(groups) for off in _fixture_roles(f).get("brightness", [])]
+            return [("fade", chans, seconds * 1000)]
+        if action == "blackout":
+            pairs = [(_absolute_channel(f, off), 0)
+                     for f in targets(groups or None) for off in range(int(f.get("channels", 0)))]
+            return [("blackout", pairs, not groups)]
+        if action in ("start_chase", "stop_chase"):
+            ref = params.get("chase") or params.get("name") or params.get("id")
+            chase = cached(("chase", str(ref)), lambda: _find_function_element(ref, function_type="Chaser"))
+            if chase is None:
+                return [("note", f"chase not found: {ref}")]
+            key = str(chase.get("ID"))
+            if action == "stop_chase":
+                return [("chase_stop", key)]
+            steps, run_order = cached(("chase_steps", key), lambda: _preview_chase_steps(chase))
+            seed = int(key) if key.isdigit() else 0
+            order = _chase_index_sequence(len(steps), run_order, rng=random.Random(seed))
+            return [("chase", key, steps, order)]
+        if action == "start_effect":
+            ref = params.get("effect") or params.get("name") or params.get("id")
+            effect = effects.find(cached("effects", lambda: _load_effects()["effects"]), ref)
+            if effect is None:
+                return [("note", f"effect not found: {ref}")]
+            plan, _ = cached(("fx_plan", effect["id"]), lambda: _fx_plan(effect))
+            if not plan:
+                return [("note", f"none of {effect['name']}'s fixtures can show it")]
+            return [("effect", effect, plan)]
+        if action == "stop_effect":
+            ref = params.get("effect") or params.get("name") or params.get("id")
+            if ref in (None, "", "all"):
+                return [("effect_stop", None)]
+            effect = effects.find(cached("effects", lambda: _load_effects()["effects"]), ref)
+            return [("effect_stop", effect["id"])] if effect else [("note", f"effect not found: {ref}")]
+        if action in PREVIEW_UNSIMULATED:
+            return [("note", PREVIEW_UNSIMULATED[action])]
+        return [("note", f"unknown action {action!r}")]
+
+    return resolve
+
+
+def _preview_fixture_layout(fixtures: list, layout: dict) -> tuple[dict, list]:
+    """Room size and each fixture's spot for the drawer. Fixtures not on the
+    plan line up along the back wall and say so (placed: False)."""
+    room = layout.get("room") or {}
+
+    def dim(v, fallback):
+        try:
+            n = float(v)
+        except (TypeError, ValueError):
+            return fallback
+        return min(200.0, n) if n > 0 else fallback
+
+    width, depth = dim(room.get("width"), 10.0), dim(room.get("height"), 6.0)
+    positions = layout.get("positions") or {}
+    unplaced = [f for f in fixtures if str(f["id"]) not in positions]
+    out = []
+    for f in fixtures:
+        pos = positions.get(str(f["id"]))
+        entry = {"id": f["id"], "name": f.get("name") or f"Fixture {f['id']}"}
+        if isinstance(pos, dict) and isinstance(pos.get("x"), (int, float)) and isinstance(pos.get("y"), (int, float)):
+            entry.update(x=float(pos["x"]), y=float(pos["y"]), placed=True)
+            if isinstance(pos.get("rotation"), (int, float)):
+                entry["rotation"] = pos["rotation"]
+        else:
+            i = unplaced.index(f)
+            entry.update(x=width * (i + 1) / (len(unplaced) + 1), y=min(0.5, depth / 4), placed=False)
+        height = pos.get("z") if isinstance(pos, dict) else None
+        entry["z"] = float(height) if isinstance(height, (int, float)) and height > 0 else PREVIEW_DEFAULT_HEIGHT_M
+        out.append(entry)
+    return {"width": width, "height": depth}, out
+
+
+def _preview_time(body, key, default):
+    if body.get(key) in (None, ""):
+        return default, None
+    ms = _parse_time_ms(body[key])
+    if ms is None:
+        return None, f"{key} must be a time like 1500 or \"0:30\""
+    return float(ms), None
+
+
+@app.route("/api/preview/frames", methods=["POST"])
+def preview_frames():
+    """Simulate cues on a virtual rig. Read-only: never writes to QLC+.
+
+    Body:
+        {"cues": [...],             # any cue form; unsaved cues are fine
+         "cue_list": 3,             # or a stored cue list (id or name);
+                                    # with "cues" too, the cues win
+         "start_ms": 0, "end_ms": 60000,   # default: 0 to the last cue + 5 s
+         "step_ms": 100,            # sample spacing; grows to fit 3000 frames
+         "bpm": 124}                # optional tempo for tap/audio-speed effects
+
+    Returns ``fixtures`` (id, name, x, y, z, placed, rotation) and ``room``
+    for drawing, then ``frames``: one entry per sample, each a list with one
+    ``[r, g, b, level, strobe_hz]`` per fixture in ``fixtures`` order, or
+    null when it's the same as the frame before. ``events`` lists the cues
+    that fired (index into the cues sent, time, notes about anything that
+    couldn't be shown). The simulation starts from a dark rig at 0.
+    """
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"success": False, "error": "Body must be a JSON object"}), 400
+
+    cue_list = None
+    if body.get("cue_list") not in (None, ""):
+        _, cue_list = _find_cue_list(body["cue_list"])
+        if cue_list is None:
+            return jsonify({"success": False, "error": f"Cue list not found: {body['cue_list']}"}), 404
+    cue_errors = []
+    if "cues" in body:
+        if not isinstance(body["cues"], list):
+            return jsonify({"success": False, "error": "cues must be an array"}), 400
+        cues, cue_errors = _normalize_cues(body["cues"], check_refs=False) if body["cues"] else ([], [])
+    elif cue_list is not None:
+        cues = list(cue_list.get("cues", []))
+    else:
+        return jsonify({"success": False, "error": "Send cues or a cue_list"}), 400
+
+    last = max((c["at_ms"] for c in cues), default=0)
+    default_end = max(last + PREVIEW_DEFAULT_TAIL_MS, (cue_list or {}).get("duration_ms") or 0, 1000)
+    start_ms, err = _preview_time(body, "start_ms", 0.0)
+    end_ms, err2 = _preview_time(body, "end_ms", float(default_end))
+    step_ms, err3 = _preview_time(body, "step_ms", float(PREVIEW_DEFAULT_STEP_MS))
+    if err or err2 or err3:
+        return jsonify({"success": False, "error": err or err2 or err3}), 400
+    if end_ms < start_ms:
+        return jsonify({"success": False, "error": "end_ms is before start_ms"}), 400
+    if end_ms - start_ms > PREVIEW_MAX_SPAN_MS:
+        return jsonify({"success": False, "error": "Preview at most two hours at a time"}), 400
+    step_ms = max(preview_sim.MIN_STEP_MS, step_ms, (end_ms - start_ms) / (PREVIEW_MAX_FRAMES - 1))
+    step_ms = math.ceil(step_ms)
+
+    bpm = None
+    if body.get("bpm") not in (None, ""):
+        try:
+            bpm = float(body["bpm"])
+        except (TypeError, ValueError):
+            bpm = None
+        if bpm is None or not (effects.MIN_BPM <= bpm <= effects.MAX_BPM):
+            return jsonify({"success": False,
+                            "error": f"bpm must be {effects.MIN_BPM:g}-{effects.MAX_BPM:g}"}), 400
+
+    try:
+        fixtures = get_workspace_fixtures()
+    except Exception as e:
+        return jsonify({"success": False, "error": f"Could not read the fixtures: {e}"}), 500
+    info = {str(f["id"]): _fixture_channels_info(f) for f in fixtures}
+    strobe_ch = []
+    for f in fixtures:
+        off = _fixture_roles(f).get("strobe")
+        strobe_ch.append(_absolute_channel(f, off) if isinstance(off, int) else None)
+    room, placed = _preview_fixture_layout(fixtures, _load_stage_layout())
+
+    sim = preview_sim.Sim(_preview_resolver(fixtures), bpm=bpm)
+    frames = []
+    for _t, out in sim.run(cues, start_ms=start_ms, end_ms=end_ms, step_ms=step_ms):
+        colours = _live_fixture_colors(fixtures, out, lambda f: info[str(f["id"])])
+        hz = [_strobe_hz(out.get(ch, 0)) if ch else 0.0 for ch in strobe_ch]
+        frames.append(preview_sim.fixture_frame(colours, hz))
+
+    return jsonify({
+        "success": True,
+        "start_ms": start_ms,
+        "end_ms": end_ms,
+        "step_ms": step_ms,
+        "bpm": bpm,
+        "room": room,
+        "background": _stage_background_version(),
+        "fixtures": placed,
+        "frames": preview_sim.compress(frames),
+        "events": [{**e, "at": _format_time_ms(e["at_ms"])} for e in sim.events],
+        "cue_errors": cue_errors,
+    })
 
 
 @app.route("/api/cue_lists/<cl_id_or_name>/waveform", methods=["GET"])

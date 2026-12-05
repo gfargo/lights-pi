@@ -309,6 +309,7 @@ on the SlimPAR Pro W when asked for "soft warm light".
 | POST | `/api/cue_lists/<id>/seek` | Jump a running list to `at_ms` / `at`, keeping play or pause |
 | POST | `/api/cue_lists/<id>/stop` | Halt running cue list |
 | POST | `/api/cue_lists/<id>/preview` | Apply the cue active at `at_ms` without starting playback; optional `cues` previews unsaved edits |
+| POST | `/api/preview/frames` | Read-only: simulate `cues` (or a `cue_list`) on a virtual rig and return each fixture's colour, level and strobe rate over time, for the virtual rig drawer. Never writes to QLC+. See [VIRTUAL_RIG_PREVIEW.md](VIRTUAL_RIG_PREVIEW.md) |
 | GET | `/api/cue_lists/<id>/waveform` | Waveform peaks for the timeline (stored browser-decoded peaks, else a WAV in `~/.qlcplus/audio`) |
 | PUT | `/api/cue_lists/<id>/waveform` | Store peaks the browser decoded from the show's audio, and the file name |
 | DELETE | `/api/cue_lists/<id>/waveform` | Detach the audio (drops the stored peaks) |

@@ -74,7 +74,10 @@ control-server/         Flask app — the single writer to QLC+.
   audio_engine.py, midi_engine.py, osc_backend.py
                         Audio-reactive, MIDI and OSC inputs.
   gunicorn.conf.py      Production run config (one eventlet worker).
-  static/               Per-install logo.* / theme.css; deploy.sh skips them.
+  preview_sim.py        Virtual rig simulator (pure) behind /api/preview/frames.
+  static/               Per-install logo.* / theme.css (deploy.sh skips them);
+                        vendor/three/ is three.js for the virtual rig's 3D view
+                        (refresh with scripts/vendor_three.sh, never a CDN).
   templates/index.html  Single-file UI: HTML + CSS tokens + vanilla JS.
   tests/                pytest suite (~1,600 tests: pure helpers, integration/,
                         eventlet stress test).

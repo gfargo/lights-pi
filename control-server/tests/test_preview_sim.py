@@ -1,0 +1,323 @@
+"""Virtual rig preview: the pure simulator (preview_sim) and the read-only
+POST /api/preview/frames endpoint that drives it."""
+import xml.etree.ElementTree as ET
+
+import app
+import preview_sim
+import pytest
+from preview_sim import Sim, compress, fixture_frame
+
+
+def cue(at_ms, *ops):
+    return {"at_ms": at_ms, "action": "test", "parameters": {"ops": list(ops)}, "groups": None}
+
+
+def by_ops(c, levels):
+    """A resolver whose cues carry their ops directly."""
+    return c["parameters"]["ops"]
+
+
+def run(cues, end_ms, step_ms=100, **kw):
+    return dict(Sim(by_ops, **kw).run(cues, start_ms=0, end_ms=end_ms, step_ms=step_ms))
+
+
+# ── simulator ────────────────────────────────────────────────────────────
+
+class TestSet:
+    def test_dark_until_first_cue(self):
+        out = run([cue(500, ("set", [(1, 255)]))], 1000)
+        assert out[400].get(1, 0) == 0
+        assert out[500][1] == 255
+
+    def test_cue_on_a_sample_fires_before_it(self):
+        out = run([cue(200, ("set", [(1, 9)]))], 200)
+        assert out[200][1] == 9
+
+    def test_last_writer_wins(self):
+        out = run([cue(0, ("set", [(1, 100)])), cue(100, ("set", [(1, 50)]))], 200)
+        assert out[0][1] == 100 and out[100][1] == 50
+
+    def test_same_time_keeps_list_order(self):
+        out = run([cue(100, ("set", [(1, 1)])), cue(100, ("set", [(1, 2)]))], 100)
+        assert out[100][1] == 2
+
+    def test_levels_clamped(self):
+        out = run([cue(0, ("set", [(1, 999), (2, -4)]))], 0)
+        assert out[0][1] == 255 and out[0][2] == 0
+
+    def test_resolver_sees_levels_at_fire_time(self):
+        seen = []
+
+        def resolve(c, levels):
+            seen.append(dict(levels))
+            return c["parameters"]["ops"]
+        list(Sim(resolve).run([cue(0, ("look", [(1, 200)], 1000)), cue(500, ("set", []))],
+                              start_ms=0, end_ms=500, step_ms=100))
+        assert seen[1][1] == 100            # half way through the fade
+
+    def test_bad_cue_becomes_a_note(self):
+        def resolve(c, levels):
+            raise ValueError("boom")
+        sim = Sim(resolve)
+        list(sim.run([cue(0)], start_ms=0, end_ms=0, step_ms=100))
+        assert "boom" in sim.events[0]["notes"][0]
+
+
+class TestLookFade:
+    def test_linear_crossfade(self):
+        out = run([cue(0, ("look", [(1, 200)], 1000))], 1500)
+        assert out[0][1] == 0
+        assert out[500][1] == 100
+        assert out[1000][1] == 200 and out[1500][1] == 200
+
+    def test_fades_from_where_the_channel_is(self):
+        out = run([cue(0, ("set", [(1, 100)])), cue(0, ("look", [(1, 200)], 1000))], 500)
+        assert out[500][1] == 150
+
+    def test_new_look_stops_the_old_fade_where_it_got_to(self):
+        # Like app._look_fade: the old fade is cancelled, its other channels hold.
+        out = run([cue(0, ("look", [(1, 200), (2, 200)], 1000)),
+                   cue(500, ("look", [(1, 0)], 0))], 1500)
+        assert out[500][1] == 0
+        assert out[1500][2] == 100
+
+    def test_instant_write_overrides_a_fading_channel_only(self):
+        out = run([cue(0, ("look", [(1, 200), (2, 200)], 1000)), cue(500, ("set", [(1, 7)]))], 1000)
+        assert out[1000][1] == 7
+        assert out[1000][2] == 200
+
+    def test_zero_fade_snaps(self):
+        out = run([cue(0, ("look", [(1, 80)], 0))], 0)
+        assert out[0][1] == 80
+
+
+class TestBrightnessFadeAndBlackout:
+    def test_fade_runs_alongside_the_look(self):
+        out = run([cue(0, ("look", [(1, 200), (2, 200)], 0)), cue(0, ("fade", [(1, 0)], 1000))], 1000)
+        assert out[500][1] == 100 and out[500][2] == 200
+        assert out[1000][1] == 0
+
+    def test_full_blackout_stops_fades_and_effects(self):
+        effect = {"id": 1, "type": "dimmer_wave", "size": 1.0, "spread": 0.0, "beats": 1,
+                  "speed": {"mode": "bpm", "bpm": 60}}
+        plan = [{"dimmer": 1, "brightness": [1], "rgb": None}]
+        out = run([cue(0, ("look", [(2, 200)], 2000), ("effect", effect, plan)),
+                   cue(1000, ("blackout", [(1, 0), (2, 0)], True))], 2000)
+        assert out[2000][1] == 0 and out[2000][2] == 0
+
+    def test_group_blackout_leaves_effects(self):
+        effect = {"id": 1, "type": "dimmer_wave", "size": 1.0, "spread": 0.0, "beats": 1,
+                  "speed": {"mode": "bpm", "bpm": 60}}
+        plan = [{"dimmer": 1, "brightness": [1], "rgb": None}]
+        out = run([cue(0, ("effect", effect, plan)), cue(100, ("blackout", [(2, 0)], False))], 500)
+        assert out[500][1] == 255            # half a cycle: wave at the top
+
+
+class TestEffects:
+    def plan(self):
+        return [{"dimmer": None, "brightness": [], "rgb": (1, 2, 3)}]
+
+    def test_rainbow_moves_with_time(self):
+        effect = {"id": 3, "type": "rainbow", "size": 1.0, "spread": 0.0, "beats": 4,
+                  "speed": {"mode": "bpm", "bpm": 60}}
+        out = run([cue(0, ("effect", effect, self.plan()))], 4000, step_ms=1000)
+        assert (out[0][1], out[0][2], out[0][3]) == (255, 0, 0)
+        assert (out[2000][1], out[2000][2], out[2000][3]) == (0, 255, 255)
+
+    def test_bpm_override_for_tap_speed(self):
+        effect = {"id": 3, "type": "rainbow", "size": 1.0, "spread": 0.0, "beats": 4,
+                  "speed": {"mode": "tap", "bpm": 60}}
+        out = run([cue(0, ("effect", effect, self.plan()))], 1000, step_ms=1000, bpm=120)
+        assert (out[1000][1], out[1000][2], out[1000][3]) == (0, 255, 255)
+
+    def test_stop_returns_to_the_look(self):
+        effect = {"id": 3, "type": "rainbow", "size": 1.0, "spread": 0.0, "beats": 4,
+                  "speed": {"mode": "bpm", "bpm": 60}}
+        out = run([cue(0, ("set", [(1, 10), (2, 20), (3, 30)]), ("effect", effect, self.plan())),
+                   cue(1000, ("effect_stop", None))], 1000)
+        assert (out[1000][1], out[1000][2], out[1000][3]) == (10, 20, 30)
+
+
+class TestChases:
+    def steps(self):
+        return [{"pairs": [(1, 100)], "fade_ms": 0, "hold_ms": 1000},
+                {"pairs": [(1, 200)], "fade_ms": 0, "hold_ms": 1000}]
+
+    def test_steps_on_time_and_loops(self):
+        order = iter([0, 1, 0, 1])
+        out = run([cue(0, ("chase", "7", self.steps(), order))], 3000, step_ms=500)
+        assert [out[t][1] for t in (0, 500, 1000, 1500, 2000, 3000)] == [100, 100, 200, 200, 100, 200]
+
+    def test_single_shot_ends_and_holds(self):
+        out = run([cue(0, ("chase", "7", self.steps(), iter([0, 1])))], 5000, step_ms=1000)
+        assert out[5000][1] == 200
+
+    def test_stop(self):
+        out = run([cue(0, ("chase", "7", self.steps(), iter([0, 1, 0, 1]))),
+                   cue(500, ("chase_stop", "7"))], 2000, step_ms=500)
+        assert out[2000][1] == 100
+
+    def test_zero_length_steps_cannot_run_away(self):
+        steps = [{"pairs": [(1, 1)], "fade_ms": 0, "hold_ms": 0}]
+
+        def forever():
+            while True:
+                yield 0
+        out = run([cue(0, ("chase", "x", steps, forever()))], 1000)
+        assert out[1000][1] == 1
+
+    def test_step_fade(self):
+        steps = [{"pairs": [(1, 200)], "fade_ms": 1000, "hold_ms": 0}]
+        out = run([cue(0, ("chase", "x", steps, iter([0])))], 500)
+        assert out[500][1] == 100
+
+
+class TestFrames:
+    def test_fixture_frame_grey_for_no_colour_role(self):
+        assert fixture_frame([{"rgb": None, "level": 90}], [0.0]) == [[90, 90, 90, 90, 0.0]]
+
+    def test_fixture_frame_off(self):
+        assert fixture_frame([{"rgb": None, "level": 0}], [0.0]) == [[0, 0, 0, 0, 0.0]]
+
+    def test_compress_marks_repeats(self):
+        assert compress([[1], [1], [2], [2], [1]]) == [[1], None, [2], None, [1]]
+
+    def test_notes_kept_on_events(self):
+        sim = Sim(by_ops)
+        list(sim.run([cue(0, ("note", "not shown"))], start_ms=0, end_ms=0, step_ms=100))
+        assert sim.events == [{"at_ms": 0.0, "index": 0, "notes": ["not shown"]}]
+
+
+def test_strobe_hz_inverts_strobe_dmx_value():
+    for hz in (1, 5, 10, 20):
+        assert app._strobe_hz(app._strobe_dmx_value(hz)) == pytest.approx(hz, abs=0.1)
+    assert app._strobe_hz(5) == 0.0
+
+
+# ── endpoint: never touches the rig ──────────────────────────────────────
+
+FIXTURES = [
+    # 3-channel RGB par (heuristic roles: red/green/blue)
+    {"id": 0, "name": "Left par", "manufacturer": "Generic", "model": "RGB", "mode": "",
+     "universe": 0, "address": 0, "channels": 3},
+    # SlimPAR Pro H 7ch: dimmer, R, G, B, amber, macro, strobe
+    {"id": 1, "name": "Pro H", "manufacturer": "Test", "model": "SlimPAR Pro H", "mode": "",
+     "universe": 0, "address": 7, "channels": 7},
+]
+
+SCENE = ET.fromstring(
+    '<Function ID="5" Type="Scene" Name="Red wash"><Speed FadeIn="0"/>'
+    '<FixtureVal ID="0">0,255,1,0,2,0</FixtureVal>'
+    '<FixtureVal ID="1">0,255,1,255,2,0,3,0</FixtureVal></Function>')
+
+
+@pytest.fixture
+def client(monkeypatch, tmp_path):
+    def tripwire(*a, **k):
+        raise AssertionError("the preview must not write to the rig")
+    for name in ("set_channel_values", "_look_fade", "_qlc_submit", "_qlc_run", "_emit",
+                 "set_function_status", "_fx_start", "_fx_stop", "execute_lighting_action",
+                 "get_current_channel_values"):
+        monkeypatch.setattr(app, name, tripwire)
+    monkeypatch.setattr(app, "get_workspace_fixtures", lambda root=None: [dict(f) for f in FIXTURES])
+    monkeypatch.setattr(app.fixture_definitions, "get_mode", lambda *a: None)
+    monkeypatch.setattr(app, "_find_scene_element", lambda ref: SCENE if str(ref) in ("5", "Red wash") else None)
+    monkeypatch.setattr(app, "STAGE_LAYOUT_FILE", tmp_path / "stage_layout.json")
+    monkeypatch.setattr(app, "GROUPS_FILE", tmp_path / "groups.json")
+    with app.app.test_client() as c:
+        yield c
+
+
+def post(client, body):
+    r = client.post("/api/preview/frames", json=body)
+    return r.status_code, r.get_json()
+
+
+def frame_at(data, ms):
+    i = int((ms - data["start_ms"]) // data["step_ms"])
+    for j in range(i, -1, -1):
+        if data["frames"][j] is not None:
+            return data["frames"][j]
+    raise AssertionError("no frame")
+
+
+class TestEndpoint:
+    def test_scene_fade_colours_both_fixtures(self, client):
+        code, data = post(client, {"cues": [{"at": 1000, "scene": "Red wash", "fade": 1000}],
+                                   "end_ms": 3000, "step_ms": 100})
+        assert code == 200 and data["success"]
+        assert [f["id"] for f in data["fixtures"]] == [0, 1]
+        assert frame_at(data, 500) == [[0, 0, 0, 0, 0.0], [0, 0, 0, 0, 0.0]]
+        assert frame_at(data, 2000)[0][:3] == [255, 0, 0]
+        assert frame_at(data, 2000)[1][:3] == [255, 0, 0]
+        mid = frame_at(data, 1500)[0][0]
+        assert 100 < mid < 160
+        assert data["events"][0]["at"] == "0:01.000"
+
+    def test_colour_and_strobe_actions(self, client):
+        code, data = post(client, {"cues": [
+            {"at": 0, "action": "adjust_color", "parameters": {"color": "blue", "intensity": "100%"}},
+            {"at": 500, "action": "strobe", "parameters": {"rate": 10}}], "end_ms": 1000})
+        assert code == 200
+        assert frame_at(data, 0)[0][:3] == [0, 0, 255]
+        assert frame_at(data, 1000)[1][4] == pytest.approx(10, abs=0.1)
+        assert frame_at(data, 1000)[0][4] == 0.0      # no strobe channel
+
+    def test_blackout(self, client):
+        _, data = post(client, {"cues": [{"at": 0, "scene": "Red wash"}, {"at": 500, "action": "blackout"}],
+                                "end_ms": 1000})
+        assert frame_at(data, 1000) == [[0, 0, 0, 0, 0.0], [0, 0, 0, 0, 0.0]]
+
+    def test_ai_scene_is_a_note_not_an_error(self, client):
+        _, data = post(client, {"cues": [{"at": 0, "action": "generate_scene",
+                                          "parameters": {"description": "moody"}}]})
+        assert data["success"]
+        assert "nothing to show" in data["events"][0]["notes"][0]
+
+    def test_missing_scene_noted(self, client):
+        _, data = post(client, {"cues": [{"at": 0, "scene": "Nope"}]})
+        assert data["events"][0]["notes"] == ["scene not found: Nope"]
+
+    def test_bad_cues_reported_but_rest_previewed(self, client):
+        _, data = post(client, {"cues": [{"at": "soon", "scene": "Red wash"}, {"at": 0, "scene": "Red wash"}]})
+        assert data["success"] and data["cue_errors"][0]["index"] == 0
+        assert len(data["events"]) == 1
+
+    def test_default_range_and_frame_cap(self, client):
+        _, data = post(client, {"cues": [{"at": "1:00:00", "action": "blackout"}], "step_ms": 20})
+        assert data["end_ms"] == 3_605_000
+        assert len(data["frames"]) <= app.PREVIEW_MAX_FRAMES
+
+    def test_unplaced_fixtures_line_up_at_the_back(self, client):
+        _, data = post(client, {"cues": []})
+        assert all(not f["placed"] and f["z"] == app.PREVIEW_DEFAULT_HEIGHT_M for f in data["fixtures"])
+        assert data["room"] == {"width": 10.0, "height": 6.0}
+
+    def test_positions_from_the_stage_plan(self, client):
+        app._save_stage_layout({"room": {"width": 8, "height": 5},
+                                "positions": {"1": {"x": 2.0, "y": 3.0, "rotation": 90}}})
+        _, data = post(client, {"cues": []})
+        pro = data["fixtures"][1]
+        assert (pro["x"], pro["y"], pro["rotation"], pro["placed"]) == (2.0, 3.0, 90, True)
+        assert data["room"] == {"width": 8.0, "height": 5.0}
+
+    @pytest.mark.parametrize("body,msg", [
+        ([], "JSON object"),
+        ({}, "cues or a cue_list"),
+        ({"cues": "x"}, "array"),
+        ({"cues": [], "bpm": 999}, "bpm"),
+        ({"cues": [], "start_ms": 5000, "end_ms": 1000}, "before"),
+        ({"cues": [], "end_ms": "3:00:00"}, "two hours"),
+    ])
+    def test_rejects(self, client, body, msg):
+        code, data = post(client, body)
+        assert code == 400 and msg in data["error"]
+
+    def test_unknown_cue_list(self, client, monkeypatch):
+        monkeypatch.setattr(app, "_find_cue_list", lambda ref: (None, None))
+        code, _ = post(client, {"cue_list": 99})
+        assert code == 404
+
+
+def test_min_step_constant_matches_mock_chase():
+    assert preview_sim.MIN_CHASE_STEP_MS == app._MOCK_CHASE_MIN_STEP_S * 1000
