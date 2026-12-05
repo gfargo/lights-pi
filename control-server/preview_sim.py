@@ -36,6 +36,7 @@ from cue_stack import fade_frame
 MIN_STEP_MS = 20          # finest sample step the endpoint accepts
 MIN_CHASE_STEP_MS = 20    # a chase step never lasts less (app._MOCK_CHASE_MIN_STEP_S)
 MAX_CHASE_STEPS = 20000   # per chase per run: a guard against runaway zero-length steps
+MAX_CUTS = 5000           # cut times kept per run (see Sim.cuts)
 
 
 def _clamp(v) -> int:
@@ -52,6 +53,14 @@ class Sim:
         self.effects: dict = {}               # effect id -> {"effect", "plan", "t0"}
         self.chases: dict = {}                # key -> {"steps", "order", "next_at", "count"}
         self.events: list = []                # [{"at_ms", "index", "notes": [...]}]
+        # Times something changed at once (a cue fired, a chase stepped). The
+        # browser doesn't blend between two samples across one of these, so a
+        # snap to a scene or a blackout shows as a cut, not a 100 ms fade.
+        self.cuts: list = []
+
+    def _cut(self, t: float) -> None:
+        if len(self.cuts) < MAX_CUTS and (not self.cuts or self.cuts[-1] != t):
+            self.cuts.append(t)
 
     # ── state ──────────────────────────────────────────────────────────
     @staticmethod
@@ -194,6 +203,7 @@ class Sim:
                 self.chases.pop(key, None)       # a single-shot chase ran out
                 continue
             step = chase["steps"][idx]
+            self._cut(at)
             self._settle(at)
             self.apply(("look", step["pairs"], step.get("fade_ms") or 0), at)
             length = (step.get("fade_ms") or 0) + (step.get("hold_ms") or 0)
@@ -206,6 +216,7 @@ class Sim:
             ops = self.resolve(cue, self.base_at(t)) or []
         except Exception as e:      # one bad cue must not stop the preview
             ops = [("note", f"could not simulate: {e}")]
+        self._cut(t)
         notes = [n for n in (self.apply(op, t) for op in ops) if n]
         self.events.append({"at_ms": t, "index": index, "notes": notes})
 

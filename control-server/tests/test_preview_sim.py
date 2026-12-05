@@ -321,3 +321,70 @@ class TestEndpoint:
 
 def test_min_step_constant_matches_mock_chase():
     assert preview_sim.MIN_CHASE_STEP_MS == app._MOCK_CHASE_MIN_STEP_S * 1000
+
+
+class TestCuts:
+    def test_cue_and_chase_step_times(self):
+        steps = [{"pairs": [(1, 1)], "fade_ms": 0, "hold_ms": 500}]
+        sim = Sim(by_ops)
+        list(sim.run([cue(100, ("set", [(1, 5)])), cue(200, ("chase", "c", steps, iter([0, 0, 0])))],
+                     start_ms=0, end_ms=1500, step_ms=100))
+        assert sim.cuts == [100.0, 200.0, 700.0, 1200.0]
+
+    def test_same_time_once(self):
+        sim = Sim(by_ops)
+        list(sim.run([cue(100), cue(100)], start_ms=0, end_ms=100, step_ms=100))
+        assert sim.cuts == [100.0]
+
+    def test_endpoint_returns_cuts_in_range(self, client):
+        _, data = post(client, {"cues": [{"at": 500, "scene": "Red wash"}, {"at": 9000, "action": "blackout"}],
+                                "start_ms": 1000, "end_ms": 10000})
+        assert data["cuts"] == [9000.0]
+
+
+# ── vendored three.js: gzipped once, cached ──────────────────────────────
+
+class TestVendorStatic:
+    @pytest.fixture
+    def vclient(self, monkeypatch, tmp_path):
+        (tmp_path / "lib").mkdir()
+        (tmp_path / "lib" / "big.js").write_text("export const x = 1;\n" * 500)
+        (tmp_path / "lib" / "LICENSE").write_text("MIT")
+        monkeypatch.setattr(app, "VENDOR_DIR", tmp_path)
+        app._vendor_gz_cache.clear()
+        with app.app.test_client() as c:
+            yield c
+
+    def test_gzipped_when_accepted(self, vclient):
+        import gzip
+        r = vclient.get("/static/vendor/lib/big.js", headers={"Accept-Encoding": "gzip"})
+        assert r.status_code == 200 and r.headers["Content-Encoding"] == "gzip"
+        assert gzip.decompress(r.data).startswith(b"export const x")
+        assert r.mimetype == "text/javascript" and "max-age=86400" in r.headers["Cache-Control"]
+        assert len(app._vendor_gz_cache) == 1
+
+    def test_not_modified(self, vclient):
+        etag = vclient.get("/static/vendor/lib/big.js", headers={"Accept-Encoding": "gzip"}).headers["ETag"]
+        r = vclient.get("/static/vendor/lib/big.js", headers={"Accept-Encoding": "gzip", "If-None-Match": etag})
+        assert r.status_code == 304
+
+    def test_plain_without_gzip(self, vclient):
+        r = vclient.get("/static/vendor/lib/big.js", headers={"Accept-Encoding": "identity"})
+        assert r.status_code == 200 and "Content-Encoding" not in r.headers
+        assert r.data.startswith(b"export const x")
+
+    def test_other_files_plain(self, vclient):
+        r = vclient.get("/static/vendor/lib/LICENSE", headers={"Accept-Encoding": "gzip"})
+        assert r.status_code == 200 and r.data == b"MIT"
+
+    @pytest.mark.parametrize("name", ["lib/missing.js", "../app.py", "lib/../../x.js"])
+    def test_outside_or_missing(self, vclient, name):
+        assert vclient.get(f"/static/vendor/{name}").status_code == 404
+
+
+def test_real_three_is_served_gzipped():
+    app._vendor_gz_cache.clear()
+    with app.app.test_client() as c:
+        r = c.get("/static/vendor/three/three.module.js", headers={"Accept-Encoding": "gzip"})
+    assert r.status_code == 200 and r.headers["Content-Encoding"] == "gzip"
+    assert len(r.data) < 250_000

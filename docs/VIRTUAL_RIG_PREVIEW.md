@@ -21,7 +21,15 @@ A drawer slides up from the bottom of the screen:
   can't show.
 - Clicking or dragging along the timeline's ruler moves the preview to that
   moment, and playing the preview moves the timeline's cursor.
+- Next to the clock, the drawer names the cue that fired last (cues fired
+  at the same moment are joined with +; suggestions are marked).
+- **Tap a fixture**, in 2D or 3D, for its name, colour, level and strobe rate
+  at the moment shown; they follow along while it plays. Tap it again, tap
+  empty floor, press Esc or ✕ to close the details.
 - Strobing fixtures blink at their rate while playing.
+- Snaps and blackouts show as cuts: the browser blends between samples only
+  where nothing fired in between, so a cue at 4.05 s doesn't fade in over
+  the 100 ms sample step.
 
 While the drawer is open, **Preview on the rig** is switched off, so scrubbing
 the timeline doesn't move the real lights. It goes back to how it was when the
@@ -87,16 +95,20 @@ Returns `room` (metres), `background` (the plan image's version or null),
 `fixtures` (`id`, `name`, `x`, `y`, `z`, `placed`, `rotation`), `start_ms`,
 `step_ms`, `frames` (one per sample: `[r, g, b, level, strobe_hz]` per fixture,
 or `null` when it's the same as the frame before), `events` (each cue that
-fired, with `notes` about anything it couldn't show) and `cue_errors` (cues
-that didn't parse; the rest are still previewed).
+fired, with `notes` about anything it couldn't show), `cuts` (times
+something changed at once, a cue firing or a chase stepping, so a player
+doesn't blend across them) and `cue_errors` (cues that didn't parse; the rest
+are still previewed).
 
 ## three.js
 
 Vendored in `control-server/static/vendor/three/` (r187, MIT): the ES module
 build and `OrbitControls`, with its `import ... from 'three'` pointed at the
 local file. The studio's internet is unreliable, so nothing comes from a CDN;
-the browser only fetches it the first time 3D is chosen (about 2 MB, cached
-after). `scripts/vendor_three.sh` refreshes it with `npm pack` from the
+the browser only fetches it the first time 3D is chosen, and caches it after.
+`/static/vendor/` is served gzipped (three.js drops from about 2 MB to under
+250 KB on the wire; it's compressed once and kept in memory), with an ETag
+so a revisit costs a 304. `scripts/vendor_three.sh` refreshes it with `npm pack` from the
 workstation. To keep it light on an iPad, the 3D view caps the pixel ratio at
 1.5, draws only when something changes, uses no real-time lights per fixture
 (beams and pools are additive textured meshes), and gives its WebGL context

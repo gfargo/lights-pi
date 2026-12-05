@@ -405,6 +405,52 @@ def _should_gzip(status: int, mimetype: str | None, content_encoding: str | None
     )
 
 
+# Vendored libraries (three.js for the virtual rig, ~2 MB) are sent from disk,
+# which the hook below leaves alone, so they get their own route: gzipped once
+# per process and kept in memory (about 430 KB), since compressing 2 MB on
+# every request would cost a Pi 3 half a second each time.
+VENDOR_DIR = Path(__file__).parent / "static" / "vendor"
+_vendor_gz_cache: dict = {}
+
+
+def _vendor_file(name: str) -> Path | None:
+    """A file under static/vendor, or None (missing, or outside the folder)."""
+    try:
+        path = (VENDOR_DIR / name).resolve()
+        root = VENDOR_DIR.resolve()
+    except (OSError, ValueError):
+        return None
+    if root not in path.parents or not path.is_file():
+        return None
+    return path
+
+
+@app.route("/static/vendor/<path:name>")
+def vendor_static(name):
+    """Vendored files, gzipped when the browser takes it."""
+    path = _vendor_file(name)
+    if path is None:
+        return jsonify({"error": "Not found"}), 404
+    if path.suffix not in (".js", ".css") or not _accepts_gzip(request.headers.get("Accept-Encoding")):
+        return send_from_directory(VENDOR_DIR, name, max_age=86400)
+    stat = path.stat()
+    etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}-gz"'
+    headers = {"Cache-Control": "public, max-age=86400", "ETag": etag, "Vary": "Accept-Encoding"}
+    if request.headers.get("If-None-Match") == etag:
+        return "", 304, headers
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    body = _vendor_gz_cache.get(key)
+    if body is None:
+        body = gzip.compress(path.read_bytes(), compresslevel=6)
+        if len(_vendor_gz_cache) > 16:          # an old version after an update
+            _vendor_gz_cache.clear()
+        _vendor_gz_cache[key] = body
+    response = app.response_class(body, mimetype="text/javascript" if path.suffix == ".js" else "text/css")
+    response.headers.update(headers)
+    response.headers["Content-Encoding"] = "gzip"
+    return response
+
+
 @app.after_request
 def _gzip_response(response):
     if not _accepts_gzip(request.headers.get("Accept-Encoding")):
@@ -9329,7 +9375,9 @@ def preview_frames():
     ``[r, g, b, level, strobe_hz]`` per fixture in ``fixtures`` order, or
     null when it's the same as the frame before. ``events`` lists the cues
     that fired (index into the cues sent, time, notes about anything that
-    couldn't be shown). The simulation starts from a dark rig at 0.
+    couldn't be shown). ``cuts`` are the times something changed at once (a
+    cue fired or a chase stepped): the browser doesn't blend samples across
+    them. The simulation starts from a dark rig at 0.
     """
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
@@ -9403,6 +9451,7 @@ def preview_frames():
         "fixtures": placed,
         "frames": preview_sim.compress(frames),
         "events": [{**e, "at": _format_time_ms(e["at_ms"])} for e in sim.events],
+        "cuts": [t for t in sim.cuts if start_ms <= t <= end_ms],
         "cue_errors": cue_errors,
     })
 
