@@ -1,0 +1,268 @@
+"""Virtual rig preview: what a list of cues would do, without the rig.
+
+Pure: no QLC+, no Flask, no clock, no files. app.py turns each cue into
+"ops" (the channel writes the live action would make, worked out by the
+same helpers the live actions use) through a *resolve* callback, and this
+module plays those ops on a simulated universe over time:
+
+    sim = Sim(resolve, bpm=124)
+    for t, levels in sim.run(cues, start_ms=0, end_ms=30000, step_ms=100):
+        ...                     # levels: {absolute channel: 0-255}
+
+An op is a tuple:
+
+    ("set", pairs)                    instant write (colour, brightness, strobe…)
+    ("look", pairs, fade_ms)          crossfade from where the channels are now,
+                                      like app._look_fade: a new look stops the
+                                      previous look's fade where it got to
+    ("fade", pairs, fade_ms)          brightness fade (the "fade" action), runs
+                                      alongside the look
+    ("blackout", pairs, full)         pairs at 0; a full blackout also stops
+                                      effects and fades, as app._do_blackout does
+    ("effect", effect, plan)          start (or restart) an effect: effects.frame
+    ("effect_stop", effect_id|None)   None stops every effect
+    ("chase", key, steps, order)      start a chase: steps are
+                                      {"pairs", "fade_ms", "hold_ms"}, order an
+                                      iterator of step indexes
+    ("chase_stop", key)
+    ("note", text)                    nothing to simulate; *text* says why
+
+Last writer wins on a channel, as on the mock bus. Running effects draw on
+top of the look underneath, as the effects runner does.
+"""
+import effects
+from cue_stack import fade_frame
+
+MIN_STEP_MS = 20          # finest sample step the endpoint accepts
+MIN_CHASE_STEP_MS = 20    # a chase step never lasts less (app._MOCK_CHASE_MIN_STEP_S)
+MAX_CHASE_STEPS = 20000   # per chase per run: a guard against runaway zero-length steps
+MAX_CUTS = 5000           # cut times kept per run (see Sim.cuts)
+
+
+def _clamp(v) -> int:
+    return max(0, min(255, int(round(v))))
+
+
+class Sim:
+    def __init__(self, resolve, *, initial: dict | None = None, bpm: float | None = None):
+        self.resolve = resolve
+        self.bpm = bpm
+        self.levels: dict = {int(k): _clamp(v) for k, v in (initial or {}).items()}
+        self.look: dict | None = None         # {"start", "target", "t0", "ms"}
+        self.fades: list = []                 # brightness fades, same shape
+        self.effects: dict = {}               # effect id -> {"effect", "plan", "t0"}
+        self.chases: dict = {}                # key -> {"steps", "order", "next_at", "count"}
+        self.events: list = []                # [{"at_ms", "index", "notes": [...]}]
+        # Times something changed at once (a cue fired, a chase stepped). The
+        # browser doesn't blend between two samples across one of these, so a
+        # snap to a scene or a blackout shows as a cut, not a 100 ms fade.
+        self.cuts: list = []
+
+    def _cut(self, t: float) -> None:
+        if len(self.cuts) < MAX_CUTS and (not self.cuts or self.cuts[-1] != t):
+            self.cuts.append(t)
+
+    # ── state ──────────────────────────────────────────────────────────
+    @staticmethod
+    def _fade_at(fade: dict, t: float) -> dict:
+        return fade_frame(fade["start"], fade["target"], fade["ms"], None, t - fade["t0"])
+
+    def base_at(self, t: float) -> dict:
+        """The look under any effects at *t*: levels with fades in progress."""
+        out = dict(self.levels)
+        for fade in ([self.look] if self.look else []) + self.fades:
+            out.update(self._fade_at(fade, t))
+        return out
+
+    def output_at(self, t: float) -> dict:
+        """What the rig would output at *t*: the base plus running effects."""
+        base = self.base_at(t)
+        out = dict(base)
+        for run in self.effects.values():
+            effect = run["effect"]
+            bpm = effects.bpm_for(effect, self.bpm, self.bpm)
+            cycles = effects.advance(0.0, (t - run["t0"]) / 1000.0, bpm, effect["beats"])
+            out.update(effects.frame(effect, run["plan"], base, cycles))
+        return out
+
+    def _settle(self, t: float) -> None:
+        """Fold finished fades into the levels."""
+        if self.look and t - self.look["t0"] >= self.look["ms"]:
+            self.levels.update(self.look["target"])
+            self.look = None
+        keep = []
+        for fade in self.fades:
+            if t - fade["t0"] >= fade["ms"]:
+                self.levels.update(fade["target"])
+            else:
+                keep.append(fade)
+        self.fades = keep
+
+    def _freeze(self, fade: dict, t: float, channels=None) -> None:
+        """Stop *fade* on *channels* (all when None) where it got to."""
+        now = self._fade_at(fade, t)
+        chans = list(fade["target"]) if channels is None else [c for c in channels if c in fade["target"]]
+        for ch in chans:
+            self.levels[ch] = now[ch]
+            fade["target"].pop(ch, None)
+            fade["start"].pop(ch, None)
+
+    def _take(self, channels, t: float) -> None:
+        """A write to *channels*: fades in progress let go of them."""
+        for fade in ([self.look] if self.look else []) + self.fades:
+            self._freeze(fade, t, channels)
+
+    @staticmethod
+    def _pairs(pairs) -> dict:
+        out = {}
+        for ch, v in pairs or []:
+            try:
+                out[int(ch)] = _clamp(v)
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    def _start_fade(self, pairs: dict, ms: float, t: float) -> dict | None:
+        start = self.base_at(t)
+        fade = {"start": {ch: start.get(ch, 0) for ch in pairs}, "target": dict(pairs), "t0": t, "ms": max(0.0, ms)}
+        return fade if fade["ms"] > 0 else None
+
+    # ── ops ────────────────────────────────────────────────────────────
+    def apply(self, op: tuple, t: float) -> str | None:
+        """Play one op at *t*. Returns a note for the event log, or None."""
+        kind = op[0]
+        if kind == "set":
+            pairs = self._pairs(op[1])
+            self._take(pairs, t)
+            self.levels.update(pairs)
+        elif kind == "look":
+            pairs = self._pairs(op[1])
+            if self.look:
+                self._freeze(self.look, t)
+                self.look = None
+            self._take(pairs, t)
+            fade = self._start_fade(pairs, op[2] or 0, t)
+            if fade:
+                self.look = fade
+            else:
+                self.levels.update(pairs)
+        elif kind == "fade":
+            pairs = self._pairs(op[1])
+            self._take(pairs, t)
+            fade = self._start_fade(pairs, op[2] or 0, t)
+            if fade:
+                self.fades.append(fade)
+            else:
+                self.levels.update(pairs)
+        elif kind == "blackout":
+            pairs = self._pairs(op[1])
+            if op[2]:
+                if self.look:
+                    self._freeze(self.look, t)
+                self.look = None
+                for fade in self.fades:
+                    self._freeze(fade, t)
+                self.fades = []
+                self.effects = {}
+            self._take(pairs, t)
+            self.levels.update(pairs)
+        elif kind == "effect":
+            effect = op[1]
+            self.effects[effect["id"]] = {"effect": effect, "plan": op[2], "t0": t}
+        elif kind == "effect_stop":
+            if op[1] is None:
+                self.effects = {}
+            else:
+                self.effects.pop(op[1], None)
+        elif kind == "chase":
+            self.chases[op[1]] = {"steps": op[2], "order": op[3], "next_at": t, "count": 0}
+            self._step_chases(t)
+        elif kind == "chase_stop":
+            self.chases.pop(op[1], None)
+        elif kind == "note":
+            return op[1]
+        else:
+            return f"unknown op {kind!r}"
+        return None
+
+    def _next_chase_at(self) -> float | None:
+        times = [c["next_at"] for c in self.chases.values()]
+        return min(times) if times else None
+
+    def _step_chases(self, t: float) -> None:
+        """Fire every chase step due by *t*, in time order."""
+        while True:
+            due = [(c["next_at"], key) for key, c in self.chases.items() if c["next_at"] <= t]
+            if not due:
+                return
+            at, key = min(due)
+            chase = self.chases[key]
+            idx = next(chase["order"], None)
+            chase["count"] += 1
+            if idx is None or chase["count"] > MAX_CHASE_STEPS or not chase["steps"]:
+                self.chases.pop(key, None)       # a single-shot chase ran out
+                continue
+            step = chase["steps"][idx]
+            self._cut(at)
+            self._settle(at)
+            self.apply(("look", step["pairs"], step.get("fade_ms") or 0), at)
+            length = (step.get("fade_ms") or 0) + (step.get("hold_ms") or 0)
+            chase["next_at"] = at + max(MIN_CHASE_STEP_MS, length)
+
+    def fire(self, index: int, cue: dict, t: float) -> None:
+        """Fire a cue at *t*: resolve it against the levels now, play its ops."""
+        self._advance(t)
+        try:
+            ops = self.resolve(cue, self.base_at(t)) or []
+        except Exception as e:      # one bad cue must not stop the preview
+            ops = [("note", f"could not simulate: {e}")]
+        self._cut(t)
+        notes = [n for n in (self.apply(op, t) for op in ops) if n]
+        self.events.append({"at_ms": t, "index": index, "notes": notes})
+
+    def _advance(self, t: float) -> None:
+        """Bring chases and fades up to *t*."""
+        self._step_chases(t)
+        self._settle(t)
+
+    def run(self, cues: list, *, start_ms: float, end_ms: float, step_ms: float):
+        """Yield (t, output levels) every *step_ms* from *start_ms* to
+        *end_ms* inclusive. Cues fire in time order (stable for equal
+        times, like the cue list runner); a cue exactly on a sample time
+        fires before that sample is taken."""
+        ordered = sorted(enumerate(cues), key=lambda item: item[1]["at_ms"])
+        i = 0
+        step_ms = max(MIN_STEP_MS, float(step_ms))
+        n = int((end_ms - start_ms) // step_ms) + 1
+        for k in range(max(0, n)):
+            t = start_ms + k * step_ms
+            while i < len(ordered) and ordered[i][1]["at_ms"] <= t:
+                idx, cue = ordered[i]
+                self.fire(idx, cue, float(cue["at_ms"]))
+                i += 1
+            self._advance(t)
+            yield t, self.output_at(t)
+
+
+def fixture_frame(colours: list, strobe_hz: list) -> list:
+    """Compact per-fixture samples: [[r, g, b, level, strobe_hz], ...].
+
+    *colours* is app._live_fixture_colors output (rgb may be None: a fixture
+    with no colour role shows its level as grey, as the Stage tab does)."""
+    out = []
+    for c, hz in zip(colours, strobe_hz, strict=True):
+        rgb = c.get("rgb")
+        level = int(c.get("level") or 0)
+        if not rgb:
+            rgb = [level, level, level] if level else [0, 0, 0]
+        out.append([int(rgb[0]), int(rgb[1]), int(rgb[2]), level, round(hz, 1)])
+    return out
+
+
+def compress(frames: list) -> list:
+    """Replace each frame that equals the one before with None."""
+    out, prev = [], object()
+    for f in frames:
+        out.append(None if f == prev else f)
+        prev = f
+    return out

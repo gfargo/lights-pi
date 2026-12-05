@@ -1705,6 +1705,123 @@
             .stage-selcount { flex-basis: 100%; }
             .stage-groupmake, .stage-groupmake input { flex: 1; width: auto; }
         }
+
+        /* ══════════════════════════════════════
+           Virtual rig preview drawer: what cues would do, simulated by
+           /api/preview/frames. Nothing in it reaches the lights.
+           ══════════════════════════════════════ */
+        :root {
+            --rp-h: 46vh;                                   /* drawer height (dragged by the grip) */
+            --rp-floor: #1d1d1d;                            /* 3D floor */
+            --rp-wall: #151515;                             /* 3D back wall */
+            --rp-beam-dark: rgba(241, 241, 238, 0.10);      /* outline of an unlit beam */
+        }
+        body.rp-open { padding-bottom: calc(var(--rp-h) + 1rem); }
+        .rp-drawer {
+            position: fixed; left: 0; right: 0; bottom: 0; z-index: 95;
+            height: var(--rp-h); display: flex; flex-direction: column;
+            background: var(--ink); border-top: 1px solid var(--rule-strong);
+            box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.5);
+            padding-bottom: env(safe-area-inset-bottom);
+            transform: translateY(100%); transition: transform 0.22s ease-out;
+        }
+        .rp-drawer.open { transform: none; }
+        .rp-grip {
+            display: block; width: 100%; height: 14px; padding: 0; border: 0; background: none;
+            cursor: ns-resize; touch-action: none; flex: none;
+        }
+        .rp-grip::after {
+            content: ''; display: block; width: 44px; height: 4px; margin: 5px auto 0;
+            border-radius: 2px; background: var(--paper-30);
+        }
+        .rp-head {
+            display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem;
+            padding: 0 var(--gutter) 0.5rem; flex: none;
+        }
+        .rp-title { font-size: var(--fs-base); font-weight: 600; color: var(--paper); }
+        .rp-badge {
+            font-family: var(--font-mono); font-size: var(--fs-meta); color: var(--arc-cyan);
+            border: 1px dashed color-mix(in srgb, var(--arc-cyan) 50%, transparent); padding: 0.1rem 0.45rem;
+        }
+        .rp-head .grow { flex: 1 1 auto; }
+        .rp-seg { display: inline-flex; border: 1px solid var(--rule-strong); }
+        .rp-seg button {
+            min-width: 3rem; min-height: 32px; padding: 0 0.6rem; border: 0; background: none;
+            color: var(--paper-60); font: inherit; font-size: var(--fs-small); cursor: pointer;
+        }
+        .rp-seg button[aria-pressed="true"] { background: var(--ink-3); color: var(--paper); }
+        #tlVirtual[aria-pressed="true"] { border-color: var(--arc-cyan); color: var(--arc-cyan); }
+        .rp-body { position: relative; flex: 1 1 auto; min-height: 0; margin: 0 var(--gutter); }
+        .rp-view { position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; }
+        .rp-view[hidden] { display: none; }
+        .rp-room.stage-room { position: absolute; margin: 0; width: auto; aspect-ratio: auto; touch-action: auto; }
+        .rp-fx { position: absolute; transform: translate(-50%, -50%); width: 0; height: 0; pointer-events: none; }
+        .rp-fx .stage-fx-dot { position: absolute; left: -11px; top: -11px; width: 22px; height: 22px; transition: none; }
+        .rp-fx .stage-fx-name { top: 12px; }
+        .rp-fx.unplaced .stage-fx-dot { border-style: dotted; }
+        .rp-room.compact .stage-fx-name { display: none; }      /* names would overlap: tap a fixture for its name */
+        .rp-hit {
+            position: absolute; left: calc(var(--hit) / -2); top: calc(var(--hit) / -2);
+            width: var(--hit); height: var(--hit); padding: 0; border: 0; border-radius: 50%;
+            background: none; cursor: pointer; pointer-events: auto; -webkit-tap-highlight-color: transparent;
+        }
+        .rp-hit:focus-visible { outline: 2px solid var(--paper); outline-offset: -4px; }
+        .rp-fx.sel .stage-fx-dot { outline: 2px solid var(--amber-tungsten); outline-offset: 3px; }
+        .rp-fx.sel .stage-fx-name { display: block; color: var(--paper); z-index: 2; }
+        .rp-info {
+            position: absolute; left: 0; top: 0; z-index: 3; max-width: min(18rem, 100%);
+            display: grid; grid-template-columns: auto 1fr auto; gap: 0.15rem 0.5rem; align-items: center;
+            padding: 0.45rem 0.4rem 0.45rem 0.6rem; background: var(--ink-1); border: 1px solid var(--rule-strong);
+            font-size: var(--fs-meta); color: var(--paper-80);
+        }
+        .rp-info[hidden] { display: none; }
+        .rp-info-sw { width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--rule-strong); }
+        .rp-info-name { font-weight: 600; color: var(--paper); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .rp-info-x { width: 28px; height: 28px; padding: 0; border: 0; background: none; color: var(--paper-60); font: inherit; cursor: pointer; }
+        .rp-info-detail { grid-column: 2 / 4; font-family: var(--font-mono); color: var(--paper-60); }
+        .rp-now { font-size: var(--fs-small); color: var(--paper-80); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 22rem; }
+        .rp-now .sug { color: var(--arc-cyan); }
+        .rp-now .at { font-family: var(--font-mono); color: var(--paper-50); }
+        .rp-pool {
+            position: absolute; z-index: -1; left: 0; top: 0; width: var(--pool, 120px); height: var(--pool, 120px);
+            transform: translate(-50%, -50%); border-radius: 50%; pointer-events: none; mix-blend-mode: screen;
+        }
+        .rp-3d { width: 100%; height: 100%; display: block; touch-action: none; }
+        .rp-3d-msg { position: absolute; inset: 0; display: grid; place-items: center; padding: 1rem; text-align: center; color: var(--paper-60); font-size: var(--fs-small); }
+        .rp-foot {
+            display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.75rem;
+            padding: 0.5rem var(--gutter) 0.6rem; flex: none; border-top: 1px solid var(--rule);
+        }
+        .rp-scrub { position: relative; flex: 1 1 14rem; min-width: 10rem; }
+        .rp-scrub input[type="range"] { width: 100%; margin: 0; accent-color: var(--amber-tungsten); }
+        .rp-ticks { position: absolute; left: 0; right: 0; top: -4px; height: 6px; pointer-events: none; }
+        .rp-tick { position: absolute; top: 0; width: 2px; height: 6px; margin-left: -1px; background: var(--paper-40); }
+        .rp-tick.sug { background: var(--arc-cyan); }
+        .rp-tick.note { background: var(--signal-amber); }
+        .rp-clock { font-family: var(--font-mono); font-size: var(--fs-small); color: var(--paper-80); min-width: 9.5rem; }
+        .rp-src { font-size: var(--fs-meta); color: var(--paper-60); }
+        .rp-sug { display: inline-flex; align-items: center; gap: 0.3rem; font-size: var(--fs-meta); color: var(--arc-cyan); cursor: pointer; }
+        .rp-status { font-size: var(--fs-meta); color: var(--paper-60); flex-basis: 100%; min-height: 1.2em; margin: 0; }
+        .rp-status.warn { color: var(--signal-amber); }
+        @media (max-width: 600px) {
+            /* Above the Blackout button and the tab bar: Blackout stays one tap away. */
+            .rp-drawer {
+                z-index: 85; padding-bottom: 0;
+                bottom: calc(var(--tabbar-h) + var(--blackout-h) + env(safe-area-inset-bottom));
+                height: min(var(--rp-h), calc(100vh - var(--tabbar-h) - var(--blackout-h) - var(--header-h) - 2rem));
+            }
+            body.rp-open { padding-bottom: calc(var(--tabbar-h) + var(--blackout-h) + env(safe-area-inset-bottom) + var(--rp-h) + 1rem); }
+            .rp-head { padding-bottom: 0.35rem; }
+            .rp-badge { display: none; }
+            .rp-src { flex-basis: 100%; order: 9; }
+            .rp-clock { min-width: 0; }
+            .rp-now { flex-basis: 100%; max-width: none; }
+            /* One line along the bottom, so it doesn't hide the plan. */
+            .rp-info { top: auto; bottom: 0; right: 0; max-width: none; grid-template-columns: auto auto 1fr auto; padding: 0.1rem 0.2rem 0.1rem 0.5rem; }
+            .rp-info-detail { grid-column: 3; grid-row: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            .rp-info-x { grid-column: 4; grid-row: 1; }
+        }
+        @media (prefers-reduced-motion: reduce) { .rp-drawer { transition: none; } }
     </style>
     <style>:root { --amber-tungsten: {{ brand.accent }}; --on-accent: {{ brand.on_accent }}; }</style>
     {% if has_theme_css %}<link rel="stylesheet" href="/theme.css">{% endif %}
@@ -2085,6 +2202,10 @@
                         <button id="tlStop" class="btn-stop btn-tiny" onclick="timelineStop()" hidden>■ Stop</button>
                         <span id="tlClock" class="tl-clock" aria-live="off">0:00.000</span>
                         <label class="tl-live" title="When off, clicking the ruler only moves the cursor; the rig doesn't change"><input type="checkbox" id="tlLive" checked> Preview on the rig</label>
+                    </div>
+                    <div class="tl-group">
+                        <button id="tlVirtual" class="btn-secondary btn-tiny" onclick="timelineToggleVirtual()" aria-pressed="false"
+                                title="Watch the cues on a virtual rig, in 2D or 3D. Nothing is sent to the lights.">◫ Virtual rig</button>
                     </div>
                     <div class="tl-group" role="group" aria-label="Zoom">
                         <span class="tl-label">Zoom</span>
@@ -2752,6 +2873,48 @@
 
         <footer>{{ request.host or "lights.local" }}</footer>
     </div>
+
+    <!-- Virtual rig preview (simulated; never sent to the lights) -->
+    <section id="rigPreview" class="rp-drawer" hidden role="region" aria-labelledby="rpTitle">
+        <button class="rp-grip" id="rpGrip" type="button" aria-label="Drag to resize the virtual rig"></button>
+        <div class="rp-head">
+            <span id="rpTitle" class="rp-title">Virtual rig</span>
+            <span class="rp-badge" title="Worked out on the server from the cues; nothing is sent to QLC+ or the lights">Preview only · not live</span>
+            <span id="rpSrc" class="rp-src"></span>
+            <span class="grow"></span>
+            <div class="rp-seg" role="group" aria-label="View">
+                <button type="button" id="rpView2d" aria-pressed="true" onclick="rigPreviewSetView('2d')">2D</button>
+                <button type="button" id="rpView3d" aria-pressed="false" onclick="rigPreviewSetView('3d')">3D</button>
+            </div>
+            <button class="btn-ghost btn-tiny" onclick="rigPreviewClose()" aria-label="Close the virtual rig">✕</button>
+        </div>
+        <div class="rp-body" id="rpBody">
+            <div class="rp-info" id="rpInfo" hidden role="status" aria-live="polite">
+                <span class="rp-info-sw" id="rpInfoSw"></span>
+                <span class="rp-info-name" id="rpInfoName"></span>
+                <button type="button" class="rp-info-x" onclick="rigPreviewSelect(null)" aria-label="Close the fixture details">✕</button>
+                <span class="rp-info-detail" id="rpInfoDetail"></span>
+            </div>
+            <div class="rp-view" id="rp2d">
+                <div class="stage-room rp-room" id="rpRoom" aria-label="Plan of the room, seen from above, with each fixture's simulated colour"></div>
+            </div>
+            <div class="rp-view" id="rp3dWrap" hidden>
+                <canvas class="rp-3d" id="rp3d" aria-label="3D view of the rig. Drag to orbit, pinch or scroll to zoom."></canvas>
+                <div class="rp-3d-msg" id="rp3dMsg" hidden></div>
+            </div>
+        </div>
+        <div class="rp-foot">
+            <button type="button" class="btn-secondary btn-tiny" id="rpPlay" onclick="rigPreviewPlayPause()" aria-label="Play the preview">▶ Play</button>
+            <div class="rp-scrub">
+                <div class="rp-ticks" id="rpTicks"></div>
+                <input type="range" id="rpTime" min="0" max="10000" step="10" value="0" aria-label="Preview time" oninput="rigPreviewSeek(+this.value, true)">
+            </div>
+            <span id="rpClock" class="rp-clock">0:00.000</span>
+            <span id="rpNow" class="rp-now" aria-live="off"></span>
+            <label class="rp-sug" id="rpSugWrap" hidden><input type="checkbox" id="rpSug" checked onchange="rigPreviewRefresh(true)"> <span id="rpSugLabel">Suggestions</span></label>
+            <p id="rpStatus" class="rp-status" role="status"></p>
+        </div>
+    </section>
 
     <!-- Socket.IO client — served by flask-socketio at this path -->
     <script src="/socket.io/socket.io.js"></script>
@@ -5566,6 +5729,7 @@
         function closeTimeline() {
             if (tl && tl.dirty && !confirm('Discard unsaved changes to this cue list?')) return;
             tlCloseMenu();
+            rigPreviewClose();
             tl = null;
             document.getElementById('cuelistEditor').hidden = true;
             document.getElementById('cuelistsList').hidden = false;
@@ -6005,7 +6169,9 @@
         function timelinePreviewCue() {
             const cue = tlSelectedOne(); if (!cue) return;
             tl.cursorMs = cue.at_ms; tlRender();
-            tlPreview(cue.at_ms);
+            rigPreviewFollow(cue.at_ms);
+            // With the virtual rig open and "Preview on the rig" off, only the drawer shows it.
+            if (!rp.open || document.getElementById('tlLive').checked) tlPreview(cue.at_ms);
         }
 
         /* ── transport + live playhead ── */
@@ -6306,6 +6472,7 @@
                 document.getElementById('tlCursor').style.left = `${tlX(ms)}px`;
                 if (!tl.runtime) document.getElementById('tlClock').textContent = tlFormat(ms);
                 tlPlaceTransport();
+                rigPreviewFollow(ms);
                 const active = tlActiveCueAt(ms);
                 const key = active ? active.key : null;
                 if (key !== lastKey) { lastKey = key; if (document.getElementById('tlLive').checked) tlPreview(ms); }
@@ -6433,6 +6600,751 @@
             });
 
             window.addEventListener('beforeunload', (e) => { if (tl && tl.dirty) { e.preventDefault(); e.returnValue = ''; } });
+        }
+
+        /* ══════════════════════════════════════
+           Virtual rig preview drawer
+           Plays cues on a simulated rig: POST /api/preview/frames returns
+           each fixture's colour, level and strobe rate over time (worked out
+           by the same helpers the live actions use), and the drawer shows
+           them on the Stage plan (2D) or in a three.js room (3D). It never
+           writes to QLC+ or the lights.
+
+           A source is what the drawer previews:
+             { label(), cues() → [api cues], suggested() → [api cues] | null,
+               bpm() → number | null, cursor() → ms | null, onTime(ms) }
+           The timeline editor is the first source; suggestions from the
+           audio (tl.suggest, #200) join it when they exist.
+           ══════════════════════════════════════ */
+        const RP = {
+            STEP_MS: 100,           // sample spacing asked of the server
+            REFRESH_MS: 600,        // how often an open drawer checks for edited cues
+            MIN_H: 0.22, MAX_H: 0.85,
+            BEAM_HALF_ANGLE: 0.36,  // radians: about a 40° par
+        };
+        const rp = {
+            open: false, src: null, view: localStorage.getItem('lightsPi.rpView') === '3d' ? '3d' : '2d',
+            data: null, frames: null, end: 0, t: 0, playing: false, lastTs: 0,
+            sig: null, seq: 0, timer: null, raf: null, three: null, liveWas: null, cueTimes: [],
+            cuts: [], now: [], nowKey: null, sel: null,
+        };
+
+        function timelineToggleVirtual() {
+            if (rp.open) { rigPreviewClose(); return; }
+            rigPreviewOpen(tlPreviewSource());
+        }
+
+        function tlPreviewSource() {
+            return {
+                label: () => (tl ? tl.name : ''),
+                cues: () => (tl ? tlSorted().map(tlToApi) : []),
+                // #200 suggestions: [{ cues, accepted }]; skipped ones stay out.
+                suggested: () => {
+                    if (!tl || !Array.isArray(tl.suggest) || !tl.suggest.length) return null;
+                    return tl.suggest.filter(s => s && s.accepted !== false)
+                        .flatMap(s => (s.cues || []).map(c => { const { key, ...rest } = c; return rest; }));
+                },
+                bpm: () => {
+                    const a = tl && tl.sugAnalysis ? (tl.sugAnalysis.result || tl.sugAnalysis) : null;
+                    const bpm = a && (a.bpm || (a.tempo && a.tempo.bpm));
+                    return bpm >= 10 && bpm <= 300 ? bpm : null;
+                },
+                cursor: () => (tl && tl.cursorMs >= 0 ? tl.cursorMs : null),
+                end: () => (tl ? tlTotalMs() : null),
+                onTime: (ms) => {
+                    if (!tl) return;
+                    tl.cursorMs = ms;
+                    const cur = document.getElementById('tlCursor');
+                    cur.hidden = false;
+                    cur.style.left = `${tlX(ms)}px`;
+                    if (!tl.runtime) document.getElementById('tlClock').textContent = tlFormat(ms);
+                    const from = document.getElementById('tlFrom');
+                    if (!tl.runtime) { from.hidden = !(ms > 0); from.textContent = '▶ From ' + tlFormat(ms).replace(/\.\d+$/, ''); }
+                    if (rp.playing && !tl.dragging) {
+                        const sc = document.getElementById('tlScroller');
+                        const x = tlX(ms);
+                        if (x > sc.scrollLeft + sc.clientWidth * 0.85 || x < sc.scrollLeft) sc.scrollLeft = Math.max(0, x - sc.clientWidth * 0.25);
+                    }
+                },
+            };
+        }
+
+        function rigPreviewOpen(src) {
+            rp.src = src;
+            rp.open = true;
+            rp.sig = null;
+            const el = document.getElementById('rigPreview');
+            el.hidden = false;
+            requestAnimationFrame(() => el.classList.add('open'));
+            document.body.classList.add('rp-open');
+            const h = parseFloat(localStorage.getItem('lightsPi.rpH'));
+            if (h >= RP.MIN_H && h <= RP.MAX_H) document.documentElement.style.setProperty('--rp-h', (h * 100) + 'vh');
+            const btn = document.getElementById('tlVirtual');
+            if (btn) btn.setAttribute('aria-pressed', 'true');
+            // Programming away from the rig: stop scrubbing from moving the real lights
+            // while the drawer is open (put back as it was on close).
+            const live = document.getElementById('tlLive');
+            if (live) { rp.liveWas = live.checked; live.checked = false; }
+            rigPreviewWire();
+            const at = src.cursor();
+            rp.t = at != null ? at : 0;
+            rigPreviewSetView(rp.view);
+            rigPreviewRefresh(true);
+            clearInterval(rp.timer);
+            rp.timer = setInterval(() => rigPreviewRefresh(false), RP.REFRESH_MS);
+            rigPreviewStatus(rp.liveWas ? 'Preview on the rig is off while the virtual rig is open.' : '');
+        }
+
+        function rigPreviewClose() {
+            if (!rp.open) return;
+            rp.open = false;
+            rp.playing = false;
+            clearInterval(rp.timer); rp.timer = null;
+            cancelAnimationFrame(rp.raf); rp.raf = null;
+            const el = document.getElementById('rigPreview');
+            el.classList.remove('open');
+            document.body.classList.remove('rp-open');
+            setTimeout(() => { if (!rp.open) el.hidden = true; }, 250);
+            rigPreview3dDispose();
+            const live = document.getElementById('tlLive');
+            if (live && rp.liveWas != null) live.checked = rp.liveWas;
+            rp.liveWas = null;
+            const btn = document.getElementById('tlVirtual');
+            if (btn) btn.setAttribute('aria-pressed', 'false');
+            rp.src = null; rp.data = null; rp.frames = null; rp.cuts = []; rp.now = []; rp.nowKey = null;
+            rigPreviewSelect(null);
+        }
+
+        function rigPreviewStatus(text, warn = false) {
+            const s = document.getElementById('rpStatus');
+            s.textContent = text;
+            s.classList.toggle('warn', !!warn);
+        }
+
+        /* ── data ── */
+        function rigPreviewRequest() {
+            const src = rp.src;
+            const cues = src.cues();
+            const sug = src.suggested();
+            const wrap = document.getElementById('rpSugWrap');
+            wrap.hidden = !sug;
+            if (sug) document.getElementById('rpSugLabel').textContent = `+ ${sug.length} suggested`;
+            const withSug = !!sug && document.getElementById('rpSug').checked;
+            const all = withSug ? cues.concat(sug) : cues;
+            const body = { cues: all, start_ms: 0, step_ms: RP.STEP_MS };
+            const end = src.end();
+            if (end) body.end_ms = Math.round(end);
+            const bpm = src.bpm();
+            if (bpm) body.bpm = Math.round(bpm * 10) / 10;
+            return { body, ownCount: cues.length, sugCount: withSug ? sug.length : 0 };
+        }
+
+        async function rigPreviewRefresh(force) {
+            if (!rp.open || !rp.src || document.hidden) return;
+            const req = rigPreviewRequest();
+            const sig = JSON.stringify(req.body);
+            if (!force && sig === rp.sig) return;
+            rp.sig = sig;
+            const seq = ++rp.seq;
+            if (!rp.data) rigPreviewStatus('Working out the preview…');
+            try {
+                const r = await fetch('/api/preview/frames', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: sig,
+                });
+                const data = await r.json();
+                if (seq !== rp.seq || !rp.open) return;
+                if (!data.success) { rigPreviewStatus('Preview failed: ' + (data.error || r.status), true); return; }
+                rigPreviewLoad(data, req);
+            } catch (e) {
+                if (seq === rp.seq) { rp.sig = null; rigPreviewStatus('Preview failed: ' + e.message, true); }
+            }
+        }
+
+        function rigPreviewLoad(data, req) {
+            const firstLoad = !rp.data;
+            const layoutSig = d => d && JSON.stringify([d.room, d.fixtures, d.background]);
+            const relayout = layoutSig(data) !== layoutSig(rp.data);
+            // Repeated frames come back as null: point them at the frame before.
+            const frames = [];
+            let prev = data.fixtures.map(() => [0, 0, 0, 0, 0]);
+            for (const f of data.frames) { if (f) prev = f; frames.push(prev); }
+            const selId = rp.sel != null && rp.data && rp.data.fixtures[rp.sel] ? rp.data.fixtures[rp.sel].id : null;
+            rp.data = data;
+            rp.frames = frames;
+            rp.end = data.end_ms;
+            rp.cuts = Array.isArray(data.cuts) ? data.cuts : [];
+            const sent = req.body.cues;
+            rp.now = (data.events || []).map(e => ({
+                at: e.at_ms, sug: e.index >= req.ownCount, label: rigPreviewCueLabel(sent[e.index]),
+            })).sort((a, b) => a.at - b.at);
+            rp.nowKey = null;
+            if (relayout) {
+                const n = selId == null ? -1 : data.fixtures.findIndex(f => f.id === selId);
+                rp.sel = n >= 0 ? n : null;
+            }
+            const range = document.getElementById('rpTime');
+            range.max = String(Math.round(data.end_ms));
+            rp.t = Math.min(rp.t, data.end_ms);
+            document.getElementById('rpSrc').textContent = rp.src.label()
+                ? `${rp.src.label()} · ${req.ownCount} cue${req.ownCount === 1 ? '' : 's'}${req.sugCount ? ` + ${req.sugCount} suggested` : ''}`
+                : '';
+            rigPreviewTicks(data, req);
+            const notes = (data.events || []).filter(e => e.notes && e.notes.length);
+            const errs = data.cue_errors || [];
+            if (notes.length || errs.length) {
+                const first = notes.length ? `${notes[0].at}: ${notes[0].notes[0]}` : `cue ${errs[0].index + 1}: ${errs[0].error}`;
+                const n = notes.length + errs.length;
+                rigPreviewStatus(`${n} cue${n === 1 ? '' : 's'} can't be shown (${first}${n > 1 ? ', …' : ''}).`, true);
+            } else if (firstLoad && rp.liveWas) {
+                rigPreviewStatus('Preview on the rig is off while the virtual rig is open.');
+            } else {
+                rigPreviewStatus(data.fixtures.some(f => !f.placed)
+                    ? 'Fixtures not on the Stage plan yet are lined up along the back wall.' : '');
+            }
+            if (relayout) { rigPreview2dBuild(); if (rp.three) rigPreview3dBuild(); }
+            rigPreviewDraw();
+        }
+
+        function rigPreviewTicks(data, req) {
+            const box = document.getElementById('rpTicks');
+            const end = data.end_ms || 1;
+            const noted = new Set((data.events || []).filter(e => e.notes && e.notes.length).map(e => e.index));
+            box.innerHTML = (data.events || []).map(e => {
+                const cls = noted.has(e.index) ? 'note' : (e.index >= req.ownCount ? 'sug' : '');
+                return `<span class="rp-tick ${cls}" style="left:${(e.at_ms / end * 100).toFixed(3)}%"></span>`;
+            }).join('');
+        }
+
+        /* Each fixture at time t: [r, g, b, level, strobeHz], linearly
+           between the two nearest samples, except across a cut (a cue fired
+           or a chase stepped between them): a snap or a blackout shows as a
+           cut, not a fade the size of the sample step. */
+        function rigPreviewSample(t) {
+            const d = rp.data, frames = rp.frames;
+            if (!d || !frames || !frames.length) return [];
+            const pos = Math.max(0, (t - d.start_ms) / d.step_ms);
+            const i = Math.min(frames.length - 1, Math.floor(pos));
+            const j = Math.min(frames.length - 1, i + 1);
+            let k = pos - i;
+            const a = frames[i], b = frames[j];
+            if (a !== b) {
+                const cut = rigPreviewCutIn(d.start_ms + i * d.step_ms, d.start_ms + j * d.step_ms);
+                if (cut != null) k = t < cut ? 0 : 1;
+            }
+            return a.map((fa, n) => {
+                const fb = b[n];
+                const mix = (x, y) => Math.round(x + (y - x) * (a === b ? 0 : k));
+                return [mix(fa[0], fb[0]), mix(fa[1], fb[1]), mix(fa[2], fb[2]), mix(fa[3], fb[3]), k >= 1 ? fb[4] : fa[4]];
+            });
+        }
+
+        // The first cut time in (lo, hi], or null. rp.cuts is sorted.
+        function rigPreviewCutIn(lo, hi) {
+            const c = rp.cuts;
+            let a = 0, b = c.length;
+            while (a < b) { const m = (a + b) >> 1; if (c[m] <= lo) a = m + 1; else b = m; }
+            return a < c.length && c[a] <= hi ? c[a] : null;
+        }
+
+        // Strobing fixtures blink at their rate while playing (a still frame shows them lit).
+        function rigPreviewBlink(sample, t) {
+            if (!rp.playing) return sample;
+            return sample.map(s => (s[4] > 0 && Math.floor(t / 1000 * s[4] * 2) % 2 ? [0, 0, 0, 0, s[4]] : s));
+        }
+
+        // A cue as sent to the server, as the timeline labels it.
+        function rigPreviewCueLabel(cue) {
+            if (!cue) return 'cue';
+            if (cue.action) {
+                try { return tlCueLabel({ ...cue, parameters: cue.parameters || {} }); } catch (e) { /* fall through */ }
+            }
+            return cue.scene || cue.palette || cue.chase || cue.effect || cue.name || cue.action || 'cue';
+        }
+
+        // "Now playing": the cue(s) that fired last at or before t.
+        function rigPreviewNow(t) {
+            const el = document.getElementById('rpNow');
+            const list = rp.now;
+            let a = 0, b = list.length;
+            while (a < b) { const m = (a + b) >> 1; if (list[m].at <= t) a = m + 1; else b = m; }
+            const last = a - 1;
+            const key = last < 0 ? -1 : list[last].at;
+            if (key === rp.nowKey) return;
+            rp.nowKey = key;
+            if (last < 0) { el.innerHTML = ''; el.title = ''; return; }
+            const at = list[last].at;
+            const same = [];
+            for (let n = last; n >= 0 && list[n].at === at; n--) same.unshift(list[n]);
+            el.innerHTML = `<span class="at">${escHtml(formatMs(Math.round(at)))}</span> `
+                + same.map(c => `<span class="${c.sug ? 'sug' : ''}">${escHtml(c.label)}${c.sug ? ' (suggested)' : ''}</span>`).join(' + ');
+            el.title = same.map(c => c.label).join(' + ');
+        }
+
+        /* ── fixture details: tap one in 2D or 3D ── */
+        function rigPreviewSelect(n, toggle) {
+            if (toggle && n === rp.sel) n = null;
+            rp.sel = n;
+            document.querySelectorAll('#rpRoom .rp-fx').forEach(el => el.classList.toggle('sel', +el.dataset.n === n));
+            document.querySelectorAll('#rpRoom .rp-hit').forEach(el => el.setAttribute('aria-pressed', String(+el.closest('.rp-fx').dataset.n === n)));
+            if (rp.open) rigPreviewDraw();
+            else document.getElementById('rpInfo').hidden = true;
+        }
+
+        function rigPreviewInfo(sample) {
+            const box = document.getElementById('rpInfo');
+            const d = rp.data;
+            const f = d && rp.sel != null ? d.fixtures[rp.sel] : null;
+            if (!f) { box.hidden = true; return; }
+            const [r, g, b, level, hz] = sample[rp.sel] || [0, 0, 0, 0, 0];
+            const lit = Math.max(r, g, b) >= 10;
+            const hex = '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join('');
+            box.hidden = false;
+            document.getElementById('rpInfoName').textContent = f.name;
+            const sw = document.getElementById('rpInfoSw');
+            sw.style.background = lit ? `rgb(${r},${g},${b})` : 'transparent';
+            const parts = [lit ? hex : 'off', `${Math.round(level / 255 * 100)}%`];
+            if (hz > 0) parts.push(`strobe ${hz} Hz`);
+            if (!f.placed) parts.push('not on the plan');
+            document.getElementById('rpInfoDetail').textContent = parts.join(' · ');
+        }
+
+        /* ── transport ── */
+        function rigPreviewSeek(ms, fromSlider) {
+            if (!rp.open) return;
+            rp.t = Math.max(0, Math.min(rp.end || ms, ms));
+            if (fromSlider) { rp.playing = false; rigPreviewPlayLabel(); if (rp.src) rp.src.onTime(rp.t); }
+            rigPreviewDraw();
+        }
+
+        function rigPreviewPlayPause() {
+            if (!rp.data) return;
+            rp.playing = !rp.playing;
+            if (rp.playing && rp.t >= rp.end - 1) rp.t = 0;
+            rp.lastTs = performance.now();
+            rigPreviewPlayLabel();
+            if (rp.playing) rigPreviewTick();
+            else rigPreviewDraw();
+        }
+
+        function rigPreviewPlayLabel() {
+            const b = document.getElementById('rpPlay');
+            b.textContent = rp.playing ? '❚❚ Pause' : '▶ Play';
+            b.setAttribute('aria-label', rp.playing ? 'Pause the preview' : 'Play the preview');
+        }
+
+        function rigPreviewTick() {
+            cancelAnimationFrame(rp.raf);
+            const step = (now) => {
+                rp.raf = null;
+                if (!rp.open || !rp.playing) return;
+                rp.t += now - rp.lastTs;
+                rp.lastTs = now;
+                if (rp.t >= rp.end) { rp.t = rp.end; rp.playing = false; rigPreviewPlayLabel(); }
+                if (rp.src) rp.src.onTime(rp.t);
+                rigPreviewDraw();
+                if (rp.playing) rp.raf = requestAnimationFrame(step);
+            };
+            rp.raf = requestAnimationFrame(step);
+        }
+
+        // The timeline's ruler moved (click, drag, "preview this cue"): follow it.
+        function rigPreviewFollow(ms) {
+            if (!rp.open) return;
+            rp.playing = false;
+            rigPreviewPlayLabel();
+            rigPreviewSeek(ms);
+        }
+
+        function rigPreviewDraw() {
+            if (!rp.open) return;
+            document.getElementById('rpTime').value = String(Math.round(rp.t));
+            document.getElementById('rpClock').textContent = `${formatMs(Math.round(rp.t))} / ${formatMs(Math.round(rp.end))}`;
+            const sample = rigPreviewSample(rp.t);
+            rigPreviewNow(rp.t);
+            rigPreviewInfo(sample);
+            const shown = rigPreviewBlink(sample, rp.t);
+            if (rp.view === '2d') rigPreview2dDraw(shown);
+            else rigPreview3dDraw(shown);
+        }
+
+        function rigPreviewSetView(view) {
+            rp.view = view === '3d' ? '3d' : '2d';
+            localStorage.setItem('lightsPi.rpView', rp.view);
+            document.getElementById('rpView2d').setAttribute('aria-pressed', String(rp.view === '2d'));
+            document.getElementById('rpView3d').setAttribute('aria-pressed', String(rp.view === '3d'));
+            document.getElementById('rp2d').hidden = rp.view !== '2d';
+            document.getElementById('rp3dWrap').hidden = rp.view !== '3d';
+            if (rp.view === '3d') rigPreview3dInit();
+            else { rigPreview3dDispose(); rigPreview2dFit(); }
+            rigPreviewDraw();
+        }
+
+        let rpWired = false;
+        function rigPreviewWire() {
+            if (rpWired) return;
+            rpWired = true;
+            new ResizeObserver(() => { if (!rp.open) return; rigPreview2dFit(); rigPreview3dResize(); rigPreviewDraw(); })
+                .observe(document.getElementById('rpBody'));
+            const grip = document.getElementById('rpGrip');
+            let drag = null;
+            grip.addEventListener('pointerdown', (e) => { drag = { id: e.pointerId }; grip.setPointerCapture(e.pointerId); });
+            grip.addEventListener('pointermove', (e) => {
+                if (!drag) return;
+                const frac = Math.min(RP.MAX_H, Math.max(RP.MIN_H, (window.innerHeight - e.clientY) / window.innerHeight));
+                document.documentElement.style.setProperty('--rp-h', (frac * 100).toFixed(1) + 'vh');
+                localStorage.setItem('lightsPi.rpH', frac.toFixed(3));
+            });
+            const end = () => { drag = null; };
+            grip.addEventListener('pointerup', end);
+            grip.addEventListener('pointercancel', end);
+            grip.addEventListener('keydown', (e) => {
+                if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+                e.preventDefault();
+                const cur = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--rp-h')) / 100 || 0.46;
+                const frac = Math.min(RP.MAX_H, Math.max(RP.MIN_H, cur + (e.key === 'ArrowUp' ? 0.05 : -0.05)));
+                document.documentElement.style.setProperty('--rp-h', (frac * 100).toFixed(1) + 'vh');
+                localStorage.setItem('lightsPi.rpH', frac.toFixed(3));
+            });
+            document.getElementById('rigPreview').addEventListener('keydown', (e) => {
+                if (e.key === 'Escape') { if (rp.sel != null) rigPreviewSelect(null); else rigPreviewClose(); return; }
+                if (e.key === ' ' && !e.target.closest('input, button, select, textarea')) { e.preventDefault(); rigPreviewPlayPause(); }
+            });
+            document.addEventListener('visibilitychange', () => { if (!document.hidden) rigPreviewRefresh(false); });
+            document.getElementById('rp2d').addEventListener('click', (e) => { if (!e.target.closest('.rp-hit, .rp-info')) rigPreviewSelect(null); });
+        }
+
+        /* ── 2D: the Stage tab's plan, coloured from the simulation ── */
+        function rigPreview2dBuild() {
+            const room = document.getElementById('rpRoom');
+            const d = rp.data;
+            if (!d) return;
+            const W = d.room.width, H = d.room.height;
+            room.style.setProperty('--stage-w', String(W));
+            room.style.setProperty('--stage-h', String(H));
+            room.classList.toggle('has-plan', !!d.background);
+            room.style.setProperty('--stage-plan-url', d.background ? `url("/api/stage/background?v=${d.background}")` : 'none');
+            room.innerHTML = d.fixtures.map((f, n) => {
+                const left = Math.min(W, Math.max(0, f.x)) / W * 100, top = Math.min(H, Math.max(0, f.y)) / H * 100;
+                return `<div class="rp-fx${f.placed ? '' : ' unplaced'}" data-n="${n}" style="left:${left}%;top:${top}%">`
+                    + `<span class="rp-pool"></span><span class="stage-fx-dot off"></span>`
+                    + `<span class="stage-fx-name">${escHtml(f.name)}</span>`
+                    + `<button type="button" class="rp-hit" aria-pressed="${n === rp.sel}" aria-label="${escHtml(f.name)}: details" onclick="rigPreviewSelect(${n}, true)"></button></div>`;
+            }).join('');
+            if (!d.fixtures.length) room.innerHTML = '<div class="stage-empty">No fixtures in the workspace.</div>';
+            room.querySelectorAll('.rp-fx').forEach(el => el.classList.toggle('sel', +el.dataset.n === rp.sel));
+            rigPreview2dFit();
+        }
+
+        function rigPreview2dFit() {
+            const room = document.getElementById('rpRoom');
+            const box = document.getElementById('rpBody');
+            const d = rp.data;
+            if (!d || !box.clientWidth) return;
+            const ratio = d.room.width / d.room.height;
+            const pad = 26;   // room for the names under the bottom row
+            let w = box.clientWidth, h = w / ratio;
+            if (h > box.clientHeight - pad) { h = Math.max(40, box.clientHeight - pad); w = h * ratio; }
+            room.style.width = w + 'px';
+            room.style.height = h + 'px';
+            room.style.left = ((box.clientWidth - w) / 2) + 'px';
+            room.style.top = Math.max(0, (box.clientHeight - pad - h) / 2) + 'px';
+            room.style.setProperty('--rp-px-per-m', String(w / d.room.width));
+            // Hide the names when two fixtures sit closer than a name is wide.
+            let tight = false;
+            d.fixtures.forEach((a, i) => d.fixtures.slice(i + 1).forEach(b => {
+                if (Math.abs(a.x - b.x) * w / d.room.width < 120 && Math.abs(a.y - b.y) * h / d.room.height < 28) tight = true;
+            }));
+            room.classList.toggle('compact', tight);
+        }
+
+        function rigPreview2dDraw(sample) {
+            const d = rp.data;
+            if (!d) return;
+            const room = document.getElementById('rpRoom');
+            const pxm = parseFloat(room.style.getPropertyValue('--rp-px-per-m')) || 40;
+            room.querySelectorAll('.rp-fx').forEach(el => {
+                const n = +el.dataset.n, s = sample[n], f = d.fixtures[n];
+                if (!s) return;
+                const [r, g, b, level] = s;
+                const lit = Math.max(r, g, b) >= 10;
+                const dot = el.querySelector('.stage-fx-dot');
+                dot.classList.toggle('off', !lit);
+                dot.style.backgroundColor = lit ? `rgb(${r},${g},${b})` : '';
+                dot.style.boxShadow = lit ? `0 0 16px rgba(${r},${g},${b},0.6)` : '';
+                // The pool on the floor: as wide as the beam at the floor, toward the aim.
+                const pool = el.querySelector('.rp-pool');
+                const aim = rigPreviewAim(f);
+                const size = Math.max(24, 2 * aim.radius * pxm);
+                pool.style.setProperty('--pool', size + 'px');
+                pool.style.left = (aim.dx * pxm) + 'px';
+                pool.style.top = (aim.dy * pxm) + 'px';
+                const alpha = lit ? Math.min(0.85, 0.25 + 0.6 * Math.max(r, g, b) / 255) : 0;
+                pool.style.background = lit ? `radial-gradient(closest-side, rgba(${r},${g},${b},${alpha}), rgba(${r},${g},${b},${alpha * 0.35}) 60%, transparent)` : 'none';
+                el.title = `${f.name}: ${lit ? `rgb(${r}, ${g}, ${b})` : 'off'}${s[4] ? `, strobe ${s[4]} Hz` : ''}`;
+            });
+        }
+
+        /* Where a fixture's beam lands, in metres from the fixture on the
+           floor plan: straight down, or pushed toward its aim on the Stage
+           tab (0° = toward the front, clockwise from above). */
+        function rigPreviewAim(f) {
+            const h = f.z || 3;
+            const radius = h * Math.tan(RP.BEAM_HALF_ANGLE);
+            if (!Number.isFinite(f.rotation)) return { dx: 0, dy: 0, radius, h };
+            const reach = h * 0.6;
+            const a = f.rotation * Math.PI / 180;
+            return { dx: -Math.sin(a) * reach, dy: Math.cos(a) * reach, radius: radius * 1.15, h };
+        }
+
+        /* ── 3D: three.js, vendored in /static/vendor/three (loaded on first use) ── */
+        let rpThreeLib = null;
+        async function rigPreview3dLib() {
+            if (!rpThreeLib) {
+                rpThreeLib = Promise.all([
+                    import('/static/vendor/three/three.module.js'),
+                    import('/static/vendor/three/OrbitControls.js'),
+                ]).then(([THREE, oc]) => ({ THREE, OrbitControls: oc.OrbitControls }));
+                rpThreeLib.catch(() => { rpThreeLib = null; });
+            }
+            return rpThreeLib;
+        }
+
+        async function rigPreview3dInit() {
+            const msg = document.getElementById('rp3dMsg');
+            if (rp.three) { rigPreview3dResize(); return; }
+            msg.hidden = false;
+            msg.textContent = 'Loading the 3D view…';
+            let lib;
+            try { lib = await rigPreview3dLib(); }
+            catch (e) { msg.textContent = 'Could not load the 3D view: ' + e.message; return; }
+            if (!rp.open || rp.view !== '3d' || rp.three) return;
+            const canvas = document.getElementById('rp3d');
+            let renderer;
+            try {
+                renderer = new lib.THREE.WebGLRenderer({ canvas, antialias: window.devicePixelRatio < 2, powerPreference: 'low-power' });
+            } catch (e) { msg.textContent = 'This browser can\'t show 3D (WebGL is off). The 2D plan still works.'; return; }
+            msg.hidden = true;
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+            const { THREE } = lib;
+            const scene = new THREE.Scene();
+            const css = getComputedStyle(document.documentElement);
+            scene.background = new THREE.Color(css.getPropertyValue('--ink').trim() || '#0a0a0a');
+            const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 400);
+            const controls = new lib.OrbitControls(camera, canvas);
+            controls.enableDamping = true;
+            controls.maxPolarAngle = Math.PI * 0.49;
+            controls.addEventListener('change', () => rigPreview3dRender());
+            rp.three = { lib, THREE, renderer, scene, camera, controls, root: null, fx: [], css, damping: null };
+            // A tap (not an orbit drag) picks the fixture under it.
+            let down = null;
+            canvas.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, at: performance.now() }; });
+            canvas.addEventListener('pointerup', (e) => {
+                if (!down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6 || performance.now() - down.at > 500) { down = null; return; }
+                down = null;
+                rigPreview3dPick(e);
+            });
+            rigPreview3dBuild();
+            rigPreview3dResize();
+            rigPreviewDraw();
+        }
+
+        // A soft gradient texture, made once: radial for pools, vertical for beams.
+        function rigPreview3dTexture(kind) {
+            const t = rp.three;
+            t.tex = t.tex || {};
+            if (t.tex[kind]) return t.tex[kind];
+            const c = document.createElement('canvas');
+            c.width = c.height = 128;
+            const g = c.getContext('2d');
+            const grad = kind === 'pool'
+                ? g.createRadialGradient(64, 64, 0, 64, 64, 64)
+                : g.createLinearGradient(0, 0, 0, 128);
+            grad.addColorStop(0, 'rgba(255,255,255,1)');
+            grad.addColorStop(kind === 'pool' ? 0.55 : 0.5, 'rgba(255,255,255,0.45)');
+            grad.addColorStop(1, 'rgba(255,255,255,0)');
+            g.fillStyle = grad;
+            g.fillRect(0, 0, 128, 128);
+            const tex = new t.THREE.CanvasTexture(c);
+            tex.colorSpace = t.THREE.SRGBColorSpace;
+            t.tex[kind] = tex;
+            return tex;
+        }
+
+        function rigPreview3dBuild() {
+            const t = rp.three, d = rp.data;
+            if (!t || !d) return;
+            const { THREE, scene } = t;
+            if (t.root) { scene.remove(t.root); rigPreview3dFreeWith(t, t.root); }
+            const root = new THREE.Group();
+            const W = d.room.width, D = d.room.height;
+            // Floor, with the Stage plan image on it if there is one.
+            const floorMat = new THREE.MeshLambertMaterial({ color: t.css.getPropertyValue('--rp-floor').trim() || '#1d1d1d' });
+            const floor = new THREE.Mesh(new THREE.PlaneGeometry(W, D), floorMat);
+            floor.rotation.x = -Math.PI / 2;
+            root.add(floor);
+            if (d.background) {
+                new THREE.TextureLoader().load(`/api/stage/background?v=${d.background}`, (tex) => {
+                    if (!rp.three || rp.three.root !== root) { tex.dispose(); return; }
+                    tex.colorSpace = THREE.SRGBColorSpace;
+                    floorMat.map = tex; floorMat.color.set(0x2a2a2a); floorMat.needsUpdate = true;
+                    rigPreview3dRender();
+                });
+            }
+            // 1 m grid and a brighter front edge, so the room reads the same way as the plan.
+            const pts = [];
+            for (let x = 0; x <= W + 1e-6; x += 1) pts.push(x - W / 2, 0.002, -D / 2, x - W / 2, 0.002, D / 2);
+            for (let z = 0; z <= D + 1e-6; z += 1) pts.push(-W / 2, 0.002, z - D / 2, W / 2, 0.002, z - D / 2);
+            root.add(rigPreview3dLines(pts, t.css.getPropertyValue('--paper').trim() || '#f1f1ee', 0.16));
+            // A dim back wall, so up and down read at a glance.
+            const wall = new THREE.Mesh(new THREE.PlaneGeometry(W, 4),
+                new THREE.MeshLambertMaterial({ color: t.css.getPropertyValue('--rp-wall').trim() || '#151515' }));
+            wall.position.set(0, 2, -D / 2);
+            root.add(wall);
+            root.add(rigPreview3dLines([-W / 2, 0.004, D / 2, W / 2, 0.004, D / 2], t.css.getPropertyValue('--paper').trim() || '#f1f1ee', 0.5));
+            root.add(new THREE.HemisphereLight(0xffffff, 0x222222, 0.9));
+            root.add(new THREE.AmbientLight(0xffffff, 0.35));
+            // Fixtures: a small can, a beam cone down to the floor and a pool where it lands.
+            const beamTex = rigPreview3dTexture('beam'), poolTex = rigPreview3dTexture('pool');
+            const canGeo = new THREE.BoxGeometry(0.22, 0.18, 0.22);
+            const canMat = new THREE.MeshLambertMaterial({ color: 0x2b2b2b });
+            const coneGeo = new THREE.ConeGeometry(1, 1, 28, 1, true);
+            coneGeo.translate(0, -0.5, 0);           // apex at the origin, opening down -y
+            const poolGeo = new THREE.CircleGeometry(1, 40);
+            const lensGeo = new THREE.SphereGeometry(0.07, 12, 8);
+            t.fx = d.fixtures.map((f) => {
+                const aim = rigPreviewAim(f);
+                const x = f.x - W / 2, z = f.y - D / 2, y = f.z || 3;
+                const tx = x + aim.dx, tz = z + aim.dy;
+                const g = new THREE.Group();
+                const can = new THREE.Mesh(canGeo, canMat);
+                can.position.set(x, y + 0.1, z);
+                const lens = new THREE.Mesh(lensGeo, new THREE.MeshBasicMaterial({ color: 0x111111 }));
+                lens.position.set(x, y, z);
+                const beamMat = new THREE.MeshBasicMaterial({ map: beamTex, transparent: true, opacity: 0, depthWrite: false,
+                    blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
+                const beam = new THREE.Mesh(coneGeo, beamMat);
+                const dir = new THREE.Vector3(tx - x, -y, tz - z);
+                const len = dir.length();
+                beam.position.set(x, y, z);
+                beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), dir.clone().normalize());
+                beam.scale.set(aim.radius, len, aim.radius);
+                const poolMat = new THREE.MeshBasicMaterial({ map: poolTex, transparent: true, opacity: 0, depthWrite: false,
+                    blending: THREE.AdditiveBlending });
+                const pool = new THREE.Mesh(poolGeo, poolMat);
+                pool.rotation.x = -Math.PI / 2;
+                pool.position.set(tx, 0.01, tz);
+                pool.scale.set(aim.radius * 1.15, aim.radius * 1.15, 1);
+                can.userData.n = lens.userData.n = pool.userData.n = d.fixtures.indexOf(f);
+                g.add(can, lens, beam, pool);
+                root.add(g);
+                return { can, lens, beam, pool };
+            });
+            // The selected fixture: a ring around its pool, in the brand accent.
+            const accent = (t.css.getPropertyValue('--amber-tungsten').trim() || '#ffb347');
+            t.selRing = new THREE.Mesh(new THREE.RingGeometry(1, 1.08, 48),
+                new THREE.MeshBasicMaterial({ color: new THREE.Color(accent), transparent: true, opacity: 0.9, depthWrite: false }));
+            t.selRing.rotation.x = -Math.PI / 2;
+            t.selRing.visible = false;
+            root.add(t.selRing);
+            t.root = root;
+            scene.add(root);
+            // Start in front of the room, a little above head height, looking at its middle.
+            const span = Math.max(W, D);
+            t.camera.position.set(0, Math.max(2.5, span * 0.42), D / 2 + span * 0.6);
+            t.controls.target.set(0, 1, -D * 0.05);
+            t.controls.minDistance = 1;
+            t.controls.maxDistance = span * 4;
+            t.controls.update();
+            rigPreview3dRender();
+        }
+
+        function rigPreview3dPick(e) {
+            const t = rp.three;
+            if (!t || !t.fx.length) return;
+            const r = t.renderer.domElement.getBoundingClientRect();
+            const ndc = new t.THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+            const ray = new t.THREE.Raycaster();
+            ray.setFromCamera(ndc, t.camera);
+            const hits = ray.intersectObjects(t.fx.flatMap(o => [o.can, o.lens, o.pool]), false);
+            rigPreviewSelect(hits.length ? hits[0].object.userData.n : null, true);
+        }
+
+        function rigPreview3dLines(pts, color, opacity) {
+            const { THREE } = rp.three;
+            const geo = new THREE.BufferGeometry();
+            geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+            return new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color, transparent: true, opacity }));
+        }
+
+        function rigPreview3dDraw(sample) {
+            const t = rp.three;
+            if (!t || !t.fx.length) return;
+            t.fx.forEach((o, n) => {
+                const s = sample[n] || [0, 0, 0, 0, 0];
+                const m = Math.max(s[0], s[1], s[2]) / 255;
+                o.lens.material.color.setRGB(s[0] / 255, s[1] / 255, s[2] / 255, t.THREE.SRGBColorSpace);
+                o.beam.material.color.setRGB(s[0] / 255, s[1] / 255, s[2] / 255, t.THREE.SRGBColorSpace);
+                o.pool.material.color.copy(o.beam.material.color);
+                o.beam.material.opacity = m > 0.04 ? 0.12 + 0.28 * m : 0;
+                o.pool.material.opacity = m > 0.04 ? 0.35 + 0.6 * m : 0;
+            });
+            const sel = rp.sel != null ? t.fx[rp.sel] : null;
+            if (t.selRing) {
+                t.selRing.visible = !!sel;
+                if (sel) {
+                    t.selRing.position.set(sel.pool.position.x, 0.02, sel.pool.position.z);
+                    t.selRing.scale.set(sel.pool.scale.x, sel.pool.scale.y, 1);
+                }
+            }
+            rigPreview3dRender();
+        }
+
+        function rigPreview3dRender() {
+            const t = rp.three;
+            if (!t || t.pending) return;
+            t.pending = requestAnimationFrame(() => {
+                t.pending = null;
+                if (rp.three !== t) return;
+                // Damping keeps the camera moving for a moment after a drag.
+                if (t.controls.update()) rigPreview3dRender();
+                t.renderer.render(t.scene, t.camera);
+            });
+        }
+
+        function rigPreview3dResize() {
+            const t = rp.three;
+            if (!t) return;
+            const c = t.renderer.domElement.parentElement;
+            const w = c.clientWidth, h = c.clientHeight;
+            if (!w || !h) return;
+            t.renderer.setSize(w, h, false);
+            t.camera.aspect = w / h;
+            t.camera.updateProjectionMatrix();
+            rigPreview3dRender();
+        }
+
+        // Give the GPU back (an iPad keeps only a few WebGL contexts).
+        function rigPreview3dDispose() {
+            const t = rp.three;
+            if (!t) return;
+            rp.three = null;
+            if (t.pending) cancelAnimationFrame(t.pending);
+            if (t.root) rigPreview3dFreeWith(t, t.root);
+            Object.values(t.tex || {}).forEach(x => x.dispose());
+            t.controls.dispose();
+            t.renderer.dispose();
+            t.renderer.forceContextLoss();
+            // A canvas whose context was lost can't host a new one: swap in a fresh canvas.
+            const old = document.getElementById('rp3d');
+            const fresh = old.cloneNode(false);
+            old.replaceWith(fresh);
+        }
+
+        function rigPreview3dFreeWith(t, root) {
+            root.traverse(o => {
+                if (o.geometry) o.geometry.dispose();
+                if (o.material) { if (o.material.map && !Object.values(t.tex || {}).includes(o.material.map)) o.material.map.dispose(); o.material.dispose(); }
+            });
         }
 
         /* ══════════════════════════════════════
