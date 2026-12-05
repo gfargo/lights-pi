@@ -38,6 +38,7 @@ For branding and customization, see [docs/CUSTOMIZATION.md](docs/CUSTOMIZATION.m
 To make the lights follow music from a USB mic, see [docs/AUDIO_REACTIVE.md](docs/AUDIO_REACTIVE.md).
 To control the lights from TouchOSC or QLab, see [docs/OSC.md](docs/OSC.md).
 To watch a timeline on a virtual rig (2D or 3D) without touching the lights, see [docs/VIRTUAL_RIG_PREVIEW.md](docs/VIRTUAL_RIG_PREVIEW.md).
+To propose timeline cues from a song's beats, kicks, snares, hats, builds and drops, see [docs/AUDIO_CUE_SUGGESTIONS.md](docs/AUDIO_CUE_SUGGESTIONS.md).
 
 ---
 
@@ -1191,6 +1192,7 @@ For branding and customization, see [docs/CUSTOMIZATION.md](docs/CUSTOMIZATION.m
 To make the lights follow music from a USB mic, see [docs/AUDIO_REACTIVE.md](docs/AUDIO_REACTIVE.md).
 To control the lights from TouchOSC or QLab, see [docs/OSC.md](docs/OSC.md).
 To watch a timeline on a virtual rig (2D or 3D) without touching the lights, see [docs/VIRTUAL_RIG_PREVIEW.md](docs/VIRTUAL_RIG_PREVIEW.md).
+To propose timeline cues from a song's beats, kicks, snares, hats, builds and drops, see [docs/AUDIO_CUE_SUGGESTIONS.md](docs/AUDIO_CUE_SUGGESTIONS.md).
 
 ---
 
