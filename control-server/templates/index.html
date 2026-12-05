@@ -59,8 +59,12 @@
             --amber-tungsten-soft: color-mix(in srgb, var(--amber-tungsten) 16%, transparent);
             --amber-tungsten-glow: color-mix(in srgb, var(--amber-tungsten) 32%, transparent);
 
-            /* ── Cool accent — arc-lamp cyan (RF scan annotations only) ── */
+            /* ── Cool accent — arc-lamp cyan (RF scan annotations, and
+               cues the timeline proposes from audio but hasn't added) ── */
             --arc-cyan:      #7ee7ff;
+            --suggest:       var(--arc-cyan);
+            --suggest-soft:  color-mix(in srgb, var(--arc-cyan) 45%, transparent);
+            --suggest-faint: color-mix(in srgb, var(--arc-cyan) 12%, transparent);
 
             /* ── Signal colours (semantic, status only) ── */
             --signal-green:  #4ade80;
@@ -852,6 +856,56 @@
         .tl-menu button:hover, .tl-menu button:focus-visible { background: var(--ink-3); }
         .tl-menu button.danger:hover { color: var(--signal-red); }
 
+        /* Suggested cues (from the audio), shown but not yet added */
+        .tl-content.has-suggest { height: 214px; }
+        .tl-suggest { position: absolute; left: 0; right: 0; top: 180px; height: 30px; }
+        .tl-suggest[hidden] { display: none; }
+        .tl-sug {
+            position: absolute; top: 0; height: 100%; min-width: 14px; padding: 0 0.3rem;
+            background: var(--suggest-faint); border: 1px dashed var(--suggest); color: var(--suggest);
+            font-family: var(--font-mono); font-size: var(--fs-meta); line-height: 1; text-align: left;
+            white-space: nowrap; overflow: visible; display: flex; align-items: center; cursor: pointer;
+        }
+        .tl-sug > span { overflow: hidden; text-overflow: ellipsis; }
+        .tl-sug.point { width: 14px; padding: 0; justify-content: center; margin-left: -7px; }
+        .tl-sug::before {
+            content: ""; position: absolute; left: -1px; bottom: calc(100% + 1px); height: 80px;
+            border-left: 1px dashed var(--suggest-soft); pointer-events: none;
+        }
+        .tl-sug.point::before { left: 6px; }
+        .tl-sug.skipped { opacity: 0.35; border-color: var(--paper-40); color: var(--paper-50); background: none; }
+        .tl-sug.skipped::before { display: none; }
+        .tl-sug:hover, .tl-sug:focus-visible { background: color-mix(in srgb, var(--arc-cyan) 24%, transparent); outline: none; }
+        .tl-suggest-bar {
+            display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem;
+            padding: 0.6rem 0.75rem; border: 1px dashed var(--suggest-soft); border-top: none; background: var(--ink-1);
+            font-size: var(--fs-small); color: var(--paper-80);
+        }
+        .tl-suggest-bar[hidden] { display: none; }
+        .tl-suggest-bar strong { color: var(--suggest); font-weight: 600; }
+        .tl-suggest-bar .grow { flex: 1 1 auto; }
+        .tl-chip {
+            background: none; border: 1px solid var(--rule-strong); color: var(--paper-80); min-height: 32px;
+            padding: 0 0.6rem; font-size: var(--fs-meta); font-family: var(--font-mono);
+        }
+        .tl-chip.on { border-color: var(--suggest); color: var(--suggest); }
+        .sug-source { font-size: var(--fs-small); color: var(--paper-80); margin: 0.5rem 0 0.25rem; }
+        .sug-summary { font-family: var(--font-mono); font-size: var(--fs-small); color: var(--suggest); margin: 0 0 0.75rem; }
+        .sug-rows { display: flex; flex-direction: column; gap: 0.5rem; }
+        .sug-row {
+            display: grid; grid-template-columns: 9rem 9rem 1fr; gap: 0.5rem; align-items: center;
+            padding: 0.5rem 0; border-top: 1px solid var(--rule);
+        }
+        .sug-row .sug-kind { font-weight: 600; font-size: var(--fs-body); }
+        .sug-row .sug-count { display: block; font-weight: 400; font-family: var(--font-mono); font-size: var(--fs-meta); color: var(--paper-50); }
+        .sug-row .sug-extra { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; font-size: var(--fs-small); color: var(--paper-60); }
+        .sug-row .sug-extra label { display: inline-flex; align-items: center; gap: 0.35rem; }
+        .sug-row .sug-extra input.field-input { width: 5em; min-height: 36px; }
+        .sug-row .sug-extra select.field-input { width: auto; min-height: 36px; }
+        .sug-row .sug-hint { grid-column: 1 / -1; font-size: var(--fs-meta); color: var(--paper-50); margin: 0; }
+        .sug-row .field-input { min-height: 40px; }
+        .sug-empty { color: var(--signal-amber); font-size: var(--fs-small); }
+
         /* ── Chase step list ── */
         .step-list { display: flex; flex-direction: column; gap: 0.3rem; margin: 0.5rem 0; }
         .step-row {
@@ -1321,6 +1375,9 @@
             .tl-toolbar .btn-tiny, .tl-head-actions .btn-tiny, .tl-inspector .btn-tiny { min-height: var(--hit); }
             .tl-head-actions { justify-content: flex-start; }
             .tl-inspector-row { grid-template-columns: 1fr 1fr; }
+            .sug-row { grid-template-columns: 1fr 1fr; }
+            .sug-row .sug-kind { grid-column: 1 / -1; }
+            .sug-row .sug-extra { grid-column: 1 / -1; }
             .tl-inspector-row > :last-child { grid-column: 1 / -1; }
             .tl-grip { width: 28px; left: -8px; }
             .cue-row {
@@ -2232,6 +2289,8 @@
                             <input id="tlAudioInput" class="tl-file" type="file" accept="audio/*" onchange="timelineAttachAudio(this)">
                         </label>
                         <button id="tlAudioRemove" class="btn-ghost btn-tiny" onclick="timelineDetachAudio()" hidden aria-label="Remove audio">✕</button>
+                        <button id="tlSuggestBtn" class="btn-secondary btn-tiny" onclick="timelineOpenSuggest()" hidden
+                                title="Analyse the audio in this browser and propose cues for its hits, builds, drops and pull-backs">Suggest cues…</button>
                     </div>
                 </div>
 
@@ -2242,11 +2301,13 @@
                         <div id="tlContent" class="tl-content">
                             <div id="tlScrub" class="tl-scrub" title="Click or drag to preview this moment on the rig"></div>
                             <div id="tlLane" class="tl-lane"></div>
+                            <div id="tlSuggest" class="tl-suggest" hidden aria-label="Suggested cues"></div>
                             <div id="tlCursor" class="tl-cursor" hidden></div>
                             <div id="tlPlayhead" class="tl-playhead" hidden></div>
                         </div>
                     </div>
                 </div>
+                <div id="tlSuggestBar" class="tl-suggest-bar" hidden></div>
                 <p id="tlStatus" class="tl-status" role="status"></p>
                 <p class="hint">Click or drag along the ruler or waveform to preview that moment on the rig. Drag a cue to re-time it; Shift-click to select several and move them together. Right-click or long-press a cue for more. Zoom with Ctrl/⌘ + scroll or a pinch.</p>
 
@@ -2258,6 +2319,32 @@
                     <button role="menuitem" class="danger" onclick="timelineMenu('delete')">Delete</button>
                 </div>
             </section>
+
+            <!-- Suggest cues from the audio -->
+            <div id="tlSuggestModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="tlSuggestTitle">
+                <div class="modal-overlay" onclick="timelineCloseSuggest()"></div>
+                <div class="modal-panel" style="max-width:720px;">
+                    <div class="modal-header">
+                        <span id="tlSuggestTitle" class="modal-title">Suggest cues from the audio</span>
+                        <button class="modal-close" onclick="timelineCloseSuggest()" aria-label="Close">✕</button>
+                    </div>
+                    <div class="modal-body">
+                        <p id="sugSource" class="sug-source"></p>
+                        <label class="btn-ghost btn-tiny" style="display:inline-flex;align-items:center;cursor:pointer;">
+                            <span id="sugPickLabel">Analyse the audio file…</span>
+                            <input id="sugFile" class="tl-file" type="file" accept="audio/*" onchange="timelineSuggestFile(this)">
+                        </label>
+                        <p id="sugSummary" class="sug-summary"></p>
+                        <p class="hint" style="margin:0 0 0.5rem;">Pick what each kind of moment does. The cues show on the timeline for you to keep or skip; nothing is sent to the lights and nothing is saved until you add them and press Save.</p>
+                        <div id="sugRows" class="sug-rows"></div>
+                    </div>
+                    <div class="modal-footer">
+                        <span id="sugFooterNote" class="sug-empty" style="margin-right:auto;align-self:center;"></span>
+                        <button class="btn-ghost" onclick="timelineCloseSuggest()">Cancel</button>
+                        <button id="sugShow" class="btn-primary" onclick="timelineShowSuggestions()">Show on timeline</button>
+                    </div>
+                </div>
+            </div>
 
             <!-- Builder modal -->
             <div id="cuelistBuilderModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="cuelistBuilderTitle">
@@ -2942,6 +3029,7 @@
 
     <!-- Socket.IO client — served by flask-socketio at this path -->
     <script src="/socket.io/socket.io.js"></script>
+    <script src="/static/js/audio_cues.js"></script>
     <script>
         /* ── DOM refs ── */
         const commandInput = document.getElementById('commandInput');
@@ -5880,6 +5968,7 @@
             if (tl && tl.dirty && !confirm('Discard unsaved changes to this cue list?')) return;
             tlCloseMenu();
             rigPreviewClose();
+            timelineCloseSuggest();
             tl = null;
             document.getElementById('cuelistEditor').hidden = true;
             document.getElementById('cuelistsList').hidden = false;
@@ -6026,6 +6115,7 @@
             const last = sorted.length ? sorted[sorted.length - 1].at_ms : 0;
             document.getElementById('tlMeta').textContent = `${sorted.length} cue${sorted.length === 1 ? '' : 's'} · ${tlFormat(last)}`;
             tlPlaceTransport();
+            tlRenderSuggest();
             tlDraw();
         }
 
@@ -6477,6 +6567,7 @@
             document.getElementById('tlAudioName').title = name || '';
             document.getElementById('tlAudioPick').textContent = name ? 'Replace…' : 'Attach…';
             document.getElementById('tlAudioRemove').hidden = !name;
+            document.getElementById('tlSuggestBtn').hidden = !(tl && (tl.wave || tl.audioEnv));
         }
 
         // Peaks per bucket from decoded audio: max |sample| and RMS, across channels.
@@ -6497,6 +6588,32 @@
             return out;
         }
 
+        // Decode an audio file in this browser. Nothing is uploaded.
+        async function tlDecodeAudio(file) {
+            const Ctx = window.AudioContext || window.webkitAudioContext;
+            if (!Ctx) throw new Error('this browser cannot decode audio');
+            const ctx = new Ctx();
+            try {
+                const bytes = await file.arrayBuffer();
+                return await new Promise((resolve, reject) => {
+                    const p = ctx.decodeAudioData(bytes, resolve, reject);
+                    if (p && p.then) p.then(resolve, reject);
+                });
+            } finally {
+                // Browsers cap live AudioContexts; close it even when decoding fails.
+                if (ctx.close) ctx.close();
+            }
+        }
+
+        // 10 ms loudness envelope kept in memory for "Suggest cues" (small:
+        // a few hundred KB for a long track), so the decoded audio can go.
+        function tlAudioEnvelope(buffer) {
+            if (!window.AudioCues) return null;
+            const chans = [];
+            for (let c = 0; c < buffer.numberOfChannels; c++) chans.push(buffer.getChannelData(c));
+            return AudioCues.envelopeFromChannels(chans, buffer.sampleRate, 10);
+        }
+
         async function timelineAttachAudio(input) {
             const file = input.files && input.files[0];
             input.value = '';
@@ -6504,23 +6621,11 @@
             const id = tl.id;
             tlSetStatus(`Reading ${file.name}…`);
             try {
-                const Ctx = window.AudioContext || window.webkitAudioContext;
-                if (!Ctx) throw new Error('this browser cannot decode audio');
-                const ctx = new Ctx();
-                let buffer;
-                try {
-                    const bytes = await file.arrayBuffer();
-                    buffer = await new Promise((resolve, reject) => {
-                        const p = ctx.decodeAudioData(bytes, resolve, reject);
-                        if (p && p.then) p.then(resolve, reject);
-                    });
-                } finally {
-                    // Browsers cap live AudioContexts; close it even when decoding fails.
-                    if (ctx.close) ctx.close();
-                }
+                const buffer = await tlDecodeAudio(file);
                 const durationMs = Math.round(buffer.duration * 1000);
                 const resolution = Math.max(50, Math.ceil(durationMs / TL.WAVE_MAX_BUCKETS));
                 const peaks = tlComputePeaks(buffer, resolution);
+                const env = tlAudioEnvelope(buffer);
                 const r = await fetch(`/api/cue_lists/${id}/waveform`, {
                     method: 'PUT', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ audio_file: file.name, resolution_ms: resolution, audio_duration_ms: durationMs, peaks }),
@@ -6530,6 +6635,8 @@
                 if (!tl || tl.id !== id) return;
                 tl.audioFile = data.audio_file;
                 tl.wave = { resolution_ms: resolution, audio_duration_ms: durationMs, peaks: peaks.map(([peak, rms]) => ({ peak, rms })) };
+                tl.audioEnv = env ? { env, name: file.name } : null;
+                tl.sugAnalysis = null;
                 tlAudioLabel();
                 timelineFit();
                 tlSetStatus(`Attached ${file.name} (${tlFormat(durationMs)}). The Pi stores the waveform only; play the audio from your own source and press Go with it.`);
@@ -6544,10 +6651,281 @@
                 const r = await fetch(`/api/cue_lists/${tl.id}/waveform`, { method: 'DELETE' });
                 const data = await r.json();
                 if (!data.success) throw new Error(data.error || r.status);
-                tl.audioFile = null; tl.wave = null;
+                tl.audioFile = null; tl.wave = null; tl.audioEnv = null; tl.sugAnalysis = null; tl.suggest = null;
                 tlAudioLabel(); tlRender();
                 tlSetStatus('Audio removed.');
             } catch (e) { tlSetStatus('Remove failed: ' + e.message, true); }
+        }
+
+        /* ── suggest cues from the audio ──
+           Everything here runs in this browser: the analysis (static/js/audio_cues.js)
+           reads the decoded audio or the stored waveform and proposes cues. Nothing
+           goes to the rig, and nothing is saved until the cues are added and saved. */
+        const SUG_KINDS = {
+            drop:     { label: 'Drops',      glyph: 'D', hint: 'Sudden jumps in loudness, like a chorus or drop landing.' },
+            pullback: { label: 'Pull-backs', glyph: 'P', hint: 'Where it falls quiet: a breakdown, a verse, the end.' },
+            build:    { label: 'Builds',     glyph: 'B', hint: 'Loudness climbing over several seconds. Scenes and palettes fade across the whole build; a strobe runs to its end.' },
+            hit:      { label: 'Hits',       glyph: 'H', hint: 'The strongest single hits (drums, accents), nudged onto the beat.' },
+            beat:     { label: 'Beats',      glyph: '•', hint: 'On the beat grid, in the louder parts only.' },
+        };
+        const SUG_TYPES = [
+            ['off', 'Nothing'], ['scene', 'Scene'], ['palette', 'Palette'], ['effect', 'Start effect'],
+            ['stop_effect', 'Stop effect'], ['strobe', 'Strobe'], ['blackout', 'Blackout'],
+        ];
+        const SUG_STORE = 'lightsPi.suggestMapping';
+
+        function tlSugMapping() {
+            const base = AudioCues.defaultMapping();
+            let saved = {};
+            try { saved = JSON.parse(localStorage.getItem(SUG_STORE) || '{}') || {}; } catch (e) { saved = {}; }
+            const known = {
+                scene: new Set(allScenesData.map(x => x.name)),
+                palette: new Set(allPalettes.map(x => x.name)),
+                effect: new Set((tlEffects || []).map(x => x.name)),
+            };
+            known.stop_effect = known.effect;
+            for (const k of Object.keys(base)) {
+                const m = { ...base[k], ...(saved[k] || {}) };
+                // A scene/palette/effect that no longer exists falls back to "pick one".
+                if (known[m.type] && m.value && !known[m.type].has(m.value)) m.value = '';
+                base[k] = m;
+            }
+            return base;
+        }
+
+        function tlSugSaveMapping() {
+            try { localStorage.setItem(SUG_STORE, JSON.stringify(tl.sugMapping)); } catch (e) { /* private mode */ }
+        }
+
+        // The finest envelope we have: decoded audio from this session, else the stored waveform.
+        function tlSugSource() {
+            if (tl.audioEnv) return { env: tl.audioEnv.env, key: 'env:' + tl.audioEnv.name, text: `Using ${tl.audioEnv.name}, decoded in this browser (10 ms steps).`, fine: true };
+            if (tl.wave && tl.wave.peaks && tl.wave.peaks.length) {
+                return {
+                    env: AudioCues.envelopeFromPeaks(tl.wave.peaks, tl.wave.resolution_ms),
+                    key: 'wave:' + tl.wave.resolution_ms + ':' + tl.wave.peaks.length,
+                    text: `Using the stored waveform of ${tl.audioFile || 'the audio'} (${tl.wave.resolution_ms} ms steps, so timing is approximate). Analyse the audio file for tighter timing; it stays in this browser.`,
+                    fine: false,
+                };
+            }
+            return null;
+        }
+
+        function tlSugAnalyse() {
+            const src = tlSugSource();
+            if (!src) return null;
+            if (!tl.sugAnalysis || tl.sugAnalysis.key !== src.key) {
+                tl.sugAnalysis = { key: src.key, text: src.text, fine: src.fine, result: AudioCues.analyse(src.env) };
+            }
+            return tl.sugAnalysis;
+        }
+
+        function timelineOpenSuggest() {
+            if (!tl) return;
+            if (!window.AudioCues) { tlSetStatus('The audio analysis script did not load; hard-refresh the page.', true); return; }
+            if (!tlSugSource()) { tlSetStatus('Attach the audio first: Suggest cues works from its waveform.', true); return; }
+            tl.sugMapping = tl.sugMapping || tlSugMapping();
+            tlSugAnalyse();
+            tlRenderSuggestDialog();
+            document.getElementById('tlSuggestModal').classList.add('open');
+        }
+
+        function timelineCloseSuggest() {
+            document.getElementById('tlSuggestModal').classList.remove('open');
+        }
+
+        async function timelineSuggestFile(input) {
+            const file = input.files && input.files[0];
+            input.value = '';
+            if (!file || !tl) return;
+            const ed = tl;
+            document.getElementById('sugSource').textContent = `Reading ${file.name}…`;
+            try {
+                const buffer = await tlDecodeAudio(file);
+                if (tl !== ed) return;
+                tl.audioEnv = { env: tlAudioEnvelope(buffer), name: file.name };
+                tlSugAnalyse();
+                tlRenderSuggestDialog();
+                tlAudioLabel();
+            } catch (e) {
+                if (tl === ed) document.getElementById('sugSource').textContent = `Couldn't read ${file.name}: ${e.message || e}. Try a WAV or MP3.`;
+            }
+        }
+
+        function tlSugValueOptions(type, value) {
+            const list = type === 'scene' ? allScenesData : type === 'palette' ? allPalettes : (type === 'effect' || type === 'stop_effect') ? (tlEffects || []) : null;
+            if (!list) return '';
+            const first = type === 'stop_effect' ? '<option value="">All effects</option>' : `<option value="">— pick ${type === 'effect' ? 'an effect' : 'a ' + type} —</option>`;
+            return first + list.map(x => `<option value="${escHtml(x.name)}" ${x.name === value ? 'selected' : ''}>${escHtml(x.name)}</option>`).join('');
+        }
+
+        function tlRenderSuggestDialog() {
+            const a = tl.sugAnalysis;
+            const r = a.result;
+            document.getElementById('sugSource').textContent = a.text;
+            document.getElementById('sugPickLabel').textContent = a.fine ? 'Analyse another file…' : 'Analyse the audio file…';
+            const { counts, suggestions } = AudioCues.proposeCues(r, tl.sugMapping);
+            const tempo = r.tempo && r.tempo.bpm ? `≈ ${Math.round(r.tempo.bpm)} BPM${r.tempo.confidence < 0.15 ? ' (unsure)' : ''}` : 'no steady beat found';
+            document.getElementById('sugSummary').textContent =
+                `${tlFormat(r.durationMs)} · ${tempo} · ${counts.drop} drop${counts.drop === 1 ? '' : 's'} · ${counts.build} build${counts.build === 1 ? '' : 's'} · ${counts.pullback} pull-back${counts.pullback === 1 ? '' : 's'} · ${counts.hit} hits`;
+            const rows = Object.keys(SUG_KINDS).map(kind => {
+                const info = SUG_KINDS[kind];
+                const m = tl.sugMapping[kind];
+                const typeOpts = SUG_TYPES.map(([v, label]) => `<option value="${v}" ${v === m.type ? 'selected' : ''}>${label}</option>`).join('');
+                const needsValue = ['scene', 'palette', 'effect', 'stop_effect'].includes(m.type);
+                const value = needsValue
+                    ? `<select class="field-input" aria-label="${info.label}: which ${m.type.replace('_', ' ')}" onchange="tlSugSet('${kind}','value',this.value)">${tlSugValueOptions(m.type, m.value)}</select>`
+                    : '<span></span>';
+                const extras = [];
+                if ((m.type === 'scene' || m.type === 'palette') && kind !== 'build') {
+                    extras.push(`<label>Fade <input class="field-input" inputmode="decimal" value="${m.fade_ms ? m.fade_ms / 1000 : 0}" onchange="tlSugSet('${kind}','fade_ms',Math.max(0,Math.round(parseFloat(this.value||'0')*1000))||0)"> s</label>`);
+                }
+                if (m.type === 'strobe') {
+                    extras.push(`<label>Rate <input class="field-input" inputmode="numeric" value="${m.rate || 12}" onchange="tlSugSet('${kind}','rate',Math.min(20,Math.max(1,parseInt(this.value,10)||12)))"> Hz</label>`);
+                    if (kind !== 'build') extras.push(`<label>for <input class="field-input" inputmode="numeric" value="${m.length_ms || 150}" onchange="tlSugSet('${kind}','length_ms',Math.max(50,parseInt(this.value,10)||150))"> ms</label>`);
+                }
+                if (kind === 'hit') {
+                    const sens = m.sensitivity || 'medium';
+                    extras.push(`<label>How many <select class="field-input" onchange="tlSugSet('hit','sensitivity',this.value)">
+                        <option value="low" ${sens === 'low' ? 'selected' : ''}>Few (biggest only)</option>
+                        <option value="medium" ${sens === 'medium' ? 'selected' : ''}>Some</option>
+                        <option value="high" ${sens === 'high' ? 'selected' : ''}>Many</option></select></label>`);
+                }
+                if (kind === 'beat') {
+                    const every = +m.every || 4;
+                    extras.push(`<label>Every <select class="field-input" onchange="tlSugSet('beat','every',parseInt(this.value,10))">
+                        ${[1, 2, 4, 8].map(n => `<option value="${n}" ${n === every ? 'selected' : ''}>${n === 4 ? '4 beats (bar)' : n === 1 ? 'beat' : n + ' beats'}</option>`).join('')}</select></label>`);
+                }
+                const used = suggestions.filter(s => s.kind === kind).length;
+                let countText = `${counts[kind]} found`;
+                if (m.type === 'off') countText += ' · off';
+                else if (needsValue && m.type !== 'stop_effect' && !m.value) countText += ' · pick one';
+                else if (used !== counts[kind]) countText += ` · ${used} used`;
+                return `<div class="sug-row">
+                        <div class="sug-kind">${info.label}<span class="sug-count">${countText}</span></div>
+                        <select class="field-input" aria-label="${info.label}: what to do" onchange="tlSugSet('${kind}','type',this.value)">${typeOpts}</select>
+                        ${value}
+                        ${extras.length ? `<div class="sug-extra">${extras.join('')}</div>` : ''}
+                        <p class="sug-hint">${info.hint}</p>
+                    </div>`;
+            }).join('');
+            document.getElementById('sugRows').innerHTML = rows;
+            const total = suggestions.length;
+            document.getElementById('sugFooterNote').textContent = total ? '' : 'Nothing to show yet: pick what at least one kind does.';
+            const btn = document.getElementById('sugShow');
+            btn.disabled = !total;
+            btn.textContent = total ? `Show ${total} on the timeline` : 'Show on timeline';
+        }
+
+        function tlSugSet(kind, field, value) {
+            if (!tl || !tl.sugMapping) return;
+            const m = { ...tl.sugMapping[kind], [field]: value };
+            if (field === 'type') m.value = '';
+            tl.sugMapping[kind] = m;
+            tlSugSaveMapping();
+            tlRenderSuggestDialog();
+        }
+
+        function timelineShowSuggestions() {
+            if (!tl || !tl.sugAnalysis) return;
+            const { suggestions } = AudioCues.proposeCues(tl.sugAnalysis.result, tl.sugMapping);
+            if (!suggestions.length) return;
+            tl.suggest = suggestions;
+            timelineCloseSuggest();
+            tlRender();
+            tlSetStatus(`${suggestions.length} suggested cues shown in cyan under the timeline. Click one to skip or keep it, then add the kept ones.`);
+        }
+
+        function tlSugSummaryText(s) {
+            const info = SUG_KINDS[s.kind];
+            const what = s.cues.map(c => tlCueLabel(c)).join(', then ');
+            return `${info.label.replace(/s$/, '')} at ${tlFormat(s.at_ms)}${s.end_ms ? ' to ' + tlFormat(s.end_ms) : ''}: ${what}`;
+        }
+
+        function tlRenderSuggest() {
+            const strip = document.getElementById('tlSuggest');
+            const bar = document.getElementById('tlSuggestBar');
+            const content = document.getElementById('tlContent');
+            const list = tl && tl.suggest;
+            if (!list || !list.length) {
+                strip.hidden = true; strip.innerHTML = '';
+                bar.hidden = true; bar.innerHTML = '';
+                content.classList.remove('has-suggest');
+                return;
+            }
+            content.classList.add('has-suggest');
+            strip.hidden = false;
+            strip.innerHTML = list.map(s => {
+                const info = SUG_KINDS[s.kind];
+                const left = tlX(s.at_ms);
+                const span = s.end_ms != null ? Math.max(14, tlX(s.end_ms) - left) : null;
+                const title = tlSugSummaryText(s) + (s.accepted ? '. Click to skip it.' : '. Skipped; click to keep it.');
+                const text = span != null && span > 60 ? `${info.glyph} ${tlCueLabel(s.cues[0])}` : info.glyph;
+                return `<button type="button" class="tl-sug kind-${s.kind}${span == null ? ' point' : ''}${s.accepted ? '' : ' skipped'}"
+                            style="left:${left}px;${span != null ? `width:${span}px;` : ''}" aria-pressed="${s.accepted}"
+                            title="${escHtml(title)}" aria-label="${escHtml(title)}" onclick="timelineToggleSuggestion('${s.id}')"><span>${escHtml(text)}</span></button>`;
+            }).join('');
+            const kept = list.filter(s => s.accepted);
+            const nCues = kept.reduce((n, s) => n + s.cues.length, 0);
+            const chips = Object.keys(SUG_KINDS).map(kind => {
+                const all = list.filter(s => s.kind === kind);
+                if (!all.length) return '';
+                const on = all.filter(s => s.accepted).length;
+                return `<button type="button" class="tl-chip${on ? ' on' : ''}" aria-pressed="${on === all.length}"
+                            title="${on ? 'Skip' : 'Keep'} every suggested ${SUG_KINDS[kind].label.toLowerCase()}"
+                            onclick="timelineToggleSuggestKind('${kind}')">${SUG_KINDS[kind].glyph} ${SUG_KINDS[kind].label} ${on}/${all.length}</button>`;
+            }).join('');
+            bar.hidden = false;
+            bar.innerHTML = `<strong>Suggested from the audio</strong>
+                <span>${kept.length} of ${list.length} kept</span>
+                ${chips}
+                <span class="grow"></span>
+                <button class="btn-ghost btn-tiny" onclick="timelineOpenSuggest()">Change…</button>
+                <button class="btn-ghost btn-tiny" onclick="timelineDiscardSuggestions()">Discard</button>
+                <button class="btn-primary btn-tiny" onclick="timelineAcceptSuggestions()" ${nCues ? '' : 'disabled'}>Add ${nCues} cue${nCues === 1 ? '' : 's'}</button>`;
+        }
+
+        function timelineToggleSuggestion(id) {
+            if (!tl || !tl.suggest) return;
+            const s = tl.suggest.find(x => x.id === id);
+            if (!s) return;
+            s.accepted = !s.accepted;
+            tlRenderSuggest();
+            tlSetStatus(`${s.accepted ? 'Keeping' : 'Skipping'} ${tlSugSummaryText(s)}.`);
+            const again = document.querySelector(`#tlSuggest .tl-sug[onclick*="'${id}'"]`);
+            if (again) again.focus({ preventScroll: true });
+        }
+
+        function timelineToggleSuggestKind(kind) {
+            if (!tl || !tl.suggest) return;
+            const all = tl.suggest.filter(s => s.kind === kind);
+            const keep = !all.some(s => s.accepted);
+            all.forEach(s => { s.accepted = keep; });
+            tlRenderSuggest();
+        }
+
+        function timelineDiscardSuggestions() {
+            if (!tl) return;
+            tl.suggest = null;
+            tlRender();
+            tlSetStatus('Suggestions discarded. The timeline is as it was.');
+        }
+
+        function timelineAcceptSuggestions() {
+            if (!tl || !tl.suggest) return;
+            const kept = tl.suggest.filter(s => s.accepted);
+            const added = [];
+            for (const s of kept) {
+                for (const c of s.cues) {
+                    added.push({ key: tlNewKey(), at_ms: c.at_ms, action: c.action, parameters: { ...c.parameters }, groups: null });
+                }
+            }
+            if (!added.length) return;
+            tl.cues.push(...added);
+            tl.suggest = null;
+            tl.selected = new Set(added.map(c => c.key));
+            tlChanged(); tlRenderInspector();
+            tlSetStatus(`Added ${added.length} cue${added.length === 1 ? '' : 's'} from the audio (selected). Save to keep them, or Revert.`);
         }
 
         /* ── context menu ── */

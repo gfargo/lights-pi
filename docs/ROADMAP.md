@@ -57,5 +57,6 @@ Built and tested in software, still to be tried on the real rig ([RIG_RUN_SHEET.
 - The generated TouchOSC layout isn't merged yet. [PR #131](https://github.com/gfargo/lights-pi/pull/131) has been checked in TouchOSC on a Mac; it still needs a run on the iPad with the Pi.
 - A fresh install from a blank SD card with the v2.24.4 setup: [FRESH_INSTALL_TEST.md](FRESH_INSTALL_TEST.md).
 - The virtual rig preview ([VIRTUAL_RIG_PREVIEW.md](VIRTUAL_RIG_PREVIEW.md)): check that its colours match the real fixtures for a few scenes, and that the 3D view runs smoothly on the iPad.
+- Suggested cues from the audio ([AUDIO_CUE_SUGGESTIONS.md](AUDIO_CUE_SUGGESTIONS.md)) on real songs: tested on synthetic tracks and the mock rig only.
 
 New ideas go to GitHub issues rather than this file.
