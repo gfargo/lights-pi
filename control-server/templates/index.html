@@ -59,8 +59,12 @@
             --amber-tungsten-soft: color-mix(in srgb, var(--amber-tungsten) 16%, transparent);
             --amber-tungsten-glow: color-mix(in srgb, var(--amber-tungsten) 32%, transparent);
 
-            /* ── Cool accent — arc-lamp cyan (RF scan annotations only) ── */
+            /* ── Cool accent — arc-lamp cyan (RF scan annotations, and
+               cues the timeline proposes from audio but hasn't added) ── */
             --arc-cyan:      #7ee7ff;
+            --suggest:       var(--arc-cyan);
+            --suggest-soft:  color-mix(in srgb, var(--arc-cyan) 45%, transparent);
+            --suggest-faint: color-mix(in srgb, var(--arc-cyan) 12%, transparent);
 
             /* ── Signal colours (semantic, status only) ── */
             --signal-green:  #4ade80;
@@ -852,6 +856,65 @@
         .tl-menu button:hover, .tl-menu button:focus-visible { background: var(--ink-3); }
         .tl-menu button.danger:hover { color: var(--signal-red); }
 
+        /* Suggested cues (from the audio), shown but not yet added */
+        .tl-content.has-suggest { height: 228px; }
+        /* Two rows: spans (builds) on top, single moments below, so neither hides the other. */
+        .tl-suggest { position: absolute; left: 0; right: 0; top: 180px; height: 44px; }
+        .tl-suggest[hidden] { display: none; }
+        .tl-sug {
+            position: absolute; top: 0; height: 100%; min-width: 14px; min-height: 0; padding: 0 0.3rem;
+            background: var(--suggest-faint); border: 1px dashed var(--suggest); color: var(--suggest);
+            font-family: var(--font-mono); font-size: var(--fs-meta); line-height: 1; text-align: left;
+            white-space: nowrap; overflow: visible; display: flex; align-items: center; cursor: pointer;
+        }
+        .tl-sug > span { overflow: hidden; text-overflow: ellipsis; }
+        .tl-sug.span { top: 0; height: 20px; }
+        .tl-sug.point { top: 22px; height: 22px; width: 14px; padding: 0; justify-content: center; margin-left: -7px; }
+        .tl-sug::before {
+            content: ""; position: absolute; left: -1px; bottom: calc(100% + 1px); height: 80px;
+            border-left: 1px dashed var(--suggest-soft); pointer-events: none;
+        }
+        .tl-sug.point::before { left: 6px; }
+        .tl-sug.skipped { opacity: 0.35; border-color: var(--paper-40); color: var(--paper-50); background: none; }
+        .tl-sug.skipped::before { display: none; }
+        .tl-sug:hover, .tl-sug:focus-visible { background: color-mix(in srgb, var(--arc-cyan) 24%, transparent); outline: none; }
+        .tl-suggest-bar {
+            display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem;
+            padding: 0.6rem 0.75rem; border: 1px dashed var(--suggest-soft); border-top: none; background: var(--ink-1);
+            font-size: var(--fs-small); color: var(--paper-80);
+        }
+        .tl-suggest-bar[hidden] { display: none; }
+        .tl-suggest-bar strong { color: var(--suggest); font-weight: 600; }
+        .tl-suggest-bar .grow { flex: 1 1 auto; }
+        .tl-chip {
+            background: none; border: 1px solid var(--rule-strong); color: var(--paper-80); min-height: 32px;
+            padding: 0 0.6rem; font-size: var(--fs-meta); font-family: var(--font-mono);
+        }
+        .tl-chip.on { border-color: var(--suggest); color: var(--suggest); }
+        .sug-source { font-size: var(--fs-small); color: var(--paper-80); margin: 0.5rem 0 0.25rem; }
+        .sug-summary { font-family: var(--font-mono); font-size: var(--fs-small); color: var(--suggest); margin: 0 0 0.75rem; }
+        .sug-rows { display: flex; flex-direction: column; }
+        .sug-row { display: flex; flex-direction: column; gap: 0.4rem; padding: 0.65rem 0; border-top: 1px solid var(--rule); }
+        .sug-row.unavailable { opacity: 0.55; }
+        .sug-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; }
+        .sug-kind { font-weight: 600; font-size: var(--fs-body); }
+        .sug-glyph { display: inline-block; min-width: 1.4em; text-align: center; font-family: var(--font-mono); color: var(--suggest); border: 1px dashed var(--suggest); margin-right: 0.35rem; }
+        .sug-count { margin-left: 0.5rem; font-weight: 400; font-family: var(--font-mono); font-size: var(--fs-meta); color: var(--paper-50); }
+        .sug-opts, .sug-layer { display: flex; flex-wrap: wrap; gap: 0.4rem 0.6rem; align-items: center; font-size: var(--fs-small); color: var(--paper-60); }
+        .sug-layers { display: flex; flex-direction: column; gap: 0.35rem; }
+        .sug-layer { padding: 0.35rem 0.5rem; background: var(--ink); border: 1px solid var(--rule); border-left: 2px solid var(--suggest-soft); }
+        .sug-layer.unset { border-left-color: var(--signal-amber); }
+        .sug-layer label, .sug-opts label { display: inline-flex; align-items: center; gap: 0.35rem; }
+        .sug-layer .field-input, .sug-opts .field-input { min-height: 36px; width: auto; }
+        .sug-layer input.field-input { width: 4.5em; }
+        .sug-layer .sug-type { width: 8.5rem; }
+        .sug-layer .sug-value { min-width: 10rem; max-width: 16rem; }
+        .sug-layer .sug-note { font-size: var(--fs-meta); color: var(--paper-40); }
+        .sug-layer .sug-remove { margin-left: auto; }
+        .sug-add { align-self: flex-start; }
+        .sug-hint { font-size: var(--fs-meta); color: var(--paper-50); margin: 0; }
+        .sug-empty { color: var(--signal-amber); font-size: var(--fs-small); }
+
         /* ── Chase step list ── */
         .step-list { display: flex; flex-direction: column; gap: 0.3rem; margin: 0.5rem 0; }
         .step-row {
@@ -1321,6 +1384,7 @@
             .tl-toolbar .btn-tiny, .tl-head-actions .btn-tiny, .tl-inspector .btn-tiny { min-height: var(--hit); }
             .tl-head-actions { justify-content: flex-start; }
             .tl-inspector-row { grid-template-columns: 1fr 1fr; }
+            .sug-layer .sug-type, .sug-layer .sug-value { width: 100%; max-width: none; }
             .tl-inspector-row > :last-child { grid-column: 1 / -1; }
             .tl-grip { width: 28px; left: -8px; }
             .cue-row {
@@ -1561,7 +1625,7 @@
         a.more-item { text-decoration: none; color: inherit; }
         .stk-row {
             display: grid; align-items: end; gap: 0.5rem;
-            grid-template-columns: 4.5rem minmax(7rem, 1.3fr) minmax(8rem, 1.4fr) repeat(4, 4.2rem) minmax(7rem, 1.4fr) auto;
+            grid-template-columns: 2rem 4.5rem minmax(7rem, 1.3fr) minmax(8rem, 1.4fr) repeat(4, 4.2rem) minmax(7rem, 1.4fr) auto;
             padding: 0.5rem 0.5rem; border-bottom: 1px solid var(--rule);
         }
         .stk-fx { grid-column: 1 / -1; display: flex; gap: 0.5rem; flex-wrap: wrap; }
@@ -1576,6 +1640,37 @@
         .stk-f .field-input.invalid { border-color: var(--signal-red); }
         .stk-num .field-input, .stk-t .field-input { font-family: var(--font-mono); }
         .stk-row-actions { display: flex; gap: 0.25rem; }
+        .stk-row { position: relative; }
+        .stk-grip { align-self: center; width: 2rem; min-height: 40px; padding: 0; border: 1px solid transparent; background: none;
+            color: var(--paper-50); font-size: 1.1rem; line-height: 1; cursor: grab; touch-action: none; }
+        .stk-grip:hover, .stk-grip:focus-visible { color: var(--paper); border-color: var(--rule-strong); }
+        .stk-row.is-dragging { opacity: 0.55; }
+        .stk-row.drop-before { box-shadow: inset 0 2px 0 var(--amber-tungsten); }
+        .stk-row.drop-after { box-shadow: inset 0 -2px 0 var(--amber-tungsten); }
+        body.stk-drag-active, body.stk-drag-active * { cursor: grabbing !important; user-select: none; }
+        .pick-wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.75rem; margin: 0.5rem 0 0.25rem; }
+        .pick-col { display: flex; flex-direction: column; gap: 0.4rem; min-width: 0; }
+        .pick-col-head { display: flex; justify-content: space-between; align-items: baseline; min-height: 44px; padding-top: 0.6rem;
+            font-size: var(--fs-small); color: var(--paper-80); }
+        .pick-list, .pick-chosen { border: 1px solid var(--rule); height: 16rem; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+        .pick-scene { display: flex; align-items: center; gap: 0.5rem; width: 100%; min-height: 40px; padding: 0 0.6rem; text-align: left;
+            background: none; border: none; border-bottom: 1px solid var(--rule); color: var(--paper); font-size: var(--fs-small); font-weight: 400; }
+        .pick-scene:hover, .pick-scene:focus-visible { background: var(--ink-2); }
+        .pick-scene .scene-swatch, .pick-scene .pick-swatch { flex: 0 0 auto; display: block; width: 1.5rem; height: 1.5rem; background-color: var(--ink-3); background-size: 100% 100%; background-repeat: no-repeat; border: 1px solid var(--rule); }
+        .pick-scene-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .pick-scene-plus { color: var(--paper-50); font-family: var(--font-mono); }
+        .pick-chosen li { display: flex; align-items: center; gap: 0.25rem; min-height: 40px; padding: 0 0.25rem 0 0.6rem;
+            border-bottom: 1px solid var(--rule); font-size: var(--fs-small); }
+        .pick-chosen .pick-n { width: 1.75rem; color: var(--paper-50); font-family: var(--font-mono); flex: 0 0 auto; }
+        .pick-chosen .pick-scene-name { color: var(--paper); }
+        .pick-chosen .btn-tiny { min-width: 32px; padding: 0 0.4rem; }
+        .pick-empty { padding: 0.75rem 0.6rem; color: var(--paper-50); font-size: var(--fs-small); }
+        .pick-fade { max-width: 8rem; font-family: var(--font-mono); }
+        .pick-err { min-height: 1.4em; margin: 0.5rem 0 0; color: var(--signal-red); }
+        @media (max-width: 600px) {
+            .pick-wrap { grid-template-columns: 1fr; }
+            .pick-list, .pick-chosen { height: 12rem; }
+        }
         @media (max-width: 900px) {
             .stk-row { grid-template-columns: repeat(4, minmax(0, 1fr)); padding: 0.75rem 0.5rem; }
             .stk-row .stk-num { grid-column: span 1; }
@@ -1584,6 +1679,8 @@
             .stk-row .stk-t { grid-column: span 1; }
             .stk-row:not(:first-child) .stk-f > span { position: static; width: auto; height: auto; clip: auto; }
             .stk-row-actions { grid-column: 1 / -1; justify-content: flex-end; }
+            .stk-row .stk-grip { position: absolute; right: 0.5rem; top: 0.5rem; }
+            .stk-row .stk-label { margin-right: 2.5rem; }
         }
         @media (max-width: 600px) {
             /* Not sticky: the phone header is fixed, and editing needs the room. */
@@ -1930,7 +2027,7 @@
             <button class="tab" onclick="switchTab('chat', this)" role="tab" aria-selected="false"><svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 5h16v11H10l-4 3.5V16H4z"/></svg><span>Chat</span></button>
             <button class="tab" onclick="switchTab('chases', this)" role="tab" aria-selected="false"><svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 12a8 8 0 0 1 13.7-5.6M20 12a8 8 0 0 1-13.7 5.6"/><path d="M18 3v4h-4M6 21v-4h4"/></svg><span>Chases</span></button>
             <button class="tab tab-secondary" onclick="switchTab('stage', this)" role="tab" aria-selected="false"><span>Stage</span></button>
-            <button class="tab tab-secondary" onclick="switchTab('cuelists', this)" role="tab" aria-selected="false"><span>Cue lists</span></button>
+            <button class="tab tab-secondary" onclick="switchTab('cuelists', this)" role="tab" aria-selected="false"><span>Show</span></button>
             <button class="tab tab-secondary" onclick="switchTab('audio', this)" role="tab" aria-selected="false"><span>Audio</span></button>
             <button class="tab tab-secondary" onclick="switchTab('midi', this)" role="tab" aria-selected="false"><span>MIDI</span></button>
             <button class="tab tab-secondary" onclick="switchTab('tools', this)" role="tab" aria-selected="false"><span>Tools</span></button>
@@ -1943,8 +2040,8 @@
         <div class="more-sheet" id="moreSheet" role="dialog" aria-label="More" aria-hidden="true">
             <div class="more-sheet-head"><span>More</span><button class="drawer-close" onclick="closeMoreSheet()" aria-label="Close">✕</button></div>
             <button class="more-item" data-tab="stage" onclick="switchTab('stage')"><span class="more-item-text"><span>Stage</span><span class="more-item-hint">Fixtures on a plan of the room, live colour</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
-            <button class="more-item" data-tab="cuelists" onclick="switchTab('cuelists')"><span class="more-item-text"><span>Cue lists</span><span class="more-item-hint">Timed shows, synced to audio</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
-            <a class="more-item" href="/show"><span class="more-item-text"><span>Show mode</span><span class="more-item-hint">Locked full screen for running cue stacks and timed cue lists</span></span><span class="more-item-chev" aria-hidden="true">›</span></a>
+            <button class="more-item" data-tab="cuelists" onclick="switchTab('cuelists')"><span class="more-item-text"><span>Show</span><span class="more-item-hint">Cue stacks you run with GO, and timelines</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
+            <a class="more-item" href="/show"><span class="more-item-text"><span>Show mode</span><span class="more-item-hint">Locked full screen for running the show</span></span><span class="more-item-chev" aria-hidden="true">›</span></a>
             <button class="more-item" data-tab="audio" onclick="switchTab('audio')"><span class="more-item-text"><span>Audio</span><span class="more-item-hint">BPM detection and onset flash</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <button class="more-item" data-tab="midi" onclick="switchTab('midi')"><span class="more-item-text"><span>MIDI</span><span class="more-item-hint">Faders and buttons on a controller</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <button class="more-item" data-tab="tools" onclick="switchTab('tools')"><span class="more-item-text"><span>Tools</span><span class="more-item-hint">Kelvin, strobe, three-point palette</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
@@ -2111,10 +2208,10 @@
                 <div class="cuelists-header">
                     <div>
                         <div class="section-title" id="stacksTitle">Cue stacks</div>
-                        <p class="hint">Numbered cues you fire one at a time with GO, each with its own fade.</p>
+                        <p class="hint"><b>Run by hand with GO.</b> Looks in the order the show runs them. Nothing changes until you press GO, then the lights fade to the next cue and wait there.</p>
                     </div>
                     <div class="stk-head-actions">
-                        <a class="btn-ghost" href="/show" title="A locked full-screen page for running cue stacks and timed cue lists during the show">Show mode</a>
+                        <a class="btn-ghost" href="/show" title="A locked full-screen page for running cue stacks and timelines during the show">Show mode</a>
                         <button class="btn-primary" onclick="newCueStack()">+ New cue stack</button>
                     </div>
                 </div>
@@ -2142,7 +2239,7 @@
 
             <section id="stackEditor" class="stk-editor" hidden aria-labelledby="stkName">
                 <div class="tl-head">
-                    <button class="btn-ghost btn-tiny" onclick="closeCueStack()">‹ Cue lists</button>
+                    <button class="btn-ghost btn-tiny" onclick="closeCueStack()">‹ Show</button>
                     <div class="tl-title"><div id="stkName" class="section-title"></div></div>
                     <div class="tl-head-actions">
                         <span class="tl-dirty" id="stkDirty" hidden>Unsaved changes</span>
@@ -2167,18 +2264,19 @@
 
                 <div class="stk-table" id="stkCues" oninput="stkFieldChanged(event)" onchange="stkFieldChanged(event)"></div>
                 <div class="tool-actions">
-                    <button class="btn-secondary" onclick="stkAddCue()">+ Add cue</button>
+                    <button class="btn-secondary" onclick="stkAddCue()">+ Add cues from scenes</button>
+                    <button class="btn-ghost" onclick="stkRenumber()" title="Number the cues 1, 2, 3 in their current order">Renumber 1, 2, 3</button>
                     <button class="btn-primary" onclick="stkRecord()" title="Save what the rig is showing now as a new cue">Record current look</button>
                 </div>
-                <p class="hint">Times are in seconds. <b>Out</b> is a separate time for levels going down. <b>Follow</b> fires the next cue by itself that long after this one finishes. Decimal cue numbers (2.5) slot a cue in between.</p>
+                <p class="hint">Drag a cue by its <b>⠿</b> handle to move it (or focus the handle and use the arrow keys); the cues are renumbered 1, 2, 3. Times are in seconds. <b>Out</b> is a separate time for levels going down. <b>Follow</b> fires the next cue by itself that long after this one finishes. Decimal cue numbers (2.5) slot a cue in between.</p>
             </section>
 
             <div class="cuelists-header">
                 <div>
-                    <div class="section-title">Cue lists</div>
-                    <p class="hint">Sync-mode: trigger GO when your audio source starts.</p>
+                    <div class="section-title">Timelines</div>
+                    <p class="hint"><b>Run to a clock or a track.</b> Cues at set times. Press Go and it plays once by itself, without waiting between cues, then holds the last look.</p>
                 </div>
-                <button class="btn-primary" onclick="openCueListBuilder()">+ New cue list</button>
+                <button class="btn-primary" onclick="openCueListBuilder()">+ New timeline</button>
             </div>
 
             <!-- Currently playing -->
@@ -2186,19 +2284,20 @@
 
             <!-- Saved lists -->
             <div id="cuelistsList" class="resource-list">
-                <p class="empty-state">Loading cue lists…</p>
+                <p class="empty-state">Loading timelines…</p>
             </div>
 
             <!-- Timeline editor (#29): replaces the list while a cue list is open -->
             <section id="cuelistEditor" class="tl-editor" hidden aria-labelledby="tlName">
                 <div class="tl-head">
-                    <button class="btn-ghost btn-tiny" onclick="closeTimeline()">‹ Cue lists</button>
+                    <button class="btn-ghost btn-tiny" onclick="closeTimeline()">‹ Show</button>
                     <div class="tl-title">
                         <div id="tlName" class="section-title"></div>
                         <div id="tlMeta" class="hint"></div>
                     </div>
                     <div class="tl-head-actions">
                         <span id="tlDirty" class="tl-dirty" hidden>Unsaved changes</span>
+                        <button class="btn-ghost btn-tiny" onclick="timelineToStack()" title="Copy this timeline's scenes, in order, into a cue stack you run with GO. The timeline stays as it is.">Make a cue stack</button>
                         <button id="tlRevert" class="btn-ghost btn-tiny" onclick="revertTimeline()" disabled>Revert</button>
                         <button id="tlSave" class="btn-primary btn-tiny" onclick="saveTimeline()" disabled>Save</button>
                     </div>
@@ -2211,7 +2310,7 @@
                         <button id="tlPause" class="btn-secondary btn-tiny" onclick="timelinePauseResume()" hidden>❚❚ Pause</button>
                         <button id="tlStop" class="btn-stop btn-tiny" onclick="timelineStop()" hidden>■ Stop</button>
                         <span id="tlClock" class="tl-clock" aria-live="off">0:00.000</span>
-                        <label class="tl-live" title="When off, clicking the ruler only moves the cursor; the rig doesn't change"><input type="checkbox" id="tlLive" checked> Preview on the rig</label>
+                        <label class="tl-live" title="Off: clicking the ruler only moves the cursor and the lights stay as they are. On: the lights follow the cursor."><input type="checkbox" id="tlLive"> Preview on the rig</label>
                     </div>
                     <div class="tl-group">
                         <button id="tlVirtual" class="btn-secondary btn-tiny" onclick="timelineToggleVirtual()" aria-pressed="false"
@@ -2235,6 +2334,8 @@
                             <input id="tlAudioInput" class="tl-file" type="file" accept="audio/*" onchange="timelineAttachAudio(this)">
                         </label>
                         <button id="tlAudioRemove" class="btn-ghost btn-tiny" onclick="timelineDetachAudio()" hidden aria-label="Remove audio">✕</button>
+                        <button id="tlSuggestBtn" class="btn-secondary btn-tiny" onclick="timelineOpenSuggest()" hidden
+                                title="Analyse the audio in this browser and propose cues for its hits, builds, drops and pull-backs">Suggest cues…</button>
                     </div>
                 </div>
 
@@ -2243,15 +2344,17 @@
                     <div id="tlScroller" class="tl-scroller" tabindex="0"
                          aria-label="Cue timeline. Arrow keys move the selected cues, Delete removes them.">
                         <div id="tlContent" class="tl-content">
-                            <div id="tlScrub" class="tl-scrub" title="Click or drag to preview this moment on the rig"></div>
+                            <div id="tlScrub" class="tl-scrub" title="Click or drag to move the cursor"></div>
                             <div id="tlLane" class="tl-lane"></div>
+                            <div id="tlSuggest" class="tl-suggest" hidden aria-label="Suggested cues"></div>
                             <div id="tlCursor" class="tl-cursor" hidden></div>
                             <div id="tlPlayhead" class="tl-playhead" hidden></div>
                         </div>
                     </div>
                 </div>
+                <div id="tlSuggestBar" class="tl-suggest-bar" hidden></div>
                 <p id="tlStatus" class="tl-status" role="status"></p>
-                <p class="hint">Click or drag along the ruler or waveform to preview that moment on the rig. Drag a cue to re-time it; Shift-click to select several and move them together. Right-click or long-press a cue for more. Zoom with Ctrl/⌘ + scroll or a pinch.</p>
+                <p class="hint">Click or drag along the ruler or waveform to move the cursor. Tick <b>Preview on the rig</b> to see that moment on the lights too. Drag a cue to re-time it; Shift-click to select several and move them together. Right-click or long-press a cue for more. Zoom with Ctrl/⌘ + scroll or a pinch.</p>
 
                 <div id="tlInspector" class="tl-inspector"></div>
 
@@ -2262,12 +2365,38 @@
                 </div>
             </section>
 
+            <!-- Suggest cues from the audio -->
+            <div id="tlSuggestModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="tlSuggestTitle">
+                <div class="modal-overlay" onclick="timelineCloseSuggest()"></div>
+                <div class="modal-panel" style="max-width:720px;">
+                    <div class="modal-header">
+                        <span id="tlSuggestTitle" class="modal-title">Suggest cues from the audio</span>
+                        <button class="modal-close" onclick="timelineCloseSuggest()" aria-label="Close">✕</button>
+                    </div>
+                    <div class="modal-body">
+                        <p id="sugSource" class="sug-source"></p>
+                        <label class="btn-ghost btn-tiny" style="display:inline-flex;align-items:center;cursor:pointer;">
+                            <span id="sugPickLabel">Analyse the audio file…</span>
+                            <input id="sugFile" class="tl-file" type="file" accept="audio/*" onchange="timelineSuggestFile(this)">
+                        </label>
+                        <p id="sugSummary" class="sug-summary"></p>
+                        <p class="hint" style="margin:0 0 0.5rem;">Pick what each kind of moment does. The cues show on the timeline for you to keep or skip; nothing is sent to the lights and nothing is saved until you add them and press Save.</p>
+                        <div id="sugRows" class="sug-rows"></div>
+                    </div>
+                    <div class="modal-footer">
+                        <span id="sugFooterNote" class="sug-empty" style="margin-right:auto;align-self:center;"></span>
+                        <button class="btn-ghost" onclick="timelineCloseSuggest()">Cancel</button>
+                        <button id="sugShow" class="btn-primary" onclick="timelineShowSuggestions()">Show on timeline</button>
+                    </div>
+                </div>
+            </div>
+
             <!-- Builder modal -->
             <div id="cuelistBuilderModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="cuelistBuilderTitle">
                 <div class="modal-overlay" onclick="closeCueListBuilder()"></div>
                 <div class="modal-panel">
                     <div class="modal-header">
-                        <span id="cuelistBuilderTitle" class="modal-title">New cue list</span>
+                        <span id="cuelistBuilderTitle" class="modal-title">New timeline</span>
                         <button class="modal-close" onclick="closeCueListBuilder()" aria-label="Close">✕</button>
                     </div>
                     <div class="modal-body">
@@ -2283,7 +2412,43 @@
                     </div>
                     <div class="modal-footer">
                         <button class="btn-ghost" onclick="closeCueListBuilder()">Cancel</button>
-                        <button class="btn-primary" onclick="submitCueList()">Save cue list</button>
+                        <button class="btn-primary" onclick="submitCueList()">Save timeline</button>
+                    </div>
+                </div>
+            </div>
+            <!-- New cue stack / add cues: pick scenes in run order -->
+            <div id="stkPickModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="stkPickTitle">
+                <div class="modal-overlay" onclick="stkPickClose()"></div>
+                <div class="modal-panel">
+                    <div class="modal-header">
+                        <span id="stkPickTitle" class="modal-title">New cue stack</span>
+                        <button class="modal-close" onclick="stkPickClose()" aria-label="Close">✕</button>
+                    </div>
+                    <div class="modal-body">
+                        <div id="stkPickMeta">
+                            <label class="field-label" for="stkPickName">Name</label>
+                            <input type="text" id="stkPickName" class="field-input" maxlength="80" placeholder="Act 1" autocomplete="off">
+                            <label class="field-label" for="stkPickDesc">Description (optional)</label>
+                            <input type="text" id="stkPickDesc" class="field-input" maxlength="200" placeholder="Opening set, up to the interval" autocomplete="off">
+                        </div>
+                        <label class="field-label" id="stkPickCuesLabel">Cues<span class="field-hint">Tap scenes in the order the show runs them. Each one becomes a cue. A scene can appear more than once.</span></label>
+                        <div class="pick-wrap">
+                            <div class="pick-col">
+                                <input type="search" id="stkPickFilter" class="field-input" placeholder="Find a scene" aria-label="Find a scene" autocomplete="off" oninput="stkPickRenderScenes()">
+                                <div id="stkPickScenes" class="pick-list" aria-label="Scenes"></div>
+                            </div>
+                            <div class="pick-col">
+                                <div class="pick-col-head"><span>Run order</span><span id="stkPickCount" class="hint"></span></div>
+                                <ol id="stkPickChosen" class="pick-chosen" aria-labelledby="stkPickCuesLabel"></ol>
+                            </div>
+                        </div>
+                        <label class="field-label" for="stkPickFade">Fade into each cue, seconds<span class="field-hint">Leave it empty to use each scene’s own fade-in time.</span></label>
+                        <input type="text" id="stkPickFade" class="field-input pick-fade" inputmode="decimal" value="3" autocomplete="off">
+                        <p class="hint pick-err" id="stkPickErr" role="alert"></p>
+                    </div>
+                    <div class="modal-footer">
+                        <button class="btn-ghost" onclick="stkPickClose()">Cancel</button>
+                        <button class="btn-primary" id="stkPickOk" onclick="stkPickSubmit()">Create cue stack</button>
                     </div>
                 </div>
             </div>
@@ -2950,6 +3115,7 @@
 
     <!-- Socket.IO client — served by flask-socketio at this path -->
     <script src="/socket.io/socket.io.js"></script>
+    <script src="/static/js/audio_cues.js"></script>
     <script>
         /* ── DOM refs ── */
         const commandInput = document.getElementById('commandInput');
@@ -5202,14 +5368,143 @@
             loadPalettes();
         }
 
-        async function newCueStack() {
-            const name = prompt('Name the cue stack (for example "Act 1")');
-            if (!name || !name.trim()) return;
-            const r = await fetch('/api/cue_stacks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.trim() }) });
-            const d = await r.json();
-            if (!d.success) { alert(d.error || 'Could not create the cue stack'); return; }
-            openCueStack(d.cue_stack.id);
+        /* ── New cue stack / add cues: scenes picked in run order ── */
+        let stkPick = null;   // { mode: 'new' | 'add', chosen: [scene, ...] }
+
+        async function newCueStack() { await stkPickOpen('new'); }
+
+        async function stkPickOpen(mode) {
+            if (!allScenesData.length) { try { await loadScenes(); } catch (e) { /* the list says so */ } }
+            stkPick = { mode, chosen: [] };
+            const isNew = mode === 'new';
+            document.getElementById('stkPickTitle').textContent = isNew ? 'New cue stack' : `Add cues to ${stk ? stk.name : 'the stack'}`;
+            document.getElementById('stkPickMeta').hidden = !isNew;
+            document.getElementById('stkPickName').value = '';
+            document.getElementById('stkPickDesc').value = '';
+            document.getElementById('stkPickFilter').value = '';
+            document.getElementById('stkPickFade').value = '3';
+            document.getElementById('stkPickFade').classList.remove('invalid');
+            document.getElementById('stkPickErr').textContent = '';
+            stkPickRenderScenes();
+            stkPickRenderChosen();
+            document.getElementById('stkPickModal').classList.add('open');
+            document.getElementById(isNew ? 'stkPickName' : 'stkPickFilter').focus();
         }
+
+        function stkPickClose() {
+            document.getElementById('stkPickModal').classList.remove('open');
+            stkPick = null;
+        }
+
+        function stkPickRenderScenes() {
+            const box = document.getElementById('stkPickScenes');
+            const q = document.getElementById('stkPickFilter').value.trim().toLowerCase();
+            const scenes = allScenesData.filter(s => !q || s.name.toLowerCase().includes(q) || (s.path || '').toLowerCase().includes(q));
+            if (!allScenesData.length) { box.innerHTML = '<p class="pick-empty">No scenes yet. Save one from the console or Chat first.</p>'; return; }
+            if (!scenes.length) { box.innerHTML = '<p class="pick-empty">No scene matches.</p>'; return; }
+            box.innerHTML = scenes.map(s => {
+                const sw = s.swatch ? ` style="background-image:url('${escHtml(s.swatch)}')"` : '';
+                return `<button type="button" class="pick-scene" onclick="stkPickAdd(${s.id})" title="${escHtml(s.path || s.name)}">
+                    <span class="pick-swatch"${sw}></span><span class="pick-scene-name">${escHtml(s.name)}</span><span class="pick-scene-plus" aria-hidden="true">+</span></button>`;
+            }).join('');
+        }
+
+        function stkPickAdd(id) {
+            const scene = allScenesData.find(s => s.id === id);
+            if (!scene || !stkPick) return;
+            stkPick.chosen.push(scene);
+            document.getElementById('stkPickErr').textContent = '';
+            stkPickRenderChosen();
+            const list = document.getElementById('stkPickChosen');
+            list.scrollTop = list.scrollHeight;
+        }
+
+        function stkPickMove(i, by) {
+            const c = stkPick.chosen, j = i + by;
+            if (j < 0 || j >= c.length) return;
+            [c[i], c[j]] = [c[j], c[i]];
+            stkPickRenderChosen();
+            const btn = document.querySelectorAll('#stkPickChosen li')[j]?.querySelector(by < 0 ? '[data-up]' : '[data-down]');
+            if (btn && !btn.disabled) btn.focus();
+        }
+
+        function stkPickRemove(i) {
+            stkPick.chosen.splice(i, 1);
+            stkPickRenderChosen();
+        }
+
+        function stkPickRenderChosen() {
+            const list = document.getElementById('stkPickChosen');
+            const c = stkPick ? stkPick.chosen : [];
+            const isNew = stkPick && stkPick.mode === 'new';
+            document.getElementById('stkPickCount').textContent = c.length ? `${c.length} cue${c.length === 1 ? '' : 's'}` : '';
+            document.getElementById('stkPickOk').textContent = isNew
+                ? (c.length ? `Create with ${c.length} cue${c.length === 1 ? '' : 's'}` : 'Create empty stack')
+                : (c.length > 1 ? `Add ${c.length} cues` : 'Add cue');
+            if (!c.length) {
+                list.innerHTML = `<li class="pick-empty">${isNew ? 'None yet. You can also leave this empty and Record looks later.' : 'Tap a scene to add it.'}</li>`;
+                return;
+            }
+            list.innerHTML = c.map((s, i) => `<li>
+                <span class="pick-n">${i + 1}</span><span class="pick-scene-name">${escHtml(s.name)}</span>
+                <button type="button" class="btn-ghost btn-tiny" data-up onclick="stkPickMove(${i}, -1)" ${i === 0 ? 'disabled' : ''} aria-label="Move ${escHtml(s.name)} earlier">↑</button>
+                <button type="button" class="btn-ghost btn-tiny" data-down onclick="stkPickMove(${i}, 1)" ${i === c.length - 1 ? 'disabled' : ''} aria-label="Move ${escHtml(s.name)} later">↓</button>
+                <button type="button" class="btn-ghost btn-tiny" onclick="stkPickRemove(${i})" aria-label="Remove ${escHtml(s.name)}">✕</button>
+            </li>`).join('');
+        }
+
+        function stkPickCues(startAt) {
+            const fadeEl = document.getElementById('stkPickFade');
+            const ms = stkMs(fadeEl.value);
+            fadeEl.classList.toggle('invalid', Number.isNaN(ms));
+            if (Number.isNaN(ms)) return null;
+            return stkPick.chosen.map((s, i) => ({
+                number: startAt + i, label: s.name.slice(0, 80), note: '', look: { scene_id: String(s.id) },
+                fade_ms: ms === null ? (s.fade_ms || 0) : ms, fade_out_ms: null, delay_ms: 0, follow_ms: null,
+            }));
+        }
+
+        async function stkPickSubmit() {
+            if (!stkPick) return;
+            const err = document.getElementById('stkPickErr');
+            if (stkPick.mode === 'add') {
+                if (!stkPick.chosen.length) { err.textContent = 'Pick at least one scene.'; return; }
+                const last = stk.cues.length ? Math.floor(Math.max(...stk.cues.map(c => parseFloat(c.number) || 0))) : 0;
+                const cues = stkPickCues(last + 1);
+                if (!cues) { err.textContent = 'The fade needs to be a number of seconds.'; return; }
+                stk.cues.push(...cues);
+                const added = cues.length;
+                stkPickClose();
+                stkSetDirty(true);
+                stkRender();
+                const rows = document.querySelectorAll('#stkCues .stk-row');
+                const first = rows[rows.length - added];
+                if (first) first.scrollIntoView({ block: 'nearest' });
+                stkSay(`Added ${added} cue${added === 1 ? '' : 's'}. Save to keep ${added === 1 ? 'it' : 'them'}.`);
+                return;
+            }
+            const name = document.getElementById('stkPickName').value.trim();
+            if (!name) { err.textContent = 'Give the cue stack a name.'; document.getElementById('stkPickName').focus(); return; }
+            const cues = stkPickCues(1);
+            if (!cues) { err.textContent = 'The fade needs to be a number of seconds.'; return; }
+            const body = { name, description: document.getElementById('stkPickDesc').value.trim(), cues };
+            const btn = document.getElementById('stkPickOk');
+            btn.disabled = true;
+            try {
+                const r = await fetch('/api/cue_stacks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+                const d = await r.json().catch(() => ({}));
+                if (!d.success) { err.textContent = d.error || 'Could not create the cue stack'; return; }
+                stkPickClose();
+                openCueStack(d.cue_stack.id);
+            } catch (e) {
+                err.textContent = 'No answer from the server. The cue stack was not created.';
+            } finally { btn.disabled = false; }
+        }
+
+        document.getElementById('stkPickModal').addEventListener('keydown', e => {
+            if (e.key === 'Escape') { e.stopPropagation(); stkPickClose(); }
+            else if (e.key === 'Enter' && (e.target.id === 'stkPickName' || e.target.id === 'stkPickDesc' || e.target.id === 'stkPickFade')) { e.preventDefault(); stkPickSubmit(); }
+        });
 
         async function deleteCueStack(id, name) {
             if (!confirm(`Delete the cue stack "${name}" and all its cues?`)) return;
@@ -5305,6 +5600,7 @@
             const nxt = stk.state && stk.state.next ? stk.state.next.id : null;
             body.innerHTML = stk.cues.map((c, i) => `
                 <div class="stk-row${c.id === cur ? ' is-current' : ''}${c.id === nxt ? ' is-next' : ''}" data-i="${i}">
+                    <button type="button" class="stk-grip" data-grip="${i}" aria-label="Move cue ${escHtml(String(c.number))}${c.label ? ' ' + escHtml(c.label) : ''}. Arrow keys move it up or down." title="Drag to move">⠿</button>
                     <label class="stk-f stk-num"><span>Cue</span><input class="field-input" inputmode="decimal" value="${escHtml(String(c.number))}" data-k="number" aria-label="Cue number"></label>
                     <label class="stk-f stk-label"><span>Label</span><input class="field-input" value="${escHtml(c.label || '')}" data-k="label" placeholder="What it is"></label>
                     <label class="stk-f stk-look"><span>Look</span><select class="field-input" data-k="look">${stkLookOptions(c)}</select></label>
@@ -5362,17 +5658,90 @@
             stkSetDirty(true);
         }
 
-        function stkAddCue() {
-            const last = stk.cues.length ? Math.floor(Math.max(...stk.cues.map(c => parseFloat(c.number) || 0))) : 0;
-            const scene = allScenesData[0];
-            if (!scene) { alert('Save a scene first, or use Record to capture the current look.'); return; }
-            stk.cues.push({ number: last + 1, label: '', note: '', look: { scene_id: String(scene.id) }, fade_ms: 3000, fade_out_ms: null, delay_ms: 0, follow_ms: null });
-            stkSetDirty(true);
-            stkRender();
-            const rows = document.querySelectorAll('#stkCues .stk-row');
-            const lastRow = rows[rows.length - 1];
-            if (lastRow) { lastRow.scrollIntoView({ block: 'nearest' }); lastRow.querySelector('[data-k="label"]').focus(); }
+        function stkAddCue() { stkPickOpen('add'); }
+
+        function stkSay(msg, isErr) {
+            const el = document.getElementById('stkStatus');
+            el.textContent = msg;
+            el.classList.toggle('err', !!isErr);
         }
+
+        /* Renumber 1, 2, 3 in the order shown. Cue ids stay, so the live
+           position (Now / Next) follows its cue. */
+        function stkRenumber(quiet) {
+            if (!stk || !stk.cues.length) return;
+            const changed = stk.cues.some((c, i) => parseFloat(c.number) !== i + 1);
+            stk.cues.forEach((c, i) => { c.number = i + 1; delete c.number_text; });
+            if (changed) stkSetDirty(true);
+            stkRender();
+            if (!quiet) stkSay(changed ? 'Renumbered. Save to keep it.' : 'Already numbered 1, 2, 3.');
+        }
+
+        function stkMoveCue(from, to) {
+            if (!stk || from === to || to < 0 || to >= stk.cues.length) return;
+            const [cue] = stk.cues.splice(from, 1);
+            stk.cues.splice(to, 0, cue);
+            stkRenumber(true);
+            stkSay(`Moved ${cue.label || 'the cue'} to cue ${to + 1}. Save to keep it.`);
+        }
+
+        /* Drag by the handle: pointer events, so it works with a mouse, a pen
+           or a finger. Arrow keys on the focused handle do the same. */
+        (function stkDragSetup() {
+            const table = document.getElementById('stkCues');
+            let drag = null;
+            const clearMarks = () => table.querySelectorAll('.drop-before, .drop-after').forEach(r => r.classList.remove('drop-before', 'drop-after'));
+            table.addEventListener('pointerdown', e => {
+                const grip = e.target.closest('[data-grip]');
+                if (!grip || e.button > 0) return;
+                e.preventDefault();
+                const row = grip.closest('.stk-row');
+                drag = { from: +grip.dataset.grip, to: null, row, id: e.pointerId };
+                try { grip.setPointerCapture(e.pointerId); } catch (err) { /* synthetic events */ }
+                row.classList.add('is-dragging');
+                document.body.classList.add('stk-drag-active');
+            });
+            table.addEventListener('pointermove', e => {
+                if (!drag || e.pointerId !== drag.id) return;
+                const rows = [...table.querySelectorAll('.stk-row')];
+                clearMarks();
+                let to = rows.length - 1, mark = null, before = false;
+                for (let i = 0; i < rows.length; i++) {
+                    const r = rows[i].getBoundingClientRect();
+                    if (e.clientY < r.top + r.height / 2) { to = i; mark = rows[i]; before = true; break; }
+                }
+                if (!mark) mark = rows[rows.length - 1];
+                // Index in the list once the dragged cue is taken out.
+                drag.to = before ? (to > drag.from ? to - 1 : to) : rows.length - 1;
+                if (drag.to !== drag.from) mark.classList.add(before ? 'drop-before' : 'drop-after');
+                const ed = table.getBoundingClientRect();
+                if (e.clientY < 70) window.scrollBy(0, -12);
+                else if (e.clientY > window.innerHeight - 40 && ed.bottom > window.innerHeight) window.scrollBy(0, 12);
+            });
+            const end = e => {
+                if (!drag || e.pointerId !== drag.id) return;
+                const { from, to, row } = drag;
+                drag = null;
+                row.classList.remove('is-dragging');
+                document.body.classList.remove('stk-drag-active');
+                clearMarks();
+                if (e.type === 'pointerup' && to != null && to !== from) {
+                    stkMoveCue(from, to);
+                    table.querySelectorAll('[data-grip]')[to]?.focus();
+                }
+            };
+            table.addEventListener('pointerup', end);
+            table.addEventListener('pointercancel', end);
+            table.addEventListener('keydown', e => {
+                const grip = e.target.closest('[data-grip]');
+                if (!grip || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+                e.preventDefault();
+                const from = +grip.dataset.grip, to = from + (e.key === 'ArrowUp' ? -1 : 1);
+                if (to < 0 || to >= stk.cues.length) return;
+                stkMoveCue(from, to);
+                table.querySelectorAll('[data-grip]')[to]?.focus();
+            });
+        })();
 
         function stkDuplicateCue(i) {
             const src = stk.cues[i];
@@ -5462,7 +5831,7 @@
                 stk.state = s;
                 stkRenderState();
                 const after = JSON.stringify([s.current && s.current.id, s.next && s.next.id]);
-                if (before !== after && !stk.dirty) stkRender();
+                if (before !== after && !stk.dirty && !document.body.classList.contains('stk-drag-active')) stkRender();
             } catch (e) { /* next poll */ }
         }
 
@@ -5501,7 +5870,7 @@
                 const data = await r.json();
                 const list = document.getElementById('cuelistsList');
                 if (!data.cue_lists || !data.cue_lists.length) {
-                    list.innerHTML = '<p class="empty-state">No cue lists yet — use "New cue list" to build one.</p>';
+                    list.innerHTML = '<p class="empty-state">No timelines yet. Use “New timeline” to build one, for cues that run to a clock or a track.</p>';
                     return;
                 }
                 list.innerHTML = data.cue_lists.map(cl => {
@@ -5524,7 +5893,7 @@
                                    <button class="btn-stop btn-tiny" onclick="stopCueList(${cl.id})">■ Stop</button>`
                                 : `<button class="btn-go btn-tiny" onclick="goCueList(${cl.id})">▶ Go</button>`}
                             <button class="btn-ghost btn-tiny" onclick="openTimeline(${cl.id})">Edit</button>
-                            <button class="btn-ghost btn-tiny" onclick="deleteCueListConfirm(${cl.id}, '${escJsAttr(cl.name)}')" aria-label="Delete cue list ${escHtml(cl.name)}">✕</button>
+                            <button class="btn-ghost btn-tiny" onclick="deleteCueListConfirm(${cl.id}, '${escJsAttr(cl.name)}')" aria-label="Delete timeline ${escHtml(cl.name)}">✕</button>
                         </div>
                     </div>`;
                 }).join('');
@@ -5601,7 +5970,7 @@
         }
 
         async function deleteCueListConfirm(cueListId, name) {
-            if (!confirm(`Delete cue list "${name}"?`)) return;
+            if (!confirm(`Delete the timeline "${name}"?`)) return;
             try {
                 const r = await fetch(`/api/cue_lists/${cueListId}`, { method: 'DELETE' });
                 const data = await r.json();
@@ -5849,7 +6218,7 @@
             try {
                 const r = await fetch(`/api/cue_lists/${cueListId}`);
                 const data = await r.json();
-                if (!data.success) { alert(data.error || 'Could not open the cue list'); return; }
+                if (!data.success) { alert(data.error || 'Could not open the timeline'); return; }
                 if (!allScenesData.length) { try { await loadScenes(); } catch (e) { /* names still show */ } }
                 if (!allPalettes.length) { try { await loadPalettes(); } catch (e) { /* palettes optional */ } }
                 try { tlEffects = ((await fetch('/api/effects').then(x => x.json())).effects) || []; } catch (e) { tlEffects = []; }
@@ -5881,13 +6250,37 @@
                 tlRenderInspector();
                 tlPollRuntime();
                 document.getElementById('tlScroller').focus({ preventScroll: true });
-            } catch (e) { alert('Could not open the cue list: ' + e.message); }
+            } catch (e) { alert('Could not open the timeline: ' + e.message); }
+        }
+
+        async function timelineToStack() {
+            if (!tl) return;
+            if (tl.dirty && !confirm('This timeline has unsaved changes. The cue stack is made from the saved version. Carry on?')) return;
+            try {
+                const r = await fetch(`/api/cue_lists/${tl.id}/to_cue_stack`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                const d = await r.json().catch(() => ({}));
+                if (!d.success) {
+                    const why = (d.left_out || []).length ? `\n\n${d.left_out.join('\n')}` : '';
+                    alert((d.error || 'Could not make a cue stack from this timeline') + why);
+                    return;
+                }
+                const s = d.cue_stack;
+                const left = d.left_out || [];
+                let msg = `Made the cue stack “${s.name}” with ${s.cues.length} cue${s.cues.length === 1 ? '' : 's'}, in the timeline’s order. The timeline is unchanged.`;
+                if (left.length) msg += `\n\nLeft out:\n${left.join('\n')}`;
+                msg += '\n\nOpen it now?';
+                if (!confirm(msg)) { loadCueStacks(); return; }
+                tl.dirty = false;
+                closeTimeline();
+                openCueStack(s.id);
+            } catch (e) { alert('No answer from the server. No cue stack was made.'); }
         }
 
         function closeTimeline() {
-            if (tl && tl.dirty && !confirm('Discard unsaved changes to this cue list?')) return;
+            if (tl && tl.dirty && !confirm('Discard unsaved changes to this timeline?')) return;
             tlCloseMenu();
             rigPreviewClose();
+            timelineCloseSuggest();
             tl = null;
             document.getElementById('cuelistEditor').hidden = true;
             document.getElementById('cuelistsList').hidden = false;
@@ -5915,7 +6308,7 @@
             const ed = tl;
             const rev = ed.rev || 0;
             const sorted = tlSorted();
-            if (!sorted.length) { tlSetStatus('A cue list needs at least one cue.', true); return false; }
+            if (!sorted.length) { tlSetStatus('A timeline needs at least one cue.', true); return false; }
             try {
                 const r = await fetch(`/api/cue_lists/${ed.id}`, {
                     method: 'PATCH',
@@ -6034,6 +6427,7 @@
             const last = sorted.length ? sorted[sorted.length - 1].at_ms : 0;
             document.getElementById('tlMeta').textContent = `${sorted.length} cue${sorted.length === 1 ? '' : 's'} · ${tlFormat(last)}`;
             tlPlaceTransport();
+            tlRenderSuggest();
             tlDraw();
         }
 
@@ -6124,7 +6518,7 @@
             if (!tl) { box.innerHTML = ''; return; }
             const sel = tl.cues.filter(c => tl.selected.has(c.key));
             if (!sel.length) {
-                box.innerHTML = `<p class="hint" style="margin:0;">Select a cue to edit it. <strong>+ Cue at cursor</strong> adds one where you last previewed.</p>`;
+                box.innerHTML = `<p class="hint" style="margin:0;">Select a cue to edit it. <strong>+ Cue at cursor</strong> adds one at the cursor; click the ruler to move it.</p>`;
                 return;
             }
             if (sel.length > 1) {
@@ -6254,7 +6648,7 @@
         function timelineDelete() {
             if (!tl || !tl.selected.size) return;
             const n = tl.selected.size;
-            if (n >= tl.cues.length) { tlSetStatus('A cue list needs at least one cue; keep one.', true); return; }
+            if (n >= tl.cues.length) { tlSetStatus('A timeline needs at least one cue; keep one.', true); return; }
             tl.cues = tl.cues.filter(c => !tl.selected.has(c.key));
             tl.selected.clear();
             tlChanged(); tlRenderInspector();
@@ -6487,6 +6881,7 @@
                 : tl.audioVersion ? `${name}: saved on the Pi` : `${name}: only the waveform is on the Pi; re-attach to save the song`;
             document.getElementById('tlAudioPick').textContent = name ? 'Replace…' : 'Attach…';
             document.getElementById('tlAudioRemove').hidden = !name;
+            document.getElementById('tlSuggestBtn').hidden = !(tl && (tl.wave || tl.audioEnv));
         }
 
         // Peaks per bucket from decoded audio: max |sample| and RMS, across channels.
@@ -6541,6 +6936,32 @@
             });
         }
 
+        // Decode an audio file in this browser. Nothing is uploaded.
+        async function tlDecodeAudio(file) {
+            const Ctx = window.AudioContext || window.webkitAudioContext;
+            if (!Ctx) throw new Error('this browser cannot decode audio');
+            const ctx = new Ctx();
+            try {
+                const bytes = await file.arrayBuffer();
+                return await new Promise((resolve, reject) => {
+                    const p = ctx.decodeAudioData(bytes, resolve, reject);
+                    if (p && p.then) p.then(resolve, reject);
+                });
+            } finally {
+                // Browsers cap live AudioContexts; close it even when decoding fails.
+                if (ctx.close) ctx.close();
+            }
+        }
+
+        // 10 ms loudness envelope kept in memory for "Suggest cues" (small:
+        // a few hundred KB for a long track), so the decoded audio can go.
+        function tlAudioEnvelope(buffer) {
+            if (!window.AudioCues) return null;
+            const chans = [];
+            for (let c = 0; c < buffer.numberOfChannels; c++) chans.push(buffer.getChannelData(c));
+            return AudioCues.envelopeFromChannels(chans, buffer.sampleRate, 10);
+        }
+
         async function timelineAttachAudio(input) {
             const file = input.files && input.files[0];
             input.value = '';
@@ -6548,23 +6969,13 @@
             const id = tl.id;
             tlSetStatus(`Reading ${file.name}…`);
             try {
-                const Ctx = window.AudioContext || window.webkitAudioContext;
-                if (!Ctx) throw new Error('this browser cannot decode audio');
-                const ctx = new Ctx();
-                let buffer;
-                try {
-                    const bytes = await file.arrayBuffer();
-                    buffer = await new Promise((resolve, reject) => {
-                        const p = ctx.decodeAudioData(bytes, resolve, reject);
-                        if (p && p.then) p.then(resolve, reject);
-                    });
-                } finally {
-                    // Browsers cap live AudioContexts; close it even when decoding fails.
-                    if (ctx.close) ctx.close();
-                }
+                const buffer = await tlDecodeAudio(file);
+                tlSetStatus(`Analysing ${file.name}…`);
+                await new Promise(res => setTimeout(res, 30));
                 const durationMs = Math.round(buffer.duration * 1000);
                 const resolution = Math.max(50, Math.ceil(durationMs / TL.WAVE_MAX_BUCKETS));
                 const peaks = tlComputePeaks(buffer, resolution);
+                const env = tlAudioEnvelope(buffer);
                 const r = await fetch(`/api/cue_lists/${id}/waveform`, {
                     method: 'PUT', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ audio_file: file.name, resolution_ms: resolution, audio_duration_ms: durationMs, peaks }),
@@ -6575,10 +6986,11 @@
                 tl.audioFile = data.audio_file;
                 tlAudioKeep(id, data.audio_file, file);
                 tl.wave = { resolution_ms: resolution, audio_duration_ms: durationMs, peaks: peaks.map(([peak, rms]) => ({ peak, rms })) };
-                tlAudioLabel();
-                timelineFit();
+                tl.audioEnv = env ? { env, name: file.name } : null;
+                tl.sugAnalysis = null;
                 tl.audioVersion = null;
                 tlAudioLabel();
+                timelineFit();
                 const what = `Attached ${file.name} (${tlFormat(durationMs)})`;
                 tlSetStatus(`${what}. Saving the song on the Pi…`);
                 try {
@@ -6598,16 +7010,364 @@
         }
 
         async function timelineDetachAudio() {
-            if (!tl || !confirm('Remove the audio waveform from this cue list? The cues stay.')) return;
+            if (!tl || !confirm('Remove the audio waveform from this timeline? The cues stay.')) return;
             try {
                 const r = await fetch(`/api/cue_lists/${tl.id}/waveform`, { method: 'DELETE' });
                 const data = await r.json();
                 if (!data.success) throw new Error(data.error || r.status);
                 tlAudioForget(tl.id);
-                tl.audioFile = null; tl.wave = null;
+                tl.audioFile = null; tl.wave = null; tl.audioEnv = null; tl.sugAnalysis = null; tl.suggest = null;
                 tlAudioLabel(); tlRender();
                 tlSetStatus('Audio removed.');
             } catch (e) { tlSetStatus('Remove failed: ' + e.message, true); }
+        }
+
+        /* ── suggest cues from the audio ──
+           Everything here runs in this browser: the analysis (static/js/audio_cues.js)
+           reads the decoded audio or the stored waveform and proposes cues. Nothing
+           goes to the rig, and nothing is saved until the cues are added and saved. */
+        const SUG_KINDS = {
+            drop:     { label: 'Drops',          glyph: 'D', hint: 'Sudden jumps in loudness, like a chorus or drop landing. The hover says which band jumped most (a bass drop, say).' },
+            pullback: { label: 'Pull-backs',     glyph: 'P', hint: 'Where it falls quiet: a breakdown, a verse, the end.' },
+            build:    { label: 'Builds',         glyph: 'B', hint: 'Loudness climbing for 4 s or more, or a riser in the highs. Fades, intensity, strobes and effects last the whole build.' },
+            hit:      { label: 'Hits',           glyph: 'H', hint: 'The strongest single hits across the whole spectrum, nudged onto the beat.' },
+            low:      { label: 'Kick / bass',    glyph: 'K', hint: 'Hits in the lows (30–150 Hz): kick drums and bass notes, nudged onto the beat.', band: true },
+            mid:      { label: 'Snare / mids',   glyph: 'S', hint: 'Hits in the mids (150 Hz–2 kHz): snares, claps, stabs, vocal entries.', band: true },
+            high:     { label: 'Hats / highs',   glyph: 'C', hint: 'Hits in the highs (2–8 kHz): hi-hats, cymbals, shakers.', band: true },
+            beat:     { label: 'Beats',          glyph: '•', hint: 'The tracked beat (it follows small tempo drifts), in the louder parts only.' },
+        };
+        const SUG_TYPES = [
+            ['scene', 'Scene'], ['palette', 'Palette'], ['intensity', 'Intensity'], ['strobe', 'Strobe'],
+            ['effect', 'Effect'], ['stop_effect', 'Stop effect'], ['blackout', 'Blackout'],
+        ];
+        const SUG_LAYER_DEFAULTS = {
+            scene: { value: '', fade_ms: 0 }, palette: { value: '', fade_ms: 0 },
+            intensity: { level: 100, fade_ms: 0, back_level: '', length_ms: 250 },
+            strobe: { rate: 12, length_ms: 150 }, effect: { value: '', length_ms: 0 },
+            stop_effect: { value: '' }, blackout: {},
+        };
+        const SUG_STORE = 'lightsPi.suggestMapping';
+
+        function tlSugMapping() {
+            let saved = {};
+            try { saved = JSON.parse(localStorage.getItem(SUG_STORE) || '{}') || {}; } catch (e) { saved = {}; }
+            const base = AudioCues.normalizeMapping(saved);
+            const known = {
+                scene: new Set(allScenesData.map(x => x.name)),
+                palette: new Set(allPalettes.map(x => x.name)),
+                effect: new Set((tlEffects || []).map(x => x.name)),
+            };
+            known.stop_effect = known.effect;
+            for (const k of Object.keys(base)) {
+                // A scene/palette/effect that no longer exists falls back to "pick one".
+                base[k].layers = base[k].layers.map(l => (known[l.type] && l.value && !known[l.type].has(l.value) ? { ...l, value: '' } : l));
+            }
+            return base;
+        }
+
+        function tlSugSaveMapping() {
+            try { localStorage.setItem(SUG_STORE, JSON.stringify(tl.sugMapping)); } catch (e) { /* private mode */ }
+        }
+
+        // The finest envelope we have: decoded audio from this session, else the stored waveform.
+        function tlSugSource() {
+            if (tl.audioEnv) return { env: tl.audioEnv.env, key: 'env:' + tl.audioEnv.name, text: `Using ${tl.audioEnv.name}, decoded in this browser (10 ms steps).`, fine: true };
+            if (tl.wave && tl.wave.peaks && tl.wave.peaks.length) {
+                return {
+                    env: AudioCues.envelopeFromPeaks(tl.wave.peaks, tl.wave.resolution_ms),
+                    key: 'wave:' + tl.wave.resolution_ms + ':' + tl.wave.peaks.length,
+                    text: `Using the stored waveform of ${tl.audioFile || 'the audio'} (${tl.wave.resolution_ms} ms steps, so timing is approximate). Analyse the audio file for tighter timing; it stays in this browser.`,
+                    fine: false,
+                };
+            }
+            return null;
+        }
+
+        function tlSugAnalyse() {
+            const src = tlSugSource();
+            if (!src) return null;
+            if (!tl.sugAnalysis || tl.sugAnalysis.key !== src.key) {
+                tl.sugAnalysis = { key: src.key, text: src.text, fine: src.fine, result: AudioCues.analyse(src.env) };
+            }
+            return tl.sugAnalysis;
+        }
+
+        function timelineOpenSuggest() {
+            if (!tl) return;
+            if (!window.AudioCues) { tlSetStatus('The audio analysis script did not load; hard-refresh the page.', true); return; }
+            if (!tlSugSource()) { tlSetStatus('Attach the audio first: Suggest cues works from its waveform.', true); return; }
+            tl.sugMapping = tl.sugMapping || tlSugMapping();
+            tlSugAnalyse();
+            tlRenderSuggestDialog();
+            document.getElementById('tlSuggestModal').classList.add('open');
+        }
+
+        function timelineCloseSuggest() {
+            document.getElementById('tlSuggestModal').classList.remove('open');
+        }
+
+        async function timelineSuggestFile(input) {
+            const file = input.files && input.files[0];
+            input.value = '';
+            if (!file || !tl) return;
+            const ed = tl;
+            document.getElementById('sugSource').textContent = `Reading ${file.name}…`;
+            try {
+                const buffer = await tlDecodeAudio(file);
+                if (tl !== ed) return;
+                document.getElementById('sugSource').textContent = `Analysing ${file.name}…`;
+                await new Promise(res => setTimeout(res, 30));
+                if (tl !== ed) return;
+                tl.audioEnv = { env: tlAudioEnvelope(buffer), name: file.name };
+                tlSugAnalyse();
+                tlRenderSuggestDialog();
+                tlAudioLabel();
+            } catch (e) {
+                if (tl === ed) document.getElementById('sugSource').textContent = `Couldn't read ${file.name}: ${e.message || e}. Try a WAV or MP3.`;
+            }
+        }
+
+        function tlSugValueOptions(type, value) {
+            const list = type === 'scene' ? allScenesData : type === 'palette' ? allPalettes : (type === 'effect' || type === 'stop_effect') ? (tlEffects || []) : null;
+            if (!list) return '';
+            const first = type === 'stop_effect' ? '<option value="">All effects</option>' : `<option value="">— pick ${type === 'effect' ? 'an effect' : 'a ' + type} —</option>`;
+            return first + list.map(x => `<option value="${escHtml(x.name)}" ${x.name === value ? 'selected' : ''}>${escHtml(x.name)}</option>`).join('');
+        }
+
+        // One layer's controls. Numbers are stored as ms; fades are typed in seconds.
+        function tlSugLayerHtml(kind, i, layer) {
+            const isBuild = kind === 'build';
+            const at = `'${kind}',${i}`;
+            const typeOpts = SUG_TYPES.map(([v, label]) => `<option value="${v}" ${v === layer.type ? 'selected' : ''}>${label}</option>`).join('');
+            const parts = [`<select class="field-input sug-type" aria-label="${SUG_KINDS[kind].label} layer ${i + 1}: what it does" onchange="tlSugLayerType(${at},this.value)">${typeOpts}</select>`];
+            const num = (field, value, unit, label, conv = 'ms') => {
+                const shown = value === '' || value == null ? '' : conv === 's' ? value / 1000 : value;
+                const parse = conv === 's' ? `this.value===''?'':Math.max(0,Math.round(parseFloat(this.value)*1000))||0` : `this.value===''?'':Math.max(0,parseFloat(this.value))||0`;
+                return `<label>${label} <input class="field-input" inputmode="decimal" value="${shown}" onchange="tlSugLayerSet(${at},'${field}',${parse})">${unit ? ' ' + unit : ''}</label>`;
+            };
+            if (['scene', 'palette', 'effect', 'stop_effect'].includes(layer.type)) {
+                parts.push(`<select class="field-input sug-value" aria-label="${SUG_KINDS[kind].label} layer ${i + 1}: which" onchange="tlSugLayerSet(${at},'value',this.value)">${tlSugValueOptions(layer.type, layer.value)}</select>`);
+            }
+            if (layer.type === 'scene' || layer.type === 'palette') parts.push(isBuild ? '<span>fades over the build</span>' : num('fade_ms', layer.fade_ms || 0, 's', 'Fade', 's'));
+            if (layer.type === 'effect') parts.push(isBuild ? '<span>for the build</span>' : num('length_ms', layer.length_ms || 0, 's', 'Stop after', 's') + '<span class="sug-note">0 = keep running</span>');
+            if (layer.type === 'strobe') {
+                parts.push(num('rate', layer.rate || 12, 'Hz', 'Rate'));
+                parts.push(isBuild ? '<span>for the build</span>' : num('length_ms', layer.length_ms || 150, 'ms', 'for'));
+            }
+            if (layer.type === 'intensity') {
+                parts.push(num('level', layer.level != null ? layer.level : 100, '%', 'To'));
+                if (isBuild) parts.push('<span>over the build</span>');
+                else {
+                    parts.push(num('fade_ms', layer.fade_ms || 0, 's', 'over', 's'));
+                    parts.push(num('back_level', layer.back_level, '%', 'then back to'));
+                    parts.push(num('length_ms', layer.length_ms || 250, 'ms', 'after'));
+                }
+            }
+            const ready = !['scene', 'palette', 'effect'].includes(layer.type) || layer.value;
+            return `<div class="sug-layer${ready ? '' : ' unset'}">${parts.join('')}
+                    <button class="btn-ghost btn-tiny sug-remove" onclick="tlSugRemoveLayer(${at})" aria-label="Remove this layer">✕</button></div>`;
+        }
+
+        function tlRenderSuggestDialog() {
+            const a = tl.sugAnalysis;
+            const r = a.result;
+            document.getElementById('sugSource').textContent = a.text;
+            document.getElementById('sugPickLabel').textContent = a.fine ? 'Analyse another file…' : 'Analyse the audio file…';
+            const { counts, suggestions } = AudioCues.proposeCues(r, tl.sugMapping);
+            const tempo = r.tempo && r.tempo.bpm ? `≈ ${Math.round(r.tempo.bpm)} BPM${r.tempo.confidence < 0.15 ? ' (unsure)' : ''}` : 'no steady beat found';
+            const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+            let summary = `${tlFormat(r.durationMs)} · ${tempo} · ${plural(counts.drop, 'drop')} · ${plural(counts.build, 'build')} · ${plural(counts.pullback, 'pull-back')}`;
+            if (r.bandOnsets) summary += ` · onsets: ${r.bandOnsets.low.length} low, ${r.bandOnsets.mid.length} mid, ${r.bandOnsets.high.length} high`;
+            document.getElementById('sugSummary').textContent = summary;
+            const rows = Object.keys(SUG_KINDS).map(kind => {
+                const info = SUG_KINDS[kind];
+                const m = tl.sugMapping[kind];
+                const used = suggestions.filter(s => s.kind === kind).length;
+                const unavailable = info.band && !r.bandOnsets;
+                let countText = unavailable ? 'needs the audio file' : `${counts[kind]} found`;
+                if (!unavailable) {
+                    if (!m.layers.length) countText += ' · off';
+                    else if (!used && counts[kind]) countText += ' · set up a layer';
+                    else if (used !== counts[kind]) countText += ` · ${used} used`;
+                }
+                const opts = [];
+                if (['hit', 'low', 'mid', 'high'].includes(kind)) {
+                    const sens = m.sensitivity || 'medium';
+                    opts.push(`<label>How many <select class="field-input" onchange="tlSugKindSet('${kind}','sensitivity',this.value)">
+                        ${[['low', 'Few (biggest only)'], ['medium', 'Some'], ['high', 'Many'], ['all', 'Nearly all']].map(([v, l]) => `<option value="${v}" ${v === sens ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`);
+                }
+                if (kind === 'beat') {
+                    const every = +m.every || 4;
+                    opts.push(`<label>Every <select class="field-input" onchange="tlSugKindSet('beat','every',parseInt(this.value,10))">
+                        ${[1, 2, 4, 8].map(n => `<option value="${n}" ${n === every ? 'selected' : ''}>${n === 4 ? '4 beats (bar)' : n === 1 ? 'beat' : n + ' beats'}</option>`).join('')}</select></label>`);
+                }
+                const layers = m.layers.map((l, i) => tlSugLayerHtml(kind, i, l)).join('');
+                return `<div class="sug-row${unavailable ? ' unavailable' : ''}">
+                        <div class="sug-head">
+                            <div class="sug-kind"><span class="sug-glyph">${info.glyph}</span> ${info.label}<span class="sug-count">${countText}</span></div>
+                            <div class="sug-opts">${opts.join('')}</div>
+                        </div>
+                        <div class="sug-layers">${layers}</div>
+                        <button class="btn-ghost btn-tiny sug-add" onclick="tlSugAddLayer('${kind}')">+ ${m.layers.length ? 'Layer' : 'Do something'}</button>
+                        <p class="sug-hint">${info.hint}</p>
+                    </div>`;
+            }).join('');
+            document.getElementById('sugRows').innerHTML = rows;
+            const total = suggestions.length;
+            document.getElementById('sugFooterNote').textContent = total ? '' : 'Nothing to show yet: give at least one kind a layer.';
+            const btn = document.getElementById('sugShow');
+            btn.disabled = !total;
+            btn.textContent = total ? `Show ${total} on the timeline` : 'Show on timeline';
+        }
+
+        function tlSugChanged() { tlSugSaveMapping(); tlRenderSuggestDialog(); }
+
+        function tlSugKindSet(kind, field, value) {
+            if (!tl || !tl.sugMapping) return;
+            tl.sugMapping[kind] = { ...tl.sugMapping[kind], [field]: value };
+            tlSugChanged();
+        }
+
+        function tlSugLayerSet(kind, i, field, value) {
+            if (!tl || !tl.sugMapping) return;
+            const layers = tl.sugMapping[kind].layers.slice();
+            layers[i] = { ...layers[i], [field]: value };
+            tl.sugMapping[kind] = { ...tl.sugMapping[kind], layers };
+            tlSugChanged();
+        }
+
+        function tlSugLayerType(kind, i, type) {
+            if (!tl || !tl.sugMapping) return;
+            const layers = tl.sugMapping[kind].layers.slice();
+            layers[i] = { type, ...SUG_LAYER_DEFAULTS[type] };
+            tl.sugMapping[kind] = { ...tl.sugMapping[kind], layers };
+            tlSugChanged();
+        }
+
+        function tlSugAddLayer(kind) {
+            if (!tl || !tl.sugMapping) return;
+            // A sensible first layer per kind; later layers default to a strobe.
+            const first = { drop: 'scene', pullback: 'scene', build: 'intensity', hit: 'strobe', low: 'intensity', mid: 'strobe', high: 'palette', beat: 'palette' }[kind];
+            const type = tl.sugMapping[kind].layers.length ? 'strobe' : first;
+            const layer = { type, ...SUG_LAYER_DEFAULTS[type] };
+            if (type === 'intensity' && kind !== 'build') { layer.back_level = 70; layer.length_ms = 200; }
+            tl.sugMapping[kind] = { ...tl.sugMapping[kind], layers: [...tl.sugMapping[kind].layers, layer] };
+            tlSugChanged();
+        }
+
+        function tlSugRemoveLayer(kind, i) {
+            if (!tl || !tl.sugMapping) return;
+            tl.sugMapping[kind] = { ...tl.sugMapping[kind], layers: tl.sugMapping[kind].layers.filter((_, j) => j !== i) };
+            tlSugChanged();
+        }
+
+        function timelineShowSuggestions() {
+            if (!tl || !tl.sugAnalysis) return;
+            const { suggestions } = AudioCues.proposeCues(tl.sugAnalysis.result, tl.sugMapping);
+            if (!suggestions.length) return;
+            tl.suggest = suggestions;
+            timelineCloseSuggest();
+            tlRender();
+            tlSetStatus(`${suggestions.length} suggested cues shown in cyan under the timeline. Click one to skip or keep it, then add the kept ones.`);
+        }
+
+        function tlSugSummaryText(s) {
+            const info = SUG_KINDS[s.kind];
+            const what = s.cues.map(c => (c.at_ms !== s.at_ms ? `at ${tlFormat(c.at_ms)} ` : '') + tlCueLabel(c)).join(', ');
+            let name = info.label.replace(/s$/, '');
+            const bands = s.info && s.info.bands;
+            if (bands && (s.kind === 'drop' || s.kind === 'pullback')) {
+                const [band, db] = Object.entries(bands).sort((x, y) => (s.kind === 'drop' ? y[1] - x[1] : x[1] - y[1]))[0];
+                name += ` (mostly the ${band === 'low' ? 'bass' : band === 'mid' ? 'mids' : 'highs'}, ${db > 0 ? '+' : ''}${db} dB)`;
+            }
+            if (s.kind === 'build' && s.info && s.info.riser) name += ' (a riser in the highs)';
+            return `${name} at ${tlFormat(s.at_ms)}${s.end_ms ? ' to ' + tlFormat(s.end_ms) : ''}: ${what}`;
+        }
+
+        function tlRenderSuggest() {
+            const strip = document.getElementById('tlSuggest');
+            const bar = document.getElementById('tlSuggestBar');
+            const content = document.getElementById('tlContent');
+            const list = tl && tl.suggest;
+            if (!list || !list.length) {
+                strip.hidden = true; strip.innerHTML = '';
+                bar.hidden = true; bar.innerHTML = '';
+                content.classList.remove('has-suggest');
+                return;
+            }
+            content.classList.add('has-suggest');
+            strip.hidden = false;
+            strip.innerHTML = list.map(s => {
+                const info = SUG_KINDS[s.kind];
+                const left = tlX(s.at_ms);
+                const span = s.end_ms != null ? Math.max(14, tlX(s.end_ms) - left) : null;
+                const title = tlSugSummaryText(s) + (s.accepted ? '. Click to skip it.' : '. Skipped; click to keep it.');
+                const text = span != null && span > 60 ? `${info.glyph} ${tlCueLabel(s.cues[0])}` : info.glyph;
+                return `<button type="button" class="tl-sug kind-${s.kind}${span == null ? ' point' : ' span'}${s.accepted ? '' : ' skipped'}"
+                            style="left:${left}px;${span != null ? `width:${span}px;` : ''}" aria-pressed="${s.accepted}"
+                            title="${escHtml(title)}" aria-label="${escHtml(title)}" onclick="timelineToggleSuggestion('${s.id}')"><span>${escHtml(text)}</span></button>`;
+            }).join('');
+            const kept = list.filter(s => s.accepted);
+            const nCues = kept.reduce((n, s) => n + s.cues.length, 0);
+            const chips = Object.keys(SUG_KINDS).map(kind => {
+                const all = list.filter(s => s.kind === kind);
+                if (!all.length) return '';
+                const on = all.filter(s => s.accepted).length;
+                return `<button type="button" class="tl-chip${on ? ' on' : ''}" aria-pressed="${on === all.length}"
+                            title="${on ? 'Skip' : 'Keep'} every suggested ${SUG_KINDS[kind].label.toLowerCase()}"
+                            onclick="timelineToggleSuggestKind('${kind}')">${SUG_KINDS[kind].glyph} ${SUG_KINDS[kind].label} ${on}/${all.length}</button>`;
+            }).join('');
+            bar.hidden = false;
+            bar.innerHTML = `<strong>Suggested from the audio</strong>
+                <span>${kept.length} of ${list.length} kept</span>
+                ${chips}
+                <span class="grow"></span>
+                <button class="btn-ghost btn-tiny" onclick="timelineOpenSuggest()">Change…</button>
+                <button class="btn-ghost btn-tiny" onclick="timelineDiscardSuggestions()">Discard</button>
+                <button class="btn-primary btn-tiny" onclick="timelineAcceptSuggestions()" ${nCues ? '' : 'disabled'}>Add ${nCues} cue${nCues === 1 ? '' : 's'}</button>`;
+        }
+
+        function timelineToggleSuggestion(id) {
+            if (!tl || !tl.suggest) return;
+            const s = tl.suggest.find(x => x.id === id);
+            if (!s) return;
+            s.accepted = !s.accepted;
+            tlRenderSuggest();
+            tlSetStatus(`${s.accepted ? 'Keeping' : 'Skipping'} ${tlSugSummaryText(s)}.`);
+            const again = document.querySelector(`#tlSuggest .tl-sug[onclick*="'${id}'"]`);
+            if (again) again.focus({ preventScroll: true });
+        }
+
+        function timelineToggleSuggestKind(kind) {
+            if (!tl || !tl.suggest) return;
+            const all = tl.suggest.filter(s => s.kind === kind);
+            const keep = !all.some(s => s.accepted);
+            all.forEach(s => { s.accepted = keep; });
+            tlRenderSuggest();
+        }
+
+        function timelineDiscardSuggestions() {
+            if (!tl) return;
+            tl.suggest = null;
+            tlRender();
+            tlSetStatus('Suggestions discarded. The timeline is as it was.');
+        }
+
+        function timelineAcceptSuggestions() {
+            if (!tl || !tl.suggest) return;
+            const kept = tl.suggest.filter(s => s.accepted);
+            const added = [];
+            for (const s of kept) {
+                for (const c of s.cues) {
+                    added.push({ key: tlNewKey(), at_ms: c.at_ms, action: c.action, parameters: { ...c.parameters }, groups: null });
+                }
+            }
+            if (!added.length) return;
+            tl.cues.push(...added);
+            tl.suggest = null;
+            tl.selected = new Set(added.map(c => c.key));
+            tlChanged(); tlRenderInspector();
+            tlSetStatus(`Added ${added.length} cue${added.length === 1 ? '' : 's'} from the audio (selected). Save to keep them, or Revert.`);
         }
 
         /* ── context menu ── */

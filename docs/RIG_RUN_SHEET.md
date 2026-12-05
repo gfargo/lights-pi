@@ -45,7 +45,7 @@ Write down the Power line's brown-out counts; step 4 compares against them.
 
 ## 2. Palettes and effects
 
-On the **Cue lists** tab, under **Palettes**:
+On the **Show** tab, under **Palettes**:
 
 1. Set a warm colour on all fixtures and save a **colour** palette, "Warm".
 2. Set the dimmers to about half and save an **intensity** palette, "Half".
@@ -72,7 +72,7 @@ On the **Tools** tab, under **Effects**:
 
 ## 3. Cue stack in show mode on the iPad
 
-Build a stack (**Cue lists → Cue stacks → New cue stack**) with five cues:
+Build a stack (**Show → New cue stack**) with five cues:
 
 | Cue | Look | Fade | Other |
 |---|---|---|---|

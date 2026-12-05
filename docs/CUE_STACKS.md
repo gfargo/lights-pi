@@ -2,18 +2,39 @@
 
 A cue stack is how most shows run: a numbered list of looks you step through
 one at a time with **GO**, as the action happens. Each cue fades in over its
-own time. Use a [cue list](CONTROL_SERVER_ARCHITECTURE.md) instead for parts
-locked to a track (a timeline that runs by itself once started).
+own time. Nothing changes until you press GO.
+
+The **Show** tab has both kinds of show:
+
+- **Cue stacks**, run by hand with GO. Use these for anything that follows
+  the performers.
+- **Timelines** (called cue lists in the API), run to a clock or a track. A
+  timeline plays once from Go by itself, without waiting between cues, and
+  holds its last look when it ends. Use one for a part locked to music. See
+  [CONTROL_SERVER_ARCHITECTURE.md](CONTROL_SERVER_ARCHITECTURE.md).
 
 ## Build one
 
-**Cue lists** tab → **Cue stacks** → **New cue stack**, then **Open** it.
+**Show** tab → **New cue stack**. Give it a name, then tap scenes in the
+order the show runs them; each becomes a cue, labelled with the scene's
+name. Set one fade for them all, or leave the fade empty to use each
+scene's own fade-in. Reorder the list with the arrows before you create it.
+You can also create an empty stack and fill it as below.
 
 - **Record current look**: set the rig how you want it (scenes, the
   Console, the Stage plan, chat) and press it. The cue stores every fixture's
   channels as they are now.
-- **Add cue**: a cue that plays a scene. A scene is read when the cue fires,
-  so editing the scene later changes the cue too.
+- **Add cues from scenes**: the same scene picker; the cues go at the end.
+  A scene is read when the cue fires, so editing the scene later changes the
+  cue too.
+- **Reorder**: drag a cue by its ⠿ handle, or focus the handle and press the
+  up and down arrows. The cues are renumbered 1, 2, 3, and a running stack
+  keeps its place on the same cue. **Renumber 1, 2, 3** tidies numbers like
+  2.5 without moving anything.
+- **From a timeline**: open the timeline and press **Make a cue stack**. Its
+  scene and palette cues become stack cues in time order, with their fades;
+  effects that start at the same moment ride on the cue. Chases and cues
+  with nothing to show are listed as left out. The timeline isn't changed.
 
 Each cue has:
 
@@ -59,7 +80,7 @@ first, so one cue can swap one effect for another.
 
 A palette is a named preset for one part of a look: **colour**, **intensity**
 or the **full look**, on all fixtures, a group, or chosen fixtures. Make
-one under **Palettes** on the Cue lists tab: set the lights, pick the kind
+one under **Palettes** on the Show tab: set the lights, pick the kind
 and the fixtures, and press **Save current look**. Colour keeps only the
 colour channels (red, green, blue, white, warm, cool, amber…); intensity
 keeps the dimmer (or the colour channels on fixtures that have no dimmer).
@@ -78,7 +99,7 @@ a palette cue, or **Apply** the palette and save a scene from it.
 
 ## Show mode
 
-Open **Show mode** (on the Cue lists tab, or `/show`) on the iPad for the
+Open **Show mode** (on the Show tab, or `/show`) on the iPad for the
 performance. It runs a cue stack, or a timed cue list (below). It's a separate page with nothing on it that edits anything:
 
 - Pick the stack once; the page remembers it. Hold **change stack** to pick
@@ -145,6 +166,7 @@ Safari toolbar.
 | POST | `/api/palettes/<ref>/apply` | Put its levels on the rig now |
 | GET | `/api/cue_stacks/active` | Current and next cue, running fade (`duration_ms`, `elapsed_ms`), `following`, `blackout` (a full blackout since the last GO or any light coming back) |
 | POST | `/api/cue_stacks` | Create: `{"name", "description", "cues": [...]}` |
+| POST | `/api/cue_lists/<id or name>/to_cue_stack` | Make a new stack from a timeline's scene and palette cues, in time order. Optional `{"name"}`; returns the stack and `left_out`, the cues it couldn't take |
 | GET / PATCH / DELETE | `/api/cue_stacks/<id or name>` | Describe, change (name, description, the whole `cues` array), delete |
 | POST | `/api/cue_stacks/<id>/record` | Add a cue from the current output: `{"number", "label", "note", "fade", "groups"}`, all optional; an existing number gets its look replaced |
 | POST | `/api/cue_stacks/<id>/go` | GO; `{"cue": 12}` jumps to a cue by number or id |

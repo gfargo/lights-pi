@@ -301,3 +301,36 @@ class TestShowMode:
         assert _ok(client.post(f"/api/cue_stacks/{sid}/release"))["state"]["blackout"] is False
         for h in handles:
             h.coro.close()
+
+
+class TestFromCueList:
+    def _cue_list(self, client, name, cues):
+        return _ok(client.post("/api/cue_lists", json={"name": name, "cues": cues}))["cue_list"]
+
+    def test_timeline_becomes_a_stack_in_time_order(self, rig):
+        client, *_ = rig
+        _ok(client.post("/api/scenes/save", json={"name": "Stack Warm", "path": "Tests", "scene_xml": SCENE_XML}))
+        cl = self._cue_list(client, "Shadow World", [
+            {"at_ms": 10000, "action": "stop_effect", "parameters": {}},
+            {"at_ms": 5000, "action": "activate_scene", "parameters": {"scene": "Stack Warm", "fade_ms": 2000}},
+            {"at_ms": 0, "action": "activate_scene", "parameters": {"scene": "Stack Warm"}},
+        ])
+        body = _ok(client.post(f"/api/cue_lists/{cl['id']}/to_cue_stack"))
+        stack = body["cue_stack"]
+        assert stack["name"] == "Shadow World"
+        assert [c["number"] for c in stack["cues"]] == [1, 2]
+        assert [c["fade_ms"] for c in stack["cues"]] == [0, 2000]
+        assert stack["cues"][0]["look_label"] == "Scene: Stack Warm"
+        assert len(body["left_out"]) == 1 and "stop effect" in body["left_out"][0]
+        # The timeline itself is untouched, and a second copy gets a new name.
+        assert len(_ok(client.get(f"/api/cue_lists/{cl['id']}"))["cue_list"]["cues"]) == 3
+        again = _ok(client.post(f"/api/cue_lists/{cl['id']}/to_cue_stack"))
+        assert again["cue_stack"]["name"] == "Shadow World 2"
+
+    def test_nothing_to_convert_and_unknown_list(self, rig):
+        client, *_ = rig
+        cl = self._cue_list(client, "Effects only", [
+            {"at_ms": 0, "action": "stop_effect", "parameters": {}}])
+        body = _ok(client.post(f"/api/cue_lists/{cl['id']}/to_cue_stack"), status=400)
+        assert body["left_out"]
+        assert client.post("/api/cue_lists/9999/to_cue_stack").status_code == 404

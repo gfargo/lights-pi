@@ -79,6 +79,7 @@ control-server/         Flask app — the single writer to QLC+.
                         vendor/three/ is three.js for the virtual rig's 3D view
                         (refresh with scripts/vendor_three.sh, never a CDN).
   templates/index.html  Single-file UI: HTML + CSS tokens + vanilla JS.
+  static/js/            Pure browser-side modules (no DOM), node-testable.
   tests/                pytest suite (~1,600 tests: pure helpers, integration/,
                         eventlet stress test).
 mcp-server/             FastMCP wrapper. Calls control-server over localhost.
@@ -117,7 +118,9 @@ Sibling repos (not in this tree):
    `control-server/app.py` and `mcp-server/server.py`. Pinned to
    `ubuntu-24.04` because `aubio` does not build on newer images.
 2. **`node --check`** on inline JS extracted from `templates/index.html` —
-   syntax sanity for the single-file UI.
+   syntax sanity for the single-file UI — and `node --test` on
+   `control-server/tests/js/` (pure browser-side modules under
+   `static/js/`, such as the audio cue analysis).
 3. **Backup/restore smoke test** (`scripts/test_backup_restore.sh`, uses
    rclone).
 4. **HTML tag balance** — counts opening vs closing `<div>`, `<script>`,
@@ -136,7 +139,10 @@ cd control-server && python -m pytest -q
 
 - **Single-file Flask template.** `control-server/templates/index.html` holds
   the full UI — HTML, CSS, and vanilla JS in one file. No build step, no
-  framework. Edits go straight to the file.
+  framework. Edits go straight to the file. The one exception: pure maths
+  that needs unit tests can live in `static/js/` as a plain script with no
+  DOM or network access (e.g. `audio_cues.js`), with node tests in
+  `tests/js/`.
 - **Token-driven CSS.** All colours, hairlines, and signal accents are
   declared as CSS custom properties on `:root` (`--ink`, `--paper`, `--rule`,
   `--amber-tungsten`, `--signal-*`). `--amber-tungsten` is the brand accent,
