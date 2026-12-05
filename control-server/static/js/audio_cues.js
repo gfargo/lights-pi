@@ -495,6 +495,34 @@
             }
         }
         rises.sort((a, b) => a.start - b.start);
+
+        // The drop a build leads to. A riser can be as loud overall as what
+        // lands after it, so the loudness test above misses the classic dance
+        // drop; there the bass lands and stays (and the riser usually stops).
+        // Only right where a build ends, so an ordinary chorus that brings
+        // the bass in is not a drop.
+        if (bandDb) {
+            const low = bandDb.low;
+            const sec = Math.round(1000 / B);
+            for (const r of rises) {
+                if (out.drops.some(x => Math.abs(x.ms / B - r.end) <= 2 * sec)) continue;
+                let bi = -1, bj = -Infinity;
+                for (let j = Math.max(ws, W, r.end - Math.round(1.5 * sec)); j <= Math.min(n - W, r.end + 2 * sec); j++) {
+                    const v = meanRange(low, j, j + ws) - meanRange(low, j - ws, j);
+                    if (v > bj) { bj = v; bi = j; }
+                }
+                if (bi < 0 || bj < dropDb) continue;
+                const held = meanRange(low, bi, bi + W) - meanRange(low, bi - W, bi);
+                if (held < dropDb || meanRange(L05, bi, bi + W) < med) continue;
+                if (out.drops.some(x => Math.abs(x.ms / B - bi) < gap)) continue;
+                out.drops.push({ ms: Math.round(bi * B), db: Math.round(held * 10) / 10, bands: bandChange(bi), afterBuild: true });
+                r.end = bi - 1;  // the build runs up to its drop
+                // The riser stopping can read as a pull-back; it is the drop.
+                out.pullbacks = out.pullbacks.filter(p => Math.abs(p.ms / B - bi) > sec);
+            }
+            out.drops.sort((a, b) => a.ms - b.ms);
+        }
+
         for (const r of rises) out.builds.push({ startMs: Math.round(r.start * B), endMs: Math.round(r.end * B), db: Math.round(r.rise * 10) / 10, riser: r.riser });
         return out;
     }
@@ -523,7 +551,10 @@
             for (const o of onsets) {
                 if (Math.abs(o.ms - d.ms) <= 400 && (!best || o.strength > best.strength)) best = o;
             }
-            if (best) d.ms = best.ms;
+            if (!best) continue;
+            // A build that ran up to this drop still does.
+            for (const b of sections.builds) if (b.endMs < d.ms && d.ms - b.endMs <= 1000) b.endMs = Math.max(b.startMs, best.ms - 50);
+            d.ms = best.ms;
         }
         // Loudness at each beat (slow), for keeping beat cues to loud parts.
         const blk = reblock(env.rms, env.hopMs, 100);

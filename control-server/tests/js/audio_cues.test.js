@@ -397,3 +397,50 @@ test('findSections: a riser in the highs over a steady level counts as a build',
     assert.ok(riser, JSON.stringify(s.builds));
     assert.ok(riser.startMs >= 6000 && riser.startMs <= 12000 && riser.endMs >= 15000 && riser.endMs <= 18500, JSON.stringify(riser));
 });
+
+// The classic dance drop: a quiet bed, a noise riser climbing over it, then
+// the kick and bass land as the riser stops dead. The riser is about as loud
+// overall as the kick section, so the broadband jump is small; the low band
+// jump and the riser stopping are what mark it.
+function riserDropTrack({ withDrop = true } = {}) {
+    const sr = 22050, seconds = 40, n = sr * seconds;
+    const x = new Float32Array(n);
+    const r = rng(11);
+    for (let i = 0; i < n; i++) {
+        const t = i / sr;
+        if (t < 10) x[i] = 0.05 * Math.sin(2 * Math.PI * 220 * t);
+        else if (t < 20 || !withDrop) {
+            const amp = t < 20 ? 0.5 * (t - 10) / 10 : 0.5;
+            x[i] = 0.05 * Math.sin(2 * Math.PI * 220 * t) + amp * r();
+        } else if (t < 32) {
+            const beat = (t - 20) % 0.5;  // 120 BPM
+            // Kick: a sine swept 150 → 60 Hz, decaying; plus a 55 Hz bass.
+            const phase = 2 * Math.PI * (60 * beat + 90 * (1 - Math.exp(-beat * 30)) / 30);
+            let v = 0.9 * Math.exp(-18 * beat) * Math.sin(phase) + 0.25 * Math.sin(2 * Math.PI * 55 * t);
+            const off = (t - 20 + 0.25) % 0.5;  // off-beat hat
+            if (off < 0.03) v += 0.08 * Math.exp(-off * 150) * r();
+            x[i] = v;
+        } else {
+            const beat = (t - 32) % 0.5;
+            x[i] = 0.06 * Math.sin(2 * Math.PI * 330 * t) + 0.15 * Math.exp(-18 * beat) * Math.sin(2 * Math.PI * 60 * beat);
+        }
+    }
+    return AC.analyse(AC.envelopeFromChannels([x], sr));
+}
+
+test('findSections: the drop after a riser, where the kick and bass land', () => {
+    const a = riserDropTrack();
+    const build = a.builds.find(b => b.startMs < 15000 && b.endMs > 15000);
+    assert.ok(build, JSON.stringify(a.builds));
+    assert.equal(a.drops.length, 1, JSON.stringify({ drops: a.drops, builds: a.builds }));
+    assert.ok(Math.abs(a.drops[0].ms - 20000) <= 150, JSON.stringify(a.drops));
+    assert.ok(a.drops[0].bands.low > 6, JSON.stringify(a.drops[0]));
+    assert.ok(build.endMs <= a.drops[0].ms && build.endMs >= a.drops[0].ms - 300, JSON.stringify(build));
+    assert.ok(a.pullbacks.some(p => Math.abs(p.ms - 32000) <= 600), JSON.stringify(a.pullbacks));
+});
+
+test('findSections: a riser that just levels off, with nothing landing, is no drop', () => {
+    const a = riserDropTrack({ withDrop: false });
+    assert.ok(a.builds.length >= 1, JSON.stringify(a.builds));
+    assert.equal(a.drops.length, 0, JSON.stringify(a.drops));
+});
