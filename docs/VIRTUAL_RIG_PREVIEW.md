@@ -27,6 +27,23 @@ A drawer slides up from the bottom of the screen:
   at the moment shown; they follow along while it plays. Tap it again, tap
   empty floor, press Esc or ✕ to close the details.
 - Strobing fixtures blink at their rate while playing.
+
+### Playing the song along
+
+When the cue list has audio, **▶ Play** plays the song too, in this browser
+(never through the Pi), and the preview follows the song's clock so the two
+can't drift; scrubbing and the ruler move both. **♪ Song** mutes it (remembered
+per browser). Past the end of the song the preview carries on silently to the
+last cue. Where the song comes from:
+
+1. The file you attached in the timeline, this page session. The Pi keeps only
+   the waveform, so after a reload the drawer offers **♪ Load song…** instead:
+   pick the same file (it stays in the browser; nothing is uploaded).
+2. A file on the Pi in `~/.qlcplus/audio/` named like the cue list's
+   `audio_file`, served by `GET /api/cue_lists/<id>/audio` (byte ranges, so it
+   seeks).
+
+On an iPad the song starts from the tap on Play, as iOS requires.
 - Snaps and blackouts show as cuts: the browser blends between samples only
   where nothing fired in between, so a cue at 4.05 s doesn't fade in over
   the 100 ms sample step.

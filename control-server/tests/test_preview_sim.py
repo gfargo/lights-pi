@@ -388,3 +388,40 @@ def test_real_three_is_served_gzipped():
         r = c.get("/static/vendor/three/three.module.js", headers={"Accept-Encoding": "gzip"})
     assert r.status_code == 200 and r.headers["Content-Encoding"] == "gzip"
     assert len(r.data) < 250_000
+
+
+class TestCueListAudio:
+    """GET /api/cue_lists/<id>/audio: the drawer's play-along source."""
+
+    def _setup(self, monkeypatch, client, tmp_path, audio_file):
+        audio_dir = tmp_path / "audio"
+        audio_dir.mkdir()
+        monkeypatch.setattr(app, "CUE_AUDIO_DIR", audio_dir)
+        monkeypatch.setattr(app, "_find_cue_list",
+                            lambda ref: (None, {"id": 3, "name": "Song", "audio_file": audio_file})
+                            if str(ref) in ("3", "Song") else (None, None))
+        return audio_dir
+
+    def test_serves_the_file_with_ranges(self, monkeypatch, client, tmp_path):
+        d = self._setup(monkeypatch, client, tmp_path, "song.wav")
+        (d / "song.wav").write_bytes(b"RIFF" + bytes(range(96)))
+        r = client.get("/api/cue_lists/3/audio")
+        assert r.status_code == 200 and r.data.startswith(b"RIFF")
+        assert r.mimetype.startswith("audio/")
+        assert r.headers["Cache-Control"] == "no-cache"
+        r = client.get("/api/cue_lists/3/audio", headers={"Range": "bytes=4-7"})
+        assert r.status_code == 206 and r.data == bytes([0, 1, 2, 3])
+
+    def test_waveform_only_is_404(self, monkeypatch, client, tmp_path):
+        self._setup(monkeypatch, client, tmp_path, "picked-in-browser.mp3")
+        assert client.get("/api/cue_lists/3/audio").status_code == 404
+
+    def test_no_audio_or_unknown_list_is_404(self, monkeypatch, client, tmp_path):
+        self._setup(monkeypatch, client, tmp_path, None)
+        assert client.get("/api/cue_lists/3/audio").status_code == 404
+        assert client.get("/api/cue_lists/9/audio").status_code == 404
+
+    def test_paths_outside_the_audio_dir_are_refused(self, monkeypatch, client, tmp_path):
+        self._setup(monkeypatch, client, tmp_path, "../secret.wav")
+        (tmp_path / "secret.wav").write_bytes(b"RIFFsecret")
+        assert client.get("/api/cue_lists/3/audio").status_code == 404

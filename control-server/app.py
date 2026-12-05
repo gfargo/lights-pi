@@ -9502,6 +9502,27 @@ def cue_list_waveform(cl_id_or_name):
     })
 
 
+@app.route("/api/cue_lists/<cl_id_or_name>/audio", methods=["GET"])
+def cue_list_audio(cl_id_or_name):
+    """Stream a cue list's audio file, for the virtual rig drawer to play
+    along with its preview (in the browser; nothing reaches the Pi's output).
+
+    Only a file that is on the Pi, in CUE_AUDIO_DIR, can be served. Most
+    timelines attach audio in the browser and keep only its waveform here,
+    so a 404 is normal: the drawer then plays a copy picked in the browser.
+    Byte ranges are honoured so the browser can seek.
+    """
+    _, cl = _find_cue_list(cl_id_or_name)
+    if cl is None:
+        return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
+    path = _audio_file_path(cl)
+    if path is None or not path.is_file():
+        return jsonify({"success": False, "error": "No audio file for this cue list on the Pi"}), 404
+    resp = send_file(path, conditional=True, max_age=0)
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 # Waveforms decoded in the browser. The timeline editor decodes the show's
 # audio with Web Audio (any format the browser plays) and sends only the
 # peaks, so no audio file crosses the 1 MB request limit and the Pi never
