@@ -192,8 +192,12 @@ def _fx():
     app.EFFECTS_FILE = tmp / "effects.json"
     app.STAGE_LAYOUT_FILE = tmp / "stage_layout.json"
     defs = []
-    for i, etype in enumerate(("dimmer_wave", "dimmer_pulse", "rainbow", "two_color")):
-        e, err = fx_mod.normalize({"name": f"FX {i}", "type": etype, "speed": {"bpm": 240}, "beats": 1})
+    kinds = ("dimmer_wave", "dimmer_pulse", "rainbow", "two_color", "color_cycle", "color_cycle")
+    for i, etype in enumerate(kinds):
+        extra = {"colors": ["#0030ff", "#00a0a0", "#00ff40"], "spread": 1, "hold": 0.3,
+                 "mode": "random" if i == 5 else "chase", "seed": 7,
+                 "speed": {"mode": "time", "seconds": 0.5}} if etype == "color_cycle" else {}
+        e, err = fx_mod.normalize({"name": f"FX {i}", "type": etype, "speed": {"bpm": 240}, "beats": 1, **extra})
         assert err is None, err
         defs.append({"id": i + 1, **e})
     app._save_effects({"effects": defs, "next_id": len(defs) + 1})

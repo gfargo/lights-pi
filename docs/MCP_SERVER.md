@@ -45,7 +45,7 @@ English and re-running it through another LLM would be wasted latency.
 
 ## Tool Catalog
 
-All 87 tools are defined in [mcp-server/server.py](../mcp-server/server.py).
+All 91 tools are defined in [mcp-server/server.py](../mcp-server/server.py).
 The in-app chat agent has 62 of them (see
 [CONTROL_SERVER_ARCHITECTURE.md](CONTROL_SERVER_ARCHITECTURE.md#apichat--agentic-conversation)).
 
@@ -157,10 +157,18 @@ Effects (#146) run on top of the look. See [EFFECTS.md](EFFECTS.md).
 | Tool             | Effect                                                         |
 |------------------|----------------------------------------------------------------|
 | `list_effects`   | Saved effects, which are running, tap and audio tempo          |
-| `create_effect`  | Save a dimmer wave/pulse, rainbow or two-colour fade (`start=True` runs it) |
+| `create_effect`  | Save a dimmer wave/pulse, rainbow, two-colour fade or colour cycle (`start=True` runs it) |
+| `describe_effect` | One effect's settings (colours/palettes, speed, mode, seed) and whether it's running |
+| `update_effect`  | Change only the settings passed; a running effect picks it up at once |
+| `reshuffle_effect` | New random order and pace for each fixture of a random colour cycle |
+| `tap_tempo`      | Tap on the beat; effects set to tap tempo follow it            |
 | `start_effect`   | Start (or restart) one                                         |
 | `stop_effect`    | Stop one, or all when none is named                            |
 | `delete_effect`  | Delete (stops it first)                                        |
+
+Cue stack cues start and stop effects with `effects_start` / `effects_stop`
+(see `create_cue_stack`); cue lists use the `start_effect`, `stop_effect`
+and `apply_palette` actions (see `create_cue_list`).
 
 Palettes (#145) are shared presets that cue stack cues refer to by name.
 

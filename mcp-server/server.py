@@ -351,6 +351,9 @@ def create_cue_list(
         "chase":  "Sunset"                      # → start_chase
         "action": "strobe",  "parameters": {...}    # any execute_lighting_action
         "action": "blackout"                    # no parameters
+        "action": "start_effect", "parameters": {"effect": "Sea drift"}
+        "action": "stop_effect",  "parameters": {"effect": "Sea drift"}   # no effect: stop all
+        "action": "apply_palette", "parameters": {"palette": "Warm wash", "fade": "2s"}
 
       Optional:
         "groups": ["key-lights"]                # restrict to these groups
@@ -491,7 +494,11 @@ def create_cue_stack(name: str, cues: list[dict] | None = None, description: str
                "fade": "3s",                 # crossfade time (also fade_ms)
                "fade_out": "5s",             # optional: separate time for levels going down
                "delay": "0s",                # optional: wait after GO before fading
-               "follow": "2s"}               # optional: auto-GO the next cue this long after
+               "follow": "2s",               # optional: auto-GO the next cue this long after
+               "effects_start": ["Sea drift"],   # optional: start saved effects on GO
+               "effects_stop": ["Front wave"]}   # optional: stop some, or "all"
+    Instead of "scene"/"look", "palette": "Warm wash" or "palettes": [...]
+    layers saved palettes (read at GO time, so editing one updates the cue).
     Numbers can have decimals (2.5) to slot cues in between.
     """
     payload: dict = {"name": name, "description": description}
@@ -574,25 +581,122 @@ def list_effects() -> dict:
 @mcp.tool()
 def create_effect(name: str, type: str = "dimmer_wave", groups: list[str] | None = None,
                   bpm: float = 60, speed_mode: str = "bpm", beats: float = 4, size: float = 1.0,
-                  spread: float = 1.0, order: str = "stage", reverse: bool = False,
-                  colors: list[str] | None = None, start: bool = False) -> dict:
+                  spread: float | None = None, order: str = "stage", reverse: bool = False,
+                  colors: list[str] | None = None, palettes: list[str] | None = None,
+                  seconds_per_color: float | None = None, hold: float = 0.0,
+                  each_fixture: str | None = None, fixtures: list[int] | None = None,
+                  seed: int | None = None, start: bool = False) -> dict:
     """Save an effect that runs on top of the look.
 
     type: "dimmer_wave" (smooth dip), "dimmer_pulse" (flash and decay),
-    "rainbow" or "two_color" (fade between two hex colours, e.g.
-    ["#ff3000", "#0040ff"]). One cycle lasts `beats` beats at `bpm`;
+    "rainbow", "two_color" (fade between two hex colours, e.g.
+    ["#ff3000", "#0040ff"]) or "color_cycle" (crossfade slowly through
+    2-16 colours in a loop: `colors` as hex, or `palettes` as colour
+    palette names/ids). One cycle lasts `beats` beats at `bpm`;
     speed_mode "tap" or "audio" follows tap tempo or the audio BPM instead.
+    For color_cycle, `beats` is per colour, or give `seconds_per_color`
+    (0.5-3600) to run on time instead; `hold` 0-0.95 is the share of each
+    step that holds the colour before fading on.
     size 0-1 is how deep it goes; spread 0 moves every fixture together,
     1 spreads one cycle across the line, in Stage-plan order left to right
-    (order="fixtures" for fixture order). start=True runs it at once."""
-    body = {"name": name, "type": type, "speed": {"mode": speed_mode, "bpm": bpm},
-            "beats": beats, "size": size, "spread": spread, "order": order,
+    (order="fixtures" for fixture order). groups and/or fixtures (ids from
+    list_fixtures) choose the fixtures; neither means every fixture.
+    Spread defaults to 1, or 0 for a
+    color_cycle. For a color_cycle, each_fixture is "together" (unison,
+    the default), "chase" (the colours travel across the rig by spread) or
+    "random" (every fixture loops through the same colours in its own
+    shuffled order at its own pace, ±20%, so they drift and rarely line up;
+    the shuffle is saved with the effect and kept until reshuffle_effect;
+    pass seed to bring back a shuffle you liked). start=True runs it at once."""
+    speed = {"mode": speed_mode, "bpm": bpm}
+    if type == "color_cycle" and seconds_per_color is not None:
+        speed = {"mode": "time", "bpm": bpm, "seconds": seconds_per_color}
+    body = {"name": name, "type": type, "speed": speed,
+            "beats": beats, "size": size, "order": order,
             "reverse": reverse, "start": start}
+    if spread is not None:
+        body["spread"] = spread
+    if type == "color_cycle":
+        body["hold"] = hold
+        if each_fixture:
+            body["mode"] = each_fixture
+            if each_fixture == "chase" and spread is None:
+                body["spread"] = 1.0
     if groups:
         body["groups"] = groups
+    if fixtures:
+        body["fixtures"] = fixtures
+    if seed is not None:
+        body["seed"] = seed
     if colors:
         body["colors"] = colors
+    if palettes:
+        body["palettes"] = palettes
     return _post("/api/effects", body)
+
+
+@mcp.tool()
+def describe_effect(effect: str) -> dict:
+    """One saved effect by name or id: every setting (type, fixtures, speed,
+    colours or palettes, hold, mode, seed) and whether it's running."""
+    return _get(f"/api/effects/{_q(effect)}")
+
+
+@mcp.tool()
+def update_effect(effect: str, name: str | None = None, type: str | None = None,
+                  groups: list[str] | None = None, fixtures: list[int] | None = None,
+                  bpm: float | None = None, speed_mode: str | None = None,
+                  seconds_per_color: float | None = None, beats: float | None = None,
+                  size: float | None = None, spread: float | None = None, order: str | None = None,
+                  reverse: bool | None = None, colors: list[str] | None = None,
+                  palettes: list[str] | None = None, hold: float | None = None,
+                  each_fixture: str | None = None, seed: int | None = None) -> dict:
+    """Change a saved effect; only the settings you pass change. A running
+    effect picks the change up at once. Same settings as create_effect.
+    groups=[] / fixtures=[] clear that selection (both empty: every fixture).
+    For a color_cycle, palettes=[] switches back to `colors`, and
+    seconds_per_color switches it to time-based speed (speed_mode "bpm",
+    "tap" or "audio" switches it back to beats)."""
+    body: dict[str, Any] = {}
+    for key, value in (("name", name), ("type", type), ("groups", groups), ("fixtures", fixtures),
+                       ("beats", beats), ("size", size), ("spread", spread), ("order", order),
+                       ("reverse", reverse), ("colors", colors), ("palettes", palettes),
+                       ("hold", hold), ("mode", each_fixture), ("seed", seed)):
+        if value is not None:
+            body[key] = value
+    if bpm is not None or speed_mode is not None or seconds_per_color is not None:
+        # "speed" is replaced whole, so start from the effect's current speed.
+        current = _get(f"/api/effects/{_q(effect)}")
+        if current.get("success") is False:
+            return current
+        speed = dict((current.get("effect") or {}).get("speed") or {"mode": "bpm", "bpm": 60})
+        if bpm is not None:
+            speed["bpm"] = bpm
+        if seconds_per_color is not None:
+            speed["seconds"] = seconds_per_color
+            speed["mode"] = "time"
+        if speed_mode is not None:
+            speed["mode"] = speed_mode
+        body["speed"] = speed
+    if not body:
+        return {"success": False, "error": "Nothing to change: pass at least one setting"}
+    return _patch(f"/api/effects/{_q(effect)}", body)
+
+
+@mcp.tool()
+def reshuffle_effect(effect: str) -> dict:
+    """Give a random-mode colour cycle a new shuffle: every fixture gets a
+    new colour order, pace and starting point. Applies at once if it's
+    running. The new seed is in the reply (pass it to update_effect later
+    to bring this shuffle back)."""
+    return _patch(f"/api/effects/{_q(effect)}", {"reshuffle": True})
+
+
+@mcp.tool()
+def tap_tempo() -> dict:
+    """Tap tempo: call once on every beat (two or more taps set the BPM).
+    Effects with speed_mode "tap" follow it."""
+    return _post("/api/effects/tap", {})
 
 
 @mcp.tool()

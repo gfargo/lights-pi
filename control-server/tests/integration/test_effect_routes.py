@@ -149,3 +149,70 @@ def test_osc_midi_and_tap(rig):
     for _ in range(3):
         last = _ok(client.post("/api/effects/tap"))
     assert last["taps"] == 3 and last["tap_bpm"] is not None
+
+
+def test_color_cycle_from_colours_and_palettes(rig):
+    client, recorded, submitted, app_module = rig
+    made = _ok(client.post("/api/effects", json={
+        "name": "Sea", "type": "color_cycle", "fixtures": [2], "hold": 0,
+        "colors": ["#0030ff", "#00a0a0", "#00ff40"], "speed": {"mode": "time", "seconds": 0.5}}))["effect"]
+    assert made["type_label"] == "Colour cycle" and made["speed"]["seconds"] == 0.5
+    started = _ok(client.post("/api/effects/sea/start"))["started"]
+    assert started["channels"] == 3
+    assert app_module._fx_running[made["id"]]["steps"] == 3
+    recorded.clear()
+    _run_frames(submitted[0], seconds=0.3)
+    writes = _writes(recorded)
+    assert set(writes) == {2, 3, 4} and writes[2] == [0] * len(writes[2])   # red stays off: blues and greens
+    assert len(set(writes[3])) > 3                                           # green moves through the loop
+    _ok(client.post("/api/effects/stop"))
+
+    # Colours from palettes: stored as ids, so renaming a palette keeps the effect.
+    blue = _ok(client.post("/api/palettes", json={"name": "Blue", "kind": "color",
+                                                  "values": {"2": 0, "3": 40, "4": 255}}))["palette"]
+    _ok(client.post("/api/palettes", json={"name": "Green", "kind": "color", "values": {"2": 0, "3": 255, "4": 60}}))
+    _ok(client.post("/api/palettes", json={"name": "Teal", "kind": "color", "values": {"2": 0, "3": 160, "4": 160}}))
+    assert "Palette not found" in _ok(client.post("/api/effects", json={
+        "name": "Bad", "type": "color_cycle", "palettes": ["Blue", "Nope"]}), status=400)["error"]
+    pal = _ok(client.post("/api/effects", json={"name": "Palette sea", "type": "color_cycle", "fixtures": [2],
+                                                 "palettes": ["blue", "Teal", "Green"]}))["effect"]
+    assert pal["palettes"] == [str(blue["id"]), str(blue["id"] + 2), str(blue["id"] + 1)]
+    _ok(client.patch(f"/api/palettes/{blue['id']}", json={"name": "Deep blue"}))
+    # Started from a cue list action, as a timeline would.
+    assert app_module.execute_lighting_action({"action": "start_effect",
+                                               "parameters": {"effect": "Palette sea"}})["success"]
+    run = app_module._fx_running[pal["id"]]
+    assert run["plan"][0]["cycle"] == [(0, 40, 255), (0, 160, 160), (0, 255, 60)]
+    app_module.execute_lighting_action({"action": "stop_effect", "parameters": {}})
+
+    # And from a cue stack cue.
+    stack = _ok(client.post("/api/cue_stacks", json={"name": "Cyc", "cues": [
+        {"number": 1, "look": {"values": {"1": 255}}, "effects_start": ["Palette sea"]}]}))["cue_stack"]
+    _ok(client.post(f"/api/cue_stacks/{stack['id']}/go"))
+    assert list(app_module._fx_running) == [pal["id"]]
+
+    # A palette cycle with fewer than two usable colours can't start.
+    _ok(client.post("/api/palettes", json={"name": "Dim", "kind": "intensity", "values": {"1": 200}}))
+    _ok(client.post("/api/effects", json={"name": "Thin", "type": "color_cycle", "fixtures": [2],
+                                           "palettes": ["Deep blue", "Dim"]}))
+    assert "two colour palettes" in _ok(client.post("/api/effects/thin/start"), status=400)["error"]
+
+
+def test_color_cycle_random_mode_keeps_its_seed_until_reshuffled(rig):
+    client, _, _, app_module = rig
+    made = _ok(client.post("/api/effects", json={
+        "name": "Drift", "type": "color_cycle", "mode": "random", "fixtures": [2],
+        "colors": ["#0030ff", "#00a0a0", "#00ff40"], "speed": {"mode": "time", "seconds": 60}}))["effect"]
+    seed = made["seed"]
+    assert isinstance(seed, int) and seed > 0
+    saved = _ok(client.patch("/api/effects/drift", json={"hold": 0.4}))["effect"]
+    assert saved["seed"] == seed                                 # a save doesn't reshuffle
+    _ok(client.post("/api/effects/drift/start"))
+    fixture = app_module._fx_running[made["id"]]["plan"][0]
+    assert fixture["id"] == 2 and 0.8 <= fixture["pace"] <= 1.2 and len(fixture["cycle"]) == 3
+    before = (fixture["cycle"], fixture["pace"])
+    _ok(client.post("/api/effects/drift/start"))                 # a restart: same loop
+    again = app_module._fx_running[made["id"]]["plan"][0]
+    assert (again["cycle"], again["pace"]) == before
+    new = _ok(client.patch("/api/effects/drift", json={"reshuffle": True}))["effect"]
+    assert new["seed"] != seed and new["running"]

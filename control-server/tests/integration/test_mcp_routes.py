@@ -43,7 +43,7 @@ def _schema_type(prop: dict) -> str:
 
 # Tools that make no request with only their required arguments (they refuse
 # an empty change) get the smallest extra argument that makes them act.
-_EXTRA_ARGS = {"update_scene": {"fade": "2s"}}
+_EXTRA_ARGS = {"update_scene": {"fade": "2s"}, "update_effect": {"hold": 0.5}}
 
 
 def _args_for(tool) -> dict:
