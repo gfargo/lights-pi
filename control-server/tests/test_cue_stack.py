@@ -129,3 +129,60 @@ class TestFades:
     def test_public_cue_adds_display_number(self):
         assert cs.public_cue({"number": 2.0})["number_text"] == "2"
         assert cs.public_cue(None) is None
+
+
+class TestFromCueList:
+    @staticmethod
+    def _fmt(ms):
+        return f"{ms // 60000}:{ms // 1000 % 60:02d}"
+
+    def test_scenes_become_numbered_cues_in_time_order(self):
+        cues = [
+            {"at_ms": 16000, "action": "activate_scene", "parameters": {"scene": "Lavender"}},
+            {"at_ms": 0, "action": "activate_scene", "parameters": {"scene": "Ocean Blue", "fade_ms": 2000}},
+        ]
+        out, notes = cs.from_cue_list(cues, self._fmt)
+        assert [c["number"] for c in out] == [1, 2]
+        assert [c["look"] for c in out] == [{"scene_id": "Ocean Blue"}, {"scene_id": "Lavender"}]
+        assert out[0]["fade_ms"] == 2000 and out[0]["note"] == "was at 0:00"
+        assert out[1]["label"] == "Lavender" and out[1]["note"] == "was at 0:16"
+        assert notes == []
+        normalized, errors = cs.normalize_cues(out, _ms)
+        assert errors == [] and len(normalized) == 2
+
+    def test_scene_without_fade_uses_the_scenes_own(self):
+        cues = [{"at_ms": 0, "action": "activate_scene", "parameters": {"scene": "Red"}}]
+        out, _ = cs.from_cue_list(cues, self._fmt, scene_fade=lambda ref: 1500)
+        assert out[0]["fade_ms"] == 1500
+        out, _ = cs.from_cue_list(cues, self._fmt)
+        assert out[0]["fade_ms"] == 0
+
+    def test_palette_cue(self):
+        cues = [{"at_ms": 0, "action": "apply_palette", "parameters": {"palette": "Warm wash", "fade_ms": 500}}]
+        out, _ = cs.from_cue_list(cues, self._fmt)
+        assert out[0]["look"] == {"palettes": ["Warm wash"]} and out[0]["fade_ms"] == 500
+
+    def test_effects_at_the_same_moment_ride_on_the_cue(self):
+        cues = [
+            {"at_ms": 0, "action": "activate_scene", "parameters": {"scene": "Blue"}},
+            {"at_ms": 0, "action": "start_effect", "parameters": {"effect": "Front wave"}},
+            {"at_ms": 0, "action": "stop_effect", "parameters": {}},
+            {"at_ms": 9000, "action": "start_effect", "parameters": {"effect": "Rainbow"}},
+        ]
+        out, notes = cs.from_cue_list(cues, self._fmt)
+        assert out[0]["effects_start"] == ["Front wave"]
+        assert out[0]["effects_stop"] == "all"
+        assert len(notes) == 1 and notes[0].startswith("0:09: start effect (a stack cue")
+
+    def test_chases_and_groups_are_reported(self):
+        cues = [
+            {"at_ms": 0, "action": "start_chase", "parameters": {"chase": "Strobe"}},
+            {"at_ms": 1000, "action": "activate_scene", "parameters": {"scene": "Red"}, "groups": ["front"]},
+        ]
+        out, notes = cs.from_cue_list(cues, self._fmt)
+        assert len(out) == 1 and out[0]["number"] == 1
+        assert notes[0].startswith("0:00: start chase (a stack cue")
+        assert "every fixture" in notes[1]
+
+    def test_empty(self):
+        assert cs.from_cue_list([], self._fmt) == ([], [])

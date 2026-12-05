@@ -258,3 +258,73 @@ def public_cue(cue: dict | None) -> dict | None:
     if cue is None:
         return None
     return {**cue, "number_text": format_cue_number(cue["number"])}
+
+
+def _action_ref(params: dict, *keys):
+    for key in keys:
+        val = params.get(key)
+        if val not in (None, "") and not isinstance(val, (bool, dict, list)):
+            return str(val).strip()
+    return None
+
+
+def from_cue_list(cues: list, format_time, scene_fade=None) -> tuple[list, list]:
+    """Turn a timed cue list's cues into cue stack cues, in time order.
+
+    Returns (raw stack cues numbered 1, 2, 3…, notes on anything left out).
+    The cues still go through normalize_cues. A scene or palette cue becomes
+    a cue; its time becomes the note ("was at 0:16"). Effect starts and stops
+    at the same moment as a look cue ride along on that cue; anything else
+    (chases, effects on their own, other actions) has no place in a stack and
+    is listed in the notes. *scene_fade(ref)* gives a scene's own fade-in for
+    scene cues that had no fade of their own, as a cue list would use.
+    """
+    out, notes = [], []
+    last_at = None
+    for cue in sorted(cues or [], key=lambda c: c.get("at_ms", 0)):
+        at_ms = cue.get("at_ms", 0)
+        when = format_time(at_ms)
+        action = cue.get("action")
+        params = cue.get("parameters") or {}
+        fade = params.get("fade_ms")
+        look = None
+        if action == "activate_scene":
+            ref = _action_ref(params, "scene", "name", "id")
+            if ref:
+                look = {"scene_id": ref}
+                if fade in (None, "") and scene_fade is not None:
+                    fade = scene_fade(ref)
+        elif action == "apply_palette":
+            ref = _action_ref(params, "palette", "name", "id")
+            if ref:
+                look = {"palettes": [ref]}
+        if look is not None:
+            if len(out) >= MAX_CUES:
+                notes.append(f"{when}: left out, a stack holds at most {MAX_CUES} cues")
+                continue
+            if cue.get("groups"):
+                notes.append(f"{when}: {ref} was limited to some groups; the cue now covers every fixture")
+            out.append({
+                "number": len(out) + 1,
+                "label": ref[:MAX_TEXT],
+                "note": f"was at {when}",
+                "look": look,
+                "fade_ms": fade if isinstance(fade, int) and not isinstance(fade, bool) else 0,
+            })
+            last_at = at_ms
+            continue
+        if action in ("start_effect", "stop_effect") and out and last_at == at_ms:
+            ref = _action_ref(params, "effect", "name", "id")
+            target = out[-1]
+            if action == "start_effect" and ref:
+                target.setdefault("effects_start", []).append(ref)
+                continue
+            if action == "stop_effect":
+                if ref in (None, "all"):
+                    target["effects_stop"] = "all"
+                elif target.get("effects_stop") != "all":
+                    target.setdefault("effects_stop", []).append(ref)
+                continue
+        what = (action or "unknown").replace("_", " ")
+        notes.append(f"{when}: {what} (a stack cue needs a scene or palette)")
+    return out, notes

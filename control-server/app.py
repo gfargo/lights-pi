@@ -8995,6 +8995,52 @@ def delete_cue_list(cl_id_or_name):
     return jsonify({"success": True, "deleted": {"id": cl["id"], "name": cl["name"]}})
 
 
+@app.route("/api/cue_lists/<cl_id_or_name>/to_cue_stack", methods=["POST"])
+def cue_list_to_cue_stack(cl_id_or_name):
+    """Make a cue stack from a timed cue list: same looks, same order, no
+    times. Each scene or palette cue becomes a cue you fire with GO.
+
+    Body (optional): {"name": "Shadow World"}. Defaults to the list's name,
+    with a number added if a stack already has it. The cue list is unchanged.
+    Returns the new stack and ``left_out``: cues a stack can't hold (chases,
+    effects on their own).
+    """
+    _, cl = _find_cue_list(cl_id_or_name)
+    if cl is None:
+        return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        return jsonify({"success": False, "error": "Body must be a JSON object"}), 400
+
+    def scene_fade(ref):
+        scene = _find_scene_element(ref)
+        return _scene_fade_in_ms(scene) if scene is not None else None
+
+    raw, notes = cue_stack.from_cue_list(cl.get("cues") or [], _format_time_ms, scene_fade)
+    if not raw:
+        return jsonify({"success": False, "error": "This cue list has no scene or palette cues to put in a stack",
+                        "left_out": notes}), 400
+    cues, err = _cue_stack_body_cues({"cues": raw})
+    if err:
+        return err
+
+    data = _load_cue_stacks()
+    taken = {s["name"].lower() for s in data["stacks"]}
+    base = str(body.get("name") or cl["name"]).strip()[:76] or cl["name"][:76]
+    if "/" in base:
+        return _name_slash_response()
+    name, n = base, 2
+    while name.lower() in taken:
+        name, n = f"{base} {n}", n + 1
+    stack = {"id": data["next_id"], "name": name,
+             "description": f"From the timeline {cl['name']}"[:200], "cues": cues}
+    data["next_id"] += 1
+    data["stacks"].append(stack)
+    _save_cue_stacks(data)
+    _emit("cue_stack_modified", {"id": stack["id"], "action": "created"})
+    return jsonify({"success": True, "cue_stack": _serialize_cue_stack(stack), "left_out": notes})
+
+
 @app.route("/api/cue_lists/<cl_id_or_name>/go", methods=["POST"])
 def go_cue_list(cl_id_or_name):
     """GO — start cue list playback, from the top or from a point.
