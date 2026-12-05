@@ -310,6 +310,9 @@ on the SlimPAR Pro W when asked for "soft warm light".
 | POST | `/api/cue_lists/<id>/stop` | Halt running cue list |
 | POST | `/api/cue_lists/<id>/preview` | Apply the cue active at `at_ms` without starting playback; optional `cues` previews unsaved edits |
 | POST | `/api/preview/frames` | Read-only: simulate `cues` (or a `cue_list`) on a virtual rig and return each fixture's colour, level and strobe rate over time, for the virtual rig drawer. Never writes to QLC+. See [VIRTUAL_RIG_PREVIEW.md](VIRTUAL_RIG_PREVIEW.md) |
+| GET | `/api/cue_lists/<id>/audio` | The cue list's song: the one uploaded with PUT, else a file placed by hand in `~/.qlcplus/audio/`. Byte ranges; 404 when only the waveform is stored. For the virtual rig drawer to play along in the browser; the Pi never plays it |
+| PUT | `/api/cue_lists/<id>/audio` | Store the song (the file as the body, streamed to disk) as `~/.qlcplus/audio/cue_list_<id>.song.<ext>`. Up to `CUE_AUDIO_MAX_MB` (100), past the usual 1 MB limit; format sniffed from content; refused when the SD card would drop under 256 MB free |
+| DELETE | `/api/cue_lists/<id>/audio` | Delete the stored song only; the waveform and audio name stay |
 | GET | `/static/vendor/<path>` | Vendored JS/CSS (three.js), gzipped once and cached in memory, with an ETag; other files as plain static |
 | GET | `/api/cue_lists/<id>/waveform` | Waveform peaks for the timeline (stored browser-decoded peaks, else a WAV in `~/.qlcplus/audio`) |
 | PUT | `/api/cue_lists/<id>/waveform` | Store peaks the browser decoded from the show's audio, and the file name |

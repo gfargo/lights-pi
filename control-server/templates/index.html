@@ -1906,6 +1906,9 @@
         .rp-src { font-size: var(--fs-meta); color: var(--paper-60); }
         .rp-sug { display: inline-flex; align-items: center; gap: 0.3rem; font-size: var(--fs-meta); color: var(--arc-cyan); cursor: pointer; }
         .rp-status { font-size: var(--fs-meta); color: var(--paper-60); flex-basis: 100%; min-height: 1.2em; margin: 0; }
+        .rp-audio { position: relative; display: inline-flex; align-items: center; cursor: pointer; }
+        .rp-audio[hidden] { display: none; }
+        #rpMute[aria-pressed="true"] { color: var(--paper-50); text-decoration: line-through; }
         .rp-status.warn { color: var(--signal-amber); }
         @media (max-width: 600px) {
             /* Above the Blackout button and the tab bar: Blackout stays one tap away. */
@@ -3100,6 +3103,11 @@
             </div>
             <span id="rpClock" class="rp-clock">0:00.000</span>
             <span id="rpNow" class="rp-now" aria-live="off"></span>
+            <button type="button" class="btn-ghost btn-tiny rp-audio" id="rpMute" hidden aria-pressed="false" onclick="rigPreviewMute()" title="Play the song along with the preview (in this browser only)">♪ Song</button>
+            <label class="btn-ghost btn-tiny rp-audio" id="rpAudioPick" hidden title="Pick the song to play along (it stays in this browser; nothing is uploaded)">
+                ♪ Load song…
+                <input class="tl-file" type="file" accept="audio/*" onchange="rigPreviewPickAudio(this)">
+            </label>
             <label class="rp-sug" id="rpSugWrap" hidden><input type="checkbox" id="rpSug" checked onchange="rigPreviewRefresh(true)"> <span id="rpSugLabel">Suggestions</span></label>
             <p id="rpStatus" class="rp-status" role="status"></p>
         </div>
@@ -6859,6 +6867,7 @@
                     peaks: data.peaks,
                 } : null;
                 tl.audioFile = data.audio_file || tl.audioFile;
+                tl.audioVersion = data.audio_version || null;
             } catch (e) { if (tl && tl.id === id) tl.wave = null; }
             if (!tl || tl.id !== id) return;
             tlAudioLabel();
@@ -6868,7 +6877,8 @@
         function tlAudioLabel() {
             const name = tl && tl.audioFile;
             document.getElementById('tlAudioName').textContent = name || 'None';
-            document.getElementById('tlAudioName').title = name || '';
+            document.getElementById('tlAudioName').title = !name ? ''
+                : tl.audioVersion ? `${name}: saved on the Pi` : `${name}: only the waveform is on the Pi; re-attach to save the song`;
             document.getElementById('tlAudioPick').textContent = name ? 'Replace…' : 'Attach…';
             document.getElementById('tlAudioRemove').hidden = !name;
             document.getElementById('tlSuggestBtn').hidden = !(tl && (tl.wave || tl.audioEnv));
@@ -6890,6 +6900,40 @@
                 out[b] = [Math.round(Math.min(1, peak) * 1e4) / 1e4, Math.round(Math.min(1, Math.sqrt(sum / Math.max(1, count))) * 1e4) / 1e4];
             }
             return out;
+        }
+
+        // Songs picked in this page, by cue list id: { name, url }. The Pi keeps
+        // only the waveform, so the virtual rig plays along from these.
+        const tlAudioLocal = new Map();
+        function tlAudioKeep(id, name, file) {
+            const old = tlAudioLocal.get(id);
+            if (old) URL.revokeObjectURL(old.url);
+            tlAudioLocal.set(id, { name, url: URL.createObjectURL(file) });
+        }
+        function tlAudioForget(id) {
+            const old = tlAudioLocal.get(id);
+            if (old) URL.revokeObjectURL(old.url);
+            tlAudioLocal.delete(id);
+        }
+
+        /* Save the song on the Pi (PUT /api/cue_lists/<id>/audio, the file as
+           the body), so the virtual rig plays it along on any device and
+           after a reload. Resolves to the new audio_version. */
+        function tlUploadSong(id, file, onProgress) {
+            return new Promise((resolve, reject) => {
+                const xhr = new XMLHttpRequest();
+                xhr.open('PUT', `/api/cue_lists/${encodeURIComponent(id)}/audio`);
+                xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+                xhr.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total); };
+                xhr.onload = () => {
+                    let data = null;
+                    try { data = JSON.parse(xhr.responseText); } catch (e) { /* not JSON */ }
+                    if (xhr.status === 200 && data && data.success) resolve(data.audio_version || null);
+                    else reject(new Error((data && data.error) || `HTTP ${xhr.status}`));
+                };
+                xhr.onerror = () => reject(new Error('the connection dropped'));
+                xhr.send(file);
+            });
         }
 
         // Decode an audio file in this browser. Nothing is uploaded.
@@ -6940,12 +6984,26 @@
                 if (!data.success) throw new Error(data.error || `HTTP ${r.status}`);
                 if (!tl || tl.id !== id) return;
                 tl.audioFile = data.audio_file;
+                tlAudioKeep(id, data.audio_file, file);
                 tl.wave = { resolution_ms: resolution, audio_duration_ms: durationMs, peaks: peaks.map(([peak, rms]) => ({ peak, rms })) };
                 tl.audioEnv = env ? { env, name: file.name } : null;
                 tl.sugAnalysis = null;
+                tl.audioVersion = null;
                 tlAudioLabel();
                 timelineFit();
-                tlSetStatus(`Attached ${file.name} (${tlFormat(durationMs)}). The Pi stores the waveform only; play the audio from your own source and press Go with it.`);
+                const what = `Attached ${file.name} (${tlFormat(durationMs)})`;
+                tlSetStatus(`${what}. Saving the song on the Pi…`);
+                try {
+                    const v = await tlUploadSong(id, file, (f) => {
+                        if (tl && tl.id === id) tlSetStatus(`${what}. Saving the song on the Pi… ${Math.round(f * 100)}%`);
+                    });
+                    if (!tl || tl.id !== id) return;
+                    tl.audioVersion = v;
+                    tlAudioLabel();
+                    tlSetStatus(`${what}, saved on the Pi: ◫ Virtual rig plays it along on any device. The Pi never plays it; for the show, play it from your own source and press Go with it.`);
+                } catch (e) {
+                    if (tl && tl.id === id) tlSetStatus(`${what}, but the song couldn't be saved on the Pi (${e.message}). The waveform is kept, and the virtual rig plays it along in this browser only.`, true);
+                }
             } catch (e) {
                 tlSetStatus(`Couldn't read ${file.name}: ${e.message || e}. Try a WAV or MP3.`, true);
             }
@@ -6957,6 +7015,7 @@
                 const r = await fetch(`/api/cue_lists/${tl.id}/waveform`, { method: 'DELETE' });
                 const data = await r.json();
                 if (!data.success) throw new Error(data.error || r.status);
+                tlAudioForget(tl.id);
                 tl.audioFile = null; tl.wave = null; tl.audioEnv = null; tl.sugAnalysis = null; tl.suggest = null;
                 tlAudioLabel(); tlRender();
                 tlSetStatus('Audio removed.');
@@ -7538,6 +7597,7 @@
             data: null, frames: null, end: 0, t: 0, playing: false, lastTs: 0,
             sig: null, seq: 0, timer: null, raf: null, three: null, liveWas: null, cueTimes: [],
             cuts: [], now: [], nowKey: null, sel: null,
+            audio: null, audioKey: null, audioAt: -1, audioAtTs: 0,
         };
 
         function timelineToggleVirtual() {
@@ -7561,6 +7621,8 @@
                     return bpm >= 10 && bpm <= 300 ? bpm : null;
                 },
                 cursor: () => (tl && tl.cursorMs >= 0 ? tl.cursorMs : null),
+                audio: () => (tl && tl.audioFile ? { id: tl.id, name: tl.audioFile, version: tl.audioVersion || null } : null),
+                audioSaved: (id, v) => { if (tl && tl.id === id) { tl.audioVersion = v; tlAudioLabel(); } },
                 end: () => (tl ? tlTotalMs() : null),
                 onTime: (ms) => {
                     if (!tl) return;
@@ -7600,6 +7662,7 @@
             const at = src.cursor();
             rp.t = at != null ? at : 0;
             rigPreviewSetView(rp.view);
+            rigPreviewAudioSetup();
             rigPreviewRefresh(true);
             clearInterval(rp.timer);
             rp.timer = setInterval(() => rigPreviewRefresh(false), RP.REFRESH_MS);
@@ -7617,6 +7680,8 @@
             document.body.classList.remove('rp-open');
             setTimeout(() => { if (!rp.open) el.hidden = true; }, 250);
             rigPreview3dDispose();
+            rigPreviewAudioDrop();
+            rp.audioKey = null;
             const live = document.getElementById('tlLive');
             if (live && rp.liveWas != null) live.checked = rp.liveWas;
             rp.liveWas = null;
@@ -7652,6 +7717,7 @@
 
         async function rigPreviewRefresh(force) {
             if (!rp.open || !rp.src || document.hidden) return;
+            rigPreviewAudioSetup();      // the song attached or removed while open
             const req = rigPreviewRequest();
             const sig = JSON.stringify(req.body);
             if (!force && sig === rp.sig) return;
@@ -7819,6 +7885,138 @@
             document.getElementById('rpInfoDetail').textContent = parts.join(' · ');
         }
 
+        /* ── the song, played along in this browser (#203) ──
+           Never through the Pi: an <audio> element here. Its sources: the
+           file picked in the timeline this session, else the cue list's
+           file on the Pi (/api/cue_lists/<id>/audio, only when it's in
+           ~/.qlcplus/audio), else one picked in the drawer. While it plays,
+           the preview's clock is the song's, so the two can't drift. */
+        function rigPreviewAudioLocal(a) {
+            const local = a ? tlAudioLocal.get(a.id) : null;
+            return local && local.name === a.name ? local.url : '';
+        }
+
+        // Changes when the song to play changes: attached, replaced, saved on the Pi.
+        function rigPreviewAudioKeyFor(src) {
+            const a = src && src.audio ? src.audio() : null;
+            if (!a) return '';
+            const local = rigPreviewAudioLocal(a);     // played first, so the Pi's copy doesn't matter then
+            return local ? `${a.id}|${a.name}|${local}` : `${a.id}|${a.name}|pi:${a.version || ''}`;
+        }
+
+        function rigPreviewAudioSetup() {
+            const a = rp.src && rp.src.audio ? rp.src.audio() : null;
+            const localUrl = rigPreviewAudioLocal(a);
+            const key = rigPreviewAudioKeyFor(rp.src);
+            if (key === rp.audioKey) return;
+            rigPreviewAudioDrop();
+            rp.audioKey = key;
+            const mute = document.getElementById('rpMute'), pick = document.getElementById('rpAudioPick');
+            mute.hidden = true; pick.hidden = true;
+            if (!a) return;
+            if (localUrl) { rigPreviewAudioUse(localUrl, a); return; }
+            const missing = () => {
+                // Only the waveform is on the Pi (attached before songs were saved there).
+                pick.hidden = false;
+                pick.title = `Pick ${a.name} to play it along; it's saved on the Pi for next time`;
+            };
+            if (!a.version) { missing(); return; }
+            // The version in the URL: a replaced song never comes from the browser's cache.
+            rigPreviewAudioUse(`/api/cue_lists/${encodeURIComponent(a.id)}/audio?v=${encodeURIComponent(a.version)}`, a, missing);
+        }
+
+        function rigPreviewAudioUse(url, a, onMissing) {
+            const el = new Audio();
+            el.preload = 'metadata';     // the rest loads on Play
+            el.muted = localStorage.getItem('lightsPi.rpMute') === '1';
+            const key = rp.audioKey;
+            el.addEventListener('loadedmetadata', () => {
+                if (rp.audio !== el) return;
+                const b = document.getElementById('rpMute');
+                b.hidden = false;
+                b.title = `${a.name}: plays along with the preview, in this browser only`;
+                rigPreviewMuteLabel();
+            });
+            el.addEventListener('error', () => {
+                if (rp.audio !== el || rp.audioKey !== key) return;
+                rigPreviewAudioDrop();
+                document.getElementById('rpMute').hidden = true;
+                if (onMissing) onMissing();
+                else rigPreviewStatus(`Couldn't play ${a.name} in this browser.`, true);
+            });
+            el.src = url;
+            rp.audio = el;
+        }
+
+        function rigPreviewAudioDrop() {
+            const el = rp.audio;
+            rp.audio = null;
+            rp.audioAt = -1;
+            if (!el) return;
+            el.pause();
+            el.removeAttribute('src');
+            el.load();
+        }
+
+        function rigPreviewPickAudio(input) {
+            const file = input.files && input.files[0];
+            input.value = '';
+            const a = rp.src && rp.src.audio ? rp.src.audio() : null;
+            if (!file || !a) return;
+            tlAudioKeep(a.id, a.name, file);
+            rp.audioKey = null;
+            rigPreviewAudioSetup();
+            // Save it on the Pi too, so it's there after a reload and on other devices.
+            const src = rp.src;
+            rigPreviewStatus('Saving the song on the Pi…');
+            tlUploadSong(a.id, file, (f) => { if (rp.src === src) rigPreviewStatus(`Saving the song on the Pi… ${Math.round(f * 100)}%`); })
+                .then((v) => {
+                    if (src && src.audioSaved) src.audioSaved(a.id, v);
+                    if (rp.src !== src) return;
+                    rigPreviewStatus('Song saved on the Pi: it plays along on any device now.');
+                })
+                .catch((e) => { if (rp.src === src) rigPreviewStatus(`Couldn't save the song on the Pi (${e.message}); it plays along in this browser only.`, true); });
+        }
+
+        function rigPreviewAudioStart() {
+            const el = rp.audio;
+            if (!el || el.readyState < 1) return;
+            const s = rp.t / 1000;
+            if (!(s < el.duration)) return;          // past the song's end: carry on silently
+            el.currentTime = s;
+            rp.audioAt = -1;
+            const p = el.play();
+            if (p && p.catch) p.catch(e => { if (rp.audio === el) rigPreviewStatus(`Couldn't play the song: ${e.message || e}`, true); });
+        }
+
+        /* The preview time from the song while it plays, else null. The
+           element's clock moves in coarse steps on some browsers, so it's
+           smoothed with the frame clock between steps (never more than
+           250 ms ahead of the last one). Buffering holds the preview. */
+        function rigPreviewAudioClock(now) {
+            const el = rp.audio;
+            if (!el || el.paused || el.ended) return null;
+            if (el.readyState < 3 || el.seeking) return rp.t;
+            const at = el.currentTime * 1000;
+            if (at !== rp.audioAt) { rp.audioAt = at; rp.audioAtTs = now; }
+            return at + Math.min(250, now - rp.audioAtTs);
+        }
+
+        function rigPreviewMute() {
+            const on = localStorage.getItem('lightsPi.rpMute') !== '1';
+            localStorage.setItem('lightsPi.rpMute', on ? '1' : '0');
+            if (rp.audio) rp.audio.muted = on;
+            rigPreviewMuteLabel();
+        }
+
+        function rigPreviewMuteLabel() {
+            const muted = localStorage.getItem('lightsPi.rpMute') === '1';
+            const b = document.getElementById('rpMute');
+            b.setAttribute('aria-pressed', String(muted));
+            b.textContent = '♪ Song';
+            b.setAttribute('aria-label', muted ? 'The song is muted: unmute it' : 'The song plays along: mute it');
+        }
+
         /* ── transport ── */
         function rigPreviewSeek(ms, fromSlider) {
             if (!rp.open) return;
@@ -7833,6 +8031,7 @@
             if (rp.playing && rp.t >= rp.end - 1) rp.t = 0;
             rp.lastTs = performance.now();
             rigPreviewPlayLabel();
+            if (rp.playing) rigPreviewAudioStart();   // in the tap itself: iOS plays audio only from a gesture
             if (rp.playing) rigPreviewTick();
             else rigPreviewDraw();
         }
@@ -7841,6 +8040,7 @@
             const b = document.getElementById('rpPlay');
             b.textContent = rp.playing ? '❚❚ Pause' : '▶ Play';
             b.setAttribute('aria-label', rp.playing ? 'Pause the preview' : 'Play the preview');
+            if (!rp.playing && rp.audio && !rp.audio.paused) rp.audio.pause();
         }
 
         function rigPreviewTick() {
@@ -7848,7 +8048,8 @@
             const step = (now) => {
                 rp.raf = null;
                 if (!rp.open || !rp.playing) return;
-                rp.t += now - rp.lastTs;
+                const at = rigPreviewAudioClock(now);
+                rp.t = at != null ? at : rp.t + (now - rp.lastTs);
                 rp.lastTs = now;
                 if (rp.t >= rp.end) { rp.t = rp.end; rp.playing = false; rigPreviewPlayLabel(); }
                 if (rp.src) rp.src.onTime(rp.t);
