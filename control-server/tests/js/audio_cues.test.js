@@ -257,7 +257,7 @@ test('proposeCues: hits keep their spacing and drops win over a hit at the same 
     assert.ok(!hits.includes(5400) || !hits.includes(5000), 'two hits 400 ms apart: one is dropped (gap 1 s)');
     assert.ok(!hits.some(ms => Math.abs(ms - 20000) < 500), 'the drop takes the 20 s moment');
     const drop = suggestions.find(s => s.kind === 'drop');
-    assert.deepEqual(drop.cues, [{ at_ms: 20000, action: 'activate_scene', parameters: { scene: 'Full' } }]);
+    assert.deepEqual(drop.cues, [{ at_ms: 20000, action: 'activate_scene', parameters: { scene: 'Full', fade_ms: 0 } }]);
 });
 
 test('proposeCues: build fades over its whole length; strobe build runs to its end', () => {
@@ -327,7 +327,7 @@ test('layers stack: a drop = scene + effect + strobe, in layer order', () => {
     ] }, hit: { layers: [] } };
     const drop = AC.proposeCues(fake, mapping).suggestions.find(s => s.kind === 'drop');
     assert.deepEqual(drop.cues, [
-        { at_ms: 20000, action: 'activate_scene', parameters: { scene: 'Full' } },
+        { at_ms: 20000, action: 'activate_scene', parameters: { scene: 'Full', fade_ms: 0 } },
         { at_ms: 20000, action: 'start_effect', parameters: { effect: 'Rainbow' } },
         { at_ms: 20000, action: 'strobe', parameters: { rate: 15 } },
         { at_ms: 20400, action: 'strobe', parameters: { rate: 'off' } },
@@ -443,4 +443,13 @@ test('findSections: a riser that just levels off, with nothing landing, is no dr
     const a = riserDropTrack({ withDrop: false });
     assert.ok(a.builds.length >= 1, JSON.stringify(a.builds));
     assert.equal(a.drops.length, 0, JSON.stringify(a.drops));
+});
+
+test('cuesForLayer: a 0 s fade is sent as 0, so the scene snaps instead of using its own fade-in', () => {
+    const snap = AC.cuesForLayer({ type: 'scene', value: 'Full', fade_ms: 0 }, 20000);
+    assert.deepEqual(snap, [{ at_ms: 20000, action: 'activate_scene', parameters: { scene: 'Full', fade_ms: 0 } }]);
+    const unset = AC.cuesForLayer({ type: 'palette', value: 'Warm' }, 1000);
+    assert.equal(unset[0].parameters.fade_ms, 0);
+    const slow = AC.cuesForLayer({ type: 'scene', value: 'Calm', fade_ms: 2000 }, 32000);
+    assert.equal(slow[0].parameters.fade_ms, 2000);
 });
