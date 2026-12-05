@@ -574,24 +574,42 @@ def list_effects() -> dict:
 @mcp.tool()
 def create_effect(name: str, type: str = "dimmer_wave", groups: list[str] | None = None,
                   bpm: float = 60, speed_mode: str = "bpm", beats: float = 4, size: float = 1.0,
-                  spread: float = 1.0, order: str = "stage", reverse: bool = False,
-                  colors: list[str] | None = None, start: bool = False) -> dict:
+                  spread: float | None = None, order: str = "stage", reverse: bool = False,
+                  colors: list[str] | None = None, palettes: list[str] | None = None,
+                  seconds_per_color: float | None = None, hold: float = 0.0,
+                  start: bool = False) -> dict:
     """Save an effect that runs on top of the look.
 
     type: "dimmer_wave" (smooth dip), "dimmer_pulse" (flash and decay),
-    "rainbow" or "two_color" (fade between two hex colours, e.g.
-    ["#ff3000", "#0040ff"]). One cycle lasts `beats` beats at `bpm`;
+    "rainbow", "two_color" (fade between two hex colours, e.g.
+    ["#ff3000", "#0040ff"]) or "color_cycle" (crossfade slowly through
+    2-16 colours in a loop: `colors` as hex, or `palettes` as colour
+    palette names/ids). One cycle lasts `beats` beats at `bpm`;
     speed_mode "tap" or "audio" follows tap tempo or the audio BPM instead.
+    For color_cycle, `beats` is per colour, or give `seconds_per_color`
+    (0.5-3600) to run on time instead; `hold` 0-0.95 is the share of each
+    step that holds the colour before fading on.
     size 0-1 is how deep it goes; spread 0 moves every fixture together,
     1 spreads one cycle across the line, in Stage-plan order left to right
-    (order="fixtures" for fixture order). start=True runs it at once."""
-    body = {"name": name, "type": type, "speed": {"mode": speed_mode, "bpm": bpm},
-            "beats": beats, "size": size, "spread": spread, "order": order,
+    (order="fixtures" for fixture order). Spread defaults to 1, or 0 for a
+    color_cycle. A color_cycle with spread 1 makes
+    the colours chase across the rig. start=True runs it at once."""
+    speed = {"mode": speed_mode, "bpm": bpm}
+    if type == "color_cycle" and seconds_per_color is not None:
+        speed = {"mode": "time", "bpm": bpm, "seconds": seconds_per_color}
+    body = {"name": name, "type": type, "speed": speed,
+            "beats": beats, "size": size, "order": order,
             "reverse": reverse, "start": start}
+    if spread is not None:
+        body["spread"] = spread
+    if type == "color_cycle":
+        body["hold"] = hold
     if groups:
         body["groups"] = groups
     if colors:
         body["colors"] = colors
+    if palettes:
+        body["palettes"] = palettes
     return _post("/api/effects", body)
 
 

@@ -1,7 +1,7 @@
 # Effects
 
 Movement on top of a look (#146): a wave across the front line, a slow
-rainbow, a pulse on the beat. Effects are saved with a name, run on the Pi
+rainbow, a pulse on the beat, a slow drift through blues and greens. Effects are saved with a name, run on the Pi
 (the single writer to QLC+), and can run several at once on different
 fixtures. Stopping one puts its channels back to the look underneath.
 
@@ -16,6 +16,7 @@ running effect applies the change straight away.
 | Dimmer pulse | A quick flash that decays | Same as the wave |
 | Rainbow | Cycles through the hues | RGB fixtures only |
 | Two-colour fade | Fades between two colours | RGB fixtures only |
+| Colour cycle | Crossfades slowly through a loop of colours, such as blues, teals and greens | RGB fixtures only |
 
 Strobe stays where it is, on the Tools tab.
 
@@ -32,6 +33,32 @@ Strobe stays where it is, on the Tools tab.
 - **Order:** the direction the spread runs: left to right on the Stage plan
   (fixtures without a position go last), or fixture order. **Reverse**
   (API/MCP) flips it.
+
+## Colour cycle
+
+A slow, continuous rotation through 2–16 colours: each colour holds, then
+crossfades to the next, and the last fades back to the first.
+
+- **Colours from:** a list of colours you pick, or **colour palettes**
+  (Palettes on the Cue stacks tab; colour and full-look palettes both
+  work). With palettes, each fixture takes its own levels from the palette,
+  so a palette that sets the front teal and the back green keeps that
+  split as it cycles. A fixture the palette doesn't cover takes the
+  palette's colour on the first fixture it does cover. Palettes are linked
+  by id, so renaming one keeps the effect; changing a palette's levels
+  takes effect the next time the cycle starts (or is saved).
+- **Speed:** **Time per colour**, from half a second to an hour
+  (seconds or minutes), or a tempo like the other effects, where **beats
+  per colour** sets each step.
+- **Hold at each colour:** the share of each step that sits on the colour
+  before fading on. 0% fades all the time; 50% with 2 minutes a colour
+  holds for a minute, then fades for a minute.
+- **Spread:** 0 (the default) moves every fixture together. Above 0 the
+  colours chase across the rig: at 1, one whole loop is spread across the
+  line, so with three colours on three fixtures each fixture is one colour
+  ahead of the next.
+
+Size does nothing for a colour cycle.
 
 Dimmer effects work from the look underneath: a fixture at 60% waves
 between dark and 60%. A fixture that's dark underneath waves from full, so
@@ -66,11 +93,25 @@ the effect still shows.
 | Method | Path | |
 |---|---|---|
 | GET | `/api/effects` | Saved effects, which are running, tap and audio tempo |
-| POST | `/api/effects` | Save one (`name`, `type`, `groups`/`fixtures`, `speed: {mode, bpm}`, `beats`, `size`, `spread`, `order`, `reverse`, `colors`; `start: true` runs it) |
+| POST | `/api/effects` | Save one (`name`, `type`, `groups`/`fixtures`, `speed: {mode, bpm}`, `beats`, `size`, `spread`, `order`, `reverse`, `colors`; a colour cycle also takes `palettes`, `hold` and `speed: {mode: "time", seconds}`; `start: true` runs it) |
 | PATCH / DELETE | `/api/effects/<id or name>` | Change (a running effect picks it up at once) / delete |
 | POST | `/api/effects/<ref>/start`, `/stop` | Start (or restart) / stop one |
 | POST | `/api/effects/stop` | Stop them all |
 | POST | `/api/effects/tap` | Tap tempo: call on every beat |
+
+A colour cycle:
+
+```json
+{"name": "Sea", "type": "color_cycle", "groups": ["back"],
+ "colors": ["#0030ff", "#00a0a0", "#00ff40"],
+ "speed": {"mode": "time", "seconds": 120}, "hold": 0.5, "spread": 0}
+```
+
+Use `"palettes": ["Deep blue", "Teal", 7]` (names or ids, at least two)
+instead of `colors` to take the colours from palettes; they're stored as
+ids. `speed.mode` can also be `bpm`, `tap` or `audio`, with `beats` per
+colour. A missing palette is refused when saving; a palette cycle that ends
+up with fewer than two palettes that set an RGB colour won't start.
 
 Effects are saved in `effects.json` next to the workspace and included in
 show snapshots.

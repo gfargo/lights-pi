@@ -157,7 +157,7 @@ Effects (#146) run on top of the look. See [EFFECTS.md](EFFECTS.md).
 | Tool             | Effect                                                         |
 |------------------|----------------------------------------------------------------|
 | `list_effects`   | Saved effects, which are running, tap and audio tempo          |
-| `create_effect`  | Save a dimmer wave/pulse, rainbow or two-colour fade (`start=True` runs it) |
+| `create_effect`  | Save a dimmer wave/pulse, rainbow, two-colour fade or colour cycle (`start=True` runs it) |
 | `start_effect`   | Start (or restart) one                                         |
 | `stop_effect`    | Stop one, or all when none is named                            |
 | `delete_effect`  | Delete (stops it first)                                        |

@@ -9830,9 +9830,14 @@ def _fx_plan(effect: dict) -> tuple[list, set]:
         fixtures = [f for f in fixtures if int(f["id"]) in ids]
     positions = (_load_stage_layout() or {}).get("positions") or {}
     ordered = effects.order_fixtures(fixtures, positions, effect["order"], effect["reverse"])
+    sources = _fx_cycle_sources(effect) if effect["type"] == "color_cycle" else None
     plan, channels = [], set()
     for f in ordered:
         fx = audio_react.plan_fixture(_fixture_roles(f), lambda off, f=f: _absolute_channel(f, off))
+        if sources is not None and fx["rgb"]:
+            fx["cycle"] = effects.cycle_colors_for(fx["rgb"], sources)
+            if len(fx["cycle"]) < 2:
+                continue
         if effect["type"] in effects.DIMMER_TYPES:
             chans = [fx["dimmer"]] if fx["dimmer"] else fx["brightness"]
             if not chans:
@@ -9844,6 +9849,26 @@ def _fx_plan(effect: dict) -> tuple[list, set]:
         plan.append(fx)
         channels.update(chans)
     return plan, channels
+
+
+def _fx_cycle_sources(effect: dict) -> list:
+    """A colour cycle's colours in order: (r, g, b) tuples, or for palettes
+    {"values", "swatch"} so each fixture can take its own levels. Palettes
+    that no longer exist, or that set no RGB colour anywhere, are skipped."""
+    if not effect.get("palettes"):
+        return [effects._hex(c) for c in effect.get("colors") or [] if effects._hex(c)]
+    rgb_plans = []
+    for f in get_workspace_fixtures():
+        fx = audio_react.plan_fixture(_fixture_roles(f), lambda off, f=f: _absolute_channel(f, off))
+        if fx["rgb"]:
+            rgb_plans.append(fx["rgb"])
+    found, _missing = _resolve_palettes(effect["palettes"])
+    sources = []
+    for p in found:
+        swatch = effects.palette_swatch(p.get("values") or {}, rgb_plans)
+        if swatch is not None:
+            sources.append({"values": p.get("values") or {}, "swatch": swatch})
+    return sources
 
 
 def _fx_audio_bpm() -> float | None:
@@ -9877,7 +9902,8 @@ async def _run_effects_async() -> None:
             for eid, run in list(_fx_running.items()):
                 effect = run["effect"]
                 bpm = effects.bpm_for(effect, _fx_tap_bpm, _fx_audio_bpm())
-                cycles[eid] = effects.advance(cycles.get(eid, 0.0), dt, bpm, effect["beats"])
+                cycle_s = effects.cycle_seconds(effect, bpm, run.get("steps", 1))
+                cycles[eid] = effects.advance_seconds(cycles.get(eid, 0.0), dt, cycle_s)
                 merged.update(effects.frame(effect, run["plan"], _fx_base, cycles[eid]))
             for gone in [k for k in cycles if k not in _fx_running]:
                 cycles.pop(gone)
@@ -9915,15 +9941,20 @@ def _fx_start(ref) -> dict:
         raise EffectError(f"Effect not found: {ref}")
     plan, channels = _fx_plan(effect)
     if not plan:
+        if effect["type"] == "color_cycle" and effect.get("palettes"):
+            raise EffectError(f"{effect['name']} needs at least two colour palettes that set RGB "
+                              "colours on its fixtures")
         kind = "a dimmer or colour" if effect["type"] in effects.DIMMER_TYPES else "RGB colour"
         raise EffectError(f"None of {effect['name']}'s fixtures have {kind} channels")
+    steps = max((len(fx.get("cycle") or []) for fx in plan), default=1)
     new = [ch for ch in channels if ch not in _fx_base]
     if new:
         current = get_current_channel_values(max(new))
         for ch in new:
             _fx_base[ch] = int(current.get(ch, 0) or 0)
     _fx_running = {**{k: v for k, v in _fx_running.items() if k != effect["id"]},
-                   effect["id"]: {"effect": effect, "plan": plan, "channels": channels, "started": time.time()}}
+                   effect["id"]: {"effect": effect, "plan": plan, "channels": channels, "steps": steps,
+                                  "started": time.time()}}
     _fx_ensure_task()
     _clear_blackout_flag()
     _emit("effects", {"running": sorted(_fx_running)})
@@ -9987,13 +10018,28 @@ def list_effects():
                     "types": effects.TYPES, **_fx_state()})
 
 
+def _fx_link_palettes(effect: dict) -> str | None:
+    """Store a colour cycle's palettes as ids, so renaming one keeps the
+    effect. Returns an error when one doesn't exist."""
+    if not effect.get("palettes"):
+        return None
+    found, missing = _resolve_palettes(effect["palettes"])
+    if missing:
+        return f"Palette not found: {', '.join(missing)}"
+    effect["palettes"] = [str(p["id"]) for p in found]
+    return None
+
+
 @app.route("/api/effects", methods=["POST"])
 def create_effect():
     """Save an effect. Body: {"name", "type", "groups", "fixtures", "speed":
     {"mode": "bpm"|"tap"|"audio", "bpm"}, "beats", "size", "spread", "order",
-    "reverse", "colors"}. Add "start": true to run it straight away."""
+    "reverse", "colors"}. A colour cycle also takes "palettes", "hold" and
+    speed {"mode": "time", "seconds"}. Add "start": true to run it straight away."""
     body = request.get_json(silent=True)
     effect, err = effects.normalize(body)
+    if not err:
+        err = _fx_link_palettes(effect)
     if err:
         return jsonify({"success": False, "error": err}), 400
     data = _load_effects()
@@ -10022,6 +10068,8 @@ def update_effect(ref):
     if effect is None:
         return jsonify({"success": False, "error": f"Effect not found: {ref}"}), 404
     updated, err = effects.normalize(request.get_json(silent=True), existing=effect)
+    if not err:
+        err = _fx_link_palettes(updated)
     if err:
         return jsonify({"success": False, "error": err}), 400
     if any(e["id"] != effect["id"] and e["name"].lower() == updated["name"].lower() for e in data["effects"]):
