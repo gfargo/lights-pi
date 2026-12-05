@@ -20,7 +20,7 @@ Nothing goes to the rig and nothing is saved until you add the cues and press
 
    | Moment | What it is |
    |---|---|
-   | **Drops** | A sudden jump in loudness: a chorus or drop landing. The hover says which band jumped most (a bass drop, say). |
+   | **Drops** | A sudden jump in loudness: a chorus or drop landing. Also the classic dance drop at the end of a build, where the kick and bass land as the riser stops, even when the riser was as loud overall. The hover says which band jumped most (a bass drop, say). |
    | **Pull-backs** | A sudden or steady fall: a breakdown, a verse, the end. |
    | **Builds** | Loudness climbing for 4 s or more, or a riser in the highs over a steady level, up to the next drop. |
    | **Hits** | The strongest onsets across the whole spectrum, moved onto the beat when within 70 ms. |
@@ -78,8 +78,8 @@ palette or running effect.
   This takes about a second for a five-minute song.
 - **Stored waveform.** After a reload only the waveform the Pi stores is
   left (50 ms steps, more on very long tracks). Drops, builds, pull-backs,
-  hits and beats still work, more coarsely; the three band kinds need the
-  decoded audio. **Analyse the audio file…** in the dialog decodes the file
+  hits and beats still work, more coarsely; the three band kinds, and a
+  drop after a riser that is as loud as what lands, need the decoded audio. **Analyse the audio file…** in the dialog decodes the file
   again in the browser without uploading it.
 
 ## How it works
@@ -99,12 +99,13 @@ there's nothing to install or build:
 | Beats | Dynamic-programming beat tracking (Ellis 2007, as in librosa's `beat_track`): beats sit on onsets but keep a steady pulse, and follow small tempo drifts | `trackBeats` |
 | Downbeats | The beat of four with the most kick energy | `analyse` |
 | Drops, pull-backs | ±6 dB between the 3 s before and after, in 100 ms blocks; a drop also needs a sharp ½ s jump and lands on the nearest strong onset; each says how much each band changed | `findSections` |
+| Drop after a build | Where a build ends (from 1.5 s before to 2 s after), the low band jumping ≥ 6 dB in ½ s and staying up over the next 3 s, into a loud part. Only at a build's end, so an ordinary chorus bringing the bass in isn't called a drop; the build then runs up to it. Needs the decoded audio | `findSections` |
 | Builds | The slow (2 s) loudness climbing ≥ 6 dB over ≥ 4 s without falling back 1.5 dB, cut at the next drop; or the high band climbing ≥ 8 dB over a steadier level (a riser) | `findSections` |
 | Cues | Analysis + mapping → suggestions, de-duplicated and capped at 400 | `proposeCues` |
 
 Tests: `node --test control-server/tests/js/*.test.js` (synthetic click
 tracks, tones in each band, kicks against hats, a drifting tempo, a
-song-shaped signal and a riser, plus the mapping rules; CI runs them in the
+song-shaped signal, a riser, and a riser into a kick-and-bass drop, plus the mapping rules; CI runs them in the
 JS job).
 
 ## Libraries considered

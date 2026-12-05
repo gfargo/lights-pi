@@ -7276,7 +7276,9 @@
         function tlSugSummaryText(s) {
             const info = SUG_KINDS[s.kind];
             const what = s.cues.map(c => (c.at_ms !== s.at_ms ? `at ${tlFormat(c.at_ms)} ` : '') + tlCueLabel(c)).join(', ');
-            let name = info.label.replace(/s$/, '');
+            // "Drops" → "Drop"; the band kinds ("Kick / bass") are already singular.
+            let name = ['low', 'mid', 'high'].includes(s.kind) ? info.label : info.label.replace(/s$/, '');
+            if (s.kind === 'drop' && s.info && s.info.afterBuild) name += ' where the build lands';
             const bands = s.info && s.info.bands;
             if (bands && (s.kind === 'drop' || s.kind === 'pullback')) {
                 const [band, db] = Object.entries(bands).sort((x, y) => (s.kind === 'drop' ? y[1] - x[1] : x[1] - y[1]))[0];
