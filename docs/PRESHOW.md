@@ -50,8 +50,9 @@ every ten minutes; the lights blink while the look is put back. The pre-show
 check says so while it's happening. `QLC_AUTO_RESTART=0` turns the restart
 off, `QLC_WATCHDOG=0` the whole check.
 
-**DMX read-back, response times and show data** also have their own rows in
-the **Self-test** panel further down the Diagnostics tab, with more detail:
+Some tiles open a deeper test right below them (click or tap the tile; the
+▾ marks them). These were the separate Self-test panel until it was folded
+into the pre-show check. **DMX read-back, response times and show data**:
 
 - **DMX read-back** writes two levels to the highest channel of universe 1
   that no fixture uses (512 on this rig), reads QLC+'s output back after
@@ -74,7 +75,7 @@ the **Self-test** panel further down the Diagnostics tab, with more detail:
   earlier and moved aside (`*.corrupt-*` in `~/.qlcplus`), and, as
   information only, fixtures not placed on the Stage plan.
 
-The Self-test panel has three more rows:
+Three more tiles open a deeper test (SD card, Clock and Snapshot share one):
 
 - **SD card, clock and snapshot.** The card check looks for card and
   filesystem errors in the kernel log since boot, checks `/` isn't mounted
