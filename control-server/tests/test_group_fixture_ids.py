@@ -52,3 +52,19 @@ def test_add_does_not_duplicate_an_id_stored_as_string(client):
     c, _ = client
     r = c.post("/api/groups/All%20Lights/fixtures", json={"fixtures": [4, 1]})
     assert r.get_json()["group"]["fixtures"] == [5, 4, 3, 0, 1]
+
+
+def test_reads_follow_the_active_workspace_file(monkeypatch, tmp_path):
+    """Saves go to fixture_groups.<workspace>.json once it exists; the list
+    endpoint and group targeting must read that file, not the old global one."""
+    stale = tmp_path / "fixture_groups.json"
+    stale.write_text(json.dumps({"groups": {"All Lights": {"fixtures": [0, 3]}}}))
+    active = tmp_path / "fixture_groups.studio-default.json"
+    active.write_text(json.dumps({"groups": {"All Lights": {"fixtures": [0, 3, 1]}}}))
+    monkeypatch.setattr(app_module, "GROUPS_FILE", stale)
+    monkeypatch.setattr(app_module, "WORKSPACE_DIR", tmp_path)
+    monkeypatch.setattr(app_module, "_active_workspace_name", lambda: "studio-default")
+
+    listed = app_module.app.test_client().get("/api/groups").get_json()["groups"]
+    assert {g["name"]: g["fixtures"] for g in listed}["All Lights"] == [0, 3, 1]
+    assert app_module._group_fixture_ids(["All Lights"]) == {"0", "1", "3"}
