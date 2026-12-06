@@ -829,6 +829,7 @@
         .cue-row .cue-time { font-family: var(--font-mono); }
         .cue-row select.field-input, .cue-row input.field-input { min-height: 40px; padding: 0 0.5rem; font-size: var(--fs-small); }
         .cue-row select.field-input { padding-right: 1.75rem; background-position: calc(100% - 0.95rem) 52%, calc(100% - 0.6rem) 52%; }
+        .cue-row .sw-trigger { min-width: 0; min-height: 40px; padding: 0 1.75rem 0 0.5rem; font-size: var(--fs-small); background-position: calc(100% - 0.95rem) 52%, calc(100% - 0.6rem) 52%; }
         .cue-row .remove-btn { background: none; border: none; color: var(--paper-50); font-size: 1rem; width: var(--hit); padding: 0; }
         .cue-row .remove-btn:hover { color: var(--signal-red); }
 
@@ -6592,7 +6593,7 @@
 
         function renderBuilderCues() {
             const container = document.getElementById('clbCues');
-            const sceneOpts = allScenesData.map(s => `<option value="${escHtml(s.name)}">${escHtml(s.name)}</option>`).join('');
+            const sceneOpts = v => allScenesData.map(s => `<option value="${escHtml(s.name)}"${swOptColors(s.colors)}${s.name === v ? ' selected' : ''}>${escHtml(s.name)}</option>`).join('');
             container.innerHTML = cueListBuilderCues.map((cue, i) => `
                 <div class="cue-row">
                     <input type="text" class="field-input cue-time" value="${escHtml(cue.at)}"
@@ -6602,8 +6603,8 @@
                         <option value="chase"  ${cue.kind === 'chase' ? 'selected' : ''}>Chase</option>
                         <option value="action" ${cue.kind === 'action' ? 'selected' : ''}>Action</option>
                     </select>
-                    ${cue.kind === 'scene' ? `<select class="field-input" onchange="cueListBuilderCues[${i}].value = this.value">
-                        <option value="">— pick a scene —</option>${sceneOpts.replace(`value="${escHtml(cue.value)}"`, `value="${escHtml(cue.value)}" selected`)}
+                    ${cue.kind === 'scene' ? `<select class="field-input" data-swatch aria-label="Cue ${i + 1} scene" onchange="cueListBuilderCues[${i}].value = this.value">
+                        <option value="">— pick a scene —</option>${sceneOpts(cue.value)}
                     </select>` : cue.kind === 'chase' ? `<select class="field-input" id="clb-chase-${i}" onchange="cueListBuilderCues[${i}].value = this.value">
                         <option value="">— pick a chase —</option>
                     </select>` : `<input type="text" class="field-input" placeholder='blackout  or  strobe rate=8  or  fade target=0 duration=2'
@@ -6612,6 +6613,7 @@
                     <button type="button" class="remove-btn" onclick="removeBuilderCue(${i})" title="Remove cue ${i + 1}" aria-label="Remove cue ${i + 1}">✕</button>
                 </div>
             `).join('');
+            swatchPickersUpgrade(container);
             // Populate chase dropdowns lazily
             cueListBuilderCues.forEach((cue, i) => {
                 if (cue.kind === 'chase') populateChaseDropdown(`clb-chase-${i}`, cue.value);
