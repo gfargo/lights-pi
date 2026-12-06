@@ -95,6 +95,9 @@ test('editing keys need the timeline and, where it matters, a selection', () => 
     assert.equal(action(key('d', { mod: true }), tlCtx({ selection: 3 })), 'duplicate');
     assert.equal(action(key('a', { mod: true }), tlCtx()), 'select-all');
     assert.equal(action(key('N'), tlCtx()), 'add-cue');
+    assert.equal(action(key('m'), tlCtx()), 'add-marker');
+    assert.equal(action(key('M'), tlCtx({ live: 'running' })), 'add-marker');
+    assert.equal(TK.routeKey(key('m'), tlCtx({ typing: true })), null);
     assert.equal(action(key('p'), tlCtx({ selection: 1 })), 'preview-cue');
     assert.equal(TK.routeKey(key('p'), tlCtx({ selection: 2 })), null);
     assert.equal(action(key('['), tlCtx()), 'prev-cue');
@@ -108,6 +111,7 @@ test('editing keys need the timeline and, where it matters, a selection', () => 
     assert.equal(action(key('?'), tlCtx()), 'help');
     // With only the rig open (a cue stack's preview) they do nothing.
     assert.equal(TK.routeKey(key('n'), tlCtx({ timeline: false, rig: true })), null);
+    assert.equal(TK.routeKey(key('m'), tlCtx({ timeline: false, rig: true })), null);
     assert.equal(TK.routeKey(key('Delete'), tlCtx({ timeline: false, rig: true, selection: 1 })), null);
 });
 
