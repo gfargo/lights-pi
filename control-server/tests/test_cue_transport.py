@@ -63,3 +63,24 @@ def test_sleep_for():
 @pytest.mark.parametrize("raw,expected", [(1.5, 1.5), ("2", 2.0), (-1, None), ("x", None), (True, None), (float("nan"), None)])
 def test_parse_seconds(raw, expected):
     assert ct.parse_seconds(raw) == expected
+
+
+def _fx(at, action, effect=None):
+    return {"at_ms": at, "action": action, "parameters": {"effect": effect} if effect else {}}
+
+
+def test_effects_at_follows_starts_and_stops():
+    cues = [_fx(10, "start_effect", "Glow"), _fx(95_010, "start_effect", "Party Rainbow"),
+            _fx(123_172, "stop_effect", "party rainbow"), {"at_ms": 123_177, "action": "apply_palette"},
+            _fx(150_000, "start_effect", "Party Rainbow"), _fx(165_000, "stop_effect")]
+    assert ct.effects_at(cues, 0) == []
+    assert ct.effects_at(cues, 100_000) == ["glow", "party rainbow"]
+    assert ct.effects_at(cues, 123_177) == ["glow"]            # stopped by name, any case
+    assert ct.effects_at(cues, 155_000) == ["glow", "party rainbow"]
+    assert ct.effects_at(cues, 170_000) == []                  # a bare stop stops them all
+
+
+def test_effects_at_treats_all_as_every_effect():
+    cues = [_fx(0, "start_effect", "A"), _fx(5, "start_effect", "B"), _fx(9, "stop_effect", "all")]
+    assert ct.effects_at(cues, 8) == ["a", "b"]
+    assert ct.effects_at(cues, 9) == []

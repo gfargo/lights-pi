@@ -161,7 +161,9 @@ def _make_cue_list(client, cues, audio_file=None, name="Test List"):
 
 
 class TestPreviewRoute:
-    def test_applies_most_recent_cue(self, app_module, client, monkeypatch):
+    def test_replays_from_the_last_base_cue(self, app_module, client, monkeypatch):
+        # Preview shows what a run would have done by now, like a jump: the
+        # blackout and the strobe after it, not just the strobe.
         calls = []
         monkeypatch.setattr(
             app_module,
@@ -182,8 +184,10 @@ class TestPreviewRoute:
         data = r.get_json()
         assert data["success"] is True
         assert data["applied"]["action"] == "strobe"
-        assert len(calls) == 1
-        assert calls[0][0] == {"action": "strobe", "parameters": {"rate": 8}}
+        assert [c[0] for c in calls] == [
+            {"action": "blackout", "parameters": {}},
+            {"action": "strobe", "parameters": {"rate": 8}},
+        ]
 
     def test_boundary_at_exact_cue_timestamp(self, app_module, client, monkeypatch):
         monkeypatch.setattr(app_module, "execute_lighting_action", lambda *a, **k: None)
