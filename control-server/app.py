@@ -70,6 +70,7 @@ import cue_transport
 import effects
 import fixture_definitions
 import integrity
+import look_copy
 import mcp_tools
 import midi_engine
 import palettes
@@ -11937,6 +11938,85 @@ def record_palette(ref):
     data["palettes"] = [updated if p["id"] == palette["id"] else p for p in data["palettes"]]
     _save_palettes(data)
     return jsonify({"success": True, "palette": palettes.public(updated, _palette_stacks())})
+
+
+def _look_levels(ref: dict) -> tuple[dict | None, dict | None, str | None]:
+    """A scene's or palette's absolute levels {"channel": level}, plus the
+    palette itself when it is one. Error text when it's missing or empty."""
+    if ref["kind"] == "palette":
+        pal = palettes.find(_load_palettes()["palettes"], ref["name"])
+        if pal is None:
+            return None, None, f"Palette not found: {ref['name']}"
+        return dict(pal.get("values") or {}), pal, None
+    scene = _find_scene_element(ref["name"])
+    if scene is None:
+        return None, None, f"Scene not found: {ref['name']}"
+    levels = {str(ch): int(v) for ch, v in scene_to_channel_values(scene)}
+    if not levels:
+        return None, None, f"Scene {ref['name']} has no levels"
+    return levels, None, None
+
+
+@app.route("/api/looks/replace", methods=["POST"])
+def replace_look():
+    """Give an existing scene or palette another look's levels, keeping its
+    name, so every cue that uses it plays the new levels (#258).
+
+    Body: {"target": {"kind": "scene"|"palette", "name": "SW Finale"},
+           "source": {"kind": "scene"|"palette", "name": "Finale Green Sunlight"}}
+    A palette takes the source palette's kind and scope, or a scene's levels
+    as a full look on every fixture. A scene takes the source's levels on the
+    fixtures they cover; its fade-in is kept."""
+    body = request.get_json(silent=True) or {}
+    target, err = look_copy.clean_ref(body.get("target"), "target")
+    if not err:
+        source, err = look_copy.clean_ref(body.get("source"), "source")
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+    if look_copy.same_look(target, source):
+        return jsonify({"success": False, "error": "target and source are the same"}), 400
+    levels, src_palette, err = _look_levels(source)
+    if err:
+        return jsonify({"success": False, "error": err}), 404
+
+    if target["kind"] == "palette":
+        data, palette, missing = _palette_or_404(target["name"])
+        if missing:
+            return missing
+        if src_palette is not None:
+            patch = {"values": levels, "kind": src_palette["kind"], "scope": src_palette["scope"]}
+        else:
+            patch = {"values": levels, "kind": "look", "scope": {"groups": [], "fixtures": []}}
+        updated, perr = palettes.normalize(patch, existing=palette)
+        if perr:
+            return jsonify({"success": False, "error": perr}), 400
+        data["palettes"] = [updated if p["id"] == palette["id"] else p for p in data["palettes"]]
+        _save_palettes(data)
+        return jsonify({"success": True, "target": target, "source": source,
+                        "channels": len(updated["values"])})
+
+    pairs = look_copy.fixture_pairs(get_workspace_fixtures(), levels)
+    if not pairs:
+        return jsonify({"success": False, "error": f"{source['name']} has no levels on this rig's fixtures"}), 400
+    try:
+        with _WORKSPACE_LOCK:
+            tree = ET.parse(WORKSPACE_PATH)
+            engine = _engine_element(tree.getroot())
+            scene = _find_scene_function(engine, target["name"]) if engine is not None else None
+            if scene is None:
+                return jsonify({"success": False, "error": f"Scene not found: {target['name']}"}), 404
+            for fv in _find_children(scene, "FixtureVal"):
+                scene.remove(fv)
+            ns = "http://www.qlcplus.org/Workspace"
+            tag = f"{{{ns}}}FixtureVal" if scene.tag.startswith("{") else "FixtureVal"
+            for fid in sorted(pairs, key=lambda x: int(x) if x.isdigit() else x):
+                el = ET.SubElement(scene, tag, {"ID": fid})
+                el.text = look_copy.fixture_val_text(pairs[fid])
+            _atomic_write_tree(tree)
+        _bust_scene_swatch_cache()
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+    return jsonify({"success": True, "target": target, "source": source, "fixtures": len(pairs)})
 
 
 @app.route("/api/palettes/<ref>/apply", methods=["POST"])
