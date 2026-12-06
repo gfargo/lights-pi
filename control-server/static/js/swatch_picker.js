@@ -237,5 +237,40 @@
         return g ? groupColors(stageSort(g.fixtures, order), live) : [];
     }
 
-    return { normHex, luminance, isDim, chips, encode, decode, moveIndex, typeahead, colorName, describe, liveColors, groupColors, liveOptionColors, OFF };
+    /*
+     * Bring a picker's options up to date with a list fetched again from the
+     * server (a scene saved from a phone, a chase recoloured by the AI).
+     * *options* are the picker's [{value, label}]; *items* the fresh
+     * [{value, label, colors}], value already as the picker keys it (id or
+     * name, as a string). Returns { update: [{index, colors, label?}],
+     * add: [{value, label, colors}] }: new colours for options still on the
+     * list (and their new name when *renames*: keyed by id, so a rename shows),
+     * and items the picker doesn't have yet, in list order. Options the list
+     * no longer has are left alone: one may be the cue's saved, now missing,
+     * value, and placeholders ("— pick a scene —") aren't on any list.
+     */
+    function syncPlan(options, items, renames) {
+        const byValue = new Map();
+        (Array.isArray(items) ? items : []).forEach(it => {
+            if (it && it.value != null && !byValue.has(String(it.value))) byValue.set(String(it.value), it);
+        });
+        const have = new Set();
+        const update = [];
+        (Array.isArray(options) ? options : []).forEach((o, index) => {
+            const v = String(o && o.value != null ? o.value : '');
+            have.add(v);
+            const it = v !== '' && byValue.get(v);
+            if (!it) return;
+            const u = { index, colors: Array.isArray(it.colors) ? it.colors : [] };
+            if (renames && it.label != null && String(it.label) !== String(o.label)) u.label = String(it.label);
+            update.push(u);
+        });
+        const add = [];
+        for (const [v, it] of byValue) {
+            if (v !== '' && !have.has(v)) add.push({ value: v, label: String(it.label != null ? it.label : v), colors: Array.isArray(it.colors) ? it.colors : [] });
+        }
+        return { update, add };
+    }
+
+    return { normHex, luminance, isDim, chips, encode, decode, moveIndex, typeahead, colorName, describe, liveColors, groupColors, liveOptionColors, syncPlan, OFF };
 });
