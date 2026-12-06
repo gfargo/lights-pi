@@ -2104,10 +2104,29 @@ def _qlc_service_started_at() -> str:
     )
 
 
+def _restart_restore_values(current_values, saved_values, effect_channels):
+    """Pure decision for the restart restore, with effects running.
+
+    A restart zeroes QLC+'s output, but a running effect rewrites its own
+    channels within a frame, so "output already non-zero" says nothing about
+    the rest of the rig. Channels an effect owns are left out of both the
+    check and the write (the effect runner repaints them from _fx_base).
+    Returns the (channel, value) pairs to write, or None to leave it alone."""
+    owned = set(effect_channels or ())
+    rest = {ch: v for ch, v in (current_values or {}).items() if ch not in owned}
+    if not _should_restore_look(0, rest, saved_values):
+        return None
+    return [(ch, v) for ch, v in sorted(saved_values.items()) if ch not in owned]
+
+
 def _restore_after_qlc_restart():
     """QLC+ just (re)started — it transmits all-zeros until something sets a
     look, so an unattended crash-restart blacks the venue out exactly like a
-    reboot does. Re-apply the saved look once output is confirmed all-zero."""
+    reboot does. Re-apply the saved look once output is confirmed all-zero
+    (ignoring channels running effects own)."""
+    # The effect runner only sends channels whose level changed, so after a
+    # restart it would leave QLC+'s zeros on any it holds steady.
+    _fx_request_resend()
     saved = _load_last_look()
     if not saved:
         return
@@ -2118,11 +2137,13 @@ def _restore_after_qlc_restart():
     while time.time() < deadline:
         current = get_current_channel_values()
         if current:
-            # uptime_s=0: the fresh-start guard is the restart we just saw
-            if _should_restore_look(0, current, saved):
-                ok = set_channel_values(saved.items())
-                lit = sum(1 for v in saved.values() if v)
-                print(f"qlc-restart-restore: re-applied last look ({lit} lit channels) ok={ok}")
+            owned = set(_fx_base)
+            values = _restart_restore_values(current, saved, owned)
+            if values is not None:
+                ok = set_channel_values(values) if values else True
+                lit = sum(1 for _, v in values if v)
+                under = f", {len(owned)} channels left to running effects" if owned else ""
+                print(f"qlc-restart-restore: re-applied last look ({lit} lit channels{under}) ok={ok}")
             else:
                 print("qlc-restart-restore: output already non-zero, leaving it alone")
             return
@@ -11936,6 +11957,7 @@ EFFECTS_FRAME_S = 0.04            # 25 frames a second, like the audio effects
 _fx_running: dict = {}            # effect id -> {"effect", "plan", "channels", "started"}
 _fx_base: dict = {}               # channel -> level underneath the running effects
 _fx_task = None
+_fx_resend_gen = 0                # bumped to make the runner resend every channel
 _fx_taps: list = []
 _fx_tap_bpm: float | None = None
 
@@ -12060,9 +12082,13 @@ async def _run_effects_async() -> None:
     cycles: dict = {}
     anchors: dict = {}   # eid → where its cycles count from on a beat clock
     last_t = time.time()
+    resend_gen = _fx_resend_gen
     try:
         while True:
             now = time.time()
+            if resend_gen != _fx_resend_gen:   # QLC+ restarted: what we sent is gone
+                resend_gen = _fx_resend_gen
+                last_sent.clear()
             if not _fx_running:
                 last_sent.clear()
                 cycles.clear()
@@ -12103,6 +12129,12 @@ async def _run_effects_async() -> None:
         raise
     except Exception as exc:
         print(f"[effects] error: {type(exc).__name__}: {exc}")
+
+
+def _fx_request_resend() -> None:
+    """Have the effect runner send every channel again on its next frame."""
+    global _fx_resend_gen
+    _fx_resend_gen += 1
 
 
 def _fx_ensure_task() -> None:
