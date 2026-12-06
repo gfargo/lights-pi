@@ -551,7 +551,8 @@
         .sw-list.sheet .sw-opt { min-height: var(--hit); }
         .sw-opt .sw-chips { width: 6.5rem; }
         .sw-opt .sw-chip { width: 14px; height: 14px; }
-        .sw-opt.active { background: var(--ink-3); color: var(--paper); }
+        /* The highlighted row: ink-3 alone is 1.1:1 on the list, so it gets an outline (5:1) too. */
+        .sw-opt.active { background: var(--ink-3); color: var(--paper); outline: 1px solid var(--paper-50); outline-offset: -1px; }
         .sw-opt[aria-selected="true"] { color: var(--paper); box-shadow: inset 2px 0 0 var(--amber-tungsten); }
         .sw-opt[aria-disabled="true"] { opacity: 0.45; cursor: default; }
         .sw-group { padding: 0.5rem 0.75rem 0.2rem; font-size: var(--fs-meta); color: var(--paper-50); }
@@ -6504,7 +6505,10 @@
                 const el = e.target.closest('.sw-opt');
                 if (el && e.pointerType === 'mouse') swActivate(+el.dataset.i, false);
             });
-            document.body.appendChild(list);
+            // Inside a modal dialog (aria-modal), screen readers hide everything
+            // outside it, so the list goes in the dialog. .modal has no
+            // transform, so position:fixed still places it against the window.
+            (btn.closest('[aria-modal="true"]') || document.body).appendChild(list);
             swState = { btn, sel, list, items, active: -1, buffer: '', timer: null };
             // A live picker fetches what the rig shows now and recolours the open list.
             if (sel.dataset.swatchLive) swLiveFetch(1000).then(ok => { if (ok) swLiveColor(sel); });
@@ -6946,7 +6950,7 @@
             const cur = stk.state && stk.state.current ? stk.state.current.id : null;
             const nxt = stk.state && stk.state.next ? stk.state.next.id : null;
             body.innerHTML = stk.cues.map((c, i) => `
-                <div class="stk-row${c.id === cur ? ' is-current' : ''}${c.id === nxt ? ' is-next' : ''}" data-i="${i}">
+                <div class="stk-row${c.id === cur ? ' is-current' : ''}${c.id === nxt ? ' is-next' : ''}" data-i="${i}" role="group" aria-label="Cue ${escHtml(String(c.number))}${c.label ? ' · ' + escHtml(c.label) : ''}">
                     <button type="button" class="stk-grip" data-grip="${i}" aria-label="Move cue ${escHtml(String(c.number))}${c.label ? ' ' + escHtml(c.label) : ''}. Arrow keys move it up or down." title="Drag to move">⠿</button>
                     <label class="stk-f stk-num"><span>Cue</span><input class="field-input" inputmode="decimal" value="${escHtml(String(c.number))}" data-k="number" aria-label="Cue number"></label>
                     <label class="stk-f stk-label"><span>Label</span><input class="field-input" value="${escHtml(c.label || '')}" data-k="label" maxlength="200" placeholder="What it is"></label>
