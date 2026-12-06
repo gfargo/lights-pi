@@ -243,6 +243,7 @@ def create_cue_list(
 
       Optional:
         "groups": ["key-lights"]                # restrict to these groups
+        "note":   "on the guitar solo"          # shown in Show mode (200 chars max)
 
     Example — 30-second YouTube intro:
 

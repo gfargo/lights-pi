@@ -1,0 +1,128 @@
+// Tests for static/js/show_upcoming.js. Run: node --test control-server/tests/js/*.test.js
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const SU = require(path.join(__dirname, '..', '..', 'static', 'js', 'show_upcoming.js'));
+
+const pal = (at_ms, palette, extra = {}) => ({ at_ms, action: 'apply_palette', parameters: { palette }, groups: null, ...extra });
+const SW = [
+    pal(0, 'SW Intro'),
+    pal(30000, 'SW Verse'),
+    pal(60000, 'SW Solo'),
+    pal(195000, 'SW Devil', { groups: ['front', 'back'], parameters: { palette: 'SW Devil', fade_ms: 1500 } }),
+    { at_ms: 240000, action: 'blackout', parameters: {}, groups: null },
+    pal(250000, 'SW Outro', { note: 'on the last chord' }),
+];
+
+test('clock and countdown', () => {
+    assert.equal(SU.clock(0), '0:00');
+    assert.equal(SU.clock(83000), '1:23');
+    assert.equal(SU.clock(83999), '1:23');
+    assert.equal(SU.clock(-5000), '0:00');
+    assert.equal(SU.clock(4500000), '75:00');
+    assert.equal(SU.countdown(83000), 'in 1:23');
+    assert.equal(SU.countdown(82100), 'in 1:23');      // rounds up
+    assert.equal(SU.countdown(1), 'in 0:01');          // never "in 0:00" before it fires
+    assert.equal(SU.countdown(-20), 'in 0:00');
+});
+
+test('seconds', () => {
+    assert.equal(SU.seconds(3000), '3 s');
+    assert.equal(SU.seconds(1500), '1.5 s');
+    assert.equal(SU.seconds(0), '');
+    assert.equal(SU.seconds(undefined), '');
+});
+
+test('listCueLabel names each action', () => {
+    assert.equal(SU.listCueLabel(pal(0, 'SW Devil')), 'Palette: SW Devil');
+    assert.equal(SU.listCueLabel({ action: 'activate_scene', parameters: { scene: 'Wash' } }), 'Wash');
+    assert.equal(SU.listCueLabel({ action: 'start_chase', parameters: { chase: 'Run' } }), 'Chase: Run');
+    assert.equal(SU.listCueLabel({ action: 'stop_effect', parameters: {} }), 'Stop effects');
+    assert.equal(SU.listCueLabel({ action: 'blackout' }), 'Blackout');
+    assert.equal(SU.listCueLabel({ action: 'strobe', parameters: { rate: 12 } }), 'Strobe 12 Hz');
+    assert.equal(SU.listCueLabel({ action: 'mystery', parameters: {} }), 'mystery');
+    assert.equal(SU.listCueLabel({ action: 'blackout', label: 'Lights out' }), 'Lights out');
+});
+
+test('listIndexAt', () => {
+    assert.equal(SU.listIndexAt(SW, -1), -1);
+    assert.equal(SU.listIndexAt(SW, 0), 0);
+    assert.equal(SU.listIndexAt(SW, 111000), 2);
+    assert.equal(SU.listIndexAt(SW, 195000), 3);       // a cue fires at its own time
+    assert.equal(SU.listIndexAt(SW, 999999), 5);
+    assert.equal(SU.listIndexAt([], 10), -1);
+});
+
+test('listUpcoming before the start lists every cue, no countdown', () => {
+    const { current, rows } = SU.listUpcoming(SW, 0, false);
+    assert.equal(current, -1);
+    assert.equal(rows.length, 6);
+    assert.equal(rows[0].number, '1');
+    assert.equal(rows[0].time, 'at 0:00');
+    assert.ok(rows.every(r => r.countdown === ''));
+});
+
+test('listUpcoming mid-song drops fired cues and counts down to the next', () => {
+    // 1:51 into the song, as in the screenshot: cue 3 is up, cue 4 at 3:15.
+    const { current, rows } = SU.listUpcoming(SW, 111000, true);
+    assert.equal(current, 2);
+    assert.deepEqual(rows.map(r => r.number), ['4', '5', '6']);
+    assert.equal(rows[0].label, 'Palette: SW Devil');
+    assert.equal(rows[0].time, 'at 3:15');
+    assert.equal(rows[0].countdown, 'in 1:24');
+    assert.equal(rows[0].detail, 'front, back · 1.5 s fade');
+    assert.equal(rows[1].countdown, '');
+    assert.equal(rows[2].note, 'on the last chord');
+});
+
+test('listUpcoming after the last cue is empty', () => {
+    assert.deepEqual(SU.listUpcoming(SW, 300000, true).rows, []);
+    assert.deepEqual(SU.listUpcoming([], 0, false).rows, []);
+    assert.deepEqual(SU.listUpcoming(null, 0, true).rows, []);
+});
+
+test('listUpcoming keys change when a cue fires', () => {
+    const before = SU.listUpcoming(SW, 59999, true).rows[0].key;
+    const after = SU.listUpcoming(SW, 60000, true).rows[0].key;
+    assert.notEqual(before, after);
+});
+
+const STACK = [
+    { id: 'a', number: 1, number_text: '1', label: 'Preset', fade_ms: 3000 },
+    { id: 'b', number: 2, number_text: '2', label: 'Sunset', note: "on 'goodnight'", fade_ms: 0, delay_ms: 1000 },
+    { id: 'c', number: 2.5, number_text: '2.5', label: '', fade_ms: 1500, follow_ms: 2000 },
+    { id: 'd', number: 3, label: 'Out', fade_ms: 5000, follow_ms: 0 },
+];
+
+test('stackCueTiming', () => {
+    assert.equal(SU.stackCueTiming(STACK[0]), 'fade 3 s');
+    assert.equal(SU.stackCueTiming(STACK[1]), 'wait 1 s · snap');
+    assert.equal(SU.stackCueTiming(STACK[2]), 'fade 1.5 s · follows after 2 s');
+    assert.equal(SU.stackCueTiming(STACK[3]), 'fade 5 s · follows on');
+});
+
+test('stackUpcoming from the next cue to the end', () => {
+    const rows = SU.stackUpcoming(STACK, 'b', true);
+    assert.deepEqual(rows.map(r => r.number), ['2', '2.5', '3']);
+    assert.equal(rows[0].note, "on 'goodnight'");
+    assert.equal(rows[1].label, 'Untitled cue');
+    assert.equal(rows[2].number, '3');                 // number_text missing → number
+});
+
+test('stackUpcoming before the first GO, at the end, and after an edit elsewhere', () => {
+    assert.equal(SU.stackUpcoming(STACK, null, false).length, 4);
+    assert.equal(SU.stackUpcoming(STACK, null, true).length, 0);
+    const lone = SU.stackUpcoming(STACK, 'zz', true, { id: 'zz', number: 9, label: 'New' });
+    assert.deepEqual(lone.map(r => r.label), ['New']);
+    assert.deepEqual(SU.stackUpcoming(null, 'zz', true), []);
+});
+
+test('shouldSnap: a fired cue always snaps; a hand scroll gets its time', () => {
+    assert.equal(SU.shouldSnap({ nextChanged: true, lastTouchMs: 1000, nowMs: 1500, scrollTop: 300 }), true);
+    assert.equal(SU.shouldSnap({ nextChanged: false, lastTouchMs: 1000, nowMs: 3000, scrollTop: 300 }), false);
+    assert.equal(SU.shouldSnap({ nextChanged: false, lastTouchMs: 1000, nowMs: 6000, scrollTop: 300 }), true);
+    assert.equal(SU.shouldSnap({ nextChanged: false, lastTouchMs: 1000, nowMs: 6000, scrollTop: 0 }), false);
+    assert.equal(SU.shouldSnap({ nextChanged: false, lastTouchMs: 0, nowMs: 6000, scrollTop: 40 }), true);
+    assert.equal(SU.shouldSnap({ nextChanged: false, lastTouchMs: 1000, nowMs: 2500, holdMs: 1000, scrollTop: 40 }), true);
+});
