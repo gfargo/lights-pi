@@ -153,7 +153,8 @@
         const min = Math.min(r, g, b);
         const sat = max === 0 ? 0 : (max - min) / max;
         const dim = max < 0.45 ? 'dim ' : '';
-        if (sat < 0.12) return max < 0.15 ? 'off' : dim + 'white';
+        // Pale tints (Lights ON's #ffdcdc) read as white, not as their hue.
+        if (sat < 0.2) return max < 0.15 ? 'off' : dim + 'white';
         let hue;
         const d = max - min;
         if (max === r) hue = ((g - b) / d + 6) % 6;
@@ -169,16 +170,17 @@
         return dim + 'red';
     }
 
-    /** "2 fixtures: red, blue": what a screen reader hears for an option's chips. */
-    function describe(colors) {
+    /** "2 fixtures: red, blue" (or "4 steps: …" with unit 'step'): what a screen reader hears for an option's chips. */
+    function describe(colors, unit) {
         const list = Array.isArray(colors) ? colors : [];
+        const noun = unit || 'fixture';
         if (!list.length) return '';
         const names = [];
         for (const c of list) {
             const n = colorName(c);
             if (!names.includes(n)) names.push(n);
         }
-        return `${list.length} fixture${list.length === 1 ? '' : 's'}: ${names.join(', ')}`;
+        return `${list.length} ${noun}${list.length === 1 ? '' : 's'}: ${names.join(', ')}`;
     }
 
     return { normHex, luminance, isDim, chips, encode, decode, moveIndex, typeahead, colorName, describe, OFF };

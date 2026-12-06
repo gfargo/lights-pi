@@ -8035,11 +8035,67 @@ async def _mock_chase_run(function_id: int, chase_info: dict, gen: int) -> None:
 # ------------------------------- endpoints ----------------------------------
 
 
+def _dominant_color(colors: list) -> str | None:
+    """The colour most of a look's fixtures show ("#rrggbb"), first seen on a
+    tie; None when every fixture is dark or has no colour."""
+    counts: dict = {}
+    for c in colors or []:
+        if c and c != "#000000":
+            counts[c] = counts.get(c, 0) + 1
+    if not counts:
+        return None
+    best = max(counts.values())
+    return next(c for c in counts if counts[c] == best)
+
+
+def _chase_step_colors(chase_element, scene_elems: dict, workspace_mtime: float, fixtures: list) -> list:
+    """One colour per chase step, in step order: the main colour of the
+    step's scene (None for a dark step or a scene that no longer exists)."""
+    steps = []
+    for step in _find_children(chase_element, "Step"):
+        number = step.get("Number", "0")
+        scene_id = (step.get("Values") or (step.text or "")).strip()
+        steps.append((int(number) if number.isdigit() else 0, scene_id))
+    steps.sort(key=lambda x: x[0])
+    out = []
+    for _n, scene_id in steps:
+        sid = int(scene_id) if scene_id.isdigit() else scene_id
+        elem = scene_elems.get(sid)
+        colors = _get_scene_colors(sid, elem, workspace_mtime, fixtures=fixtures) if elem is not None else []
+        out.append(_dominant_color(colors))
+    return out
+
+
 @app.route("/api/chases", methods=["GET"])
 def list_chases():
-    """List all chases (Chaser functions) in the loaded workspace."""
+    """List all chases (Chaser functions) in the loaded workspace.
+
+    ?colors=1 adds "colors" to each chase: one "#rrggbb" (or null) per step,
+    for the swatch pickers. Off by default: tap tempo fetches this list on
+    every tap."""
     try:
-        return jsonify({"chases": get_workspace_chases()})
+        chases = get_workspace_chases()
+        if request.args.get("colors") and chases:
+            root = _workspace_root()
+            engine = _engine_element(root)
+            fixtures = get_workspace_fixtures(root=root)
+            try:
+                mtime = WORKSPACE_PATH.stat().st_mtime
+            except OSError:
+                mtime = 0.0
+            scene_elems = dict(_iter_scene_functions(engine)) if engine is not None else {}
+            funcs = {}
+            for func in (_engine_functions(engine) if engine is not None else []):
+                if func.get("Type") == "Chaser":
+                    fid = func.get("ID", "")
+                    funcs[int(fid) if fid.isdigit() else fid] = func
+            for c in chases:
+                try:
+                    func = funcs.get(c["id"])
+                    c["colors"] = _chase_step_colors(func, scene_elems, mtime, fixtures) if func is not None else []
+                except Exception:
+                    c["colors"] = []
+        return jsonify({"chases": chases})
     except Exception as e:
         return jsonify({"error": str(e), "chases": []}), 500
 

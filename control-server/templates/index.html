@@ -5564,6 +5564,7 @@
             if (label) btn.setAttribute('aria-label', label);
             btn.dataset.swKey = sel.id || label;
             btn._swSelect = sel;
+            sel._swTrigger = btn;
             sel.classList.add('sw-native');
             sel.tabIndex = -1;
             sel.setAttribute('aria-hidden', 'true');
@@ -5577,12 +5578,18 @@
             swSync(btn);
         }
 
+        // After code replaces a picker's options (the chase lists fill in late).
+        function swatchPickerRefresh(sel) {
+            if (sel && sel._swTrigger) swSync(sel._swTrigger);
+            else if (sel && sel.hasAttribute('data-swatch') && sel.parentElement) swatchPickersUpgrade(sel.parentElement);
+        }
+
         function swSync(btn) {
             const sel = btn._swSelect;
             const opt = sel.options[sel.selectedIndex];
             const colors = swOptColorsOf(opt);
             btn.innerHTML = `${colors.length ? swChipsHtml(colors, SW_CHIPS_TRIGGER) : ''}<span class="sw-label">${escHtml(opt ? opt.text : '')}</span>`;
-            btn.title = colors.length ? `${opt.text}: ${SwatchPicker.describe(colors)}` : (opt ? opt.text : '');
+            btn.title = colors.length ? `${opt.text}: ${SwatchPicker.describe(colors, sel.dataset.swatch)}` : (opt ? opt.text : '');
             btn.disabled = sel.disabled;
         }
 
@@ -5605,7 +5612,7 @@
                 el.setAttribute('aria-selected', String(opt.selected));
                 if (opt.disabled) el.setAttribute('aria-disabled', 'true');
                 el.innerHTML = `${swChipsHtml(colors, SW_CHIPS_LIST)}<span class="sw-label">${escHtml(opt.text)}</span>`;
-                if (colors.length) el.title = SwatchPicker.describe(colors);
+                if (colors.length) el.title = SwatchPicker.describe(colors, sel.dataset.swatch);
                 el.dataset.i = items.length;
                 parent.appendChild(el);
                 items.push({ opt, el });
@@ -6605,7 +6612,7 @@
                     </select>
                     ${cue.kind === 'scene' ? `<select class="field-input" data-swatch aria-label="Cue ${i + 1} scene" onchange="cueListBuilderCues[${i}].value = this.value">
                         <option value="">— pick a scene —</option>${sceneOpts(cue.value)}
-                    </select>` : cue.kind === 'chase' ? `<select class="field-input" id="clb-chase-${i}" onchange="cueListBuilderCues[${i}].value = this.value">
+                    </select>` : cue.kind === 'chase' ? `<select class="field-input" id="clb-chase-${i}" data-swatch="step" aria-label="Cue ${i + 1} chase" onchange="cueListBuilderCues[${i}].value = this.value">
                         <option value="">— pick a chase —</option>
                     </select>` : `<input type="text" class="field-input" placeholder='blackout  or  strobe rate=8  or  fade target=0 duration=2'
                                   value="${escHtml(cue.value)}"
@@ -6624,10 +6631,11 @@
             const el = document.getElementById(elementId);
             if (!el) return;
             try {
-                const r = await fetch('/api/chases');
+                const r = await fetch('/api/chases?colors=1');
                 const data = await r.json();
                 el.innerHTML = `<option value="">— pick a chase —</option>` +
-                    (data.chases || []).map(c => `<option value="${escHtml(c.name)}" ${c.name === currentValue ? 'selected' : ''}>${escHtml(c.name)}</option>`).join('');
+                    (data.chases || []).map(c => `<option value="${escHtml(c.name)}"${swOptColors(c.colors)} ${c.name === currentValue ? 'selected' : ''}>${escHtml(c.name)}</option>`).join('');
+                swatchPickerRefresh(el);
             } catch (e) { console.error(e); }
         }
 
@@ -7118,7 +7126,7 @@
             const value = kind === 'scene'
                 ? `<select id="tlInsValue" class="field-input" data-swatch onchange="timelineEditValue(this.value)"><option value="">— pick a scene —</option>${sceneOpts}</select>`
                 : kind === 'chase'
-                    ? `<select id="tlInsValue" class="field-input" onchange="timelineEditValue(this.value)"><option value="">— pick a chase —</option></select>`
+                    ? `<select id="tlInsValue" class="field-input" data-swatch="step" onchange="timelineEditValue(this.value)"><option value="">— pick a chase —</option></select>`
                     : kind === 'palette'
                         ? `<select id="tlInsValue" class="field-input" data-swatch onchange="timelineEditValue(this.value)"><option value="">— pick a palette —</option>${palOpts}</select>`
                         : kind === 'effect_start'

@@ -2,7 +2,7 @@
 _palette_colors (the "colors" field of /api/scenes and /api/palettes)."""
 import xml.etree.ElementTree as ET
 
-from app import _palette_colors, _rgb_hex, _scene_colors
+from app import _chase_step_colors, _dominant_color, _palette_colors, _rgb_hex, _scene_colors
 
 RGB_PAR = {"id": 0, "name": "Par", "universe": 0, "address": 0, "channels": 4}
 RGB_PAR_2 = {"id": 1, "name": "Par 2", "universe": 0, "address": 7, "channels": 4}
@@ -72,3 +72,31 @@ class TestSceneColors:
     def test_empty_scene(self, monkeypatch):
         monkeypatch.setattr("app._fixture_channels_info", info)
         assert _scene_colors(_scene({}), fixtures=[RGB_PAR]) == []
+
+
+class TestDominantColor:
+    def test_most_common_wins(self):
+        assert _dominant_color(["#ff0000", "#0000ff", "#0000ff", None]) == "#0000ff"
+
+    def test_tie_goes_to_first_seen(self):
+        assert _dominant_color(["#ff0000", "#0000ff"]) == "#ff0000"
+
+    def test_dark_and_missing_are_ignored(self):
+        assert _dominant_color(["#000000", "#000000", "#00ff00"]) == "#00ff00"
+
+    def test_all_dark_is_none(self):
+        assert _dominant_color(["#000000", None]) is None
+        assert _dominant_color([]) is None
+
+
+class TestChaseStepColors:
+    def test_one_per_step_in_step_order(self, monkeypatch):
+        monkeypatch.setattr("app._fixture_channels_info", info)
+        red = _scene({0: "0,255,1,255,2,0,3,0", 1: "0,255,1,255,2,0,3,0"})
+        blue = _scene({0: "0,255,1,0,2,0,3,255"})
+        chase = ET.Element("Function", {"ID": "9", "Type": "Chaser"})
+        ET.SubElement(chase, "Step", {"Number": "1", "Values": "11"})
+        ET.SubElement(chase, "Step", {"Number": "0", "Values": "10"})
+        ET.SubElement(chase, "Step", {"Number": "2", "Values": "99"})   # scene gone
+        colors = _chase_step_colors(chase, {10: red, 11: blue}, 12345.0, [RGB_PAR, RGB_PAR_2])
+        assert colors == ["#ff0000", "#0000ff", None]

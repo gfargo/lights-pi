@@ -56,6 +56,8 @@ test('colorName: rough names for primaries, whites and dim colours', () => {
     assert.equal(SP.colorName('#ff00ff'), 'magenta');
     assert.equal(SP.colorName('#ff8000'), 'orange');
     assert.equal(SP.colorName('#ffffff'), 'white');
+    assert.equal(SP.colorName('#ffdcdc'), 'white');
+    assert.equal(SP.colorName('#c8c8ff'), 'cool white');
     assert.equal(SP.colorName('#ffa757'), 'warm white');
     assert.equal(SP.colorName('#400000'), 'dim red');
     assert.equal(SP.colorName('#000000'), 'off');
@@ -66,6 +68,7 @@ test('describe: fixture count and distinct colour names', () => {
     assert.equal(SP.describe(['#ff0000', '#ff0000', '#0000ff']), '3 fixtures: red, blue');
     assert.equal(SP.describe(['#ffffff']), '1 fixture: white');
     assert.equal(SP.describe([]), '');
+    assert.equal(SP.describe(['#ff0000', null, '#0000ff', '#ff0000'], 'step'), '4 steps: red, off, blue');
 });
 
 test('moveIndex: arrows step, skipping disabled options and stopping at the ends', () => {
