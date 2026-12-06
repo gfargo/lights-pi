@@ -1270,6 +1270,13 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.26.0 — Chat tools.** The in-app Chat now has the same 91 tools as
+the MCP server, and a **Chat tools** setting on the Diagnostics tab picks
+which it may use: **Operator** (the default: run the show, no deleting or
+raw DMX), **Show builder** (everything) or your own set. The Show tab asks
+the Pi for status far less often, and a cue moves to its new place as
+soon as you type its number.
+
 **v2.25.0 — Programming the show.** The Cue lists tab is now **Show**,
 with hand-run cue stacks first: build one by tapping scenes in run order,
 drag cues to reorder, or turn a timeline into a stack. A **virtual rig**
