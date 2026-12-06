@@ -129,3 +129,27 @@ test('SHORTCUTS lists Space first', () => {
     assert.equal(TK.SHORTCUTS[0][0], 'Space');
     for (const [k, what] of TK.SHORTCUTS) { assert.ok(k && what); }
 });
+
+test('isTextEntry: only fields with their own text undo', () => {
+    assert.equal(TK.isTextEntry({ tagName: 'INPUT', type: 'text' }), true);
+    assert.equal(TK.isTextEntry({ tagName: 'TEXTAREA' }), true);
+    assert.equal(TK.isTextEntry({ tagName: 'DIV', isContentEditable: true }), true);
+    assert.equal(TK.isTextEntry({ tagName: 'SELECT' }), false);
+    assert.equal(TK.isTextEntry({ tagName: 'INPUT', type: 'checkbox' }), false);
+    assert.equal(TK.isTextEntry({ tagName: 'BUTTON' }), false);
+    assert.equal(TK.isTextEntry(null), false);
+});
+
+test('undo and redo', () => {
+    assert.equal(action(key('z', { mod: true }), tlCtx()), 'undo');
+    assert.equal(action(key('Z', { mod: true, shift: true }), tlCtx()), 'redo');
+    assert.equal(action(key('y', { mod: true }), tlCtx()), 'redo');
+    // From a select (typing, but no text undo of its own) they still work.
+    assert.equal(action(key('z', { mod: true }), tlCtx({ typing: true, textEntry: false })), 'undo');
+    // In a text field ⌘Z is the field's.
+    assert.equal(TK.routeKey(key('z', { mod: true }), tlCtx({ typing: true, textEntry: true })), null);
+    assert.equal(TK.routeKey(key('z'), tlCtx()), null);
+    assert.equal(TK.routeKey(key('z', { mod: true, alt: true }), tlCtx()), null);
+    // Only with the timeline open.
+    assert.equal(TK.routeKey(key('z', { mod: true }), tlCtx({ timeline: false, rig: true })), null);
+});

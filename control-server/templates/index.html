@@ -2345,6 +2345,8 @@
                     <div class="tl-head-actions">
                         <span id="tlDirty" class="tl-dirty" hidden>Unsaved changes</span>
                         <button class="btn-ghost btn-tiny" onclick="timelineToStack()" title="Copy this timeline's scenes, in order, into a cue stack you run with GO. The timeline stays as it is.">Make a cue stack</button>
+                        <button id="tlUndo" class="btn-ghost btn-tiny" onclick="timelineUndo()" disabled aria-label="Undo" title="Undo the last change (⌘/Ctrl Z)" aria-keyshortcuts="Control+Z Meta+Z">↶ Undo</button>
+                        <button id="tlRedo" class="btn-ghost btn-tiny" onclick="timelineRedo()" disabled aria-label="Redo" title="Redo (⇧⌘/Ctrl Z or Ctrl Y)" aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y">↷ Redo</button>
                         <button id="tlRevert" class="btn-ghost btn-tiny" onclick="revertTimeline()" disabled>Revert</button>
                         <button id="tlSave" class="btn-primary btn-tiny" onclick="saveTimeline()" disabled title="Save (⌘/Ctrl S)" aria-keyshortcuts="Control+S Meta+S">Save</button>
                     </div>
@@ -3247,6 +3249,7 @@
     <script src="/socket.io/socket.io.js"></script>
     <script src="/static/js/audio_cues.js"></script>
     <script src="/static/js/timeline_keys.js"></script>
+    <script src="/static/js/undo_history.js"></script>
     <script>
         /* ── DOM refs ── */
         const commandInput = document.getElementById('commandInput');
@@ -6471,6 +6474,9 @@
                     errorKeys: new Set(),
                 };
                 tl.cues = tl.saved.map(c => ({ ...c, parameters: { ...c.parameters } }));
+                tl.hist = UndoHistory.createHistory({ limit: 100 });
+                tl.hist.reset(tlSnapshot());
+                tlHistUI();
                 document.getElementById('cuelistsList').hidden = true;
                 document.querySelector('#cuelists-tab > .cuelists-header').hidden = true;
                 document.getElementById('cuelistEditor').hidden = false;
@@ -6525,14 +6531,15 @@
 
         function revertTimeline() {
             if (!tl || !tl.dirty) return;
-            if (!confirm('Throw away the changes since the last save?')) return;
+            // No confirm: ⌘/Ctrl Z brings the changes back.
             tl.cues = tl.saved.map(c => ({ ...c, key: tlNewKey(), parameters: { ...c.parameters } }));
             tl.selected.clear();
             tl.errorKeys.clear();
             tlSetDirty(false);
+            tlCommit();
             tlRender();
             tlRenderInspector();
-            tlSetStatus('Reverted to the saved version.');
+            tlSetStatus('Reverted to the last save. ⌘/Ctrl Z brings the changes back.');
         }
 
         async function saveTimeline() {
@@ -6570,6 +6577,7 @@
                 const selectedSig = new Set(ed.cues.filter(c => ed.selected.has(c.key)).map(c => `${Math.round(c.at_ms)}|${c.action}|${JSON.stringify(c.parameters)}`));
                 ed.cues = ed.saved.map(c => ({ ...c, parameters: { ...c.parameters } }));
                 ed.selected = new Set(ed.cues.filter(c => selectedSig.has(`${c.at_ms}|${c.action}|${JSON.stringify(c.parameters)}`)).map(c => c.key));
+                ed.hist.rebase(tlSnapshot());
                 tlSetDirty(false);
                 tlRender(); tlRenderInspector();
                 tlSetStatus('Saved.');
@@ -6884,7 +6892,56 @@
             tlChanged();
         }
 
-        function tlChanged() { tlSetDirty(true); tlRender(); }
+        function tlChanged(tag) { tlSetDirty(true); tlCommit(tag); tlRender(); }
+
+        /* ── undo / redo (static/js/undo_history.js) ──
+           Every change goes through tlChanged (or the drag's end), which
+           commits a snapshot; undo and redo put an earlier one back. The
+           history lives on `tl`, so it goes when the timeline closes. */
+        function tlSnapshot() { return { cues: JSON.stringify(tl.cues), selected: [...tl.selected] }; }
+
+        function tlCommit(tag) {
+            if (!tl || !tl.hist) return;
+            tl.hist.commit(tlSnapshot(), tag, performance.now());
+            tlHistUI();
+        }
+
+        function tlHistUI() {
+            if (!tl || !tl.hist) return;
+            document.getElementById('tlUndo').disabled = !tl.hist.canUndo();
+            document.getElementById('tlRedo').disabled = !tl.hist.canRedo();
+        }
+
+        // Unsaved or not, by comparing with the last save (undo can land back on it).
+        function tlRefreshDirty() {
+            const api = (cues) => JSON.stringify([...cues].sort((a, b) => a.at_ms - b.at_ms).map(tlToApi));
+            tlSetDirty(api(tl.cues) !== api(tl.saved));
+        }
+
+        function tlRestore(snap) {
+            tl.cues = JSON.parse(snap.cues);
+            const keys = new Set(tl.cues.map(c => c.key));
+            tl.selected = new Set(snap.selected.filter(k => keys.has(k)));
+            for (const k of [...tl.errorKeys]) if (!keys.has(k)) tl.errorKeys.delete(k);
+            tlRefreshDirty();
+            tlRender(); tlRenderInspector(); tlHistUI();
+        }
+
+        function timelineUndo() {
+            if (!tl || !tl.hist || tl.dragging) return;
+            const snap = tl.hist.undo();
+            if (!snap) { tlSetStatus('Nothing to undo.'); return; }
+            tlRestore(snap);
+            tlSetStatus(`Undone.${tl.hist.canRedo() ? ' ⇧⌘/Ctrl Z redoes it.' : ''}`);
+        }
+
+        function timelineRedo() {
+            if (!tl || !tl.hist || tl.dragging) return;
+            const snap = tl.hist.redo();
+            if (!snap) { tlSetStatus('Nothing to redo.'); return; }
+            tlRestore(snap);
+            tlSetStatus('Redone.');
+        }
 
         /* ── selection + edit commands ── */
         function tlSelect(key, additive) {
@@ -6901,7 +6958,7 @@
             tl.cues = tl.cues.filter(c => !tl.selected.has(c.key));
             tl.selected.clear();
             tlChanged(); tlRenderInspector();
-            tlSetStatus(`Deleted ${n} cue${n === 1 ? '' : 's'}. Save to keep the change, or Revert.`);
+            tlSetStatus(`Deleted ${n} cue${n === 1 ? '' : 's'}. ⌘/Ctrl Z undoes it; Save keeps the change.`);
         }
 
         function timelineDuplicate() {
@@ -6935,7 +6992,7 @@
             const d = Math.max(deltaMs, -minAt);
             if (!d) return;
             sel.forEach(c => { c.at_ms += d; });
-            tlChanged(); tlRenderInspector();
+            tlChanged('nudge'); tlRenderInspector();   // a run of arrow presses is one undo step
         }
 
         /* ── preview + scrub ── */
@@ -7757,7 +7814,7 @@
                 if (!d.pending) {
                     tl.dragging = false;
                     const moved = [...d.orig.entries()].some(([k, v]) => { const c = tl.cues.find(x => x.key === k); return c && c.at_ms !== v; });
-                    if (moved) tlSetDirty(true);
+                    if (moved) { tlSetDirty(true); tlCommit(); }
                     tlRender(); tlRenderInspector();
                 } else if (tl.selected.size > 1 && tl.selected.has(d.key)) {
                     tlSelect(d.key, false);   // plain click inside a multi-selection picks just that cue
@@ -7837,6 +7894,7 @@
                 timeline: !!tl && !ed.hidden && ed.offsetParent !== null,   // open, and its tab is showing
                 rig: !!rp.open,
                 typing: TimelineKeys.isTypingTarget(target),
+                textEntry: TimelineKeys.isTextEntry(target),
                 overlay: !!document.querySelector('.modal.open, #moreSheet.open, #groupsDrawer.open'),
                 menu: !document.getElementById('tlMenu').hidden,
                 selection: tl ? tl.selected.size : 0,
@@ -7859,6 +7917,8 @@
             const sc = document.getElementById('tlScroller');
             switch (r.action) {
                 case 'save': if (tl.dirty) saveTimeline(); break;
+                case 'undo': timelineUndo(); break;
+                case 'redo': timelineRedo(); break;
                 case 'close-menu': tlCloseMenu(); break;
                 case 'rig-deselect': rigPreviewSelect(null); break;
                 case 'select-none': timelineSelectNone(); sc.focus({ preventScroll: true }); break;

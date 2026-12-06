@@ -42,6 +42,7 @@
      *   timeline    the timeline editor is open and on screen
      *   rig         the virtual rig drawer is open
      *   typing      focus is in a text field (isTypingTarget)
+     *   textEntry   focus is where ⌘Z undoes typing (isTextEntry)
      *   overlay     a modal, sheet or drawer covers the page
      *   menu        the cue's context menu is open
      *   selection   number of selected cues
@@ -55,6 +56,12 @@
         if (!ctx || ctx.overlay || (!ctx.timeline && !ctx.rig)) return null;
 
         if (ctx.timeline && key.mod && !key.alt && lower(k) === 's') return { action: 'save' };
+
+        // Undo / redo: ⌘/Ctrl Z, ⇧⌘/Ctrl Z, Ctrl Y. Not in a text field, which has its own.
+        if (ctx.timeline && key.mod && !key.alt && !ctx.textEntry) {
+            if (lower(k) === 'z') return { action: key.shift ? 'redo' : 'undo' };
+            if (lower(k) === 'y' && !key.shift) return { action: 'redo' };
+        }
 
         if (k === 'Escape') {
             if (ctx.menu) return { action: 'close-menu' };
@@ -137,6 +144,23 @@
         return Math.max(0, Math.min(Number.isFinite(totalMs) ? totalMs : to, to));
     }
 
+    /**
+     * True when the focused element has its own text undo (text inputs,
+     * textareas, contenteditable): ⌘Z there undoes the typing, not the timeline.
+     * A select or checkbox has none, so ⌘Z after picking a scene undoes the pick.
+     */
+    function isTextEntry(el) {
+        if (!el) return false;
+        if (el.isContentEditable) return true;
+        const tag = String(el.tagName || '').toUpperCase();
+        if (tag === 'TEXTAREA') return true;
+        if (tag === 'INPUT') {
+            const type = String(el.type || 'text').toLowerCase();
+            return !NON_TEXT_INPUTS.has(type) && type !== 'checkbox' && type !== 'radio';
+        }
+        return false;
+    }
+
     function lower(k) { return typeof k === 'string' ? k.toLowerCase() : ''; }
 
     // For the hint line and the shortcuts list in the editor.
@@ -151,6 +175,8 @@
         ['⌘/Ctrl D', 'Duplicate the selected cues'],
         ['⌘/Ctrl A', 'Select every cue'],
         ['⌘/Ctrl S', 'Save'],
+        ['⌘/Ctrl Z', 'Undo the last change'],
+        ['⇧⌘/Ctrl Z', 'Redo (Ctrl Y too)'],
         ['+ − F', 'Zoom in, out, fit'],
         ['V', 'Open or close the virtual rig'],
         ['Enter', 'Select the focused cue (Shift: add it to the selection)'],
@@ -158,5 +184,5 @@
         ['?', 'Show or hide this list'],
     ];
 
-    return { isTypingTarget, routeKey, neighbourCue, stepCursor, SHORTCUTS };
+    return { isTypingTarget, isTextEntry, routeKey, neighbourCue, stepCursor, SHORTCUTS };
 });
