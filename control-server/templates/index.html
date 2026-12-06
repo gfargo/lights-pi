@@ -3454,7 +3454,6 @@
     </section>
 
     <!-- Socket.IO client — served by flask-socketio at this path -->
-    <script src="/socket.io/socket.io.js"></script>
     <script src="/static/js/audio_cues.js"></script>
     <script src="/static/js/timeline_keys.js"></script>
     <script src="/static/js/undo_history.js"></script>
@@ -12303,9 +12302,16 @@
         let _onsetTimer = null;
 
         function _getSocket() {
+            // Live mic updates come over the Pi's event stream (SSE). The page
+            // used to load a Socket.IO client the server never served, so the
+            // meter, tempo and hits never moved.
             if (_socket) return _socket;
-            if (typeof io === 'undefined') return null;
-            _socket = io({ transports: ['websocket', 'polling'] });
+            if (typeof EventSource === 'undefined') return null;
+            const es = new EventSource('/api/events?filter=audio');
+            _socket = {
+                on(name, fn) { es.addEventListener(name, (e) => { try { fn(JSON.parse(e.data)); } catch (err) {} }); },
+                close() { es.close(); },
+            };
             _socket.on('audio_bpm', function(data) {
                 const el = document.getElementById('audioBpmDisplay');
                 if (el) el.textContent = (data.bpm > 0 ? data.bpm.toFixed(1) : '—') + ' BPM';
