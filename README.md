@@ -1270,6 +1270,13 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.29.1 — Snap to the music.** Suggest cues finds where the sound itself
+changes (brighter, bass in, busier), not just where it gets louder. It
+estimates tempo section by section, and **Snap to the music** moves a cue
+to the strongest moment nearby. Audio react's flash gains a **vibrate**
+fade: each hit flickers as it fades back to the look underneath, longer
+and deeper for harder hits, optionally using the strobe channel.
+
 **v2.29.0 — Programming to the song.** The cue list timeline works like a
 DAW: Space plays and pauses (the virtual rig and song, or a cue list already
 running), the keyboard steps through cues and moves them, and ⌘/Ctrl Z undoes
