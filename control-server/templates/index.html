@@ -6912,8 +6912,8 @@
                         <button class="btn-primary btn-tiny" onclick="palAct(${p.id}, 'apply')">Apply</button>
                         <button class="btn-ghost btn-tiny" onclick="lookEdOpen('palette', '${escJsAttr(p.name)}')" title="Change its levels fixture by fixture">${BTN_ICON.edit}Edit</button>
                         <button class="btn-ghost btn-tiny" onclick="palAct(${p.id}, 'record')" title="Replace its levels with what the rig shows now">${BTN_ICON.update}Update</button>
-                        <button class="btn-ghost btn-tiny" onclick="palRename(${p.id}, '${escJsAttr(p.name)}')">${BTN_ICON.rename}Rename</button>
-                        <button class="btn-ghost btn-tiny pal-del" onclick="palDelete(${p.id}, '${escJsAttr(p.name)}', ${users.length})" aria-label="Delete ${escHtml(p.name)}">✕</button>
+                        <button class="btn-ghost btn-tiny" onclick="palRename(${p.id}, '${escJsAttr(p.name)}')" title="Give it a new name">${BTN_ICON.rename}Rename</button>
+                        <button class="btn-ghost btn-tiny pal-del" onclick="palDelete(${p.id}, '${escJsAttr(p.name)}', ${users.length})" aria-label="Delete ${escHtml(p.name)}" title="Delete ${escHtml(p.name)}">✕</button>
                     </div>
                 </div>`;
             }).join('');
