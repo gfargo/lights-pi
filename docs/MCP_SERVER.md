@@ -45,7 +45,7 @@ English and re-running it through another LLM would be wasted latency.
 
 ## Tool Catalog
 
-All 92 tools are defined in [mcp-server/server.py](../mcp-server/server.py).
+All 94 tools are defined in [mcp-server/server.py](../mcp-server/server.py).
 
 ### The in-app Chat agent uses this catalog (#201)
 
@@ -59,7 +59,7 @@ tools Chat gets is a setting: Diagnostics → **Chat tools**, or
 | Preset | What Chat can use |
 |---|---|
 | **Operator** (default) | Read anything; run scenes, cue lists, cue stacks, chases, effects, palettes, audio; pre-show check and snapshot saving. No deletes, no create/update of show structure, no workspace switching, no raw DMX. |
-| **Show builder** | All 92 tools. |
+| **Show builder** | All 94 tools. |
 | **Custom** | Per-section and per-tool choices. A tool with no saved choice follows its operator-safe flag. |
 
 `PUT /api/chat/tools` takes `{"preset": "operator" | "builder" | "custom",
@@ -173,6 +173,41 @@ cue at its time. Sync-mode only: the user runs their audio in OBS / Logic
 | `resume_cue_list`     | Carry on from the paused time; re-applies the current look    |
 | `seek_cue_list`       | Jump a running list to `at`, keeping it playing or paused     |
 | `stop_cue_list`       | Halt playback; fixtures hold their last fired state           |
+| `attach_cue_list_audio` | Attach a song: the Pi stores it and computes its waveform    |
+| `detach_cue_list_audio` | Remove the song and waveform (`keep_waveform=True`: song only) |
+
+**Attaching a song over MCP** (#224). `attach_cue_list_audio(cue_list, file)`
+does in one call what the timeline's **Audio → Attach…** does in a browser:
+the Pi stores the song for the virtual rig and computes the waveform the
+timeline draws, so a show-building agent can give each timeline its music.
+MCP can't carry a binary file, so the song arrives one of three ways:
+
+- `file="/home/riversway/music/track5.mp3"`: a file already on the Pi (copy
+  it with `scp`). Paths must be under the service user's home, `/tmp`,
+  `/media`, `/mnt` or `/srv`.
+- `file="https://…/track5.mp3"`: a URL the Pi downloads.
+- `data_base64="…"`: the bytes themselves, for short clips (10 MB by default,
+  `CUE_AUDIO_BASE64_MAX_MB`).
+
+The same checks as a browser upload apply: the format comes from the file's
+content (WAV, MP3, AAC/M4A, FLAC, Ogg, WebM), at most `CUE_AUDIO_MAX_MB`
+(100 MB), and it's refused if less than 256 MB would stay free. The waveform
+follows the browser's rule (50 ms steps, coarser for songs over 12.5 minutes
+so there are at most 15,000 buckets; 80 ms for a 20-minute track).
+
+Decoding anything but WAV needs **ffmpeg on the Pi**, which isn't part of
+provisioning yet: `sudo apt install --no-install-recommends ffmpeg`. Without
+it, WAV still works and other formats get a 501 saying so. The decode runs
+inside the call, about 15–25 s for a 20-minute song on a Pi 3 (the Python
+bucketing alone measured 13.5 s), and yields to other requests every ~25 ms.
+One song decodes at a time; a second attach gets 409 until it finishes. The
+MCP call waits up to 15 minutes. While it runs, the bucketing shares the CPU
+with the live cue runner, so attach songs while building a show rather than
+during one.
+
+`describe_cue_list` returns an `audio` block: `attached`, `name`,
+`duration_ms`/`duration`, and `on_pi`, which is `song_and_waveform` (drawn
+and played), `waveform_only` (drawn, plays silently), `song_only` or `none`.
 
 Cue stacks (#140) are the hand-fired model: numbered cues stepped through
 with GO, each fading in over its own time. See [CUE_STACKS.md](CUE_STACKS.md).

@@ -6,6 +6,7 @@ Also provides direct fixture/group controls with QLC+ WebSocket integration
 """
 
 import asyncio
+import base64
 import collections
 import concurrent.futures
 import contextlib
@@ -76,6 +77,7 @@ import qlc_watchdog
 import show_snapshot
 import show_state
 import system_checks
+import waveform
 from audio_engine import _engine as _audio_engine
 from audio_engine import bpm_to_interval_ms
 from event_bus import EventBus, format_sse, parse_filter
@@ -8901,11 +8903,14 @@ def list_active_cue_lists():
 
 @app.route("/api/cue_lists/<cl_id_or_name>", methods=["GET"])
 def describe_cue_list(cl_id_or_name):
-    """Return a single cue list's full definition plus runtime status."""
+    """Return a single cue list's full definition plus runtime status and
+    what the Pi holds of its song ("audio")."""
     _, cl = _find_cue_list(cl_id_or_name)
     if cl is None:
         return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
-    return jsonify({"success": True, "cue_list": _serialize_cue_list(cl, include_runtime=True)})
+    out = _serialize_cue_list(cl, include_runtime=True)
+    out["audio"] = _cue_list_audio_info(cl)
+    return jsonify({"success": True, "cue_list": out})
 
 
 @app.route("/api/cue_lists", methods=["POST"])
@@ -10007,6 +10012,272 @@ def delete_cue_list_waveform(cl_id_or_name):
     cl["audio_file"] = None
     _save_cue_lists(data)
     return jsonify({"success": True, "audio_file": None})
+
+
+# Songs attached over MCP (#224). An agent has no browser to decode the song
+# in, so the Pi fetches the file (a path on the Pi, a URL, or base64 for a
+# short clip), checks it like PUT /audio does, decodes it into the same
+# waveform the browser would make (waveform.py), and stores both.
+#
+# The decode runs inside the request, not as a background job: ffmpeg's
+# output is read through eventlet's green pipe and the bucketing yields to
+# the hub between 32 KB chunks (about 25 ms each on a Pi 3), so other requests keep being served while it
+# runs. One decode at a time; a second attach gets 409 until the first ends.
+CUE_AUDIO_BASE64_MAX_BYTES = int(float(os.environ.get("CUE_AUDIO_BASE64_MAX_MB", "10")) * 1024 * 1024)
+CUE_AUDIO_DECODE_TIMEOUT_S = float(os.environ.get("CUE_AUDIO_DECODE_TIMEOUT_S", "600"))
+CUE_AUDIO_FETCH_TIMEOUT_S = 120
+# Where a path on the Pi may point. The file must also sniff as audio.
+CUE_AUDIO_IMPORT_ROOTS = (Path.home(), Path("/tmp"), Path("/media"), Path("/mnt"), Path("/srv"))
+_cue_audio_decode_lock = threading.Lock()
+
+
+class _AttachError(Exception):
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+def _cooperative_pause() -> None:
+    """Let the eventlet hub run other greenlets (a no-op without eventlet)."""
+    if _eventlet_active():
+        import eventlet
+        eventlet.sleep(0)
+
+
+def _ffmpeg_path() -> str | None:
+    return os.environ.get("CUE_AUDIO_FFMPEG") or shutil.which("ffmpeg")
+
+
+def _attach_source(body) -> tuple[str, str]:
+    """Which of path / url / data_base64 the attach body gives, as (kind, value)."""
+    if not isinstance(body, dict):
+        raise _AttachError("Body must be a JSON object")
+    given = [(k, body.get(k)) for k in ("path", "url", "data_base64") if body.get(k) not in (None, "")]
+    if len(given) != 1:
+        raise _AttachError("Give exactly one of path (a file on the Pi), url, or data_base64")
+    kind, value = given[0]
+    if not isinstance(value, str):
+        raise _AttachError(f"{kind} must be a string")
+    return kind, value.strip()
+
+
+def _import_path_allowed(path: Path) -> bool:
+    """True when a resolved path sits under one of CUE_AUDIO_IMPORT_ROOTS."""
+    for root in CUE_AUDIO_IMPORT_ROOTS:
+        try:
+            root = root.resolve()
+        except OSError:
+            continue
+        if path == root or root in path.parents:
+            return True
+    return False
+
+
+def _attach_default_name(kind: str, value: str) -> str:
+    """A display name for the song when the caller gave none."""
+    if kind == "path":
+        return Path(value).name
+    if kind == "url":
+        return Path(urllib.parse.unquote(urllib.parse.urlparse(value).path)).name
+    return ""
+
+
+def _check_audio_room(length: int) -> None:
+    limit_mb = CUE_AUDIO_MAX_BYTES // (1024 * 1024)
+    if length > CUE_AUDIO_MAX_BYTES:
+        raise _AttachError(f"The song is larger than {limit_mb} MB (CUE_AUDIO_MAX_MB)", 413)
+    free = shutil.disk_usage(CUE_AUDIO_DIR).free
+    if free - length < CUE_AUDIO_MIN_FREE_BYTES:
+        raise _AttachError(f"Not enough space on the Pi for this song ({free // (1024 * 1024)} MB free)", 507)
+
+
+def _write_chunks(tmp: Path, chunks) -> int:
+    """Write an iterable of byte chunks to tmp, enforcing the size limit."""
+    written = 0
+    with open(tmp, "wb") as out:
+        for chunk in chunks:
+            if not chunk:
+                continue
+            written += len(chunk)
+            if written > CUE_AUDIO_MAX_BYTES:
+                raise _AttachError(
+                    f"The song is larger than {CUE_AUDIO_MAX_BYTES // (1024 * 1024)} MB (CUE_AUDIO_MAX_MB)", 413)
+            out.write(chunk)
+            _cooperative_pause()
+    if written == 0:
+        raise _AttachError("The song is empty")
+    return written
+
+
+def _read_file_chunks(path: Path):
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(256 * 1024)
+            if not chunk:
+                return
+            yield chunk
+
+
+def _fetch_attach_source(kind: str, value: str, tmp: Path) -> int:
+    """Copy the song into tmp from a path, URL or base64. Returns its size."""
+    if kind == "path":
+        src = Path(value).expanduser()
+        if not src.is_absolute():
+            raise _AttachError("path must be absolute (a file on the Pi)")
+        try:
+            src = src.resolve(strict=True)
+        except OSError:
+            raise _AttachError(f"No such file on the Pi: {value}", 404) from None
+        if not _import_path_allowed(src):
+            roots = ", ".join(str(r) for r in CUE_AUDIO_IMPORT_ROOTS)
+            raise _AttachError(f"path must be under one of: {roots}", 403)
+        if not src.is_file():
+            raise _AttachError(f"Not a file: {value}")
+        _check_audio_room(src.stat().st_size)
+        return _write_chunks(tmp, _read_file_chunks(src))
+    if kind == "url":
+        import requests
+        parsed = urllib.parse.urlparse(value)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise _AttachError("url must be an http:// or https:// address")
+        try:
+            resp = requests.get(value, stream=True, timeout=(10, CUE_AUDIO_FETCH_TIMEOUT_S))
+        except requests.RequestException as e:
+            raise _AttachError(f"Couldn't fetch the song: {e}", 502) from None
+        with resp:
+            if resp.status_code != 200:
+                raise _AttachError(f"Fetching the song failed: HTTP {resp.status_code}", 502)
+            length = resp.headers.get("Content-Length")
+            if length and length.isdigit():
+                _check_audio_room(int(length))
+            try:
+                written = _write_chunks(tmp, resp.iter_content(64 * 1024))
+            except requests.RequestException as e:
+                raise _AttachError(f"Fetching the song failed: {e}", 502) from None
+        _check_audio_room(0)
+        return written
+    try:
+        raw = base64.b64decode(value, validate=True)
+    except (ValueError, TypeError):
+        raise _AttachError("data_base64 isn't valid base64") from None
+    if len(raw) > CUE_AUDIO_BASE64_MAX_BYTES:
+        limit = CUE_AUDIO_BASE64_MAX_BYTES // (1024 * 1024)
+        raise _AttachError(f"base64 songs are limited to {limit} MB; use path or url for longer songs", 413)
+    _check_audio_room(len(raw))
+    return _write_chunks(tmp, [raw])
+
+
+def _decode_waveform(path: Path, ext: str) -> dict:
+    ffmpeg = _ffmpeg_path()
+    if ffmpeg:
+        return waveform.decode_ffmpeg(path, ffmpeg, pause=_cooperative_pause,
+                                      timeout_s=CUE_AUDIO_DECODE_TIMEOUT_S)
+    if ext == "wav":
+        return waveform.decode_wav(path, pause=_cooperative_pause)
+    raise _AttachError(
+        f"The Pi can't decode {ext.upper()} without ffmpeg. Install it on the Pi "
+        "(sudo apt install --no-install-recommends ffmpeg) or attach a WAV.", 501)
+
+
+@app.route("/api/cue_lists/<cl_id_or_name>/audio/attach", methods=["POST"])
+def attach_cue_list_audio(cl_id_or_name):
+    """Attach a song to a cue list in one call: store the file and a waveform
+    the Pi computes from it (the browser's bucketing rule).
+
+    Body: {"path": "/home/pi/song.mp3"} or {"url": "https://…"} or
+    {"data_base64": "…"}, plus an optional "name" to show for the song.
+    Same checks as PUT /audio (format from content, CUE_AUDIO_MAX_MB, 256 MB
+    left free) and PUT /waveform (bucket limits). Non-WAV songs need ffmpeg.
+    """
+    request.max_content_length = CUE_AUDIO_BASE64_MAX_BYTES * 4 // 3 + 64 * 1024
+    _, cl = _find_cue_list(cl_id_or_name)
+    if cl is None:
+        return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
+    body = request.get_json(silent=True)
+    if not _cue_audio_decode_lock.acquire(blocking=False):
+        return jsonify({"success": False, "error": "Another song is being attached; try again when it finishes"}), 409
+    CUE_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = CUE_AUDIO_DIR / f".attach-{int(cl['id'])}-{uuid.uuid4().hex}.part"
+    started = time.monotonic()
+    try:
+        kind, value = _attach_source(body)
+        written = _fetch_attach_source(kind, value, tmp)
+        with open(tmp, "rb") as f:
+            ext = _sniff_audio(f.read(16))
+        if ext is None:
+            raise _AttachError("That doesn't look like a WAV, MP3, AAC/M4A, FLAC, Ogg or WebM file", 415)
+        try:
+            wave_data = _decode_waveform(tmp, ext)
+        except waveform.DecodeError as e:
+            raise _AttachError(str(e), 422) from None
+        name = str(body.get("name") or "").strip() or _attach_default_name(kind, value) or f"song.{ext}"
+        clean, err = _validate_waveform({"audio_file": name, **wave_data})
+        if err:
+            raise _AttachError(err, 422)
+        # The decode can take a while: re-read the store so edits made
+        # meanwhile aren't lost, and stop if the cue list went away.
+        data, cl = _find_cue_list(cl["id"])
+        if cl is None:
+            raise _AttachError(f"Cue list not found: {cl_id_or_name}", 404)
+        song = f"cue_list_{int(cl['id'])}.song.{ext}"
+        old = _stored_audio_path(cl)
+        _atomic_write_text(_waveform_sidecar_path(cl["id"]), json.dumps(clean))
+        os.replace(tmp, CUE_AUDIO_DIR / song)
+        if old is not None and old.name != song:
+            old.unlink(missing_ok=True)
+        cl["audio_file"] = clean["audio_file"]
+        cl["audio_stored"] = song
+        _save_cue_lists(data)
+    except _AttachError as e:
+        return jsonify({"success": False, "error": str(e)}), e.status
+    except OSError as e:
+        log.warning("cue_audio_attach_failed", cue_list_id=cl["id"], error=str(e))
+        return jsonify({"success": False, "error": f"Couldn't store the song: {e}"}), 500
+    finally:
+        tmp.unlink(missing_ok=True)
+        _cue_audio_decode_lock.release()
+    took = round(time.monotonic() - started, 1)
+    log.info("cue_audio_attached", cue_list_id=cl["id"], bytes=written, format=ext,
+             buckets=len(clean["peaks"]), seconds=took)
+    return jsonify({
+        "success": True,
+        "cue_list": {"id": cl["id"], "name": cl["name"]},
+        "audio": _cue_list_audio_info(cl),
+        "seconds": took,
+    })
+
+
+def _cue_list_audio_info(cl: dict) -> dict:
+    """What describe_cue_list says about the song: whether one is attached,
+    its name and length, and whether the Pi holds the file, the waveform, or
+    both (a waveform alone draws the timeline but plays nothing)."""
+    song = _cue_list_audio_source(cl)
+    wave_data = _load_waveform_sidecar(cl["id"])
+    duration = wave_data["audio_duration_ms"] if wave_data else None
+    if song is not None and wave_data is not None:
+        holds = "song_and_waveform"
+    elif song is not None:
+        holds = "song_only"
+    elif wave_data is not None:
+        holds = "waveform_only"
+    else:
+        holds = "none"
+    info = {
+        "attached": bool(cl.get("audio_file") or song or wave_data),
+        "name": cl.get("audio_file"),
+        "duration_ms": duration,
+        "duration": _format_time_ms(duration) if duration else None,
+        "on_pi": holds,
+        "song_on_pi": song is not None,
+        "waveform_on_pi": wave_data is not None,
+    }
+    if song is not None:
+        info["format"] = song.suffix.lstrip(".")
+        info["bytes"] = song.stat().st_size
+    if wave_data is not None:
+        info["resolution_ms"] = wave_data["resolution_ms"]
+        info["waveform_buckets"] = len(wave_data["peaks"])
+    return info
 
 
 # =============================================================================

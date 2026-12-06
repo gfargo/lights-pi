@@ -95,6 +95,8 @@ TOOLS: dict[str, tuple[str, bool]] = {
     "create_cue_list": ("cue_lists", False),
     "update_cue_list": ("cue_lists", False),
     "delete_cue_list": ("cue_lists", False),
+    "attach_cue_list_audio": ("cue_lists", False),
+    "detach_cue_list_audio": ("cue_lists", False),
     # Cue stacks
     "list_cue_stacks": ("cue_stacks", True),
     "describe_cue_stack": ("cue_stacks", True),
@@ -401,7 +403,8 @@ def _get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
     return _transport("GET", path, None, params)
 
 
-def _post(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+def _post(path: str, payload: dict[str, Any] | None = None,
+          timeout: float | None = None) -> dict[str, Any]:
     return _transport("POST", path, payload or {}, None)
 
 

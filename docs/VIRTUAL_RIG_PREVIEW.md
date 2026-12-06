@@ -53,6 +53,11 @@ whether it's saved on the Pi.
   Pi too, so you only do it once.
 - A file placed by hand in `~/.qlcplus/audio/` under the cue list's audio name
   is played too.
+- An MCP agent attaches a song with `attach_cue_list_audio`: the Pi stores
+  the file and computes the waveform itself (non-WAV songs need ffmpeg on
+  the Pi). `POST /api/cue_lists/<id>/audio/attach` with `path`, `url` or
+  `data_base64` is the route behind it. See
+  [MCP_SERVER.md](MCP_SERVER.md#cue-lists-audio-synced-show-programming).
 - `lightsctl.sh backup` includes `~/.qlcplus`, so songs are backed up and
   restored with everything else, and backups grow by their size.
 
