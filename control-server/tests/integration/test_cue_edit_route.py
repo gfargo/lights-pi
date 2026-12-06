@@ -195,6 +195,7 @@ def test_openai_path(flask_client, monkeypatch):
     assert sent[0]["tool_choice"] == "required"
     assert sent[0]["model"] == "gpt-test"
     assert sent[0]["max_completion_tokens"] == 4096 and "max_tokens" not in sent[0]
+    assert "reasoning_effort" not in sent[0]  # gpt-test is not a reasoning model
     assert sent[0]["messages"][0]["content"].startswith("You edit one cue")
 
 
@@ -326,3 +327,54 @@ def test_context_carries_library_colours(flask_client, provider):
     drift = next(e for e in ctx["rig"]["effects"] if e["name"] == "Drift")
     assert drift["colors"] == ["#0040ff", "#00c0ff"] and drift["type"] == "color_cycle"
     assert {p["name"] for p in ctx["rig"]["palettes"]} == {"Ice", "Ember"}
+
+
+def test_openai_reasoning_model_turns_reasoning_off(flask_client, monkeypatch):
+    """gpt-6 / gpt-5 models refuse tools on Chat Completions unless reasoning_effort is 'none'."""
+    import app as app_module
+
+    monkeypatch.setattr(app_module, "_AI_FAILOVER_CHAIN", ["openai"])
+    monkeypatch.setattr(app_module, "_OPENAI_MODEL", "gpt-6-luna")
+    monkeypatch.setattr(app_module, "_OPENAI_API_KEY", "k")
+    monkeypatch.delenv("OPENAI_EDIT_MODEL", raising=False)
+    sent = []
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        sent.append(json)
+        call = {"id": "c1", "type": "function",
+                "function": {"name": "propose_cue",
+                             "arguments": '{"palette": "Ice", "summary": "Ice."}'}}
+        return _Resp({"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [call]},
+                                   "finish_reason": "tool_calls"}]})
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    client, _ = flask_client
+    cl_id = _setup(client)
+    body = _ok(client.post(f"/api/cue_lists/{cl_id}/cues/1/suggest_edit", json={"prompt": "cold"}))
+    assert body["cue"]["parameters"]["palette"] == "Ice"
+    assert sent[0]["reasoning_effort"] == "none"
+
+
+def test_openai_refusal_reason_reaches_the_user(flask_client, monkeypatch):
+    import app as app_module
+
+    monkeypatch.setattr(app_module, "_AI_FAILOVER_CHAIN", ["openai"])
+    monkeypatch.setattr(app_module, "_OPENAI_MODEL", "gpt-4.1")
+    monkeypatch.setattr(app_module, "_OPENAI_API_KEY", "k")
+    monkeypatch.delenv("OPENAI_EDIT_MODEL", raising=False)
+
+    class _Bad:
+        status_code = 400
+
+        def json(self):
+            return {"error": {"message": "Unsupported parameter: 'foo'"}}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        raise requests.HTTPError("400 Client Error: Bad Request", response=_Bad())
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    client, _ = flask_client
+    cl_id = _setup(client)
+    r = client.post(f"/api/cue_lists/{cl_id}/cues/1/suggest_edit", json={"prompt": "cold"})
+    assert r.status_code >= 400
+    assert "Unsupported parameter: 'foo'" in r.get_json()["error"]

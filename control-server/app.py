@@ -13987,6 +13987,15 @@ def _anthropic_chat_loop(messages: list, tools: list, model: str, api_key: str, 
 # OpenAI tool-calling loop (parallel path)
 # ----------------------------------------------------------------------------
 
+def _openai_error_detail(e) -> str:
+    """OpenAI's own reason for a refused request, e.g. an unsupported parameter."""
+    try:
+        msg = ai_models.api_error_message(e.response.json())
+    except Exception:
+        return ""
+    return f" ({msg})" if msg else ""
+
+
 def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max_iters: int = 10,
                       system: str | None = None, tool_choice: str | None = None,
                       stop_when=None) -> dict:
@@ -14075,6 +14084,7 @@ def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max
                     # max_tokens is refused by OpenAI's reasoning models;
                     # max_completion_tokens works for those and gpt-4.1 alike.
                     "max_completion_tokens": 4096,
+                    **ai_models.openai_extra_params(model),
                     **({"tool_choice": "required" if tool_choice == "any" else tool_choice}
                        if tool_choice else {}),
                 },
@@ -14090,7 +14100,7 @@ def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max
                 "messages": messages,
                 "tool_calls": tool_calls_made,
                 "stop_reason": "error",
-                "error": f"OpenAI API error: {e}",
+                "error": f"OpenAI API error: {e}" + _openai_error_detail(e),
                 "should_failover": _is_failover_error(e),
                 "http_status": http_status,
             }
