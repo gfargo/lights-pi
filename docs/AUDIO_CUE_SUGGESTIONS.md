@@ -38,6 +38,14 @@ Nothing goes to the rig and nothing is saved until you add the cues and press
    too: Few (only the clearest, at most one every 80 s on average), Some
    (one every 40 s) or Many (one every 20 s); within that the strongest win.
 
+   Drops and changes have **Land**: *On the hit* (the default), or *Where
+   it cuts out before*. Songs in a show often switch with a breath of
+   near-silence before the next one lands, and a cue usually belongs where
+   the old one stops. A drop or change with a short dip (up to 6 s, at
+   least 8 dB under the level before it and coming back up as far) then
+   lands where the dip starts; one without stays on its hit. The count in
+   brackets says how many have a dip, and the hover gives both times.
+
    | Layer | What it adds | On a build |
    |---|---|---|
    | **Scene** | Change to a scene, with a fade | Fades across the whole build |
@@ -86,8 +94,9 @@ Cue sheets give rough times ("about 11:25, the clouds come in"). Type the
 rough time into a cue's **Time** and press **Snap to the music**, or put the
 cursor near the moment and press **Find the change near the cursor** (then
 **+ Cue at cursor**). Either moves to the strongest drop, pull-back, change,
-or build start or peak within 6 s, weighed by its size and by how far it is,
-and the status line says what it found. With nothing like that nearby it
+build start or peak, or the start of a dip just before a drop or change,
+within 6 s, weighed by its size and by how far it is, and the status line
+says what it found. With nothing like that nearby it
 takes the biggest smaller bump in the sound, then the strongest hit within
 1.5 s. It uses the same analysis as Suggest cues, so it works from the
 stored waveform too (coarser, loudness only).
@@ -161,9 +170,10 @@ there's nothing to install or build:
 | What changed | The 5 s after against the 5 s before: ±3 dB louder/quieter, ±0.3 octave brighter/darker, a band ±5 dB against the rest (bass/mids/highs in or out), 1.5× busier or calmer; the three biggest | `describeChange` |
 | Sweeps | Brightness climbing ≥ 1 octave over ≥ 6 s without falling back ½ octave, with the loudness within 4 dB | `analyse` |
 | Bursts | Three or more drops and pull-backs each within 15 s of the next → the biggest; overlapping builds → the bigger; builds 3 s apart with no drop between → one | `mergeBursts` |
+| Dip before | Up to 6 s back from a drop or change, the quietest point of the 0.3 s level; a dip when it is ≥ 8 dB under the 3 s before it and the moment comes back up as far, starting where the level first fell 3 dB under. Still quiet 6 s back is a quiet passage, not a dip | `dipBefore` |
 | Ending | A pull-back in the last 20 s (or tenth) that falls below −40 dB or 20 dB under the track's typical level | `splitEnding` |
 | Tempo per section | Cut at the strongest drops, pull-backs and changes into stretches ≥ 30 s; `estimateTempo` on each; join neighbours within 4%; half/double from comb scores on the found grid (off-beats ≥ 85% of the beats; alternate beats ≥ 60% weaker) | `tempoSections` |
-| Snap | Candidates within 6 s, weighed size × (1 − ½(distance / 6 s)²); else a local peak of the novelty curve ≥ 0.5; else the strongest onset within 1.5 s | `snapToHint` |
+| Snap | Candidates within 6 s (a dip's start at 0.95 of its moment's size), weighed size × (1 − ½(distance / 6 s)²); else a local peak of the novelty curve ≥ 0.5; else the strongest onset within 1.5 s | `snapToHint` |
 | Cues | Analysis + mapping → suggestions, de-duplicated and capped at 400 | `proposeCues` |
 
 Tests: `node --test control-server/tests/js/*.test.js` (synthetic click
@@ -183,9 +193,18 @@ or peak is within 3 s of it:
 | | Landmarks found | Drops, pull-backs, builds and changes | Snap from the landmark time |
 |---|---|---|---|
 | Before (#200) | 34 / 43 | 127 (1.7 a minute) | n/a |
-| After (#227) | 39 / 43 | 124 (1.7 a minute) | 39 / 43 (76 / 86 from 3 s off) |
+| After (#227) | 39 / 43 | 124 (1.7 a minute) | 39 / 43 (75 / 86 from 3 s off) |
 
-The songs are not in the repository.
+A second check used 25 song switches placed by hand in six of the tracks
+(not read off any analysis), counting a dip's start as found too:
+
+| | Switches found | Snap from the switch time |
+|---|---|---|
+| Before (#200) | 18 / 25 | n/a |
+| After (#227) | 21 / 25 | 20 / 25 (38 / 50 from 3 s off) |
+
+The four left are 3.5–5 s off, not missing. The songs are not in the
+repository.
 
 ## Libraries considered
 

@@ -880,6 +880,36 @@
         return out;
     }
 
+    // A short dip just before a moment: the music cutting out for a breath
+    // before the next song or section lands. Looks back up to `lookMs` for
+    // the quietest point; it is a dip when it is `dipDb` under the level
+    // before it and the moment comes back up by as much. The dip starts
+    // where the level first fell 3 dB under that level before. Returns
+    // { startMs, db } (db: how far it fell) or null.
+    function dipBefore(level, B, ms, opts = {}) {
+        const look = Math.round((opts.lookMs || 6000) / B), dipDb = opts.dipDb || 8;
+        const i = Math.round(ms / B), n = level.length;
+        if (i - look < 1 || i >= n) return null;
+        let jmin = i - 1;
+        for (let j = i - look; j < i; j++) if (level[j] < level[jmin]) jmin = j;
+        // The level before: over 3 s, ending where it is still near it.
+        let k = jmin;
+        const w = Math.round(3000 / B);
+        let ref = -Infinity, found = false;
+        for (; k > Math.max(0, i - look); k--) {
+            ref = meanRange(level, Math.max(0, k - w), k);
+            if (level[k] >= ref - 3) { found = true; break; }
+        }
+        // Still quiet `lookMs` back: a quiet passage, not a short dip.
+        if (!found) return null;
+        const after = meanRange(level, i, Math.min(n, i + Math.round(2000 / B)));
+        const fell = ref - level[jmin];
+        if (fell < dipDb || after - level[jmin] < dipDb) return null;
+        const startMs = Math.round((k + 1) * B);
+        if (ms - startMs < 500) return null;
+        return { startMs, db: Math.round(-fell * 10) / 10 };
+    }
+
     /* ── tidying the loudness events ── */
 
     // A choppy passage reads as a run of drops and pull-backs a few seconds
@@ -1009,6 +1039,14 @@
             const best = strongestOnset(c.ms, 300);
             if (best) c.ms = best.ms;
         }
+        // The dip before a drop or change, where a hand-placed switch often
+        // goes (the old song stops, then the new one lands): offered as an
+        // alternative place to land and to snap to.
+        const dipLevel = movingAverage(ch.feat.raw.level, 3);
+        for (const e of sections.drops.concat(changes)) {
+            const dip = dipBefore(dipLevel, ch.blockMs, e.ms);
+            if (dip) e.dip = dip;
+        }
         // Tempo per section: cut at the strongest section moments, estimate
         // each stretch, and track its beats with its own period.
         const cuts = sections.drops.concat(sections.pullbacks).map(e => ({ ms: e.ms, strength: Math.abs(e.db) / 6 }))
@@ -1050,9 +1088,10 @@
     /* ── snap to a hint ── */
 
     // The strongest section moment near an approximate time ("about
-    // 11:25"): a drop, pull-back, change, or a build's start or peak,
-    // weighed by its size and by how far it is from the hint. Failing those,
-    // the biggest bump in the novelty curve (kind 'novelty'), then the
+    // 11:25"): a drop, pull-back, change, a build's start or peak, or the
+    // start of a dip just before a drop or change (kind 'dip'), weighed by
+    // its size and by how far it is from the hint. Failing those, the
+    // biggest bump in the novelty curve (kind 'novelty'), then the
     // strongest onset (kind 'hit'). Returns { ms, kind, what, distanceMs }
     // or null.
     function snapToHint(analysis, hintMs, opts = {}) {
@@ -1062,6 +1101,10 @@
         for (const d of analysis.drops || []) add(d.ms, 'drop', Math.abs(d.db) / 6, d.what);
         for (const p of analysis.pullbacks || []) add(p.ms, 'pullback', Math.abs(p.db) / 6, p.what);
         for (const c of analysis.changes || []) add(c.ms, 'change', c.score / CHANGE_SENSITIVITY.medium.min, c.what);
+        // Where the music cuts out just before a drop or change: about as
+        // strong as the moment it leads to.
+        for (const d of analysis.drops || []) if (d.dip) add(d.dip.startMs, 'dip', Math.abs(d.db) / 6 * 0.95, 'the music cuts out before a drop');
+        for (const c of analysis.changes || []) if (c.dip) add(c.dip.startMs, 'dip', c.score / CHANGE_SENSITIVITY.medium.min * 0.95, 'the music cuts out before a change');
         for (const b of analysis.builds || []) {
             add(b.startMs, 'build', Math.abs(b.db) / 6 * 0.8, 'a build starts');
             add(b.endMs, 'build-end', Math.abs(b.db) / 6 * 0.8, 'a build peaks');
@@ -1110,10 +1153,10 @@
     // together: e.g. a drop = a scene + a rainbow effect + a strobe burst.
     function defaultMapping() {
         return {
-            drop: { layers: [{ type: 'scene', value: '', fade_ms: 0 }] },
+            drop: { layers: [{ type: 'scene', value: '', fade_ms: 0 }], land: 'hit' },
             pullback: { layers: [{ type: 'scene', value: '', fade_ms: 2000 }] },
             build: { layers: [{ type: 'scene', value: '' }] },
-            change: { layers: [{ type: 'scene', value: '', fade_ms: 1000 }], sensitivity: 'medium' },
+            change: { layers: [{ type: 'scene', value: '', fade_ms: 1000 }], sensitivity: 'medium', land: 'hit' },
             hit: { layers: [{ type: 'strobe', rate: 12, length_ms: 150 }], sensitivity: 'medium' },
             low: { layers: [], sensitivity: 'medium' },
             mid: { layers: [], sensitivity: 'medium' },
@@ -1209,10 +1252,14 @@
         const moments = {};
         for (const k of KINDS) moments[k] = [];
 
-        for (const d of analysis.drops || []) moments.drop.push({ at: d.ms, info: d });
+        // A drop or change lands on its hit, or (land: 'dip') where the
+        // music cuts out just before it, when it does.
+        const landAt = (kind, e) => (m[kind] && m[kind].land === 'dip' && e.dip ? e.dip.startMs : e.ms);
+        for (const d of analysis.drops || []) moments.drop.push({ at: landAt('drop', d), info: d });
         for (const p of analysis.pullbacks || []) moments.pullback.push({ at: p.ms, info: p });
         for (const b of analysis.builds || []) moments.build.push({ at: b.startMs, end: b.endMs, info: b });
-        for (const c of pickChanges(analysis, m.change && m.change.sensitivity)) moments.change.push({ at: c.ms, info: c });
+        for (const c of pickChanges(analysis, m.change && m.change.sensitivity)) moments.change.push({ at: landAt('change', c), info: c });
+        for (const k of ['drop', 'change']) moments[k].sort((a, b) => a.at - b.at);
 
         const beatMs = (analysis.beats || []).map(b => b.ms);
         // Beats come only from sections with a steady tempo; an analysis
@@ -1320,5 +1367,6 @@
         _median: median,
         _mergeBursts: mergeBursts,
         _sectionTempo: sectionTempo,
+        _dipBefore: dipBefore,
     };
 });

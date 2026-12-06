@@ -631,5 +631,48 @@ test('proposeCues: changes get their own kind; one on top of a drop gives way', 
     assert.deepEqual(suggestions.map(s => [s.kind, s.at_ms]), [['drop', 20000], ['change', 60000]]);
     assert.deepEqual(suggestions[1].cues, [{ at_ms: 60000, action: 'activate_scene', parameters: { scene: 'Strings', fade_ms: 500 } }]);
     assert.equal(AC.proposeCues(fakeA, { ...mapping, change: { ...mapping.change, sensitivity: 'high' } }).counts.change, 3);
-    assert.deepEqual(AC.defaultMapping().change, { layers: [{ type: 'scene', value: '', fade_ms: 1000 }], sensitivity: 'medium' });
+    assert.deepEqual(AC.defaultMapping().change, { layers: [{ type: 'scene', value: '', fade_ms: 1000 }], sensitivity: 'medium', land: 'hit' });
+});
+
+// A verse, cut to near silence for `gap` s, then a louder, brighter part from `at`.
+function dipTrack({ at = 30, gap = 3, seconds = 60 } = {}) {
+    return partsTrack([
+        { until: at - gap, hz: [220, 330], bpm: 100, amp: 0.12 },
+        { until: at, hz: [220], bpm: 100, amp: 0.002 },
+        { until: seconds, hz: [1760, 2640], bpm: 100, amp: 0.5 },
+    ], { click: 0.05 });
+}
+
+test('dip: the music cutting out for a breath before a drop is found, and where it starts', () => {
+    const a = analyseX(dipTrack());
+    const moment = a.drops.concat(a.changes).find(e => Math.abs(e.ms - 30000) <= 1000);
+    assert.ok(moment, JSON.stringify({ d: a.drops, c: a.changes, p: a.pullbacks }));
+    assert.ok(moment.dip, JSON.stringify(moment));
+    assert.ok(Math.abs(moment.dip.startMs - 27000) <= 600 && moment.dip.db <= -8, JSON.stringify(moment.dip));
+});
+
+test('dip: a long quiet passage before a moment is no dip', () => {
+    const level = new Float32Array(400).fill(-10);
+    for (let i = 150; i < 300; i++) level[i] = -40;   // 15 s quiet, then back
+    assert.equal(AC._dipBefore(level, 100, 30000), null);
+    for (let i = 150; i < 280; i++) level[i] = -10;   // now only 2 s quiet
+    assert.deepEqual(AC._dipBefore(level, 100, 30000), { startMs: 28000, db: -30 });
+});
+
+test('dip: offered as a place to land and to snap to', () => {
+    const fakeA = {
+        durationMs: 120000, tempo: { bpm: null, confidence: 0 }, tempoSections: [], beats: [], onsets: [],
+        drops: [{ ms: 33700, db: 12, dip: { startMs: 32300, db: -15 } }], pullbacks: [], builds: [],
+        changes: [{ ms: 60000, score: 1.5, what: 'bass in', dip: { startMs: 58200, db: -12 } }, { ms: 90000, score: 1.5, what: 'darker' }],
+    };
+    const layers = [{ type: 'blackout' }];
+    const hit = AC.proposeCues(fakeA, { drop: { layers }, change: { layers } }).suggestions.map(s => s.at_ms);
+    assert.deepEqual(hit, [33700, 60000, 90000]);
+    const dip = AC.proposeCues(fakeA, { drop: { layers, land: 'dip' }, change: { layers, land: 'dip' } }).suggestions;
+    assert.deepEqual(dip.map(s => s.at_ms), [32300, 58200, 90000], 'a change with no dip keeps its hit');
+    assert.equal(dip[0].info.ms, 33700, 'the hover still knows the hit');
+    const s = AC.snapToHint(fakeA, 31500);
+    assert.equal(s.kind, 'dip');
+    assert.equal(s.ms, 32300);
+    assert.equal(AC.snapToHint(fakeA, 34500).kind, 'drop');
 });

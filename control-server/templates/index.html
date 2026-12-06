@@ -6819,6 +6819,7 @@
         const MUSIC_SNAP_WORDS = {
             drop: 'a drop', pullback: 'a pull-back', change: 'a change in the sound', build: 'a build starting',
             'build-end': 'a build peaking', ending: 'the ending', hit: 'a hit', novelty: 'a smaller change in the sound',
+            dip: 'where the music cuts out',
         };
 
         function tlMusicSnap(ms) {
@@ -6826,7 +6827,8 @@
             const a = tlSugAnalyse();
             const hit = a && AudioCues.snapToHint(a.result, ms);
             if (!hit) return { error: `Nothing stands out in the music within 6 s of ${tlFormat(ms)}.` };
-            const detail = ['drop', 'pullback', 'change'].includes(hit.kind) && hit.what ? ` (${hit.what})` : '';
+            const detail = ['drop', 'pullback', 'change'].includes(hit.kind) && hit.what ? ` (${hit.what})`
+                : hit.kind === 'dip' ? ` (${hit.what.replace(/^the music cuts out /, '')})` : '';
             return { hit, text: `${MUSIC_SNAP_WORDS[hit.kind] || hit.kind}${detail}` };
         }
 
@@ -7469,6 +7471,13 @@
                     else if (used !== counts[kind]) countText += ` · ${used} used`;
                 }
                 const opts = [];
+                if (kind === 'drop' || kind === 'change') {
+                    const nDip = ((kind === 'drop' ? r.drops : r.changes) || []).filter(e => e.dip).length;
+                    const land = m.land === 'dip' ? 'dip' : 'hit';
+                    opts.push(`<label title="${nDip} of them have the music cutting out just before; the rest stay on the hit">Land <select class="field-input" onchange="tlSugKindSet('${kind}','land',this.value)">
+                        <option value="hit" ${land === 'hit' ? 'selected' : ''}>On the hit</option>
+                        <option value="dip" ${land === 'dip' ? 'selected' : ''}>Where it cuts out before (${nDip})</option></select></label>`);
+                }
                 if (kind === 'change') {
                     const sens = m.sensitivity || 'medium';
                     opts.push(`<label>How many <select class="field-input" onchange="tlSugKindSet('change','sensitivity',this.value)">
@@ -7580,6 +7589,7 @@
             if (s.kind === 'build' && s.info && s.info.sweep) name += ' (the sound brightens at a steady level)';
             if (s.kind === 'change' && s.info && s.info.what) name += ` (${s.info.what})`;
             if ((s.kind === 'drop' || s.kind === 'pullback') && s.info && s.info.what) name += `, ${s.info.what}`;
+            if (s.info && s.info.dip && s.at_ms === s.info.dip.startMs) name += `, where the music cuts out before it lands at ${tlFormat(s.info.ms)}`;
             if (s.info && s.info.burst) name += `, the biggest of ${s.info.burst.count} in a choppy passage ${tlFormat(s.info.burst.startMs)}–${tlFormat(s.info.burst.endMs)}`;
             return `${name} at ${tlFormat(s.at_ms)}${s.end_ms ? ' to ' + tlFormat(s.end_ms) : ''}: ${what}`;
         }
