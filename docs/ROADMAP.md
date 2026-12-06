@@ -51,6 +51,7 @@ details are on the [releases page](https://github.com/gfargo/lights-pi/releases)
 | Colour cycle effect, random per fixture; MCP effect tools (#199) | v2.25.0 |
 | Chat uses the MCP tool catalog, with a Chat tools setting (#201, #214) | v2.26.0 |
 | Lighter Show tab polling; suggest-cues count, Song button, cue re-sort (#212, #213) | v2.26.0 |
+| Self-test: DMX read-back, response times, show data integrity (#217) | v2.27.0 |
 
 ## Open
 

@@ -1270,6 +1270,14 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.27.0 — Self-test.** A new **Self-test** panel on the Diagnostics tab
+and three new lines in the pre-show check. A **DMX read-back** writes test
+levels to an unused channel and reads QLC+'s output back. **Response times**
+track how fast QLC+ answers and how long the server pauses over the last
+10 minutes. A **show data** scan finds cues that point at a deleted scene,
+palette, effect or group, files that don't read, and fixtures sharing DMX
+channels.
+
 **v2.26.0 — Chat tools.** The in-app Chat now has the same 91 tools as
 the MCP server, and a **Chat tools** setting on the Diagnostics tab picks
 which it may use: **Operator** (the default: run the show, no deleting or
