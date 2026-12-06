@@ -16,7 +16,7 @@ A drawer slides up from the bottom of the screen:
 - **3D** is the same room in three.js: fixtures hang at their plan positions
   (3 m up), with a beam cone and a floor pool in their colour. Drag to orbit,
   pinch or scroll to zoom.
-- **▶ Play** plays the preview in the browser; the slider scrubs it. Ticks on
+- **▶ Play** (or **Space**) plays the preview in the browser; the slider scrubs it. Ticks on
   the slider mark each cue: cyan for suggestions, amber for cues the preview
   can't show.
 - Clicking or dragging along the timeline's ruler moves the preview to that
@@ -27,6 +27,20 @@ A drawer slides up from the bottom of the screen:
   at the moment shown; they follow along while it plays. Tap it again, tap
   empty floor, press Esc or ✕ to close the details.
 - Strobing fixtures blink at their rate while playing.
+
+### Keyboard
+
+While the drawer is open, **Space** plays or pauses it from anywhere on the
+page (not while typing in a field), whether it was opened from a timeline or
+a cue stack. **Esc** closes a fixture's details, then the drawer.
+
+In the timeline, Space plays the virtual rig: with the drawer closed it
+opens it and plays from the cursor. Space never starts the cue list on the
+rig; if the cue list is already running there, Space pauses and resumes it,
+like the **Pause** button. **V** opens or closes the drawer. The timeline's
+other shortcuts are listed under it (press **?**) and in the wiki's
+[Running a Show](https://github.com/gfargo/lights-pi/wiki/Running-a-Show#keyboard-shortcuts)
+page; `static/js/timeline_keys.js` decides which open view a key goes to.
 
 ### Playing the song along
 
