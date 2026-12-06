@@ -1,6 +1,7 @@
-"""The QLC+ restart restore with effects running: _restart_restore_values
-ignores the channels running effects own, and _restore_after_qlc_restart
-writes the look for the rest and asks the effect runner to resend."""
+"""The QLC+ restart restore with effects or audio react running:
+_restart_restore_values ignores the channels they own, and
+_restore_after_qlc_restart writes the look for the rest and asks their
+runners to resend."""
 import app as app_module
 from app import _restart_restore_values
 
@@ -44,7 +45,35 @@ def test_restore_writes_the_look_around_running_effects(monkeypatch):
     monkeypatch.setattr(app_module, "get_current_channel_values", lambda *a: dict(AFTER_RESTART))
     monkeypatch.setattr(app_module, "set_channel_values", lambda v: applied.append(list(v)) or True)
     monkeypatch.setattr(app_module, "_fx_base", {ch: SAVED[ch] for ch in OWNED})
-    gen = app_module._fx_resend_gen
+    monkeypatch.setattr(app_module, "_audio_react", None)
+    gen = app_module._output_resend_gen
     app_module._restore_after_qlc_restart()
     assert applied == [[(1, 255), (8, 180), (20, 120)]]
-    assert app_module._fx_resend_gen == gen + 1   # the runner repaints its channels
+    assert app_module._output_resend_gen == gen + 1   # the runners repaint their channels
+
+
+def test_restore_leaves_audio_react_channels_to_it(monkeypatch):
+    # Audio react flashes the Pro W (20) and drives fixture 1's dimmer; a hit
+    # just after the restart lit channel 1, which mustn't read as "already on".
+    applied = []
+    current = {ch: 0 for ch in range(1, 25)} | {1: 255}
+    monkeypatch.setattr(app_module, "_load_last_look", lambda: dict(SAVED))
+    monkeypatch.setattr(app_module, "_show_blacked_out", lambda boot: False)
+    monkeypatch.setattr(app_module, "get_current_channel_values", lambda *a: dict(current))
+    monkeypatch.setattr(app_module, "set_channel_values", lambda v: applied.append(list(v)) or True)
+    monkeypatch.setattr(app_module, "_fx_base", {ch: SAVED[ch] for ch in OWNED})
+    monkeypatch.setattr(app_module, "_audio_react", {"base": {1: 255, 20: 120}})
+    gen = app_module._output_resend_gen
+    app_module._restore_after_qlc_restart()
+    assert applied == [[(8, 180)]]
+    assert app_module._output_resend_gen == gen + 1
+
+
+def test_effect_base_look_covers_effects_and_audio_react(monkeypatch):
+    monkeypatch.setattr(app_module, "_fx_base", {4: 200, 5: 40})
+    monkeypatch.setattr(app_module, "_audio_react", {"base": {20: 120}})
+    assert app_module._effect_base_look() == {4: 200, 5: 40, 20: 120}
+    assert app_module._effect_owned_channels() == {4, 5, 20}
+    monkeypatch.setattr(app_module, "_audio_react", None)
+    monkeypatch.setattr(app_module, "_fx_base", {})
+    assert app_module._effect_base_look() == {}
