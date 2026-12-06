@@ -1,0 +1,264 @@
+{
+ "_comment": "Shared by tests/test_live_colour_parity.py (app._fixture_values_to_rgb) and tests/js/console_view.test.js (ConsoleView.liveRgb): both must give these colours. When the maths changes, change both helpers and regenerate rgb from the Python one.",
+ "cases": [
+  {
+   "name": "Pro H red, full",
+   "roles": {
+    "dimmer": 255,
+    "red": 255,
+    "green": 0,
+    "blue": 0,
+    "amber": 0,
+    "white": 0,
+    "uv": 0
+   },
+   "rgb": [
+    255,
+    0,
+    0
+   ]
+  },
+  {
+   "name": "Pro H magenta at 180 blue",
+   "roles": {
+    "dimmer": 255,
+    "red": 255,
+    "green": 0,
+    "blue": 180,
+    "amber": 0,
+    "white": 0,
+    "uv": 0
+   },
+   "rgb": [
+    255,
+    0,
+    180
+   ]
+  },
+  {
+   "name": "Pro H lime + amber",
+   "roles": {
+    "dimmer": 255,
+    "red": 80,
+    "green": 255,
+    "blue": 0,
+    "amber": 180,
+    "white": 0,
+    "uv": 0
+   },
+   "rgb": [
+    255,
+    255,
+    0
+   ]
+  },
+  {
+   "name": "Pro H half dimmer white",
+   "roles": {
+    "dimmer": 128,
+    "red": 0,
+    "green": 0,
+    "blue": 0,
+    "amber": 0,
+    "white": 255,
+    "uv": 0
+   },
+   "rgb": [
+    128,
+    128,
+    128
+   ]
+  },
+  {
+   "name": "Pro H UV only",
+   "roles": {
+    "dimmer": 255,
+    "red": 0,
+    "green": 0,
+    "blue": 0,
+    "amber": 0,
+    "white": 0,
+    "uv": 255
+   },
+   "rgb": [
+    110,
+    0,
+    200
+   ]
+  },
+  {
+   "name": "Pro H UV + blue, dimmer 100",
+   "roles": {
+    "dimmer": 100,
+    "red": 0,
+    "green": 0,
+    "blue": 255,
+    "amber": 0,
+    "white": 0,
+    "uv": 200
+   },
+   "rgb": [
+    34,
+    0,
+    100
+   ]
+  },
+  {
+   "name": "Pro H dimmer 0",
+   "roles": {
+    "dimmer": 0,
+    "red": 255,
+    "green": 255,
+    "blue": 255,
+    "amber": 0,
+    "white": 0,
+    "uv": 0
+   },
+   "rgb": [
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "name": "Pro H colour 0, dimmer up",
+   "roles": {
+    "dimmer": 255,
+    "red": 0,
+    "green": 0,
+    "blue": 0,
+    "amber": 0,
+    "white": 0,
+    "uv": 0
+   },
+   "rgb": [
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "name": "Pro W warm + amber at master 200",
+   "roles": {
+    "dimmer": 200,
+    "warm": 255,
+    "cool": 0,
+    "amber": 255
+   },
+   "rgb": [
+    200,
+    200,
+    68
+   ]
+  },
+  {
+   "name": "Pro W cool only",
+   "roles": {
+    "dimmer": 255,
+    "warm": 0,
+    "cool": 255,
+    "amber": 0
+   },
+   "rgb": [
+    255,
+    254,
+    250
+   ]
+  },
+  {
+   "name": "Pro W half warm half cool",
+   "roles": {
+    "dimmer": 255,
+    "warm": 128,
+    "cool": 128,
+    "amber": 0
+   },
+   "rgb": [
+    255,
+    220,
+    191
+   ]
+  },
+  {
+   "name": "Pro W 37% warm at master 133",
+   "roles": {
+    "dimmer": 133,
+    "warm": 94,
+    "cool": 17,
+    "amber": 5
+   },
+   "rgb": [
+    61,
+    45,
+    30
+   ]
+  },
+  {
+   "name": "Pro W all zero",
+   "roles": {
+    "dimmer": 255,
+    "warm": 0,
+    "cool": 0,
+    "amber": 0
+   },
+   "rgb": null
+  },
+  {
+   "name": "SlimPAR 56 orange",
+   "roles": {
+    "red": 255,
+    "green": 120,
+    "blue": 0
+   },
+   "rgb": [
+    255,
+    120,
+    0
+   ]
+  },
+  {
+   "name": "SlimPAR 56 dim blue",
+   "roles": {
+    "red": 0,
+    "green": 0,
+    "blue": 21
+   },
+   "rgb": [
+    0,
+    0,
+    21
+   ]
+  },
+  {
+   "name": "SlimPAR 56 odd values",
+   "roles": {
+    "red": 3,
+    "green": 131,
+    "blue": 77
+   },
+   "rgb": [
+    3,
+    131,
+    77
+   ]
+  },
+  {
+   "name": "Dimmer-only fixture",
+   "roles": {
+    "dimmer": 77
+   },
+   "rgb": [
+    77,
+    77,
+    77
+   ]
+  },
+  {
+   "name": "No colour, no dimmer (fog fan)",
+   "roles": {
+    "fan": 200
+   },
+   "rgb": null
+  }
+ ]
+}

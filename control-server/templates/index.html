@@ -729,7 +729,28 @@
             display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr));
             gap: 0.75rem; align-items: start;
         }
-        .fixture-control { position: relative; background: var(--ink-1); border: 1px solid var(--rule-strong); padding: 0.9rem 1rem 0.5rem; }
+        .fixture-control { position: relative; isolation: isolate; background: var(--ink-1); border: 1px solid var(--rule-strong); padding: 0.9rem 1rem 0.5rem; }
+        /* Live colour: a wash of what the light puts out right now, strongest
+           at the top left and fading out, plus a band along the top. The hue
+           shows at full strength; --live-a (from ConsoleView.cardTint, at
+           most 0.22 so the labels keep 4.5:1) says how bright it is. Off,
+           both fade to nothing and the card is plain. */
+        .fixture-control::before, .fixture-control::after {
+            content: ''; position: absolute; z-index: -1; pointer-events: none;
+            background-color: rgb(var(--live, 0, 0, 0)); opacity: 0;
+            transition: background-color 0.6s ease, opacity 0.6s ease;
+        }
+        .fixture-control::before {
+            inset: 0;
+            -webkit-mask-image: linear-gradient(160deg, #000 0%, rgba(0, 0, 0, 0.45) 45%, transparent 100%);
+            mask-image: linear-gradient(160deg, #000 0%, rgba(0, 0, 0, 0.45) 45%, transparent 100%);
+        }
+        .fixture-control::after { left: -1px; right: -1px; top: -1px; height: 3px; }
+        .fixture-control.is-lit::before { opacity: var(--live-a, 0); }
+        .fixture-control.is-lit::after { opacity: var(--live-band, 0); }
+        @media (prefers-reduced-motion: reduce) {
+            .fixture-control::before, .fixture-control::after { transition: none; }
+        }
         .fixture-name { font-weight: 600; color: var(--paper); margin-bottom: 0.4rem; font-size: var(--fs-base); padding-right: 6.5rem; min-height: 36px; display: flex; align-items: center; gap: 0.4rem; }
         /* minmax(0, …) and width: 0 on the slider: a range input's default
            width (129px in Chrome, more in iOS Safari) must not set the row's
@@ -4941,6 +4962,7 @@
                         <div class="channel-controls">${sliders}</div>
                     </div>`;
                 }).join('');
+                for (const k in consoleTintKey) delete consoleTintKey[k];   // fresh cards, nothing painted yet
                 applyConsoleLayout();
                 document.getElementById('gmHint').textContent =
                     ConsoleView.masterHint(fixtureData) + ' Stored scenes, palettes and cues don’t change.';
@@ -4970,7 +4992,35 @@
             applyConsoleLayout();
         }
 
-        // Header swatch per fixture, from what its faders show.
+        // Header swatch per fixture, from what its faders show; card tint
+        // from what the light puts out (consoleLive, times the grand master).
+        // They differ only in Blind, where the faders hold the blind copy.
+        let consoleLive = {};          // absolute 1-based channel -> live value
+        const consoleTintKey = {};     // fixture id -> last tint written, to skip no-op repaints
+        function setConsoleLive(fixtureId, channel, value) {
+            const f = fixtureData.find(x => x.id === fixtureId);
+            if (!f) return;
+            consoleLive[String((Number(f.universe) || 0) * 512 + f.address + channel + 1)] = parseInt(value, 10) || 0;
+        }
+        function paintConsoleTint(f) {
+            const card = document.querySelector(`#fixturesList .fixture-control[data-fixture="${f.id}"]`);
+            if (!card) return;
+            const gm = +document.getElementById('gmSlider').value;
+            const roles = ConsoleView.roleValues(f, consoleLive);
+            let rgb = ConsoleView.liveRgb(roles);
+            // No colour role and no dimmer (a fog fan): its level, as grey.
+            if (!rgb) { const l = Math.max(0, ...Object.values(roles)); rgb = [l, l, l]; }
+            const t = ConsoleView.cardTint(rgb, gm);
+            const key = t ? `${t.hue}|${t.alpha}` : 'off';
+            if (consoleTintKey[f.id] === key) return;
+            consoleTintKey[f.id] = key;
+            card.classList.toggle('is-lit', !!t);
+            if (t) {
+                card.style.setProperty('--live', t.hue.join(', '));
+                card.style.setProperty('--live-a', String(t.alpha));
+                card.style.setProperty('--live-band', String(Math.round((0.35 + 0.65 * t.level) * 100) / 100));
+            }
+        }
         let swatchQueued = false;
         function queueConsoleSwatches() {
             if (swatchQueued) return;
@@ -4989,8 +5039,9 @@
                 }
                 const roles = ConsoleView.roleValues(f, values);
                 let rgb = ConsoleView.swatchRgb(roles);
-                if (!rgb) { const l = roles.dimmer != null ? roles.dimmer : Math.max(0, ...Object.values(values)); rgb = [l, l, l]; }
+                if (!rgb) { const l = Math.max(0, ...Object.values(values)); rgb = [l, l, l]; }
                 sw.style.background = `rgb(${rgb.join(',')})`;
+                paintConsoleTint(f);
             });
         }
 
@@ -5004,6 +5055,7 @@
             document.getElementById('gmBar').classList.toggle('is-down', v < 255);
             document.getElementById('gmFull').hidden = v >= 255;
             document.getElementById('gmSlider').setAttribute('aria-valuetext', pct + '%');
+            queueConsoleSwatches();
         }
         async function refreshGrandMaster() {
             if (gmSend.busy || Date.now() - gmSend.at < 1500) return;   // don't fight a drag
@@ -5046,12 +5098,14 @@
         }
 
         async function refreshChannelValues(seedBlind) {
-            if (consoleBlind && !seedBlind) return;          // blind: the sliders show the copy, not the rig
             try {
                 const vr = await fetch('/api/channel_values');
                 const vdata = await vr.json();
                 if (vdata.values) {
-                    if (consoleBlind && seedBlind) Object.assign(consoleBlind, Object.fromEntries(Object.entries(vdata.values).map(([k, v]) => [k, +v])));
+                    consoleLive = Object.fromEntries(Object.entries(vdata.values).map(([k, v]) => [k, +v]));
+                    // Blind: the sliders show the copy, not the rig; only the tints follow the rig.
+                    if (consoleBlind && !seedBlind) { queueConsoleSwatches(); return; }
+                    if (consoleBlind && seedBlind) Object.assign(consoleBlind, consoleLive);
                     applyAbsoluteValues(vdata.values);
                 }
             } catch (e) {}
@@ -5146,6 +5200,7 @@
                 if (f) consoleBlind[String(f.address + channel + 1)] = parseInt(value, 10) || 0;
                 return;
             }
+            setConsoleLive(fixtureId, channel, value);
             // At most one POST in flight per channel; while it is out, only the
             // latest slider value is kept and sent right after it lands.
             const key = `${fixtureId}:${channel}`;
