@@ -2061,7 +2061,7 @@
         .rp-info-name { font-weight: 600; color: var(--paper); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .rp-info-x { width: 28px; height: 28px; padding: 0; border: 0; background: none; color: var(--paper-60); font: inherit; cursor: pointer; }
         .rp-info-detail { grid-column: 2 / 4; font-family: var(--font-mono); color: var(--paper-60); }
-        .rp-now { font-size: var(--fs-small); color: var(--paper-80); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 22rem; }
+        .rp-now { font-size: var(--fs-small); color: var(--paper-80); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 22rem; }
         .rp-now .sug { color: var(--arc-cyan); }
         .rp-now .at { font-family: var(--font-mono); color: var(--paper-50); }
         .rp-pool {
@@ -2080,7 +2080,12 @@
         .rp-tick { position: absolute; top: 0; width: 2px; height: 6px; margin-left: -1px; background: var(--paper-40); }
         .rp-tick.sug { background: var(--arc-cyan); }
         .rp-tick.note { background: var(--signal-amber); }
-        .rp-clock { font-family: var(--font-mono); font-size: var(--fs-small); color: var(--paper-80); min-width: 9.5rem; }
+        /* The scrubber's width must not depend on the text beside it: the
+           cue label changes as the thumb crosses a cue, and a slider that
+           resized under the pointer would jump back across the cue (and
+           flip the look) on every move. So the label has a fixed basis and
+           the clock keeps one width (rigPreviewDraw pads it). */
+        .rp-clock { font-family: var(--font-mono); font-size: var(--fs-small); color: var(--paper-80); min-width: 9.5rem; white-space: pre; flex: none; }
         .rp-src { font-size: var(--fs-meta); color: var(--paper-60); }
         .rp-live-look { display: inline-flex; align-items: center; gap: 0.3rem; font-size: var(--fs-meta); color: var(--paper-80); cursor: pointer; }
         .rp-sug { display: inline-flex; align-items: center; gap: 0.3rem; font-size: var(--fs-meta); color: var(--arc-cyan); cursor: pointer; }
@@ -2101,7 +2106,7 @@
             .rp-badge { display: none; }
             .rp-src { flex-basis: 100%; order: 9; }
             .rp-clock { min-width: 0; }
-            .rp-now { flex-basis: 100%; max-width: none; }
+            .rp-now { flex-basis: 100%; }
             /* One line along the bottom, so it doesn't hide the plan. */
             .rp-info { top: auto; bottom: 0; right: 0; max-width: none; grid-template-columns: auto auto 1fr auto; padding: 0.1rem 0.2rem 0.1rem 0.5rem; }
             .rp-info-detail { grid-column: 3; grid-row: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -3021,7 +3026,7 @@
                             <option value="two_color">Two-colour fade</option>
                             <option value="color_cycle">Colour cycle</option>
                         </select></label>
-                        <label class="field-label">Fixtures<select id="fxGroup" class="field-input"><option value="">All fixtures</option></select></label>
+                        <label class="field-label">Fixtures<select id="fxGroup" class="field-input" data-swatch aria-label="Fixtures the effect runs on"><option value="">All fixtures</option></select></label>
                         <label class="field-label">Speed<select id="fxSpeedMode" class="field-input" onchange="fxTypeChanged()">
                             <option value="time" class="fx-cycle-opt" hidden>Time per colour</option>
                             <option value="bpm">Set BPM</option>
@@ -3429,7 +3434,7 @@
             </span>
             <div class="rp-scrub">
                 <div class="rp-ticks" id="rpTicks"></div>
-                <input type="range" id="rpTime" min="0" max="10000" step="10" value="0" aria-label="Preview time" oninput="rigPreviewSeek(+this.value, true)">
+                <input type="range" id="rpTime" min="0" max="10000" step="10" value="0" aria-label="Preview time" onpointerdown="rigPreviewGrab()" oninput="rigPreviewSeek(+this.value, true)">
             </div>
             <span id="rpClock" class="rp-clock">0:00.000</span>
             <span id="rpNow" class="rp-now" aria-live="off"></span>
@@ -4161,12 +4166,9 @@
             if (!box) return;
             if (!fxGroupsFilled) {
                 fxGroupsFilled = true;
+                // The Fixtures list is one of TOOLS_GROUP_PICKERS: loadGroups fills it.
                 if (!allGroupsData.length) { try { await loadGroups(); } catch (e) { /* all fixtures still works */ } }
-                const sel = document.getElementById('fxGroup');
-                for (const g of allGroupsData) {
-                    const name = g.name || g;
-                    sel.insertAdjacentHTML('beforeend', `<option value="${escHtml(name)}">${escHtml(name)}</option>`);
-                }
+                else populateToolsGroupSelects();
             }
             try { fxPalettes = (await fetch('/api/palettes').then(r => r.json())).palettes || []; } catch (e) { /* colour lists still work */ }
             try {
@@ -4328,6 +4330,7 @@
             fxEditing = id;
             const set = (elId, v) => { document.getElementById(elId).value = v; };
             set('fxName', e.name); set('fxType', e.type); set('fxGroup', e.groups[0] || '');
+            swatchPickerRefresh(document.getElementById('fxGroup'));
             set('fxSpeedMode', e.speed.mode); set('fxBpm', e.speed.bpm); set('fxBeats', e.beats);
             set('fxSize', Math.round(e.size * 100)); set('fxSpread', Math.round(e.spread * 100)); set('fxOrder', e.order);
             if (e.type === 'two_color' && e.colors && e.colors.length === 2) { set('fxColorA', e.colors[0]); set('fxColorB', e.colors[1]); }
@@ -9794,6 +9797,15 @@
             rigPreviewDraw();
         }
 
+        // A finger or mouse on the scrubber stops playback at once, so the
+        // song doesn't carry the thumb away before the first move.
+        function rigPreviewGrab() {
+            if (!rp.open || !rp.playing) return;
+            rp.playing = false;
+            rigPreviewPlayLabel();
+            rigPreviewDraw();
+        }
+
         function rigPreviewPlayPause() {
             if (!rp.data) return;
             rp.playing = !rp.playing;
@@ -9839,7 +9851,8 @@
         function rigPreviewDraw() {
             if (!rp.open) return;
             document.getElementById('rpTime').value = String(Math.round(rp.t));
-            document.getElementById('rpClock').textContent = `${formatMs(Math.round(rp.t))} / ${formatMs(Math.round(rp.end))}`;
+            const end = formatMs(Math.round(rp.end));
+            document.getElementById('rpClock').textContent = `${formatMs(Math.round(rp.t)).padStart(end.length)} / ${end}`;
             const sample = rigPreviewSample(rp.t);
             rigPreviewNow(rp.t);
             rigPreviewInfo(sample);
@@ -10553,13 +10566,13 @@
             } catch (e) { console.error(e); }
         }
 
-        // The group pickers for Kelvin, strobe (Tools) and Test DMX (Check)
-        // show each group's fixtures in their live colours (/api/stage/colors,
+        // The group pickers for Kelvin, strobe, the effect editor's Fixtures
+        // (Tools) and Test DMX (Check) show each group's fixtures in their live colours (/api/stage/colors,
         // as the Stage tab draws them), so you see which lights a change hits
         // and what they show now. Refreshed when Tools or Check opens, after
         // Apply / strobe Stop and after a DMX sweep restores the look (not
         // after Strobe: mid-flash colours mean nothing).
-        const TOOLS_GROUP_PICKERS = ['kelvinGroup', 'strobeGroup', 'testDmxGroup'];
+        const TOOLS_GROUP_PICKERS = ['kelvinGroup', 'strobeGroup', 'fxGroup', 'testDmxGroup'];
         let toolsLiveColors = null;
         let toolsLiveOrder = [];
         function toolsGroupOptions() {
