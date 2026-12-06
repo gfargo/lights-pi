@@ -17,14 +17,16 @@ The **Show** tab has both kinds of show:
 
 **Show** tab → **New cue stack**. Give it a name, then tap scenes in the
 order the show runs them; each becomes a cue, labelled with the scene's
-name. Set one fade for them all, or leave the fade empty to use each
+name. The **Scenes / Palettes / Timelines** switch above the list picks
+what you tap: a palette becomes a cue that applies it, and a timeline becomes
+a cue that runs it (see [Timelines as cues](#timelines-as-cues)). Set one fade for them all, or leave the fade empty to use each
 scene's own fade-in. Reorder the list with the arrows before you create it.
 You can also create an empty stack and fill it as below.
 
 - **Record current look**: set the rig how you want it (scenes, the
   Console, the Stage plan, chat) and press it. The cue stores every fixture's
   channels as they are now.
-- **Add cues from scenes**: the same scene picker; the cues go at the end.
+- **Add cues**: the same picker (scenes, palettes or timelines); the cues go at the end.
   A scene is read when the cue fires, so editing the scene later changes the
   cue too.
 - **Reorder**: drag a cue by its ⠿ handle, or focus the handle and press the
@@ -36,13 +38,40 @@ You can also create an empty stack and fill it as below.
   effects that start at the same moment ride on the cue. Chases and cues
   with nothing to show are listed as left out. The timeline isn't changed.
 
+### Timelines as cues
+
+A show built from one timeline per song becomes a running order: a cue whose
+look is a timeline runs that whole timeline from the top on GO, with its own
+timing, effects and attached song. Pick **Timelines** in the New cue stack
+dialog and tap them in show order; repeats are fine. **Looks** next to a
+timeline adds its scene and palette cues as plain cues instead (as **Make a
+cue stack** does), without the timing, effects or song.
+
+- The next GO, **Back** or **Release** stops the running timeline and the
+  effects and audio react it started, so one song's lighting doesn't run on
+  under the next.
+- Such a cue has no fade or delay of its own. **After end s** (its follow
+  time) counts from the end of the timeline: its last cue or the end of its
+  song, whichever is later. 0 goes straight on to the next cue; empty waits
+  for GO. "When a timeline ends, go on to the next cue by itself" in the
+  dialog sets 0 on every timeline it adds.
+- The timeline's clock is its own: pausing or jumping it on the Timelines tab
+  moves the end too. Stopping it by hand cancels the follow.
+- Show mode shows the timeline under Now (where it is, which of its cues is
+  on), its cues still to come at the top of Next, then the stack's next cues.
+- A blackout pauses the timeline; GO (shown as **RESUME**) carries it on from
+  there. After a server restart, Resume brings the timeline back paused on
+  the same cue, and RESUME carries it on.
+- "With music" in the timeline editor follows the run as for any timeline
+  run, when that timeline is open there. Show mode doesn't play the song.
+
 Each cue has:
 
 | Field | |
 |---|---|
 | **Cue** | Its number. Decimals slot a cue in between: 2.5 runs after 2. |
 | **Label**, **Note** | What it is, and what to wait for ("on the line *goodnight*"). The note shows next to Now and Next while you run. |
-| **Look** | A scene, a palette, or the recorded look. |
+| **Look** | A scene, a palette, the recorded look, or a timeline (runs the whole timeline). |
 | **Fade** | Seconds to crossfade into it. 0 snaps. |
 | **Out** | Optional: a different time for levels going down (a slow fade-out under a quick fade-up). |
 | **Delay** | Optional: wait this long after GO before fading. |
@@ -195,8 +224,9 @@ Safari toolbar.
 | GET/PATCH/DELETE | `/api/palettes/<id or name>` | Describe / rename or replace values / delete (`?force=1` when cues use it) |
 | POST | `/api/palettes/<ref>/record` | Re-capture its levels from the live output |
 | POST | `/api/palettes/<ref>/apply` | Put its levels on the rig now |
-| GET | `/api/cue_stacks/active` | Current and next cue, running fade (`duration_ms`, `elapsed_ms`), `following`, `blackout` (a full blackout since the last GO or any light coming back) |
+| GET | `/api/cue_stacks/active` | Current and next cue, running fade (`duration_ms`, `elapsed_ms`), `following`, `blackout` (a full blackout since the last GO or any light coming back), and `timeline`: the timeline the current cue runs, with `elapsed_ms`, `duration_ms`, `paused`, `ended`, `stopped` |
 | POST | `/api/cue_stacks` | Create: `{"name", "description", "cues": [...]}` |
+| GET | `/api/cue_lists/<id or name>/stack_cues` | A timeline's scene and palette cues as stack cues, without making a stack (the dialog's **Looks**); returns `cues` and `left_out` |
 | POST | `/api/cue_lists/<id or name>/to_cue_stack` | Make a new stack from a timeline's scene and palette cues, in time order. Optional `{"name"}`; returns the stack and `left_out`, the cues it couldn't take |
 | GET / PATCH / DELETE | `/api/cue_stacks/<id or name>` | Describe, change (name, description, the whole `cues` array), delete |
 | POST | `/api/cue_stacks/<id>/record` | Add a cue from the current output: `{"number", "label", "note", "fade", "groups"}`, all optional; an existing number gets its look replaced |
