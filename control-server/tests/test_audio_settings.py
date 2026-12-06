@@ -1,6 +1,7 @@
 """Mic settings survive a restart: saved by the /api/audio routes, put back
 by _restore_audio_settings at startup."""
 import json
+import threading
 import types
 
 import app
@@ -103,6 +104,8 @@ def _fake_engine(devices=(USB_MIC,), available=True):
     eng.configure = lambda device=None, sensitivity=None: eng.state.update(device=device, sensitivity=sensitivity)
     eng.mark_device_missing = lambda msg: eng.state.update(device_missing=True, error=msg)
     eng.list_devices = lambda: list(devices) if devices is not None else None
+    eng.watching = []
+    eng.watch_for_device = lambda on_started=None, interval=None: eng.watching.append(on_started)
     return eng
 
 
@@ -174,6 +177,7 @@ class TestRestore:
         self._write(enabled=True, sensitivity=0.01, device="hw:1,0")
         assert app._restore_audio_settings() == "device missing"
         assert engine.calls["start"] == 0
+        assert len(engine.watching) == 1          # waits for it to be plugged in
         state = app.app.test_client().get("/api/audio").get_json()
         assert state["device_missing"] is True
         assert "hw:1,0" in state["error"]
@@ -194,3 +198,66 @@ class TestRestore:
     def test_corrupt_file_is_ignored(self, engine):
         app.AUDIO_SETTINGS_FILE.write_text("{not json")
         assert app._restore_audio_settings() == "off"
+
+
+class TestDeviceWatch:
+    """The mic was on before a restart but unplugged: capture starts by
+    itself once it's plugged in."""
+
+    def _engine(self, monkeypatch, devices):
+        eng = AudioEngine()
+        eng.available = True
+        eng.configure(device="hw:1,0", sensitivity=0.01)
+        eng.mark_device_missing("not plugged in")
+        monkeypatch.setattr(eng, "list_devices", lambda: devices())
+        started = []
+
+        def start(device=None, sensitivity=None):
+            started.append(True)
+            eng._running = True
+            eng._device_missing = False
+            return True
+        monkeypatch.setattr(eng, "start", start)
+        return eng, started
+
+    def test_waits_until_plugged_in(self, monkeypatch):
+        plugged = {"in": False}
+        eng, started = self._engine(monkeypatch, lambda: [HDMI, USB_MIC] if plugged["in"] else [HDMI])
+        assert eng.device_watch_tick() == "wait"
+        assert started == []
+        plugged["in"] = True
+        assert eng.device_watch_tick() == "started"
+        assert started == [True]
+
+    def test_unreadable_device_list_keeps_waiting(self, monkeypatch):
+        eng, started = self._engine(monkeypatch, lambda: None)
+        assert eng.device_watch_tick() == "wait"
+        assert started == []
+
+    def test_done_once_enabled_by_hand(self, monkeypatch):
+        eng, started = self._engine(monkeypatch, lambda: [USB_MIC])
+        eng._running = True
+        assert eng.device_watch_tick() == "done"
+        assert started == []
+
+    def test_disable_ends_the_wait(self, monkeypatch):
+        eng, started = self._engine(monkeypatch, lambda: [USB_MIC])
+        eng.stop()
+        state = eng.get_state()
+        assert state["device_missing"] is False and state["error"] is None
+        assert eng.device_watch_tick() == "done"
+        assert started == []
+
+    def test_watcher_thread_starts_capture_and_reports(self, monkeypatch):
+        plugged = {"in": False}
+        eng, started = self._engine(monkeypatch, lambda: [USB_MIC] if plugged["in"] else [])
+        reported = threading.Event()
+        eng.watch_for_device(on_started=reported.set, interval=0.01)
+        eng.watch_for_device(on_started=reported.set, interval=0.01)   # one watcher only
+        assert not reported.wait(0.1)
+        plugged["in"] = True
+        assert reported.wait(2)
+        eng._watch_thread.join(2)
+        assert started == [True]
+        assert not eng._watch_thread.is_alive()
+        eng._running = False

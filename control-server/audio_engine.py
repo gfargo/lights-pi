@@ -172,6 +172,7 @@ class AudioEngine:
         self._error: str | None = None  # last capture failure, shown in the UI
         # The mic was on before a restart but its device wasn't there.
         self._device_missing: bool = False
+        self._watch_thread = None   # waits for that device (watch_for_device)
         # Beat clock (beat_clock.py): a snapshot tuple replaced whole, and
         # how sure the tracker is of the beat (0–1).
         self._beat: tuple | None = None
@@ -246,9 +247,13 @@ class AudioEngine:
         return True
 
     def stop(self):
-        """Stop audio capture and join the capture thread."""
+        """Stop audio capture and join the capture thread. Also ends a wait
+        for a missing device: the mic was turned off on purpose."""
         with self._lock:
             self._running = False
+            if self._device_missing:
+                self._device_missing = False
+                self._error = None
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=3)
 
@@ -286,6 +291,52 @@ class AudioEngine:
         with self._lock:
             self._device_missing = True
             self._error = message
+
+    # How often watch_for_device looks for the missing mic.
+    DEVICE_WATCH_INTERVAL_S = 5.0
+
+    def device_watch_tick(self) -> str:
+        """One look for the missing device; starts capture when it's there.
+        Returns "started", "wait" (not there yet), or "done" when there's
+        nothing to wait for any more (enabled or disabled meanwhile)."""
+        if not self._device_missing or self._running:
+            return "done"
+        devices = self.list_devices()
+        if devices is None or not input_device_present(self._device, devices):
+            return "wait"
+        return "started" if self.start() else "done"
+
+    def watch_for_device(self, on_started=None, interval: float | None = None) -> None:
+        """After mark_device_missing: look for the device every few seconds
+        on a real OS thread (PortAudio calls block) and start capture once
+        it's plugged in. *on_started()* runs after that, from the watcher
+        thread (app.py hands it to the hub). One watcher at a time."""
+        if self._watch_thread is not None and self._watch_thread.is_alive():
+            return
+        interval = self.DEVICE_WATCH_INTERVAL_S if interval is None else interval
+        # A native Event's wait: time.sleep is a green sleep under eventlet.
+        pause = self._threading.Event()
+
+        def loop():
+            while not pause.wait(interval):
+                try:
+                    result = self.device_watch_tick()
+                except Exception as exc:
+                    print(f"[audio-engine] device watch failed: {exc}")
+                    continue
+                if result == "wait":
+                    continue
+                if result == "started":
+                    print("[audio-engine] the mic was plugged in; capture started")
+                    if on_started is not None:
+                        try:
+                            on_started()
+                        except Exception as exc:
+                            print(f"[audio-engine] device watch callback failed: {exc}")
+                return
+
+        self._watch_thread = self._threading.Thread(target=loop, daemon=True, name="audio-device-watch")
+        self._watch_thread.start()
 
     def list_devices(self):
         """sounddevice's device list after a re-scan, or None when it can't

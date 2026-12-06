@@ -13541,10 +13541,17 @@ def _restore_audio_settings() -> str:
     if devices is not None and not input_device_present(saved["device"], devices):
         _audio_engine.mark_device_missing(
             f"The mic was on before the restart, but {device_label(saved['device'])} "
-            "isn't plugged in. Plug it in and press Enable.")
+            "isn't plugged in. It starts by itself once it's plugged in, or press Enable.")
+        _audio_engine.subscribe(_audio_socketio_subscriber)
+        _audio_engine.watch_for_device(on_started=lambda: _call_on_hub(_emit_audio_state))
         return "device missing"
     _audio_engine.subscribe(_audio_socketio_subscriber)
     return "on" if _audio_engine.start() else "failed"
+
+
+def _emit_audio_state() -> None:
+    """Push the engine state to every browser (the Audio tab listens)."""
+    socketio.emit("audio_state", {**_audio_engine.get_state(), "react": _audio_react_state()})
 
 
 def _audio_capture_on(device=None, sensitivity=None) -> bool:
