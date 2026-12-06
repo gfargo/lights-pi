@@ -10175,8 +10175,8 @@ def _decode_waveform(path: Path, ext: str) -> dict:
     if ext == "wav":
         return waveform.decode_wav(path, pause=_cooperative_pause)
     raise _AttachError(
-        f"The Pi can't decode {ext.upper()} without ffmpeg. Install it on the Pi "
-        "(sudo apt install --no-install-recommends ffmpeg) or attach a WAV.", 501)
+        f"The Pi can't decode {ext.upper()} without ffmpeg. Install it (./lightsctl.sh control-install, "
+        "or sudo apt install --no-install-recommends ffmpeg on the Pi) or attach a WAV.", 501)
 
 
 @app.route("/api/cue_lists/<cl_id_or_name>/audio/attach", methods=["POST"])

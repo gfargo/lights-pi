@@ -195,9 +195,11 @@ content (WAV, MP3, AAC/M4A, FLAC, Ogg, WebM), at most `CUE_AUDIO_MAX_MB`
 follows the browser's rule (50 ms steps, coarser for songs over 12.5 minutes
 so there are at most 15,000 buckets; 80 ms for a 20-minute track).
 
-Decoding anything but WAV needs **ffmpeg on the Pi**, which isn't part of
-provisioning yet: `sudo apt install --no-install-recommends ffmpeg`. Without
-it, WAV still works and other formats get a 501 saying so. The decode runs
+Decoding anything but WAV needs **ffmpeg on the Pi**. Provisioning
+(`scripts/provisioning/setup.sh`) and `./lightsctl.sh control-install`
+install it; on a Pi set up before this, re-run `control-install` or
+`sudo apt install --no-install-recommends ffmpeg`. Without it, WAV still
+works and other formats get a 501 saying so. The decode runs
 inside the call, about 15–25 s for a 20-minute song on a Pi 3 (the Python
 bucketing alone measured 13.5 s), and yields to other requests every ~25 ms.
 One song decodes at a time; a second attach gets 409 until it finishes. The
