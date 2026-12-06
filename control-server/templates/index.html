@@ -958,9 +958,10 @@
             overscroll-behavior-x: contain;
         }
         .tl-scroller:focus-visible { outline: 2px solid var(--amber-tungsten); outline-offset: -2px; }
-        .tl-content { position: relative; height: 176px; }
+        /* --tl-lane-h / --tl-base-h: set by tlRender (the base look lane, plus a row per stacked effect). */
+        .tl-content { position: relative; height: calc(112px + var(--tl-lane-h, 72px)); }
         .tl-scrub { position: absolute; left: 0; right: 0; top: 0; height: 96px; cursor: col-resize; touch-action: none; }
-        .tl-lane { position: absolute; left: 0; right: 0; top: 100px; height: 72px; }
+        .tl-lane { position: absolute; left: 0; right: 0; top: 100px; height: var(--tl-lane-h, 72px); }
         .tl-cue {
             position: absolute; top: 0; height: 100%; min-width: 6px;
             background: var(--ink-3) center / cover no-repeat; border: 1px solid var(--rule-strong);
@@ -978,6 +979,34 @@
         .tl-cue.dragging { cursor: grabbing; z-index: 3; }
         .tl-cue.error { border-color: var(--signal-red); border-left-color: var(--signal-red); }
         .tl-cue:focus-visible { outline: 2px solid var(--amber-tungsten); outline-offset: 1px; }
+        /* Effect / chase / audio-react rows under the look lane: thin spans from start to stop. */
+        .tl-cue.fx { justify-content: center; border-left-color: var(--arc-cyan); background: color-mix(in srgb, var(--arc-cyan) 10%, var(--ink-2)); }
+        .tl-cue.fx::after { background: none; }
+        .tl-cue.fx .tl-cue-time { display: none; }
+        .tl-cue.fx.kind-chase { border-left-color: var(--signal-amber); background: repeating-linear-gradient(135deg, var(--ink-3) 0 8px, var(--ink-2) 8px 16px); }
+        .tl-cue.fx.kind-audio { border-left-color: var(--band-mid); background: color-mix(in srgb, var(--band-mid) 10%, var(--ink-2)); }
+        .tl-cue.fx.selected { border-color: var(--amber-tungsten); border-left-color: var(--amber-tungsten); }
+        /* A stop cue: a short post at the moment it stops, in the row of what it stops. */
+        .tl-cue.tl-stop {
+            padding: 0; align-items: center; border: 1px solid var(--rule-strong); border-left-width: 1px;
+            background: var(--ink-3); color: var(--paper-80); font-size: 0.6rem;
+        }
+        .tl-cue.tl-stop > span { padding: 0; }
+        .tl-cue.tl-stop.selected { border-color: var(--amber-tungsten); color: var(--amber-tungsten); }
+        /* Cues too close together to draw one by one: a count on the block that lists them all. */
+        .tl-cluster {
+            position: absolute; z-index: 3; min-height: 0; min-width: 20px; height: 20px; margin: -10px 0 0 5px; padding: 0 0.35rem;
+            background: var(--paper); color: var(--ink); border: 0; border-radius: 10px;
+            font-size: var(--fs-meta); font-weight: 600; line-height: 20px; white-space: nowrap; cursor: pointer;
+        }
+        .tl-cluster.has-selected { background: var(--amber-tungsten); color: var(--on-accent); }
+        .tl-cluster:focus-visible { outline: 2px solid var(--amber-tungsten); outline-offset: 1px; }
+        .tl-cluster-list { max-width: min(26rem, calc(100vw - 16px)); }
+        .tl-cluster-list .tl-cluster-head { padding: 0.35rem 1rem; font-size: var(--fs-meta); color: var(--paper-60); }
+        .tl-cluster-list button { display: flex; gap: 0.75rem; align-items: center; }
+        .tl-cluster-list button .t { font-family: var(--font-mono); color: var(--paper-60); font-size: var(--fs-small); }
+        .tl-cluster-list button[aria-checked="true"] { color: var(--amber-tungsten); }
+        .tl-cluster-list button span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         /* Grips at each end of a block: touch starts edge drags here (touch-action: none),
            a mouse uses the 6 px band around the boundary instead (TimelineEdges.edgeAt). */
         .tl-cue > .tl-grip {
@@ -995,7 +1024,7 @@
         .tl-lane.edge-hover, .tl-lane.edge-hover .tl-cue, .tl-lane.edge-drag, .tl-lane.edge-drag .tl-cue { cursor: ew-resize; }
         /* The boundary being hovered or dragged: a bar across the lane with a grip mark and, while dragging, the time. */
         .tl-edge {
-            position: absolute; top: 100px; height: 72px; width: 0; z-index: 5; pointer-events: none;
+            position: absolute; top: 100px; height: var(--tl-base-h, 72px); width: 0; z-index: 5; pointer-events: none;
         }
         .tl-edge[hidden] { display: none; }
         .tl-edge::before {
@@ -1090,7 +1119,7 @@
         }
         .tl-flag > span { overflow: hidden; text-overflow: ellipsis; }
         .tl-flag::after {
-            content: ""; position: absolute; left: -2px; top: 100%; height: 152px;
+            content: ""; position: absolute; left: -2px; top: 100%; height: calc(80px + var(--tl-lane-h, 72px));
             border-left: 1px dashed var(--mark-soft); pointer-events: none;
         }
         .tl-flag.resolved { color: var(--paper-50); border-left-color: var(--paper-30); background: transparent; }
@@ -1123,9 +1152,9 @@
         }
 
         /* Suggested cues (from the audio), shown but not yet added */
-        .tl-content.has-suggest { height: 228px; }
+        .tl-content.has-suggest { height: calc(160px + var(--tl-lane-h, 72px)); }
         /* Two rows: spans (builds) on top, single moments below, so neither hides the other. */
-        .tl-suggest { position: absolute; left: 0; right: 0; top: 180px; height: 44px; }
+        .tl-suggest { position: absolute; left: 0; right: 0; top: calc(108px + var(--tl-lane-h, 72px)); height: 44px; }
         .tl-suggest[hidden] { display: none; }
         .tl-sug {
             position: absolute; top: 0; height: 100%; min-width: 14px; min-height: 0; padding: 0 0.3rem;
@@ -1696,6 +1725,7 @@
             .sug-layer .sug-type, .sug-layer .sug-value { width: 100%; max-width: none; }
             .tl-inspector-row > :last-child { grid-column: 1 / -1; }
             .tl-cue > .tl-grip { width: 20px; }
+            .tl-cluster { height: 26px; min-width: 26px; line-height: 26px; border-radius: 13px; margin-top: -13px; padding: 0 0.5rem; }
             .cue-row {
                 grid-template-columns: 1fr auto;
                 grid-template-areas: "time remove" "kind remove" "value remove";
@@ -2778,6 +2808,7 @@
 
                 <div id="tlInspector" class="tl-inspector"></div>
 
+                <div id="tlClusterList" class="tl-menu tl-cluster-list" role="menu" hidden></div>
                 <div id="tlMenu" class="tl-menu" role="menu" hidden>
                     <button role="menuitem" onclick="timelineMenu('edit')">Edit</button>
                     <button role="menuitem" onclick="timelineMenu('duplicate')" aria-keyshortcuts="Control+D Meta+D">Duplicate <kbd aria-hidden="true">⌘/Ctrl D</kbd></button>
@@ -3672,6 +3703,7 @@
     <script src="/static/js/timeline_keys.js"></script>
     <script src="/static/js/rehearsal_marks.js"></script>
     <script src="/static/js/timeline_edges.js"></script>
+    <script src="/static/js/timeline_lanes.js"></script>
     <script src="/static/js/music_sync.js"></script>
     <script src="/static/js/undo_history.js"></script>
     <script src="/static/js/swatch_picker.js"></script>
@@ -7503,10 +7535,15 @@
 
         /* ══════════════════════════════════════
            Cue list timeline editor (#29)
-           Time runs left to right. Each cue is a block from its start to the
-           next cue's start: the look that holds until the next cue, which is
-           also what preview applies at any instant. Edits stay local until
-           Save; preview and scrub send the unsaved cues with the request.
+           Time runs left to right. The top lane holds the looks (scenes,
+           palettes, other one-shot actions): each block runs from its start
+           to the next look's start, the look that holds until then. Effects,
+           chases and audio react run alongside, so they get rows of their own
+           underneath, from their start to the cue that stops them, stacked
+           when they overlap (TimelineLanes, static/js/timeline_lanes.js).
+           Cues too close to draw apart share a block with an "N cues" badge
+           that lists them. Edits stay local until Save; preview and scrub
+           send the unsaved cues with the request.
            ══════════════════════════════════════ */
         const TL = {
             PAD: 16,            // px of empty floor before 0:00
@@ -7516,6 +7553,11 @@
             MAX_K: 8,           // 8 px per ms: snaps to single milliseconds
             MAX_WIDTH_PX: 4e6,  // browsers stop laying out past ~17M px (Firefox); stay well under
             WAVE_MAX_BUCKETS: 15000,
+            BASE_H_SOLO: 72,    // look lane height when there are no effect rows
+            BASE_H: 56,         // look lane height with effect rows under it
+            FX_H: 30, FX_GAP: 4,
+            CLUSTER_PX: 18,     // starts closer than this share a block and a badge
+            STOP_W: 14,         // width of a stop marker
         };
         let tl = null;          // editor state while a cue list is open
         let tlKeySeq = 0;
@@ -7618,12 +7660,20 @@
         function tlFadeText(ms) { return `${+(ms / 1000).toFixed(3)} s`; }
 
         // The cue boundary under the pointer, if it's close enough to grab: { cue, index, sorted } or null.
+        // Boundaries are in the look lane only: effect rows have their own starts and stops.
+        // index/sorted are within the look lane, so the neighbours keep a dragged boundary
+        // between the looks either side of it (hidden members of a cluster included).
         function tlEdgeHit(e) {
             const lane = document.getElementById('tlLane');
-            const x = e.clientX - lane.getBoundingClientRect().left;
-            const sorted = tlSorted();
-            const index = TimelineEdges.edgeAt(x, sorted.map(c => tlX(c.at_ms)), TimelineEdges.toleranceFor(e.pointerType));
-            return index < 0 ? null : { cue: sorted[index], index, sorted };
+            const rect = lane.getBoundingClientRect();
+            if (!tl.lay || e.clientY - rect.top > tl.lay.baseH) return null;
+            const x = e.clientX - rect.left;
+            const sorted = tlSorted().filter(c => TimelineLanes.laneOf(c.action) === 'base');
+            const shown = sorted.filter(c => tl.lay.shown.has(c.key));
+            const hit = TimelineEdges.edgeAt(x, shown.map(c => tlX(c.at_ms)), TimelineEdges.toleranceFor(e.pointerType));
+            if (hit < 0) return null;
+            const index = sorted.indexOf(shown[hit]);
+            return { cue: sorted[index], index, sorted };
         }
 
         /* ── open / close ── */
@@ -7700,6 +7750,7 @@
         function closeTimeline() {
             if (tl && tl.dirty && !confirm('Discard unsaved changes to this timeline?')) return;
             tlCloseMenu();
+            tlCloseCluster();
             rigPreviewClose();
             timelineCloseSuggest();
             tlMusicRelease();
@@ -7878,35 +7929,75 @@
             const lane = document.getElementById('tlLane');
             const sorted = tlSorted();
             const sceneByName = new Map(allScenesData.map(s => [String(s.name).toLowerCase(), s]));
-            lane.innerHTML = sorted.map((cue, i) => {
-                const next = sorted[i + 1];
-                const endMs = next ? next.at_ms : total;
-                const left = tlX(cue.at_ms);
-                const width = Math.max(6, tlX(endMs) - left);
+            const lay = TimelineLanes.layout(sorted, total);
+            const itemByKey = new Map(lay.items.map(it => [it.key, it]));
+            const cueByKey = new Map(sorted.map(c => [c.key, c]));
+            const indexByKey = new Map(sorted.map((c, i) => [c.key, i]));
+            const baseH = lay.fxRows ? TL.BASE_H : TL.BASE_H_SOLO;
+            content.style.setProperty('--tl-base-h', `${baseH}px`);
+            content.style.setProperty('--tl-lane-h', `${baseH + lay.fxRows * (TL.FX_H + TL.FX_GAP)}px`);
+            const groups = TimelineLanes.clusters(lay.items, tlX, TL.CLUSTER_PX);
+            tl.lay = { baseH, shown: new Set(), groups };
+            const lastBaseKey = (lay.items.filter(it => it.lane === 'base').pop() || {}).key;
+            let html = '';
+            groups.forEach((g, gi) => {
+                const key = TimelineLanes.leadOf(g.keys, k => tl.selected.has(k));
+                const cue = cueByKey.get(key), it = itemByKey.get(key), i = indexByKey.get(key);
+                tl.lay.shown.add(key);
+                const many = g.keys.length > 1;
+                const fx = it.lane === 'fx';
+                const top = fx ? baseH + TL.FX_GAP + it.row * (TL.FX_H + TL.FX_GAP) : 0;
+                const height = fx ? TL.FX_H : baseH;
+                const left = tlX(many ? itemByKey.get(g.keys[0]).startMs : it.startMs);
+                const endMs = Math.max(...g.keys.map(k => itemByKey.get(k).endMs));
+                const width = it.marker ? TL.STOP_W : Math.max(6, tlX(endMs) - left);
                 const kind = tlCueKind(cue);
                 const label = tlCueLabel(cue);
-                let style = `left:${left}px;width:${width}px;`;
+                // A cluster's badge sits at the block's left; the label starts after it.
+                const badgeText = many ? (!fx && width >= 140 ? `${g.keys.length} cues` : `${g.keys.length}`) : '';
+                let style = `left:${left}px;width:${width}px;top:${top}px;height:${height}px;`;
+                if (many && !it.marker) style += `padding-left:${badgeText.length * 8 + 22}px;`;
                 if (kind === 'scene') {
                     const scene = sceneByName.get(String(cue.parameters.scene || '').toLowerCase());
                     if (scene && scene.swatch) style += `background-image:url('${escHtml(scene.swatch)}');`;
                 }
                 const cls = ['tl-cue', `kind-${kind}`];
+                if (fx) cls.push('fx');
+                if (it.marker) cls.push('tl-stop');
+                if (many) cls.push('clustered');
                 if (cue.action === 'blackout') cls.push('kind-blackout');
                 if (tl.selected.has(cue.key)) cls.push('selected');
-                if (tl.errorKeys.has(cue.key)) cls.push('error');
-                const fadeMs = tlCueFadeMs(cue, sceneByName);
+                if (g.keys.some(k => tl.errorKeys.has(k))) cls.push('error');
+                const fadeMs = fx ? 0 : tlCueFadeMs(cue, sceneByName);
                 const fadePx = Math.min(width, fadeMs * tl.k);
                 const fadeSpan = fadePx >= 2 ? `<span class="tl-fade" style="width:${fadePx}px" aria-hidden="true"></span>` : '';
-                const aria = `Cue ${i + 1} at ${tlFormat(cue.at_ms)}: ${label}${fadeMs ? `, fades in over ${tlFadeText(fadeMs)}` : ''}${cue.note ? `. Note: ${cue.note}` : ''}`;
-                return `<button type="button" class="${cls.join(' ')}" style="${style}" data-key="${cue.key}"
+                let aria = `Cue ${i + 1} at ${tlFormat(cue.at_ms)}: ${label}`;
+                if (fx && !it.marker) aria += it.closedBy ? `, until ${tlFormat(it.endMs)}` : (it.endMs >= total ? ', runs to the end' : `, until ${tlFormat(it.endMs)}`);
+                aria += `${fadeMs ? `, fades in over ${tlFadeText(fadeMs)}` : ''}${cue.note ? `. Note: ${cue.note}` : ''}`;
+                if (many) aria += `. ${g.keys.length - 1} more cue${g.keys.length > 2 ? 's' : ''} here; the badge lists them`;
+                const endGrip = !fx && !g.keys.includes(lastBaseKey);   // a later look starts at the right edge
+                const body = it.marker
+                    ? `<span aria-hidden="true">■</span>`
+                    : `<span class="tl-cue-name">${escHtml(label)}</span>
+                        <span class="tl-cue-time">${tlFormat(cue.at_ms)}</span>`;
+                html += `<button type="button" class="${cls.join(' ')}" style="${style}" data-key="${cue.key}"
                             aria-pressed="${tl.selected.has(cue.key)}" aria-label="${escHtml(aria)}" title="${escHtml(aria)}">
                         ${fadeSpan}
                         <span class="tl-grip" data-grip="start" aria-hidden="true"></span>
-                        ${next ? '<span class="tl-grip end" data-grip="end" aria-hidden="true"></span>' : ''}
-                        <span class="tl-cue-name">${escHtml(label)}</span>
-                        <span class="tl-cue-time">${tlFormat(cue.at_ms)}</span>
+                        ${endGrip ? '<span class="tl-grip end" data-grip="end" aria-hidden="true"></span>' : ''}
+                        ${body}
                     </button>`;
-            }).join('');
+                if (many) {
+                    const hiddenSel = g.keys.some(k => k !== key && tl.selected.has(k));
+                    const n = g.keys.length;
+                    const first = cueByKey.get(g.keys[0]), last = cueByKey.get(g.keys[n - 1]);
+                    const when = first.at_ms === last.at_ms ? `at ${tlFormat(first.at_ms)}` : `from ${tlFormat(first.at_ms)} to ${tlFormat(last.at_ms)}`;
+                    html += `<button type="button" class="tl-cluster${hiddenSel ? ' has-selected' : ''}" style="left:${left}px;top:${top + height / 2}px"
+                                data-cluster="${gi}" aria-haspopup="menu" aria-label="${n} cues ${when}: list them"
+                                title="${n} cues ${when}: click to list them">${badgeText}</button>`;
+                }
+            });
+            lane.innerHTML = html;
             const cursor = document.getElementById('tlCursor');
             cursor.hidden = tl.cursorMs == null;
             if (tl.cursorMs != null) cursor.style.left = `${tlX(tl.cursorMs)}px`;
@@ -9771,6 +9862,43 @@
             menu.querySelector('button').focus();
         }
         function tlCloseMenu() { const m = document.getElementById('tlMenu'); if (m) m.hidden = true; tlMenuKey = null; }
+
+        /* ── cluster list: the cues behind an "N cues" badge ── */
+        let tlClusterKeys = null;
+        function tlOpenCluster(keys, anchor) {
+            tlCloseMenu();
+            tlClusterKeys = keys;
+            const box = document.getElementById('tlClusterList');
+            const byKey = new Map(tl.cues.map(c => [c.key, c]));
+            const sorted = tlSorted();
+            const rows = keys.map(k => byKey.get(k)).filter(Boolean).map(c => {
+                const sel = tl.selected.has(c.key);
+                return `<button type="button" role="menuitemcheckbox" aria-checked="${sel}" data-key="${c.key}"
+                            title="Cue ${sorted.indexOf(c) + 1}. Click to select; Shift-click adds it to the selection; right-click for more.">
+                        <span class="t">${tlFormat(c.at_ms)}</span><span>${escHtml(tlCueLabel(c))}</span></button>`;
+            }).join('');
+            box.innerHTML = `<div class="tl-cluster-head">${keys.length} cues too close to show apart. Zoom in to spread them out.</div>${rows}`;
+            box.hidden = false;
+            const r = anchor.getBoundingClientRect();
+            const mw = box.offsetWidth, mh = box.offsetHeight;
+            box.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - mw - 8))}px`;
+            box.style.top = `${r.bottom + mh + 8 > window.innerHeight ? Math.max(8, r.top - mh - 4) : r.bottom + 4}px`;
+            (box.querySelector('[aria-checked="true"]') || box.querySelector('button')).focus();
+        }
+        function tlCloseCluster() { const b = document.getElementById('tlClusterList'); if (b) b.hidden = true; tlClusterKeys = null; }
+        function tlClusterPick(key, additive) {
+            const keys = tlClusterKeys;
+            tlSelect(key, additive);
+            if (additive && keys) {
+                // Keep the list open for more Shift-clicks, with the ticks up to date.
+                const box = document.getElementById('tlClusterList');
+                box.querySelectorAll('[data-key]').forEach(b => b.setAttribute('aria-checked', String(tl.selected.has(b.dataset.key))));
+                return;
+            }
+            tlCloseCluster();
+            const el = document.querySelector(`#tlLane .tl-cue[data-key="${key}"]`);
+            if (el) el.focus({ preventScroll: true });
+        }
         function timelineMenu(cmd) {
             tlCloseMenu();
             if (cmd === 'edit') { const el = document.getElementById('tlInsTime'); if (el) el.focus(); }
@@ -9857,8 +9985,44 @@
                 edgeEl.firstElementChild.textContent = tip || '';
             };
             const hideEdge = () => { edgeEl.hidden = true; lane.classList.remove('edge-hover', 'edge-drag'); };
+            lane.addEventListener('click', (e) => {
+                const badge = e.target.closest('.tl-cluster');
+                if (!badge || !tl || !tl.lay) return;
+                const g = tl.lay.groups[+badge.dataset.cluster];
+                if (g) tlOpenCluster(g.keys, badge);
+            });
+            const clusterBox = document.getElementById('tlClusterList');
+            clusterBox.addEventListener('click', (e) => {
+                const b = e.target.closest('[data-key]');
+                if (b && tl) tlClusterPick(b.dataset.key, e.shiftKey || e.metaKey || e.ctrlKey);
+            });
+            clusterBox.addEventListener('contextmenu', (e) => {
+                const b = e.target.closest('[data-key]');
+                if (!b || !tl) return;
+                e.preventDefault();
+                tlCloseCluster();
+                tlOpenMenu(b.dataset.key, e.clientX, e.clientY);
+            });
+            clusterBox.addEventListener('keydown', (e) => {
+                const items = [...clusterBox.querySelectorAll('[data-key]')];
+                const at = items.indexOf(document.activeElement);
+                if (e.key === ' ' || e.key === 'Enter') { e.stopPropagation(); return; }   // the button's own click, not play
+                if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); tlCloseCluster(); document.getElementById('tlScroller').focus({ preventScroll: true }); }
+                else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault(); e.stopPropagation();
+                    const next = items[(at + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length];
+                    if (next) next.focus();
+                }
+                else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+                    const b = e.target.closest('[data-key]');
+                    if (!b) return;
+                    e.preventDefault(); const r = b.getBoundingClientRect(); tlCloseCluster(); tlOpenMenu(b.dataset.key, r.left + 8, r.bottom);
+                }
+            });
+
             lane.addEventListener('pointerdown', (e) => {
                 if (!tl || e.button > 0) return;
+                if (e.target.closest('.tl-cluster')) return;   // the badge opens its list on click
                 const block = e.target.closest('.tl-cue');
                 const onGrip = !!e.target.closest('[data-grip]');
                 // Edge drag: a mouse anywhere within a few px of a boundary, a finger only on a grip
@@ -10014,7 +10178,10 @@
                 }
             });
 
-            document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#tlMenu')) tlCloseMenu(); });
+            document.addEventListener('pointerdown', (e) => {
+                if (!e.target.closest('#tlMenu')) tlCloseMenu();
+                if (!e.target.closest('#tlClusterList, .tl-cluster')) tlCloseCluster();
+            });
 
             window.addEventListener('beforeunload', (e) => { if (tl && tl.dirty) { e.preventDefault(); e.returnValue = ''; } });
         }
@@ -10066,7 +10233,7 @@
                 typing: TimelineKeys.isTypingTarget(target),
                 textEntry: TimelineKeys.isTextEntry(target),
                 overlay: !!document.querySelector('.modal.open, #moreSheet.open, #groupsDrawer.open'),
-                menu: !document.getElementById('tlMenu').hidden,
+                menu: !document.getElementById('tlMenu').hidden || !document.getElementById('tlClusterList').hidden,
                 selection: tl ? tl.selected.size : 0,
                 live: tl && tl.runtime ? (tl.runtime.paused ? 'paused' : 'running') : null,
                 fixture: rp.sel != null,
@@ -10089,7 +10256,7 @@
                 case 'save': if (tl.dirty) saveTimeline(); break;
                 case 'undo': timelineUndo(); break;
                 case 'redo': timelineRedo(); break;
-                case 'close-menu': tlCloseMenu(); break;
+                case 'close-menu': tlCloseMenu(); tlCloseCluster(); break;
                 case 'rig-deselect': rigPreviewSelect(null); break;
                 case 'select-none': timelineSelectNone(); sc.focus({ preventScroll: true }); break;
                 case 'rig-close': rigPreviewClose(); if (tl) sc.focus({ preventScroll: true }); break;
