@@ -286,7 +286,7 @@ class TestMcpErrorsAndQuoting:
 
     def test_chat_tool_with_url_characters(self, patched_app):
         import app as app_module
-        tools = {t["name"]: t for t in app_module._build_chat_tools()}
+        tools = {t["name"]: t for t in app_module._build_chat_tools({"preset": "builder"})}
         assert tools["create_group"]["handler"]({"name": "front?#", "fixtures": [1]}).get("success") is True
         assert tools["delete_group"]["handler"]({"name": "front?#"}).get("success") is True
 
@@ -318,8 +318,12 @@ class TestUpdateSceneDefault:
 # ---------------------------------------------------------------------------
 
 def _chat_tools():
+    """Everything Chat can be given: Show builder, plus the legacy names."""
     import app as app_module
-    return app_module._build_chat_tools()
+    history = [{"role": "assistant", "content": [
+        {"type": "tool_use", "id": "1", "name": "update_scene_from_rig", "input": {}},
+        {"type": "tool_use", "id": "2", "name": "save_palette", "input": {}}]}]
+    return app_module._build_chat_tools({"preset": "builder"}, history=history)
 
 
 class TestChatCatalog:
@@ -339,13 +343,23 @@ class TestChatCatalog:
         names = {t.name for t in asyncio.run(mcp_module.mcp.list_tools())}
         assert "rf_scan" in names
 
-    def test_chat_tools_with_mcp_names_mostly_match(self):
-        """Chat tool names should be MCP tool names, apart from the two kept
-        for saved conversations."""
+    def test_chat_tools_are_the_mcp_catalog(self):
+        """Show builder is the whole MCP catalog, plus the two names kept for
+        saved conversations (#201)."""
         import server as mcp_module
         mcp_names = {t.name for t in asyncio.run(mcp_module.mcp.list_tools())}
-        extra = {t["name"] for t in _chat_tools()} - mcp_names
-        assert extra == {"update_scene_from_rig", "save_palette"}
+        names = {t["name"] for t in _chat_tools()}
+        assert names - mcp_names == {"update_scene_from_rig", "save_palette"}
+        assert mcp_names <= names
+
+    def test_schemas_match_mcp(self):
+        """Chat sends the LLM the same parameters MCP clients see."""
+        import server as mcp_module
+        mcp_params = {t.name: set(t.inputSchema.get("properties", {}))
+                      for t in asyncio.run(mcp_module.mcp.list_tools())}
+        for tool in _chat_tools():
+            if tool["name"] in mcp_params:
+                assert set(tool["input_schema"]["properties"]) == mcp_params[tool["name"]], tool["name"]
 
     def test_every_chat_tool_hits_a_real_route(self, monkeypatch):
         """Same drift check as test_mcp_routes, for the chat registry."""
@@ -358,12 +372,13 @@ class TestChatCatalog:
         placeholder = {"string": "probe", "integer": 1, "number": 2.5, "boolean": False,
                        "array": [], "object": {}}
         bad = []
-        for tool in app_module._build_chat_tools():
+        for tool in _chat_tools():
             props = tool["input_schema"].get("properties", {})
             args = {}
             for name in props:
                 prop = props[name]
                 kind = prop.get("type", "string")
+                kind = kind[0] if isinstance(kind, list) else kind
                 args[name] = prop["enum"][0] if "enum" in prop else placeholder.get(kind, "probe")
             if tool["name"] == "resume_show":
                 args["action"] = "resume"

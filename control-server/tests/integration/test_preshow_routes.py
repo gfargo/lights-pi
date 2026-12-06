@@ -81,6 +81,7 @@ def _state(client):
         "midi": len(_ok(client.get("/api/midi/mappings"))["mappings"]),
         "osc": _ok(client.get("/api/osc"))["feedback"]["mode"],
         "stage": _ok(client.get("/api/stage_layout")).get("room"),
+        "chat_tools": _ok(client.get("/api/chat/tools"))["preset"],
     }
 
 
@@ -95,6 +96,7 @@ class TestSnapshots:
                                                     "action": {"type": "blackout"}}))
         _ok(client.post("/api/osc/settings", json={"mode": "off", "host": "", "port": 9000}))
         _ok(client.post("/api/stage_layout", json={"room": {"width": 20, "height": 12}, "positions": {}}))
+        _ok(client.put("/api/chat/tools", json={"preset": "builder"}))
         before = _state(client)
 
         snap = _ok(client.post("/api/snapshots", json={"name": "Opening night"}))["snapshot"]
@@ -111,6 +113,7 @@ class TestSnapshots:
         _ok(client.delete(f"/api/midi/mappings/{mid}"))
         _ok(client.post("/api/osc/settings", json={"mode": "sender", "host": "", "port": 9000}))
         _ok(client.post("/api/stage_layout", json={"room": {"width": 5, "height": 5}, "positions": {}}))
+        _ok(client.put("/api/chat/tools", json={"preset": "operator"}))
         assert _state(client) != before
 
         refused = client.post(f"/api/snapshots/{snap['file']}/restore", json={})

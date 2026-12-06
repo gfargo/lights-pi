@@ -11,6 +11,7 @@ import concurrent.futures
 import contextlib
 import gzip
 import hmac
+import inspect
 import ipaddress
 import json
 import logging
@@ -59,10 +60,12 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 sys.path.insert(0, str(Path(__file__).parent))
 import audio_react
 import chat_store
+import chat_tools
 import cue_stack
 import cue_transport
 import effects
 import fixture_definitions
+import mcp_tools
 import midi_engine
 import palettes
 import preshow
@@ -11451,6 +11454,7 @@ def _snapshot_paths() -> dict:
         "audio_chases.json": AUDIO_CHASES_FILE,
         "effects.json": EFFECTS_FILE,
         "palettes.json": PALETTES_FILE,
+        "chat_tools.json": CHAT_TOOLS_FILE,
     }
 
 
@@ -12517,836 +12521,136 @@ def _q(name) -> str:
     return quote(str(name), safe="")
 
 
-def _build_chat_tools() -> list[dict]:
-    """Build the chat agent's tool registry.
+# Chat tools come from the MCP catalog (#201): mcp_tools.py is generated from
+# mcp-server/server.py, and its _get/_post/... go through _call_self here, so
+# a tool does the same thing from the Chat tab as from an MCP agent. Which
+# tools Chat gets is a setting (chat_tools.json); chat_tools.py holds the
+# sections, presets and the filter.
 
-    Covers the everyday part of the MCP catalog (mcp-server/server.py) rather
-    than all of it: discovery, looks, scenes, groups, chases, cue lists, cue
-    stacks, effects, palettes, the pre-show check and diagnostics. Left out on
-    purpose: raw DMX writes (set_channel, batch_action), workspace switching,
-    show snapshots and other admin tools. A few names predate the MCP ones and
-    are kept so saved conversations still replay (update_scene_from_rig is
-    MCP update_scene with from_rig=True; save_palette is create_palette).
-    rf_scan exists in both."""
+CHAT_TOOLS_FILE = Path.home() / ".qlcplus" / "chat_tools.json"
 
-    GROUPS_OPTIONAL = {
-        "type": "array",
-        "items": {"type": "string"},
-        "description": "Optional list of group names to target. Omit for all fixtures.",
-    }
 
-    return [
-        # ── Discovery ─────────────────────────────────────────────────────
-        {
-            "name": "list_fixtures",
-            "description": "List every DMX fixture in the workspace with channel metadata.",
-            "input_schema": {"type": "object", "properties": {}, "required": []},
-            "handler": lambda a: _call_self("GET", "/api/fixtures"),
-        },
-        {
-            "name": "list_groups",
-            "description": "List named fixture groups and their members.",
-            "input_schema": {"type": "object", "properties": {}, "required": []},
-            "handler": lambda a: _call_self("GET", "/api/groups"),
-        },
-        {
-            "name": "list_scenes",
-            "description": "List saved scene functions in the workspace.",
-            "input_schema": {"type": "object", "properties": {}, "required": []},
-            "handler": lambda a: _call_self("GET", "/api/scenes"),
-        },
-        {
-            "name": "list_effects",
-            "description": "List saved effects (dimmer wave/pulse, rainbow, two-colour fade) and which are running.",
-            "input_schema": {"type": "object", "properties": {}, "required": []},
-            "handler": lambda a: _call_self("GET", "/api/effects"),
-        },
-        {
-            "name": "start_effect",
-            "description": "Start a saved effect on top of the current look, by name or id.",
-            "input_schema": {
-                "type": "object",
-                "properties": {"effect": {"type": "string", "description": "Effect name or id"}},
-                "required": ["effect"],
-            },
-            "handler": lambda a: _call_self("POST", f"/api/effects/{_q(a['effect'])}/start", {}),
-        },
-        {
-            "name": "stop_effect",
-            "description": "Stop an effect (or every effect if none is named); the look underneath comes back.",
-            "input_schema": {
-                "type": "object",
-                "properties": {"effect": {"type": "string", "description": "Effect name or id; omit for all"}},
-                "required": [],
-            },
-            "handler": lambda a: _call_self(
-                "POST", f"/api/effects/{_q(a['effect'])}/stop" if a.get("effect") else "/api/effects/stop", {}),
-        },
-        {
-            "name": "list_palettes",
-            "description": "List palettes: named colour, intensity or full-look presets that cues refer to.",
-            "input_schema": {"type": "object", "properties": {}, "required": []},
-            "handler": lambda a: _call_self("GET", "/api/palettes"),
-        },
-        {
-            "name": "apply_palette",
-            "description": "Put a palette's levels on the rig now, by name or id.",
-            "input_schema": {
-                "type": "object",
-                "properties": {"palette": {"type": "string", "description": "Palette name or id"}},
-                "required": ["palette"],
-            },
-            "handler": lambda a: _call_self("POST", f"/api/palettes/{_q(a['palette'])}/apply", {}),
-        },
-        {
-            "name": "save_palette",
-            "description": (
-                "Save the live output as a palette cues can use. kind: color (colour channels only), "
-                "intensity (dimmer only) or look (everything). Optionally limit to groups."
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string"},
-                    "kind": {"type": "string", "enum": ["color", "intensity", "look"]},
-                    "groups": GROUPS_OPTIONAL,
-                },
-                "required": ["name", "kind"],
-            },
-            "handler": lambda a: _call_self("POST", "/api/palettes", {
-                "name": a["name"], "kind": a["kind"], "groups": a.get("groups")}),
-        },
-        {
-            "name": "list_templates",
-            "description": "List built-in scene templates (party, ambient, youtube-studio, etc).",
-            "input_schema": {"type": "object", "properties": {}, "required": []},
-            "handler": lambda a: _call_self("GET", "/api/templates"),
-        },
-        {
-            "name": "list_chases",
-            "description": "List QLC+ chases (ordered scene sequences) in the workspace.",
-            "input_schema": {"type": "object", "properties": {}, "required": []},
-            "handler": lambda a: _call_self("GET", "/api/chases"),
-        },
-        {
-            "name": "list_cue_lists",
-            "description": "List saved cue lists (audio-synced shows) with runtime status.",
-            "input_schema": {"type": "object", "properties": {}, "required": []},
-            "handler": lambda a: _call_self("GET", "/api/cue_lists"),
-        },
-        {
-            "name": "get_active_cue_lists",
-            "description": "List cue lists currently playing with elapsed time and cues fired.",
-            "input_schema": {"type": "object", "properties": {}, "required": []},
-            "handler": lambda a: _call_self("GET", "/api/cue_lists/active"),
-        },
-        {
-            "name": "get_channel_values",
-            "description": "Return the current live DMX channel values from QLC+ as a {channel: value} map.",
-            "input_schema": {"type": "object", "properties": {}, "required": []},
-            "handler": lambda a: _call_self("GET", "/api/channel_values"),
-        },
-        {
-            "name": "get_status",
-            "description": "System health: AI provider, QLC+ service, workspace, persistent WebSocket.",
-            "input_schema": {"type": "object", "properties": {}, "required": []},
-            "handler": lambda a: _call_self("GET", "/api/status"),
-        },
+def _chat_tool_transport(method: str, path: str, body: dict | None, params: dict | None) -> dict:
+    if params:
+        query = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
+        if query:
+            path = f"{path}{'&' if '?' in path else '?'}{query}"
+    return _call_self(method, path, body)
 
-        # ── Quick actions ────────────────────────────────────────────────
-        {
-            "name": "activate_scene",
-            "description": (
-                "Apply an existing saved scene. Accepts scene name or numeric ID. fade crossfades "
-                "('3s', or ms; '0' snaps); without it the scene's own fade-in is used."
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {"scene": {"type": "string"}, "fade": {"type": "string"}},
-                "required": ["scene"],
-            },
-            "handler": lambda a: _call_self("POST", f"/api/scenes/{_q(a['scene'])}/activate",
-                                            {"fade": a["fade"]} if a.get("fade") not in (None, "") else {}),
-        },
-        {
-            "name": "update_scene_from_rig",
-            "description": "Replace a saved scene's levels with what the rig shows now (keeps its fixtures).",
-            "input_schema": {
-                "type": "object",
-                "properties": {"scene": {"type": "string"}},
-                "required": ["scene"],
-            },
-            "handler": lambda a: _call_self("POST", f"/api/scenes/{_q(a['scene'])}/record", {}),
-        },
-        {
-            "name": "apply_template",
-            "description": (
-                "Apply a built-in template (party, ambient, youtube-studio, "
-                "spotlight, work-light, warm-white, cool-white)."
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "template": {"type": "string"},
-                    "groups": GROUPS_OPTIONAL,
-                },
-                "required": ["template"],
-            },
-            "handler": lambda a: _call_self("POST", "/api/action", {
-                "action": "apply_template",
-                "parameters": {"template": a["template"]},
-                "groups": a.get("groups"),
-            }),
-        },
-        {
-            "name": "adjust_brightness",
-            "description": "Set or nudge overall brightness. Value: '0-255', '75%', '+30', '-20'.",
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "value": {"type": "string"},
-                    "groups": GROUPS_OPTIONAL,
-                },
-                "required": ["value"],
-            },
-            "handler": lambda a: _call_self("POST", "/api/action", {
-                "action": "adjust_brightness",
-                "parameters": {"value": a["value"]},
-                "groups": a.get("groups"),
-            }),
-        },
-        {
-            "name": "adjust_color",
-            "description": "Set a color preset (red, green, blue, warm, cool, amber, magenta, cyan, white).",
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "color": {"type": "string"},
-                    "intensity": {"type": "string", "description": "Optional 0-255, '%', or '+/-'"},
-                    "groups": GROUPS_OPTIONAL,
-                },
-                "required": ["color"],
-            },
-            "handler": lambda a: _call_self("POST", "/api/action", {
-                "action": "adjust_color",
-                "parameters": {"color": a["color"], "intensity": a.get("intensity", "255")},
-                "groups": a.get("groups"),
-            }),
-        },
-        {
-            "name": "color_temperature",
-            "description": "Set Kelvin white balance (1800K candle → 10000K overcast). Role-aware per fixture.",
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "kelvin": {"type": "number", "minimum": 1800, "maximum": 10000},
-                    "intensity": {"type": "string", "description": "Optional 0-255, '%', or '+/-'"},
-                    "groups": GROUPS_OPTIONAL,
-                },
-                "required": ["kelvin"],
-            },
-            "handler": lambda a: _call_self("POST", "/api/action", {
-                "action": "color_temperature",
-                "parameters": {"kelvin": a["kelvin"], "intensity": a.get("intensity")},
-                "groups": a.get("groups"),
-            }),
-        },
-        {
-            "name": "palette",
-            "description": (
-                "Assign different colors / Kelvin values to different groups in one call. "
-                "Values: color preset name (\"warm\"), Kelvin number (3200), "
-                "or dict with intensity."
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "assignments": {
-                        "type": "object",
-                        "description": (
-                            "Map of group name → value (color preset, Kelvin number, "
-                            "or {color/kelvin, intensity})"
-                        ),
-                        "additionalProperties": True,
-                    },
-                },
-                "required": ["assignments"],
-            },
-            "handler": lambda a: _call_self("POST", "/api/action", {
-                "action": "palette",
-                "parameters": {"assignments": a["assignments"]},
-            }),
-        },
-        {
-            "name": "strobe",
-            "description": "Strobe fixtures at Hz rate (0-20Hz, or 'off' to stop).",
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "rate": {"oneOf": [{"type": "number"}, {"type": "string"}]},
-                    "intensity": {"type": "string"},
-                    "groups": GROUPS_OPTIONAL,
-                },
-                "required": ["rate"],
-            },
-            "handler": lambda a: _call_self("POST", "/api/action", {
-                "action": "strobe",
-                "parameters": {"rate": a["rate"], "intensity": a.get("intensity")},
-                "groups": a.get("groups"),
-            }),
-        },
-        {
-            "name": "fade",
-            "description": "Fade brightness to target over duration seconds.",
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "target": {"type": "string", "description": "0-255 or '%'"},
-                    "duration": {"type": "string", "description": "Seconds"},
-                    "groups": GROUPS_OPTIONAL,
-                },
-                "required": ["target", "duration"],
-            },
-            "handler": lambda a: _call_self("POST", "/api/action", {
-                "action": "fade",
-                "parameters": {"target": a["target"], "duration": a["duration"]},
-                "groups": a.get("groups"),
-            }),
-        },
-        {
-            "name": "blackout",
-            "description": "Instantly zero every channel on targeted fixtures (kill-all, clears strobe/macro too).",
-            "input_schema": {
-                "type": "object",
-                "properties": {"groups": GROUPS_OPTIONAL},
-                "required": [],
-            },
-            "handler": lambda a: _call_self("POST", "/api/blackout", {"groups": a.get("groups")}),
-        },
-        {
-            "name": "generate_scene",
-            "description": (
-                "AI-synthesize a new scene from a description and apply it live. "
-                "Result includes scene_xml — pass to save_scene to persist."
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "description": {"type": "string"},
-                    "groups": GROUPS_OPTIONAL,
-                },
-                "required": ["description"],
-            },
-            "handler": lambda a: _call_self("POST", "/api/action", {
-                "action": "generate_scene",
-                "parameters": {"description": a["description"]},
-                "groups": a.get("groups"),
-            }),
-        },
-        {
-            "name": "snapshot_scene",
-            "description": "Save the current live channel state as a new scene.",
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string"},
-                    "path": {"type": "string", "description": "Optional folder, defaults to 'AI Generated'"},
-                },
-                "required": ["name"],
-            },
-            "handler": lambda a: _call_self("POST", "/api/scenes/snapshot", {
-                "name": a["name"], "path": a.get("path", "AI Generated"),
-            }),
-        },
 
-        # ── Scene management ─────────────────────────────────────────────
-        {
-            "name": "describe_scene",
-            "description": "Return per-fixture channel breakdown of a saved scene.",
-            "input_schema": {
-                "type": "object",
-                "properties": {"scene": {"type": "string"}},
-                "required": ["scene"],
-            },
-            "handler": lambda a: _call_self("GET", f"/api/scenes/{_q(a['scene'])}"),
-        },
-        {
-            "name": "delete_scene",
-            "description": "Delete a saved scene from the workspace.",
-            "input_schema": {
-                "type": "object",
-                "properties": {"scene": {"type": "string"}},
-                "required": ["scene"],
-            },
-            "handler": lambda a: _call_self("DELETE", f"/api/scenes/{_q(a['scene'])}"),
-        },
-        {
-            "name": "rename_scene",
-            "description": "Rename a scene (and/or move its folder path).",
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "scene": {"type": "string"},
-                    "new_name": {"type": "string"},
-                    "path": {"type": "string"},
-                },
-                "required": ["scene", "new_name"],
-            },
-            "handler": lambda a: _call_self("PATCH", f"/api/scenes/{_q(a['scene'])}", {
-                "name": a["new_name"], **({"path": a["path"]} if "path" in a else {}),
-            }),
-        },
-        {
-            "name": "duplicate_scene",
-            "description": "Copy a scene under a new name (basis for variations).",
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "scene": {"type": "string"},
-                    "new_name": {"type": "string"},
-                },
-                "required": ["scene", "new_name"],
-            },
-            "handler": lambda a: _call_self("POST", f"/api/scenes/{_q(a['scene'])}/duplicate", {
-                "name": a["new_name"],
-            }),
-        },
+mcp_tools.set_transport(_chat_tool_transport)
 
-        # ── Group management ─────────────────────────────────────────────
-        {
-            "name": "create_group",
-            "description": "Create a fixture group from a name + list of fixture IDs.",
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string"},
-                    "fixtures": {"type": "array", "items": {"type": "integer"}},
-                    "description": {"type": "string"},
-                },
-                "required": ["name", "fixtures"],
-            },
-            "handler": lambda a: _call_self("POST", "/api/groups", {
-                "name": a["name"],
-                "fixtures": a["fixtures"],
-                "description": a.get("description", ""),
-            }),
-        },
-        {
-            "name": "delete_group",
-            "description": "Remove a fixture group.",
-            "input_schema": {
-                "type": "object",
-                "properties": {"name": {"type": "string"}},
-                "required": ["name"],
-            },
-            "handler": lambda a: _call_self("DELETE", f"/api/groups/{_q(a['name'])}"),
-        },
-        {
-            "name": "update_group",
-            "description": "Rename a group, change description, or replace its fixture list.",
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string"},
-                    "new_name": {"type": "string"},
-                    "description": {"type": "string"},
-                    "fixtures": {"type": "array", "items": {"type": "integer"}},
-                },
-                "required": ["name"],
-            },
-            "handler": lambda a: _call_self("PATCH", f"/api/groups/{_q(a['name'])}", {
-                **({"name": a["new_name"]} if "new_name" in a else {}),
-                **({"description": a["description"]} if "description" in a else {}),
-                **({"fixtures": a["fixtures"]} if "fixtures" in a else {}),
-            }),
-        },
-        {
-            "name": "add_fixtures_to_group",
-            "description": "Append fixture IDs to an existing group.",
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string"},
-                    "fixtures": {"type": "array", "items": {"type": "integer"}},
-                },
-                "required": ["name", "fixtures"],
-            },
-            "handler": lambda a: _call_self("POST", f"/api/groups/{_q(a['name'])}/fixtures", {
-                "fixtures": a["fixtures"],
-            }),
-        },
-        {
-            "name": "remove_fixtures_from_group",
-            "description": "Remove fixture IDs from a group.",
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string"},
-                    "fixtures": {"type": "array", "items": {"type": "integer"}},
-                },
-                "required": ["name", "fixtures"],
-            },
-            "handler": lambda a: _call_self("DELETE", f"/api/groups/{_q(a['name'])}/fixtures", {
-                "fixtures": a["fixtures"],
-            }),
-        },
 
-        # ── Chases ───────────────────────────────────────────────────────
-        {
-            "name": "describe_chase",
-            "description": "Full chase definition with resolved per-step scene names + timing.",
-            "input_schema": {
-                "type": "object",
-                "properties": {"chase": {"type": "string"}},
-                "required": ["chase"],
-            },
-            "handler": lambda a: _call_self("GET", f"/api/chases/{_q(a['chase'])}"),
-        },
-        {
-            "name": "create_chase",
-            "description": (
-                "Build a QLC+ chase from a name + ordered list of scene references. "
-                "Steps can be scene names, IDs, or {scene, hold_ms} dicts."
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string"},
-                    "steps": {
-                        "type": "array",
-                        "description": "Ordered scene refs (strings, ints, or dicts with per-step timing)",
-                    },
-                    "fade_in_ms": {"type": "integer"},
-                    "hold_ms": {"type": "integer"},
-                    "fade_out_ms": {"type": "integer"},
-                    "direction": {"type": "string", "enum": ["Forward", "Backward"]},
-                    "run_order": {"type": "string", "enum": ["Loop", "SingleShot", "PingPong", "Random"]},
-                    "tempo_source": {
-                        "type": "string",
-                        "enum": ["fixed", "tap", "audio"],
-                        "description": "fixed (default), tap (follows live tap-tempo BPM), audio (reserved)",
-                    },
-                },
-                "required": ["name", "steps"],
-            },
-            "handler": lambda a: _call_self("POST", "/api/chases", a),
-        },
-        {
-            "name": "delete_chase",
-            "description": "Delete a chase from the workspace.",
-            "input_schema": {
-                "type": "object",
-                "properties": {"chase": {"type": "string"}},
-                "required": ["chase"],
-            },
-            "handler": lambda a: _call_self("DELETE", f"/api/chases/{_q(a['chase'])}"),
-        },
-        {
-            "name": "start_chase",
-            "description": "Begin chase playback (loops forever unless run_order is SingleShot).",
-            "input_schema": {
-                "type": "object",
-                "properties": {"chase": {"type": "string"}},
-                "required": ["chase"],
-            },
-            "handler": lambda a: _call_self("POST", f"/api/chases/{_q(a['chase'])}/start"),
-        },
-        {
-            "name": "stop_chase",
-            "description": "Halt chase playback; fixtures hold their last step.",
-            "input_schema": {
-                "type": "object",
-                "properties": {"chase": {"type": "string"}},
-                "required": ["chase"],
-            },
-            "handler": lambda a: _call_self("POST", f"/api/chases/{_q(a['chase'])}/stop"),
-        },
+def _chat_tool_handler(fn):
+    """Call a catalog tool with the LLM's arguments. Arguments the tool
+    doesn't take are dropped rather than failing the call."""
+    accepted = set(inspect.signature(fn).parameters)
 
-        # ── Cue lists ────────────────────────────────────────────────────
-        {
-            "name": "describe_cue_list",
-            "description": "Full cue-list definition with per-cue timestamps and actions.",
-            "input_schema": {
-                "type": "object",
-                "properties": {"cue_list": {"type": "string"}},
-                "required": ["cue_list"],
-            },
-            "handler": lambda a: _call_self("GET", f"/api/cue_lists/{_q(a['cue_list'])}"),
-        },
-        {
-            "name": "create_cue_list",
-            "description": (
-                "Build a cue list (audio-synced show). Each cue: "
-                "{at: '0:32', scene/chase/action: ...}. Timestamps accept "
-                "'0:32.500', '32s', '32500ms', or integer ms."
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string"},
-                    "description": {"type": "string"},
-                    "cues": {"type": "array", "description": "Ordered cues — each with at/at_ms + scene/chase/action"},
-                },
-                "required": ["name", "cues"],
-            },
-            "handler": lambda a: _call_self("POST", "/api/cue_lists", a),
-        },
-        {
-            "name": "delete_cue_list",
-            "description": "Delete a cue list (stops playback first if running).",
-            "input_schema": {
-                "type": "object",
-                "properties": {"cue_list": {"type": "string"}},
-                "required": ["cue_list"],
-            },
-            "handler": lambda a: _call_self("DELETE", f"/api/cue_lists/{_q(a['cue_list'])}"),
-        },
-        {
-            "name": "go_cue_list",
-            "description": (
-                "GO — start cue list playback from the top, or part-way through with at "
-                "('2:30', '150s' or ms). Sync with audio by triggering at track start."
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "cue_list": {"type": "string"},
-                    "at": {"type": "string", "description": "Optional start point, e.g. '2:30'"},
-                },
-                "required": ["cue_list"],
-            },
-            "handler": lambda a: _call_self("POST", f"/api/cue_lists/{_q(a['cue_list'])}/go",
-                                            {"at": a["at"]} if a.get("at") not in (None, "") else {}),
-        },
-        {
-            "name": "pause_cue_list",
-            "description": "Pause a running cue list: the look and the elapsed time hold.",
-            "input_schema": {
-                "type": "object",
-                "properties": {"cue_list": {"type": "string"}},
-                "required": ["cue_list"],
-            },
-            "handler": lambda a: _call_self("POST", f"/api/cue_lists/{_q(a['cue_list'])}/pause", {}),
-        },
-        {
-            "name": "resume_cue_list",
-            "description": "Resume a paused cue list from where it stopped; the current cue's look is re-applied.",
-            "input_schema": {
-                "type": "object",
-                "properties": {"cue_list": {"type": "string"}},
-                "required": ["cue_list"],
-            },
-            "handler": lambda a: _call_self("POST", f"/api/cue_lists/{_q(a['cue_list'])}/resume", {}),
-        },
-        {
-            "name": "seek_cue_list",
-            "description": (
-                "Jump a running cue list to a time ('2:30', '150s' or ms), keeping it playing or "
-                "paused. The look for that moment is applied at once."
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {"cue_list": {"type": "string"}, "at": {"type": "string"}},
-                "required": ["cue_list", "at"],
-            },
-            "handler": lambda a: _call_self("POST", f"/api/cue_lists/{_q(a['cue_list'])}/seek", {"at": a["at"]}),
-        },
-        {
-            "name": "update_cue_list",
-            "description": (
-                "Rename a cue list, change its description, or replace its cues. cues REPLACES the "
-                "whole array: read it with describe_cue_list, edit, and send it all back."
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "cue_list": {"type": "string", "description": "Current name or id"},
-                    "new_name": {"type": "string"},
-                    "description": {"type": "string"},
-                    "cues": {
-                        "type": "array",
-                        "description": "Replacement cues, each with at/at_ms + scene/chase/action",
-                    },
-                },
-                "required": ["cue_list"],
-            },
-            "handler": lambda a: _call_self("PATCH", f"/api/cue_lists/{_q(a['cue_list'])}", {
-                **({"name": a["new_name"]} if "new_name" in a else {}),
-                **({"description": a["description"]} if "description" in a else {}),
-                **({"cues": a["cues"]} if "cues" in a else {}),
-            }),
-        },
-        {
-            "name": "stop_cue_list",
-            "description": "Halt a running cue list; fixtures hold last fired state.",
-            "input_schema": {
-                "type": "object",
-                "properties": {"cue_list": {"type": "string"}},
-                "required": ["cue_list"],
-            },
-            "handler": lambda a: _call_self("POST", f"/api/cue_lists/{_q(a['cue_list'])}/stop"),
-        },
+    def handler(args):
+        return fn(**{k: v for k, v in (args or {}).items() if k in accepted})
+    return handler
 
-        # ── Cue stacks (hand-fired numbered cues) ─────────────────────────
-        {
-            "name": "list_cue_stacks",
-            "description": "List cue stacks, plus the active stack's position (current cue, next cue, any fade).",
-            "input_schema": {"type": "object", "properties": {}, "required": []},
-            "handler": lambda a: _call_self("GET", "/api/cue_stacks"),
-        },
-        {
-            "name": "describe_cue_stack",
-            "description": "Every cue in a stack (number, label, look, fade/delay/follow) and the current position.",
-            "input_schema": {
-                "type": "object",
-                "properties": {"cue_stack": {"type": "string", "description": "Name or id"}},
-                "required": ["cue_stack"],
-            },
-            "handler": lambda a: _call_self("GET", f"/api/cue_stacks/{_q(a['cue_stack'])}"),
-        },
-        {
-            "name": "cue_stack_go",
-            "description": (
-                "GO: fade to the next cue in the stack (the first if it isn't running). Give cue "
-                "(a number like '12' or a cue id) to jump straight to it."
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {"cue_stack": {"type": "string"}, "cue": {"type": "string"}},
-                "required": ["cue_stack"],
-            },
-            "handler": lambda a: _call_self("POST", f"/api/cue_stacks/{_q(a['cue_stack'])}/go",
-                                            {"cue": a["cue"]} if a.get("cue") not in (None, "") else {}),
-        },
-        {
-            "name": "cue_stack_back",
-            "description": "Back: fade to the previous cue in the stack, using that cue's own fade time.",
-            "input_schema": {
-                "type": "object",
-                "properties": {"cue_stack": {"type": "string"}},
-                "required": ["cue_stack"],
-            },
-            "handler": lambda a: _call_self("POST", f"/api/cue_stacks/{_q(a['cue_stack'])}/back", {}),
-        },
-        {
-            "name": "cue_stack_release",
-            "description": (
-                "Stop any fade or follow in the stack and clear its position. The lights stay as "
-                "they are; follow with blackout for dark."
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {"cue_stack": {"type": "string"}},
-                "required": ["cue_stack"],
-            },
-            "handler": lambda a: _call_self("POST", f"/api/cue_stacks/{_q(a['cue_stack'])}/release", {}),
-        },
 
-        # ── Show running ─────────────────────────────────────────────────
-        {
-            "name": "preshow_check",
-            "description": (
-                "Is the rig ready for the show? Checks DMX, the QLC+ link, workspace, power, "
-                "temperature, disk, services, Wi-Fi and the fixture walk. Returns ready, a summary "
-                "and the problems."
-            ),
-            "input_schema": {"type": "object", "properties": {}, "required": []},
-            "handler": lambda a: _call_self("GET", "/api/preshow"),
-        },
-        {
-            "name": "resume_show",
-            "description": (
-                "After the lights server restarts mid-show: action 'check' says what was interrupted; "
-                "'resume' restarts those effects and brings cue lists back paused where they were; "
-                "'dismiss' forgets them. Only resume or dismiss when the user asked."
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {"action": {"type": "string", "enum": ["check", "resume", "dismiss"]}},
-                "required": [],
+# Legacy names (chat_tools.ALIASES), with the schema older chats called them with.
+_CHAT_ALIAS_TOOLS = [
+    {
+        "name": "update_scene_from_rig",
+        "description": "Older name for update_scene with from_rig=True: replace a saved scene's "
+                       "levels with what the rig shows now.",
+        "input_schema": {"type": "object", "properties": {"scene": {"type": "string"}}, "required": ["scene"]},
+        "handler": lambda a: mcp_tools.update_scene(a["scene"], from_rig=True),
+    },
+    {
+        "name": "save_palette",
+        "description": "Older name for create_palette: save the live output as a palette.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "kind": {"type": "string", "enum": ["color", "intensity", "look"]},
+                "groups": {"type": "array", "items": {"type": "string"}},
             },
-            "handler": lambda a: (
-                _call_self("GET", "/api/show/resume")
-                if a.get("action", "check") == "check"
-                else _call_self("POST", "/api/show/resume", {"dismiss": a.get("action") == "dismiss"})
-                if a.get("action") in ("resume", "dismiss")
-                else {"success": False, "error": "action must be check, resume or dismiss"}
-            ),
+            "required": ["name", "kind"],
         },
+        "handler": lambda a: mcp_tools.create_palette(a["name"], kind=a.get("kind", "look"),
+                                                      groups=a.get("groups")),
+    },
+]
 
-        # ── Diagnostics ──────────────────────────────────────────────────
-        {
-            "name": "get_system_info",
-            "description": "Pi-level health: CPU temp, load, memory, disk, uptime, USB, service status.",
-            "input_schema": {"type": "object", "properties": {}, "required": []},
-            "handler": lambda a: _call_self("GET", "/api/diagnostics/system"),
-        },
-        {
-            "name": "test_dmx",
-            "description": "Run an R→G→B sweep to verify DMX reaches the rig. Snapshots + restores channel state.",
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "duration": {"type": "number", "minimum": 2, "maximum": 30},
-                    "groups": GROUPS_OPTIONAL,
-                },
-                "required": [],
-            },
-            "handler": lambda a: _call_self("POST", "/api/diagnostics/test_dmx", a),
-        },
-        {
-            "name": "get_logs",
-            "description": (
-                "Tail systemd journal for an allowlisted service: "
-                "qlcplus-web, lighting-control, lighting-mcp, nginx, dmx-monitor."
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "service": {
-                        "type": "string",
-                        "enum": ["qlcplus-web", "lighting-control", "lighting-mcp", "nginx", "dmx-monitor"],
-                    },
-                    "n": {"type": "integer", "minimum": 1, "maximum": 500},
-                },
-                "required": ["service"],
-            },
-            "handler": lambda a: _call_self(
-                "GET", f"/api/diagnostics/logs/{_q(a['service'])}?n={int(a.get('n', 50))}"),
-        },
-        {
-            "name": "rf_scan",
-            "description": (
-                "Survey the 2.4 GHz WiFi band from the Pi's radio and analyze it for wireless-DMX "
-                "interference risk — spectral-mask overlap per channel, a recommended D-Fi channel "
-                "(1-16, estimated frequencies), suggestions, and what the scan can't see."
-            ),
-            "input_schema": {"type": "object", "properties": {}, "required": []},
-            "handler": lambda a: _call_self("POST", "/api/diagnostics/rf_scan"),
-        },
+_chat_catalog_cache: list[dict] | None = None
 
-        # ── Setup utility ────────────────────────────────────────────────
-        {
-            "name": "identify_fixture",
-            "description": (
-                "Flash a single fixture so the operator can locate it physically. "
-                "Pulses 2s × 4 then restores prior state."
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "fixture_id": {"type": "integer"},
-                    "duration": {"type": "number"},
-                    "pulses": {"type": "integer"},
-                },
-                "required": ["fixture_id"],
-            },
-            "handler": lambda a: _call_self("POST", f"/api/fixtures/{a['fixture_id']}/identify", {
-                "duration": a.get("duration", 2),
-                "pulses": a.get("pulses", 4),
-            }),
-        },
-    ]
+
+def _chat_tool_catalog() -> list[dict]:
+    """Every catalog tool as an LLM tool definition plus handler, in MCP order."""
+    global _chat_catalog_cache
+    if _chat_catalog_cache is None:
+        _chat_catalog_cache = [
+            {**chat_tools.tool_definition(fn), "handler": _chat_tool_handler(fn)}
+            for fn in mcp_tools.TOOLS
+        ]
+    return _chat_catalog_cache
+
+
+def _load_chat_tool_settings() -> dict:
+    try:
+        raw = json.loads(CHAT_TOOLS_FILE.read_text())
+    except (OSError, ValueError):
+        raw = None
+    return chat_tools.normalize_settings(raw)
+
+
+def _save_chat_tool_settings(settings: dict) -> dict:
+    settings = chat_tools.normalize_settings(settings)
+    CHAT_TOOLS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write_text(CHAT_TOOLS_FILE, json.dumps(settings, indent=2))
+    return settings
+
+
+def _build_chat_tools(settings: dict | None = None, history: list | None = None) -> list[dict]:
+    """The tools the Chat agent gets for one turn: the catalog filtered by the
+    saved setting (or *settings*), with password mode always winning. Legacy
+    names that *history* already used come along so the conversation replays."""
+    if settings is None:
+        settings = _load_chat_tool_settings()
+    catalog = _chat_tool_catalog()
+    on = chat_tools.enabled_tools(settings, [t["name"] for t in catalog],
+                                  password_mode=LIGHTS_PASSWORD is not None)
+    tools = [t for t in catalog if t["name"] in on]
+    used = chat_tools.aliases_in_history(history or [])
+    tools += [t for t in _CHAT_ALIAS_TOOLS
+              if t["name"] in used and chat_tools.ALIASES[t["name"]] in on]
+    return tools
+
+
+def _chat_tool_settings_view(settings: dict | None = None) -> dict:
+    settings = _load_chat_tool_settings() if settings is None else settings
+    catalog = [{"name": t["name"], "summary": t["summary"]} for t in _chat_tool_catalog()]
+    return chat_tools.describe(settings, catalog, password_mode=LIGHTS_PASSWORD is not None)
+
+
+@app.route("/api/chat/tools", methods=["GET"])
+def get_chat_tool_settings():
+    """Which tools the Chat agent can use, grouped for the settings panel."""
+    return jsonify({"success": True, **_chat_tool_settings_view()})
+
+
+@app.route("/api/chat/tools", methods=["PUT", "POST"])
+def put_chat_tool_settings():
+    """Save the Chat tools setting: {"preset": "operator"|"builder"|"custom",
+    "tools": {name: bool}} (tools only for custom)."""
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or body.get("preset") not in chat_tools.PRESETS:
+        return jsonify({"success": False,
+                        "error": "preset must be one of " + ", ".join(chat_tools.PRESETS)}), 400
+    if body.get("tools") is not None and not isinstance(body.get("tools"), dict):
+        return jsonify({"success": False, "error": "tools must be an object of name: true/false"}), 400
+    unknown = sorted(set(body.get("tools") or {}) - set(chat_tools.TOOLS))
+    if unknown:
+        return jsonify({"success": False, "error": "Unknown tools: " + ", ".join(unknown)}), 400
+    settings = _save_chat_tool_settings(body)
+    view = _chat_tool_settings_view(settings)
+    _emit("chat_tools_changed", {"preset": view["preset"], "count": view["count"]})
+    return jsonify({"success": True, **view})
 
 
 # ----------------------------------------------------------------------------
@@ -13385,7 +12689,9 @@ _CHAT_SYSTEM_PROMPT = (
     "When they step through numbered cues by hand (theatre-style GO), use cue stacks. "
     "When the user wants a looping motion sequence, use chases. "
     "For Kelvin requests, use color_temperature with the Kelvin number directly. "
-    "Be concise — operators don't want long explanations, they want lights changed."
+    "Be concise — operators don't want long explanations, they want lights changed. "
+    "Your tools are chosen in the Chat tools setting (Diagnostics tab): if a request needs "
+    "a tool you don't have, say so and point there instead of improvising with other tools."
 )
 
 
@@ -13892,7 +13198,7 @@ def handle_chat():
         )
         existing_count = 0
 
-    tools = _build_chat_tools()
+    tools = _build_chat_tools(history=incoming_messages)
     result = _run_chat_with_failover(list(incoming_messages), tools)
     served_by = result.get("served_by") or AI_PROVIDER
     served_model = _provider_config(served_by)[0] if served_by else AI_MODEL
