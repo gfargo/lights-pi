@@ -2449,7 +2449,7 @@
         <div class="groups-drawer look-ed" id="lookEd" role="dialog" aria-labelledby="lookEdTitle" aria-modal="false" hidden>
             <div class="drawer-header">
                 <span class="drawer-title" id="lookEdTitle">Edit levels</span>
-                <button class="drawer-close" onclick="lookEdClose()" aria-label="Close the level editor">✕</button>
+                <button class="drawer-close" onclick="lookEdClose()" aria-label="Close the level editor" title="Close the level editor">✕</button>
             </div>
             <div class="drawer-body" id="lookEdBody"></div>
             <div class="look-ed-foot">
@@ -2464,7 +2464,7 @@
         <div class="groups-drawer" id="groupsDrawer" role="dialog" aria-label="Fixture groups">
             <div class="drawer-header">
                 <span class="drawer-title">Fixture groups</span>
-                <button class="drawer-close" onclick="closeDrawer()" aria-label="Close groups panel">✕</button>
+                <button class="drawer-close" onclick="closeDrawer()" aria-label="Close groups panel" title="Close groups panel">✕</button>
             </div>
             <!-- Inline create-group form (collapsed by default, expands on click) -->
             <div class="drawer-create">
@@ -2517,7 +2517,7 @@
         <!-- More sheet (phone only): the tabs that are not in the bottom bar. -->
         <div class="more-overlay" id="moreOverlay" onclick="closeMoreSheet()"></div>
         <div class="more-sheet" id="moreSheet" role="dialog" aria-label="More" aria-hidden="true">
-            <div class="more-sheet-head"><span>More</span><button class="drawer-close" onclick="closeMoreSheet()" aria-label="Close">✕</button></div>
+            <div class="more-sheet-head"><span>More</span><button class="drawer-close" onclick="closeMoreSheet()" aria-label="Close" title="Close">✕</button></div>
             <button class="more-item" data-tab="stage" onclick="switchTab('stage')"><span class="more-item-text"><span>Stage</span><span class="more-item-hint">Fixtures on a plan of the room, live colour</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <button class="more-item" data-tab="cuelists" onclick="switchTab('cuelists')"><span class="more-item-text"><span>Show</span><span class="more-item-hint">Cue stacks you run with GO, and timelines</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <a class="more-item" href="/show"><span class="more-item-text"><span>Show mode</span><span class="more-item-hint">Locked full screen for running the show</span></span><span class="more-item-chev" aria-hidden="true">›</span></a>
@@ -2542,7 +2542,7 @@
                 <aside class="chat-sidebar" id="chatSidebar" aria-label="Conversations">
                     <div class="chat-drawer-head">
                         <span>Chats</span>
-                        <button class="btn-ghost btn-tiny" onclick="closeChatDrawer()" aria-label="Close chat list">✕</button>
+                        <button class="btn-ghost btn-tiny" onclick="closeChatDrawer()" aria-label="Close chat list" title="Close chat list">✕</button>
                     </div>
                     <div class="sidebar-hdr">
                         <button class="btn-ghost btn-tiny" onclick="startNewChat()" style="width:100%;text-align:left">+ New chat</button>
@@ -2608,7 +2608,7 @@
                 <span class="target-label">Commands go to</span>
                 <span class="group-chip active stage-target-chip">
                     <span id="stageTargetLabel"></span>
-                    <button type="button" onclick="clearStageTarget()" aria-label="Send commands to all fixtures again">✕</button>
+                    <button type="button" onclick="clearStageTarget()" aria-label="Send commands to all fixtures again" title="Send commands to all fixtures again">✕</button>
                 </span>
                 <button type="button" class="btn-ghost btn-tiny" onclick="switchTab('stage')">Back to Stage</button>
             </div>
@@ -2840,7 +2840,7 @@
                             <span id="tlAudioPick">Attach…</span>
                             <input id="tlAudioInput" class="tl-file" type="file" accept="audio/*" onchange="timelineAttachAudio(this)">
                         </label>
-                        <button id="tlAudioRemove" class="btn-ghost btn-tiny" onclick="timelineDetachAudio()" hidden aria-label="Remove audio">✕</button>
+                        <button id="tlAudioRemove" class="btn-ghost btn-tiny" onclick="timelineDetachAudio()" hidden aria-label="Remove audio" title="Remove audio">✕</button>
                         <button id="tlSuggestBtn" class="btn-secondary btn-tiny" onclick="timelineOpenSuggest()" hidden
                                 title="Analyse the audio in this browser and propose cues for its hits, builds, drops and pull-backs">Suggest cues…</button>
                     </div>
@@ -2851,7 +2851,7 @@
                     <button type="button" class="btn-secondary" id="tlGoErrorCue" onclick="tlGoErrorShowCue()" hidden>Show the cue</button>
                     <button type="button" class="btn-secondary" id="tlGoErrorAnyway" onclick="timelineGoAnyway()" hidden
                             title="Run the version on the Pi from the last save; your unsaved edits stay here">▶ Go anyway with the last saved version</button>
-                    <button type="button" class="btn-ghost" onclick="tlClearGoError()" aria-label="Dismiss">✕</button>
+                    <button type="button" class="btn-ghost" onclick="tlClearGoError()" aria-label="Dismiss" title="Dismiss">✕</button>
                 </div>
                 <div class="tl-frame" id="tlFrame">
                     <canvas id="tlCanvas" class="tl-canvas" aria-hidden="true"></canvas>
@@ -2901,7 +2901,7 @@
                 <div class="modal-panel" style="max-width:720px;">
                     <div class="modal-header">
                         <span id="tlSuggestTitle" class="modal-title">Suggest cues from the audio</span>
-                        <button class="modal-close" onclick="timelineCloseSuggest()" aria-label="Close">✕</button>
+                        <button class="modal-close" onclick="timelineCloseSuggest()" aria-label="Close" title="Close">✕</button>
                     </div>
                     <div class="modal-body">
                         <p id="sugSource" class="sug-source"></p>
@@ -2927,7 +2927,7 @@
                 <div class="modal-panel">
                     <div class="modal-header">
                         <span id="cuelistBuilderTitle" class="modal-title">New timeline</span>
-                        <button class="modal-close" onclick="closeCueListBuilder()" aria-label="Close">✕</button>
+                        <button class="modal-close" onclick="closeCueListBuilder()" aria-label="Close" title="Close">✕</button>
                     </div>
                     <div class="modal-body">
                         <label class="field-label">Name</label>
@@ -2952,7 +2952,7 @@
                 <div class="modal-panel">
                     <div class="modal-header">
                         <span id="stkPickTitle" class="modal-title">New cue stack</span>
-                        <button class="modal-close" onclick="stkPickClose()" aria-label="Close">✕</button>
+                        <button class="modal-close" onclick="stkPickClose()" aria-label="Close" title="Close">✕</button>
                     </div>
                     <div class="modal-body">
                         <div id="stkPickMeta">
@@ -3021,7 +3021,7 @@
                 <div class="modal-panel">
                     <div class="modal-header">
                         <span id="chaseBuilderTitle" class="modal-title">New chase</span>
-                        <button class="modal-close" onclick="closeChaseBuilder()" aria-label="Close">✕</button>
+                        <button class="modal-close" onclick="closeChaseBuilder()" aria-label="Close" title="Close">✕</button>
                     </div>
                     <div class="modal-body">
                         <label class="field-label">Name</label>
@@ -3731,7 +3731,7 @@
 
     <!-- Virtual rig preview (simulated; never sent to the lights) -->
     <section id="rigPreview" class="rp-drawer" hidden role="region" aria-labelledby="rpTitle">
-        <button class="rp-grip" id="rpGrip" type="button" aria-label="Drag to resize the virtual rig"></button>
+        <button class="rp-grip" id="rpGrip" type="button" aria-label="Drag to resize the virtual rig" title="Drag to resize the virtual rig"></button>
         <div class="rp-head">
             <span id="rpTitle" class="rp-title">Virtual rig</span>
             <span class="rp-badge" title="Worked out on the server from the cues; nothing is sent to QLC+ or the lights">Preview only · not live</span>
@@ -3747,7 +3747,7 @@
             <div class="rp-info" id="rpInfo" hidden role="status" aria-live="polite">
                 <span class="rp-info-sw" id="rpInfoSw"></span>
                 <span class="rp-info-name" id="rpInfoName"></span>
-                <button type="button" class="rp-info-x" onclick="rigPreviewSelect(null)" aria-label="Close the fixture details">✕</button>
+                <button type="button" class="rp-info-x" onclick="rigPreviewSelect(null)" aria-label="Close the fixture details" title="Close the fixture details">✕</button>
                 <span class="rp-info-detail" id="rpInfoDetail"></span>
             </div>
             <div class="rp-view" id="rp2d">
@@ -4012,7 +4012,7 @@
             const el = document.createElement('div');
             el.className = `toast ${kind}`;
             if (kind === 'err') el.setAttribute('role', 'alert');
-            el.innerHTML = '<span class="toast-text"></span><button type="button" class="toast-close" aria-label="Dismiss">✕</button>';
+            el.innerHTML = '<span class="toast-text"></span><button type="button" class="toast-close" aria-label="Dismiss" title="Dismiss">✕</button>';
             el.querySelector('.toast-text').textContent = text;
             const close = () => {
                 clearTimeout(el._timer);
@@ -4579,7 +4579,7 @@
                         <div class="snap-actions">
                             <button class="btn-secondary btn-tiny" onclick="restoreSnapshot('${escHtml(s.file)}', this)" data-name="${escHtml(s.name)}">Restore</button>
                             <a class="btn-ghost btn-tiny" href="/api/snapshots/${encodeURIComponent(s.file)}" download>Download</a>
-                            <button class="btn-danger btn-tiny" onclick="deleteSnapshot('${escHtml(s.file)}', this)" data-name="${escHtml(s.name)}" aria-label="Delete">✕</button>
+                            <button class="btn-danger btn-tiny" onclick="deleteSnapshot('${escHtml(s.file)}', this)" data-name="${escHtml(s.name)}" aria-label="Delete" title="Delete">✕</button>
                         </div></div>`;
                 }).join('') : '<p class="empty-state">No snapshots yet. Save one before the show.</p>';
             } catch {
@@ -4682,7 +4682,7 @@
                                 : `<button class="btn-go btn-tiny" onclick="fxAct(${e.id}, 'start')">▶ Start</button>`}
                             ${random ? `<button class="btn-ghost btn-tiny" onclick="fxReshuffle(${e.id})" title="New random order and pace for every fixture">Reshuffle</button>` : ''}
                             <button class="btn-ghost btn-tiny" onclick="fxEdit(${e.id})">Edit</button>
-                            <button class="btn-ghost btn-tiny" onclick="fxDelete(${e.id}, '${escJsAttr(e.name)}')" aria-label="Delete ${escHtml(e.name)}">✕</button>
+                            <button class="btn-ghost btn-tiny" onclick="fxDelete(${e.id}, '${escJsAttr(e.name)}')" aria-label="Delete ${escHtml(e.name)}" title="Delete ${escHtml(e.name)}">✕</button>
                         </div>
                     </div>`;
                 }).join('') : '<p class="empty-state">No effects yet. Make one below: a wave across the front line, a slow rainbow, a pulse on the beat.</p>';
@@ -4790,8 +4790,8 @@
         function fxCycleSetColors(colors) {
             const box = document.getElementById('fxCycleColors');
             box.innerHTML = colors.map(c => `<input type="color" value="${escHtml(c)}" aria-label="Colour">`).join('')
-                + '<button type="button" class="btn-ghost btn-tiny" onclick="fxCycleAdd(\'colors\')" aria-label="Add a colour">+</button>'
-                + '<button type="button" class="btn-ghost btn-tiny" onclick="fxCycleRemove(\'colors\')" aria-label="Remove the last colour">−</button>';
+                + '<button type="button" class="btn-ghost btn-tiny" onclick="fxCycleAdd(\'colors\')" aria-label="Add a colour" title="Add a colour">+</button>'
+                + '<button type="button" class="btn-ghost btn-tiny" onclick="fxCycleRemove(\'colors\')" aria-label="Remove the last colour" title="Remove the last colour">−</button>';
         }
 
         function fxPaletteSelect(value) {
@@ -4805,8 +4805,8 @@
             const picks = ids.length ? ids : usable.slice(0, 3).map(p => p.id);
             const box = document.getElementById('fxCyclePalettes');
             box.innerHTML = (picks.length ? picks : ['', '']).map(fxPaletteSelect).join('')
-                + '<button type="button" class="btn-ghost btn-tiny" onclick="fxCycleAdd(\'palettes\')" aria-label="Add a palette">+</button>'
-                + '<button type="button" class="btn-ghost btn-tiny" onclick="fxCycleRemove(\'palettes\')" aria-label="Remove the last palette">−</button>';
+                + '<button type="button" class="btn-ghost btn-tiny" onclick="fxCycleAdd(\'palettes\')" aria-label="Add a palette" title="Add a palette">+</button>'
+                + '<button type="button" class="btn-ghost btn-tiny" onclick="fxCycleRemove(\'palettes\')" aria-label="Remove the last palette" title="Remove the last palette">−</button>';
             swatchPickersUpgrade(box);
         }
 
@@ -6589,7 +6589,7 @@
                         </div>
                         <div class="resource-actions">
                             <button class="btn-primary btn-tiny" onclick="openCueStack(${s.id})">Open</button>
-                            <button class="btn-ghost btn-tiny" onclick="deleteCueStack(${s.id}, '${escJsAttr(s.name)}')" aria-label="Delete ${escHtml(s.name)}">✕</button>
+                            <button class="btn-ghost btn-tiny" onclick="deleteCueStack(${s.id}, '${escJsAttr(s.name)}')" aria-label="Delete ${escHtml(s.name)}" title="Delete ${escHtml(s.name)}">✕</button>
                         </div>
                     </div>`;
                 }).join('');
@@ -7205,9 +7205,9 @@
                 : s.kind === 'cue' ? `<span class="pick-kind" title="A look from ${escHtml(s.from)}">Look</span>` : '';
             list.innerHTML = c.map((s, i) => `<li>
                 <span class="pick-n">${i + 1}</span><span class="pick-scene-name">${escHtml(s.name)}</span>${kind(s)}
-                <button type="button" class="btn-ghost btn-tiny" data-up onclick="stkPickMove(${i}, -1)" ${i === 0 ? 'disabled' : ''} aria-label="Move ${escHtml(s.name)} earlier">↑</button>
-                <button type="button" class="btn-ghost btn-tiny" data-down onclick="stkPickMove(${i}, 1)" ${i === c.length - 1 ? 'disabled' : ''} aria-label="Move ${escHtml(s.name)} later">↓</button>
-                <button type="button" class="btn-ghost btn-tiny" onclick="stkPickRemove(${i})" aria-label="Remove ${escHtml(s.name)}">✕</button>
+                <button type="button" class="btn-ghost btn-tiny" data-up onclick="stkPickMove(${i}, -1)" ${i === 0 ? 'disabled' : ''} aria-label="Move ${escHtml(s.name)} earlier" title="Move ${escHtml(s.name)} earlier">↑</button>
+                <button type="button" class="btn-ghost btn-tiny" data-down onclick="stkPickMove(${i}, 1)" ${i === c.length - 1 ? 'disabled' : ''} aria-label="Move ${escHtml(s.name)} later" title="Move ${escHtml(s.name)} later">↓</button>
+                <button type="button" class="btn-ghost btn-tiny" onclick="stkPickRemove(${i})" aria-label="Remove ${escHtml(s.name)}" title="Remove ${escHtml(s.name)}">✕</button>
             </li>`).join('');
         }
 
@@ -7402,7 +7402,7 @@
                     <span class="stk-row-actions">
                         <button class="btn-ghost btn-tiny" onclick="stkJump(${i})" title="${stkIsTimeline(c) ? 'Run this timeline now, from the top' : 'Fade to this cue now'}">Go to</button>
                         <button class="btn-ghost btn-tiny" onclick="stkDuplicateCue(${i})" title="Copy this cue, numbered between it and the next">Copy</button>
-                        <button class="btn-ghost btn-tiny" onclick="stkDeleteCue(${i})" aria-label="Delete cue ${escHtml(String(c.number))}">✕</button>
+                        <button class="btn-ghost btn-tiny" onclick="stkDeleteCue(${i})" aria-label="Delete cue ${escHtml(String(c.number))}" title="Delete cue ${escHtml(String(c.number))}">✕</button>
                     </span>
                     ${stkEffectFields(c)}
                 </div>`).join('');
@@ -7796,7 +7796,7 @@
                                    <button class="btn-stop btn-tiny" onclick="stopCueList(${cl.id})">■ Stop</button>`
                                 : `<button class="btn-go btn-tiny" onclick="goCueList(${cl.id})">▶ Go</button>`}
                             <button class="btn-ghost btn-tiny" onclick="openTimeline(${cl.id})">Edit</button>
-                            <button class="btn-ghost btn-tiny" onclick="deleteCueListConfirm(${cl.id}, '${escJsAttr(cl.name)}')" aria-label="Delete timeline ${escHtml(cl.name)}">✕</button>
+                            <button class="btn-ghost btn-tiny" onclick="deleteCueListConfirm(${cl.id}, '${escJsAttr(cl.name)}')" aria-label="Delete timeline ${escHtml(cl.name)}" title="Delete timeline ${escHtml(cl.name)}">✕</button>
                         </div>
                     </div>`;
                 }).join('');
@@ -10113,7 +10113,7 @@
             }
             const ready = !['scene', 'palette', 'effect'].includes(layer.type) || layer.value;
             return `<div class="sug-layer${ready ? '' : ' unset'}">${parts.join('')}
-                    <button class="btn-ghost btn-tiny sug-remove" onclick="tlSugRemoveLayer(${at})" aria-label="Remove this layer">✕</button></div>`;
+                    <button class="btn-ghost btn-tiny sug-remove" onclick="tlSugRemoveLayer(${at})" aria-label="Remove this layer" title="Remove this layer">✕</button></div>`;
         }
 
         // Which lights a strobe or intensity layer hits: every light (no
@@ -11758,7 +11758,7 @@
                 return `<div class="rp-fx${f.placed ? '' : ' unplaced'}" data-n="${n}" style="left:${left}%;top:${top}%">`
                     + `<span class="rp-pool"></span><span class="stage-fx-dot off"></span>`
                     + `<span class="stage-fx-name" title="${escHtml(fxName(f))}">${escHtml(StageNames.shortName(f))}</span>`
-                    + `<button type="button" class="rp-hit" aria-pressed="${n === rp.sel}" aria-label="${escHtml(fxName(f))}: details" onclick="rigPreviewSelect(${n}, true)"></button></div>`;
+                    + `<button type="button" class="rp-hit" aria-pressed="${n === rp.sel}" aria-label="${escHtml(fxName(f))}: details" title="${escHtml(fxName(f))}: details" onclick="rigPreviewSelect(${n}, true)"></button></div>`;
             }).join('');
             if (!d.fixtures.length) room.innerHTML = '<div class="stage-empty">No fixtures in the workspace.</div>';
             room.querySelectorAll('.rp-fx').forEach(el => el.classList.toggle('sel', +el.dataset.n === rp.sel));
@@ -12109,7 +12109,7 @@
                         <div class="resource-actions">
                             <button class="btn-go btn-tiny" onclick="startChaseRow('${escJsAttr(c.name)}')">▶ Start</button>
                             <button class="btn-stop btn-tiny" onclick="stopChaseRow('${escJsAttr(c.name)}')">■ Stop</button>
-                            <button class="btn-ghost btn-tiny" onclick="deleteChaseConfirm('${escJsAttr(c.name)}')" aria-label="Delete chase ${escHtml(c.name)}">✕</button>
+                            <button class="btn-ghost btn-tiny" onclick="deleteChaseConfirm('${escJsAttr(c.name)}')" aria-label="Delete chase ${escHtml(c.name)}" title="Delete chase ${escHtml(c.name)}">✕</button>
                         </div>
                     </div>`).join('');
             } catch (e) { console.error(e); }
