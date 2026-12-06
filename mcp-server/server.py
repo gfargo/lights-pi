@@ -107,8 +107,10 @@ def _get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
     return _result(_http().get(path, params=params))
 
 
-def _post(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-    return _result(_http().post(path, json=payload or {}))
+def _post(path: str, payload: dict[str, Any] | None = None,
+          timeout: float | None = None) -> dict[str, Any]:
+    """``timeout`` lengthens the wait for slow calls (a song decoding on the Pi)."""
+    return _result(_http().post(path, json=payload or {}, timeout=max(timeout or 0, HTTP_TIMEOUT)))
 
 
 def _patch(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -321,6 +323,11 @@ def describe_cue_list(cue_list: str) -> dict:
     and as raw at_ms), its action, parameters, and target groups.
 
     Accepts the cue list's numeric ID or case-insensitive name.
+
+    "audio" says whether a song is attached, its name and duration, and
+    what the Pi holds of it ("on_pi"): song_and_waveform (the virtual rig
+    plays it and the timeline draws it), waveform_only (drawn, silent),
+    song_only, or none.
     """
     return _get(f"/api/cue_lists/{_q(cue_list)}")
 
@@ -468,6 +475,60 @@ def stop_cue_list(cue_list: str) -> dict:
     deterministic finish state.
     """
     return _post(f"/api/cue_lists/{_q(cue_list)}/stop", {})
+
+
+@mcp.tool()
+def attach_cue_list_audio(
+    cue_list: str,
+    file: str | None = None,
+    data_base64: str | None = None,
+    name: str | None = None,
+) -> dict:
+    """Attach a song to a cue list (timeline): the Pi stores the file and
+    computes its waveform, so the timeline shows it and the virtual rig plays
+    it along with the cues. Replaces any song attached before. The Pi never
+    plays the song itself; nothing here touches the live lights.
+
+    Give the song one of two ways:
+      file:        a path on the Pi (under its home folder, /tmp, /media,
+                   /mnt or /srv) or an http(s) URL the Pi downloads.
+      data_base64: the file itself, base64-encoded; short clips only
+                   (10 MB by default). Use file for full songs.
+
+    WAV, MP3, AAC/M4A, FLAC, Ogg or WebM, recognised from the content, up to
+    100 MB (CUE_AUDIO_MAX_MB). Formats other than WAV need ffmpeg on the Pi;
+    without it the call says so. A long song takes a while to decode on a
+    Pi 3 (roughly half a minute for 20 minutes of audio).
+
+    Args:
+        cue_list:    Name or numeric ID.
+        file:        Path on the Pi, or an http:// / https:// URL.
+        data_base64: The song's bytes in base64, instead of file.
+        name:        Name to show for the song; defaults to the file's name.
+    """
+    payload: dict[str, Any] = {}
+    if file:
+        key = "url" if file.lower().startswith(("http://", "https://")) else "path"
+        payload[key] = file
+    if data_base64:
+        payload["data_base64"] = data_base64
+    if name:
+        payload["name"] = name
+    return _post(f"/api/cue_lists/{_q(cue_list)}/audio/attach", payload, timeout=900)
+
+
+@mcp.tool()
+def detach_cue_list_audio(cue_list: str, keep_waveform: bool = False) -> dict:
+    """Remove a cue list's song: deletes the stored file and its waveform,
+    and clears the song's name. The cues are untouched.
+
+    keep_waveform=True deletes only the song file (to free space on the
+    Pi): the timeline still draws the waveform, but the virtual rig plays
+    silently.
+    """
+    if keep_waveform:
+        return _delete(f"/api/cue_lists/{_q(cue_list)}/audio")
+    return _delete(f"/api/cue_lists/{_q(cue_list)}/waveform")
 
 
 # ---------------------------------------------------------------------------

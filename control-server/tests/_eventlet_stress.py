@@ -19,6 +19,10 @@ scenarios:
   fx     - effects started and stopped, scene look fades, cue stack GOs, hand-set
            channels and blackout from hub greenlets, while the effects runner
            and look fades run on the loop thread.
+  decode - attach a 3-minute song to a cue list through the real route (#224):
+           ffmpeg (or the stdlib WAV decoder when ffmpeg is missing) runs
+           inside the request, and a ticker greenlet must keep getting the
+           hub: the longest gap between its ticks must stay under 250 ms.
   osc    - the OSC UDP listener started under the monkey-patch on a free port,
            then a burst of packets; every one must be handled. A listener on a
            non-green serve_forever loop starved the hub in Sep 2026 (#109):
@@ -267,8 +271,65 @@ def _osc():
     return [eventlet.spawn(sender)]
 
 
+DECODE_MAX_GAP_S = 0.25
+
+
+def _decode():
+    import array
+    import math
+    import tempfile
+    import wave
+    from pathlib import Path
+
+    tmp = Path(tempfile.mkdtemp(prefix="decode-stress-"))
+    app.CUE_AUDIO_DIR = tmp / "audio"
+    app.CUE_LISTS_FILE = tmp / "cue_lists.json"
+    app.CUE_AUDIO_IMPORT_ROOTS = (tmp,)
+    song = tmp / "song.wav"
+    rate = 44100
+    second = array.array("h")
+    for i in range(rate):
+        v = int(12000 * math.sin(2 * math.pi * 220 * i / rate))
+        second.extend((v, v))
+    with wave.open(str(song), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(second.tobytes() * 180)
+
+    client = app.app.test_client()
+    made = client.post("/api/cue_lists", json={"name": "Stress song", "cues": [{"at_ms": 0, "action": "blackout"}]})
+    cl_id = made.get_json()["cue_list"]["id"]
+    done = {"finished": False}
+    gaps = []
+
+    def attacher():
+        r = client.post(f"/api/cue_lists/{cl_id}/audio/attach", json={"path": str(song)})
+        body = r.get_json()
+        if r.status_code == 200 and body["audio"]["duration_ms"] == 180_000:
+            stats["ok"] += 1
+        else:
+            stats["other"] += 1
+            print("attach failed:", r.status_code, body, file=real_stderr)
+        stats["decoder"] = "ffmpeg" if app._ffmpeg_path() else "wav"
+        stats["seconds"] = body.get("seconds")
+        done["finished"] = True
+
+    def ticker():
+        last = native_time.monotonic()
+        while not done["finished"]:
+            eventlet.sleep(0.01)
+            now = native_time.monotonic()
+            gaps.append(now - last)
+            last = now
+        stats["max_gap_ms"] = round(max(gaps) * 1000) if gaps else None
+        stats["ticks"] = len(gaps)
+
+    return [eventlet.spawn(attacher), eventlet.spawn(ticker)]
+
+
 SCENARIOS = {"log": _log_from_loop, "emit": _emit_from_loop, "calls": _calls, "wedge": _wedge, "stack": _stack,
-             "fx": _fx, "osc": _osc}
+             "fx": _fx, "osc": _osc, "decode": _decode}
 workers = SCENARIOS[scenario]()
 
 watch_end = deadline + 20
@@ -282,6 +343,8 @@ if scenario == "wedge":
     passed = passed and stats["ok"] == 1 and app._qlc_loop_restarts == 1
 if scenario == "osc":
     passed = passed and stats["ok"] == OSC_PACKETS
+if scenario == "decode":
+    passed = passed and stats["ok"] == 1 and (stats.get("max_gap_ms") or 1e9) < DECODE_MAX_GAP_S * 1000
 print(f"RESULT scenario={scenario} passed={passed} loop_alive={alive} stuck={stuck} "
       f"cross_thread_switches={cross_thread} restarts={app._qlc_loop_restarts} stats={stats}",
       file=real_stderr)

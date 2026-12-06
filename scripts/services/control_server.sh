@@ -27,6 +27,15 @@ function install_control_server() {
     run_sudo apt-get install -y python3-pip python3-venv
   fi
   
+  # ffmpeg decodes songs attached to cue lists over MCP (#224); without it
+  # only WAV songs get a waveform. Idempotent, so re-running control-install
+  # adds it to a Pi provisioned before it was needed.
+  if ! "${REMOTE_CMD[@]}" "command -v ffmpeg >/dev/null 2>&1"; then
+    echo "Installing ffmpeg..."
+    run_sudo apt-get update -qq
+    run_sudo apt-get install -y --no-install-recommends ffmpeg
+  fi
+
   # Create virtual environment on Pi
   echo "Setting up Python virtual environment..."
   "${REMOTE_CMD[@]}" "python3 -m venv ~/control-server-venv || true"
