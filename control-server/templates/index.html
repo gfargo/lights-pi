@@ -1912,7 +1912,7 @@
         .rp-status { font-size: var(--fs-meta); color: var(--paper-60); flex-basis: 100%; min-height: 1.2em; margin: 0; }
         .rp-audio { position: relative; display: inline-flex; align-items: center; cursor: pointer; }
         .rp-audio[hidden] { display: none; }
-        #rpMute[aria-pressed="true"] { color: var(--paper-50); text-decoration: line-through; }
+        #rpMute[aria-pressed="false"] { color: var(--paper-50); text-decoration: line-through; }
         .rp-status.warn { color: var(--signal-amber); }
         @media (max-width: 600px) {
             /* Above the Blackout button and the tab bar: Blackout stays one tap away. */
@@ -3115,7 +3115,7 @@
             </div>
             <span id="rpClock" class="rp-clock">0:00.000</span>
             <span id="rpNow" class="rp-now" aria-live="off"></span>
-            <button type="button" class="btn-ghost btn-tiny rp-audio" id="rpMute" hidden aria-pressed="false" onclick="rigPreviewMute()" title="Play the song along with the preview (in this browser only)">♪ Song</button>
+            <button type="button" class="btn-ghost btn-tiny rp-audio" id="rpMute" hidden aria-pressed="true" aria-label="Play the song" onclick="rigPreviewMute()" title="Play the song along with the preview (in this browser only)">♪ Song</button>
             <label class="btn-ghost btn-tiny rp-audio" id="rpAudioPick" hidden title="Pick the song to play along (it stays in this browser; nothing is uploaded)">
                 ♪ Load song…
                 <input class="tl-file" type="file" accept="audio/*" onchange="rigPreviewPickAudio(this)">
@@ -5656,7 +5656,7 @@
             if (!el || !row || !stk) return;
             const cue = stk.cues[+row.dataset.i];
             const k = el.dataset.k;
-            if (k === 'number') cue.number = el.value.trim();
+            if (k === 'number') { cue.number = el.value.trim(); if (e.type === 'change') { stkSetDirty(true); stkResort(cue); return; } }
             else if (k === 'label' || k === 'note') cue[k] = el.value;
             else if (k === 'effects_start') { if (el.value !== '__keep') { if (el.value) cue.effects_start = [el.value]; else delete cue.effects_start; } }
             else if (k === 'effects_stop') { if (el.value !== '__keep') { if (el.value === 'all') cue.effects_stop = 'all'; else if (el.value) cue.effects_stop = [el.value]; else delete cue.effects_stop; } }
@@ -5670,6 +5670,27 @@
                 if (!Number.isNaN(ms)) cue[k] = (k === 'fade_ms' || k === 'delay_ms') ? (ms ?? 0) : ms;
             }
             stkSetDirty(true);
+        }
+
+        /* A new cue number takes the row to its place as soon as the field
+           is left (not on every keystroke), keeping focus where it went. */
+        function stkResort(moved) {
+            const key = c => { const n = parseFloat(c.number); return Number.isFinite(n) ? n : Infinity; };
+            const order = stk.cues.map((c, i) => [c, i]).sort((a, b) => key(a[0]) - key(b[0]) || a[1] - b[1]).map(x => x[0]);
+            if (order.every((c, i) => c === stk.cues[i])) return;
+            const act = document.activeElement;
+            const actRow = act && act.closest && act.closest('#stkCues .stk-row');
+            const focusCue = actRow ? stk.cues[+actRow.dataset.i] : null;
+            const focusKey = act && act.dataset ? act.dataset.k : null;
+            stk.cues = order;
+            stkRender();
+            if (focusCue && focusKey) {
+                const r = document.querySelector(`#stkCues .stk-row[data-i="${stk.cues.indexOf(focusCue)}"] [data-k="${focusKey}"]`);
+                if (r) r.focus({ preventScroll: true });
+            }
+            const row = document.querySelector(`#stkCues .stk-row[data-i="${stk.cues.indexOf(moved)}"]`);
+            if (row) row.scrollIntoView({ block: 'nearest' });
+            stkSay(`Cue ${moved.number} moved to row ${stk.cues.indexOf(moved) + 1}.`);
         }
 
         function stkAddCue() { stkPickOpen('add'); }
@@ -7340,7 +7361,15 @@
                 <span class="grow"></span>
                 <button class="btn-ghost btn-tiny" onclick="timelineOpenSuggest()">Change…</button>
                 <button class="btn-ghost btn-tiny" onclick="timelineDiscardSuggestions()">Discard</button>
-                <button class="btn-primary btn-tiny" onclick="timelineAcceptSuggestions()" ${nCues ? '' : 'disabled'}>Add ${nCues} cue${nCues === 1 ? '' : 's'}</button>`;
+                <button class="btn-primary btn-tiny" onclick="timelineAcceptSuggestions()" ${nCues ? '' : 'disabled'}>${tlSugAddLabel(kept.length, nCues)}</button>`;
+        }
+
+        // "Add 5 moments (8 cues)": a moment can add several cues (a drop
+        // with a scene and a strobe, say), so name both when they differ.
+        function tlSugAddLabel(moments, cues) {
+            const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+            if (!cues) return 'Add cues';
+            return moments === cues ? `Add ${plural(cues, 'cue')}` : `Add ${plural(moments, 'moment')} (${plural(cues, 'cue')})`;
         }
 
         function timelineToggleSuggestion(id) {
@@ -8151,9 +8180,8 @@
         function rigPreviewMuteLabel() {
             const muted = localStorage.getItem('lightsPi.rpMute') === '1';
             const b = document.getElementById('rpMute');
-            b.setAttribute('aria-pressed', String(muted));
+            b.setAttribute('aria-pressed', String(!muted));   // pressed = the song plays
             b.textContent = '♪ Song';
-            b.setAttribute('aria-label', muted ? 'The song is muted: unmute it' : 'The song plays along: mute it');
         }
 
         /* ── transport ── */
