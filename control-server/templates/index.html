@@ -1833,6 +1833,8 @@
         .stk-table { border-top: 1px solid var(--rule); margin-bottom: 1rem; }
         .stk-head-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
         .blind-toggle, .tl-live { display: inline-flex; align-items: center; gap: 0.35rem; font-size: var(--fs-small); color: var(--paper-80); cursor: pointer; }
+        .tl-live[hidden] { display: none; }
+        .tl-live.blocked { color: var(--signal-amber); }
         .blind-bar { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; justify-content: space-between;
             padding: 0.6rem 0.8rem; margin-bottom: 0.85rem; background: var(--ink-2); border-left: 3px solid var(--signal-amber); font-size: var(--fs-small); color: var(--paper-80); }
         .blind-actions { display: flex; gap: 0.4rem; flex-wrap: wrap; }
@@ -2601,6 +2603,7 @@
                         <button id="tlPause" class="btn-secondary btn-tiny" onclick="timelinePauseResume()" hidden title="Pause or resume the cue list on the rig (Space)">❚❚ Pause</button>
                         <button id="tlStop" class="btn-stop btn-tiny" onclick="timelineStop()" hidden>■ Stop</button>
                         <span id="tlClock" class="tl-clock" aria-live="off">0:00.000</span>
+                        <label id="tlMusicWrap" class="tl-live" hidden title="Play the song in this browser while the cues run on the rig (Go, From, Resume), kept in step with the lights. The Pi never plays it."><input type="checkbox" id="tlMusic" onchange="timelineMusicToggle(this.checked)"> ♪ With music</label>
                         <label class="tl-live" title="Off: clicking the ruler only moves the cursor and the lights stay as they are. On: the lights follow the cursor."><input type="checkbox" id="tlLive"> Preview on the rig</label>
                     </div>
                     <div class="tl-group">
@@ -2648,7 +2651,7 @@
                 </div>
                 <div id="tlSuggestBar" class="tl-suggest-bar" hidden></div>
                 <p id="tlStatus" class="tl-status" role="status"></p>
-                <p class="hint">Click or drag along the ruler or waveform to move the cursor. Tick <b>Preview on the rig</b> to see that moment on the lights too. Drag a cue to re-time it; Shift-click to select several and move them together. Drag the edge between two cues to move just that change (on a touch screen, use the strip at either end of a cue); Alt/Option-drag it to set how long the scene or palette starting there fades in. Right-click or long-press a cue for more. Zoom with Ctrl/⌘ + scroll or a pinch.</p>
+                <p class="hint">Click or drag along the ruler or waveform to move the cursor. Tick <b>Preview on the rig</b> to see that moment on the lights too, and <b>♪ With music</b> to hear the song in this browser while the cues run on the rig. Drag a cue to re-time it; Shift-click to select several and move them together. Drag the edge between two cues to move just that change (on a touch screen, use the strip at either end of a cue); Alt/Option-drag it to set how long the scene or palette starting there fades in. Right-click or long-press a cue for more. Zoom with Ctrl/⌘ + scroll or a pinch.</p>
                 <details id="tlKeys" class="tl-keys">
                     <summary><kbd>Space</kbd> plays or pauses · <kbd>[</kbd> <kbd>]</kbd> step through cues · <kbd>?</kbd> all keyboard shortcuts</summary>
                     <dl id="tlKeysList"></dl>
@@ -3539,6 +3542,7 @@
     <script src="/static/js/audio_cues.js"></script>
     <script src="/static/js/timeline_keys.js"></script>
     <script src="/static/js/timeline_edges.js"></script>
+    <script src="/static/js/music_sync.js"></script>
     <script src="/static/js/undo_history.js"></script>
     <script src="/static/js/swatch_picker.js"></script>
     <script src="/static/js/console_view.js"></script>
@@ -7400,6 +7404,7 @@
             tlCloseMenu();
             rigPreviewClose();
             timelineCloseSuggest();
+            tlMusicRelease();
             tl = null;
             document.getElementById('cuelistEditor').hidden = true;
             document.getElementById('cuelistsList').hidden = false;
@@ -8447,48 +8452,51 @@
         /* ── transport + live playhead ── */
         async function timelineGo() {
             if (!tl) return;
-            if (tl.dirty) { if (!(await saveTimeline())) return; }
+            tlMusicKick(0);    // in the click itself: browsers play audio only from a gesture
+            if (tl.dirty) { if (!(await saveTimeline())) { tlMusicAbort(); return; } }
             try {
                 const r = await fetch(`/api/cue_lists/${tl.id}/go`, { method: 'POST' });
                 const data = await r.json();
-                if (!data.success) { tlSetStatus('Go failed: ' + (data.error || 'unknown'), true); return; }
+                if (!data.success) { tlMusicAbort(); tlSetStatus('Go failed: ' + (data.error || 'unknown'), true); return; }
                 tl.runtime = { elapsed: 0, at: performance.now(), running: true };
-                tlSetStatus('Playing from the top.');
+                tlSetStatus(tlMusicNote('Playing from the top.'));
                 tlPlaceTransport(); tlAnimate();
                 kickCueListPoll(300);
-            } catch (e) { tlSetStatus('Go failed: ' + e.message, true); }
+            } catch (e) { tlMusicAbort(); tlSetStatus('Go failed: ' + e.message, true); }
         }
 
         async function timelineFromCursor() {
             if (!tl || !(tl.cursorMs >= 0)) return;
             const at = Math.round(tl.cursorMs);
+            tlMusicKick(at);
             if (tl.runtime) {
                 const r = await fetch(`/api/cue_lists/${tl.id}/seek`, { method: 'POST',
                     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ at_ms: at }) });
                 const data = await r.json().catch(() => ({}));
-                if (!data.success) { tlSetStatus('Jump failed: ' + (data.error || 'unknown'), true); return; }
+                if (!data.success) { tlMusicAbort(); tlSetStatus('Jump failed: ' + (data.error || 'unknown'), true); return; }
                 tl.runtime = { elapsed: data.runtime.elapsed_ms, at: performance.now(), running: true, paused: data.runtime.paused };
                 tlSetStatus(`Jumped to ${tlFormat(at)}.`);
                 tlPlaceTransport(); tlAnimate();
                 kickCueListPoll(300);
                 return;
             }
-            if (tl.dirty) { if (!(await saveTimeline())) return; }
+            if (tl.dirty) { if (!(await saveTimeline())) { tlMusicAbort(); return; } }
             try {
                 const r = await fetch(`/api/cue_lists/${tl.id}/go`, { method: 'POST',
                     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ at_ms: at }) });
                 const data = await r.json();
-                if (!data.success) { tlSetStatus('Go failed: ' + (data.error || 'unknown'), true); return; }
+                if (!data.success) { tlMusicAbort(); tlSetStatus('Go failed: ' + (data.error || 'unknown'), true); return; }
                 tl.runtime = { elapsed: at, at: performance.now(), running: true, paused: false };
-                tlSetStatus(`Playing from ${tlFormat(at)}.`);
+                tlSetStatus(tlMusicNote(`Playing from ${tlFormat(at)}.`));
                 tlPlaceTransport(); tlAnimate();
                 kickCueListPoll(300);
-            } catch (e) { tlSetStatus('Go failed: ' + e.message, true); }
+            } catch (e) { tlMusicAbort(); tlSetStatus('Go failed: ' + e.message, true); }
         }
 
         async function timelinePauseResume() {
             if (!tl || !tl.runtime) return;
             const op = tl.runtime.paused ? 'resume' : 'pause';
+            if (op === 'resume') tlMusicKick(tl.runtime.elapsed);
             const r = await fetch(`/api/cue_lists/${tl.id}/${op}`, { method: 'POST' });
             const data = await r.json().catch(() => ({}));
             if (!data.success) { tlSetStatus(`${op === 'pause' ? 'Pause' : 'Resume'} failed: ` + (data.error || 'unknown'), true); return; }
@@ -8527,6 +8535,7 @@
 
         function tlPlaceTransport() {
             if (!tl) return;
+            tlMusicSync();
             const running = !!tl.runtime;
             document.getElementById('tlGo').hidden = false;
             document.getElementById('tlStop').hidden = !running;
@@ -8595,6 +8604,8 @@
                 : tl.audioVersion ? `${name}: saved on the Pi` : `${name}: only the waveform is on the Pi; re-attach to save the song`;
             document.getElementById('tlAudioPick').textContent = name ? 'Replace…' : 'Attach…';
             document.getElementById('tlAudioRemove').hidden = !name;
+            document.getElementById('tlMusicWrap').hidden = !name;
+            document.getElementById('tlMusic').checked = tlMusicWanted();
             document.getElementById('tlSuggestBtn').hidden = !(tl && (tl.wave || tl.audioEnv));
             document.getElementById('tlMusicSnapBtn').hidden = !(tl && (tl.wave || tl.audioEnv));
         }
@@ -10013,6 +10024,152 @@
             document.getElementById('rpInfoDetail').textContent = parts.join(' · ');
         }
 
+        /* ── "With music": the song in this browser while the cue list runs on the rig ──
+           The lights are the clock: tlElapsed() (the server's elapsed time from
+           the status poll, run on between polls) is where the song should be,
+           and MusicSync.plan (static/js/music_sync.js) says how to get it there:
+           play, pause, a small rate nudge, or a seek on a jump. Same <audio>
+           element as the virtual rig (songAcquire). */
+        const tlMusic = { el: null, key: '', lastSeek: -Infinity, blocked: false, pendingUntil: 0, noted: '' };
+
+        function tlMusicWanted() {
+            try { return localStorage.getItem('lightsPi.tlMusic') === '1'; } catch (e) { return false; }
+        }
+        function tlMusicDesc() {
+            return tl && tl.audioFile ? { id: tl.id, name: tl.audioFile, version: tl.audioVersion || null } : null;
+        }
+        function tlMusicOn() { return !!tl && !!tl.audioFile && document.getElementById('tlMusic').checked; }
+
+        // True while the song follows the lights, so the drawer leaves it alone.
+        function tlMusicDriving() {
+            return !!tlMusic.el && tlMusicOn() && !!tl.runtime && !tl.runtime.paused;
+        }
+
+        // The element for the open timeline's song, loading it if needed; null when there isn't one.
+        function tlMusicEnsure() {
+            const a = tlMusicDesc();
+            const key = songKey(a);
+            if (tlMusic.el && tlMusic.key === key && song.el === tlMusic.el) return tlMusic.el;
+            tlMusicRelease();
+            if (!a) return null;
+            const url = songUrl(a);
+            if (!url) {
+                if (tlMusic.noted !== key) {
+                    tlMusic.noted = key;
+                    tlSetStatus(`Only the waveform of ${a.name} is on the Pi. Pick the file again with Replace… to play it with the lights.`, true);
+                }
+                return null;
+            }
+            const el = songAcquire('tl', key, url);
+            tlMusic.el = el; tlMusic.key = key;
+            el.addEventListener('loadedmetadata', () => { if (tlMusic.el === el) tlMusicSync(); });
+            el.addEventListener('error', () => {
+                if (tlMusic.el !== el) return;
+                tlMusicRelease();
+                tlMusic.noted = key;
+                tlSetStatus(`Couldn't play ${a.name} in this browser.`, true);
+            });
+            return el;
+        }
+
+        function tlMusicRelease() {
+            const el = tlMusic.el;
+            tlMusic.el = null; tlMusic.key = ''; tlMusic.pendingUntil = 0;
+            if (!el) return;
+            if (!(rp.open && rp.playing)) el.pause();
+            el.playbackRate = 1;
+            songRelease('tl', el);
+        }
+
+        function tlMusicPlay(el) {
+            el.muted = false;
+            const p = el.play();
+            if (!p || !p.then) return;
+            p.then(() => { if (tlMusic.el === el && tlMusic.blocked) { tlMusic.blocked = false; tlMusicLabel(); } })
+             .catch((e) => {
+                if (tlMusic.el !== el) return;
+                if (e && e.name === 'AbortError') return;     // a pause or new source got there first
+                tlMusic.blocked = true;
+                tlMusicLabel();
+                tlSetStatus(e && e.name === 'NotAllowedError'
+                    ? 'The browser blocked the music until you click on this page. Press Pause then Resume, or Jump, to start it in step with the lights.'
+                    : `Couldn't play the music: ${e && e.message || e}`, true);
+            });
+        }
+
+        function tlMusicLabel() {
+            const w = document.getElementById('tlMusicWrap');
+            w.classList.toggle('blocked', tlMusic.blocked);
+            w.title = tlMusic.blocked
+                ? 'The browser blocked the music. Press Pause then Resume, or Jump, to start it.'
+                : 'Play the song in this browser while the cues run on the rig (Go, From, Resume), kept in step with the lights. The Pi never plays it.';
+        }
+
+        /* Called from a click (Go, From, Resume, the toggle): start the song at
+           atMs now, inside the gesture, before the server answers. The sync
+           corrects it once the lights' clock is known. */
+        function tlMusicKick(atMs) {
+            if (!tlMusicOn()) return;
+            const el = tlMusicEnsure();
+            if (!el) return;
+            if (rp.open && rp.playing) { rp.playing = false; rigPreviewPlayLabel(); rigPreviewDraw(); }
+            tlMusic.blocked = false; tlMusicLabel();
+            const at = MusicSync.startAt(atMs, el.duration * 1000);
+            if (at == null) return;
+            if (el.readyState >= 1) el.currentTime = at;
+            el.playbackRate = 1;
+            tlMusic.lastSeek = performance.now();
+            tlMusic.pendingUntil = performance.now() + 5000;     // until the server says it's running
+            tlMusicPlay(el);
+        }
+
+        // Go/From failed: nothing runs on the rig, so stop the song the click started.
+        function tlMusicAbort() {
+            tlMusic.pendingUntil = 0;
+            if (tlMusic.el && !(rp.open && rp.playing)) tlMusic.el.pause();
+        }
+
+        function tlMusicNote(text) {
+            if (!tlMusicOn() || !tlMusic.el) return text;
+            return text + ' The music plays along in this browser.';
+        }
+
+        function timelineMusicToggle(on) {
+            try { localStorage.setItem('lightsPi.tlMusic', on ? '1' : '0'); } catch (e) { /* private mode: this session only */ }
+            if (on) { tlMusic.noted = ''; if (tl && tl.runtime && !tl.runtime.paused) tlMusicKick(tlElapsed()); }
+            else { tlMusic.blocked = false; tlMusicLabel(); tlMusicRelease(); }
+        }
+
+        // Every frame while the cue list runs, and on every transport change.
+        function tlMusicSync() {
+            if (!tl) { tlMusicRelease(); return; }
+            const now = performance.now();
+            const lightsMs = tlElapsed();
+            const on = tlMusicOn();
+            if (!tlMusic.el && !(on && lightsMs != null && !tl.runtime.paused)) return;
+            if (lightsMs == null && now < tlMusic.pendingUntil) return;    // Go is on its way to the Pi
+            if (lightsMs != null) tlMusic.pendingUntil = 0;
+            const el = on ? tlMusicEnsure() : tlMusic.el;
+            if (!el) return;
+            const r = MusicSync.plan({
+                enabled: on && !tlMusic.blocked,
+                lightsMs, lightsPaused: !!(tl.runtime && tl.runtime.paused),
+                audioMs: el.currentTime * 1000, audioPaused: el.paused,
+                seeking: el.seeking, ready: el.readyState >= 1,
+                durationMs: el.duration * 1000, rate: el.playbackRate,
+                sinceSeekMs: now - tlMusic.lastSeek,
+                other: rp.open && rp.playing,
+            });
+            if (r.action === 'pause') { el.pause(); el.playbackRate = 1; }
+            else if (r.action === 'rate') el.playbackRate = r.rate;
+            else if (r.action === 'seek' || r.action === 'play') {
+                el.playbackRate = r.rate;
+                el.currentTime = r.at;
+                tlMusic.lastSeek = now;
+                if (r.action === 'play') tlMusicPlay(el);
+            }
+        }
+
         /* ── the song, played along in this browser (#203) ──
            Never through the Pi: an <audio> element here. Its sources: the
            file picked in the timeline this session, else the cue list's
@@ -10025,11 +10182,49 @@
         }
 
         // Changes when the song to play changes: attached, replaced, saved on the Pi.
-        function rigPreviewAudioKeyFor(src) {
-            const a = src && src.audio ? src.audio() : null;
+        function songKey(a) {
             if (!a) return '';
             const local = rigPreviewAudioLocal(a);     // played first, so the Pi's copy doesn't matter then
             return local ? `${a.id}|${a.name}|${local}` : `${a.id}|${a.name}|pi:${a.version || ''}`;
+        }
+        function rigPreviewAudioKeyFor(src) { return songKey(src && src.audio ? src.audio() : null); }
+
+        // Where to load it from: this session's file, else the Pi's copy; '' when neither.
+        // The version in the URL: a replaced song never comes from the browser's cache.
+        function songUrl(a) {
+            if (!a) return '';
+            const local = rigPreviewAudioLocal(a);
+            if (local) return local;
+            return a.version ? `/api/cue_lists/${encodeURIComponent(a.id)}/audio?v=${encodeURIComponent(a.version)}` : '';
+        }
+
+        /* One <audio> element for the song, shared by the virtual rig and
+           the timeline's "With music": whoever needs it acquires it by key,
+           and it's unloaded when the last one lets go. */
+        const song = { el: null, key: '', users: new Set() };
+        function songAcquire(user, key, url) {
+            if (song.el && song.key === key) { song.users.add(user); return song.el; }
+            songUnload();
+            const el = new Audio();
+            el.preload = 'metadata';     // the rest loads on Play
+            el.src = url;
+            song.el = el; song.key = key; song.users = new Set([user]);
+            return el;
+        }
+        function songRelease(user, el) {
+            if (!el || song.el !== el) return;
+            song.users.delete(user);
+            if (!song.users.size) songUnload();
+        }
+        function songUnload() {
+            const el = song.el;
+            song.el = null; song.key = ''; song.users = new Set();
+            if (!el) return;
+            if (rp.audio === el) { rp.audio = null; rp.audioAt = -1; }
+            if (tlMusic.el === el) tlMusic.el = null;
+            el.pause();
+            el.removeAttribute('src');
+            el.load();
         }
 
         function rigPreviewAudioSetup() {
@@ -10048,33 +10243,36 @@
                 pick.hidden = false;
                 pick.title = `Pick ${a.name} to play it along; it's saved on the Pi for next time`;
             };
-            if (!a.version) { missing(); return; }
-            // The version in the URL: a replaced song never comes from the browser's cache.
-            rigPreviewAudioUse(`/api/cue_lists/${encodeURIComponent(a.id)}/audio?v=${encodeURIComponent(a.version)}`, a, missing);
+            const url = songUrl(a);
+            if (!url) { missing(); return; }
+            rigPreviewAudioUse(url, a, missing);
         }
 
         function rigPreviewAudioUse(url, a, onMissing) {
-            const el = new Audio();
-            el.preload = 'metadata';     // the rest loads on Play
-            el.muted = localStorage.getItem('lightsPi.rpMute') === '1';
+            const el = songAcquire('rig', rp.audioKey, url);
+            if (!tlMusicDriving()) el.muted = localStorage.getItem('lightsPi.rpMute') === '1';
             const key = rp.audioKey;
-            el.addEventListener('loadedmetadata', () => {
+            const ready = () => {
                 if (rp.audio !== el) return;
                 const b = document.getElementById('rpMute');
                 b.hidden = false;
                 b.title = `${a.name}: plays along with the preview, in this browser only`;
                 rigPreviewMuteLabel();
                 if (rp.playing && el.paused) rigPreviewAudioStart();   // Play came before the song was ready
-            });
-            el.addEventListener('error', () => {
+            };
+            const failed = () => {
                 if (rp.audio !== el || rp.audioKey !== key) return;
                 rigPreviewAudioDrop();
                 document.getElementById('rpMute').hidden = true;
                 if (onMissing) onMissing();
                 else rigPreviewStatus(`Couldn't play ${a.name} in this browser.`, true);
-            });
-            el.src = url;
+            };
+            el.addEventListener('loadedmetadata', ready);
+            el.addEventListener('error', failed);
             rp.audio = el;
+            // Already loaded for "With music": its events have been and gone.
+            if (el.error) failed();
+            else if (el.readyState >= 1) ready();
         }
 
         function rigPreviewAudioDrop() {
@@ -10082,9 +10280,8 @@
             rp.audio = null;
             rp.audioAt = -1;
             if (!el) return;
-            el.pause();
-            el.removeAttribute('src');
-            el.load();
+            if (!tlMusicDriving()) el.pause();    // the cue list on the rig keeps its music
+            songRelease('rig', el);
         }
 
         function rigPreviewPickAudio(input) {
@@ -10112,6 +10309,8 @@
             if (!el || el.readyState < 1) return;
             const s = rp.t / 1000;
             if (!(s < el.duration)) return;          // past the song's end: carry on silently
+            el.muted = localStorage.getItem('lightsPi.rpMute') === '1';
+            el.playbackRate = 1;                     // "With music" may have left it nudged
             el.currentTime = s;
             rp.audioAt = -1;
             const p = el.play();
@@ -10134,7 +10333,7 @@
         function rigPreviewMute() {
             const on = localStorage.getItem('lightsPi.rpMute') !== '1';
             localStorage.setItem('lightsPi.rpMute', on ? '1' : '0');
-            if (rp.audio) rp.audio.muted = on;
+            if (rp.audio && !tlMusicDriving()) rp.audio.muted = on;
             rigPreviewMuteLabel();
         }
 
@@ -10177,7 +10376,7 @@
             const b = document.getElementById('rpPlay');
             b.textContent = rp.playing ? '❚❚ Pause' : '▶ Play';
             b.setAttribute('aria-label', rp.playing ? 'Pause the preview' : 'Play the preview');
-            if (!rp.playing && rp.audio && !rp.audio.paused) rp.audio.pause();
+            if (!rp.playing && rp.audio && !rp.audio.paused && !tlMusicDriving()) rp.audio.pause();
         }
 
         function rigPreviewTick() {
