@@ -69,6 +69,7 @@ import cue_stack
 import cue_transport
 import effects
 import fixture_definitions
+import grand_master
 import integrity
 import look_copy
 import mcp_tools
@@ -534,6 +535,7 @@ CUE_LISTS_FILE = WORKSPACE_DIR / "cue_lists.json"
 AUDIO_CHASES_FILE = Path.home() / ".qlcplus" / "audio_chases.json"
 CUE_AUDIO_DIR = Path.home() / ".qlcplus" / "audio"
 STAGE_LAYOUT_FILE = Path.home() / ".qlcplus" / "stage_layout.json"
+GRAND_MASTER_FILE = Path.home() / ".qlcplus" / "grand_master.json"
 MIDI_MAPPINGS_FILE = Path.home() / ".qlcplus" / "midi_mappings.json"
 
 # Registry of audio-BPM-driven chases currently running.
@@ -771,6 +773,9 @@ _qlc_ws_lock: asyncio.Lock = None  # type: ignore
 _qlc_pending_responses = {}  # reply marker -> deque of Futures, oldest first
 _last_dmx_write_ts: float = None  # type: ignore  # set after each successful send
 _ws_reconnect_count: int = 0  # monotonic count of successful (re)connections
+# Grand master level (0-255) as last set here or pushed by QLC+. A plain int:
+# the loop thread reads and writes it without any (green) lock.
+_grand_master_level: int = grand_master.FULL
 
 # Loop-wedge watchdog state. Only touched from hub-side callers of _qlc_run.
 QLC_WEDGE_TIMEOUTS = 3  # consecutive _qlc_run timeouts before probing the loop
@@ -1152,6 +1157,9 @@ async def _ensure_qlc_ws():
                 )
                 # Start a background reader so QLC+ pushes don't fill the recv buffer
                 asyncio.create_task(_qlc_reader(_qlc_ws))
+                # QLC+ forgets the grand master when it restarts; put it back.
+                if _grand_master_level != grand_master.FULL:
+                    await _qlc_ws.send(grand_master.command(_grand_master_level))
                 _ws_reconnect_count += 1
                 # Loop thread: structlog's print lock is green, so log via the hub.
                 _call_on_hub(log.info, "qlc_ws_connected", url=QLC_WS_URL,
@@ -1172,9 +1180,17 @@ async def _qlc_reader(ws):
     reassignment of the global. When the connection drops, we explicitly close
     it to avoid leaking the underlying TCP socket into CLOSE_WAIT.
     """
-    global _qlc_ws
+    global _qlc_ws, _grand_master_level
     try:
         async for msg in ws:
+            gm = grand_master.parse_push(msg)
+            if gm is not None:
+                # Moved here, in QLC+'s own web UI or by another client.
+                if gm != _grand_master_level:
+                    _grand_master_level = gm
+                    _call_on_hub(_save_grand_master, gm)
+                    _emit("grand_master", {"value": gm, "percent": grand_master.percent(gm)})
+                continue
             # Dispatch QLC+API responses to any pending request waiting on it
             # QLC+ answers in order, so the oldest waiter for a marker gets
             # the reply; several callers can wait on the same marker (#164).
@@ -4937,6 +4953,10 @@ def list_fixtures():
     """
     try:
         fixtures = get_workspace_fixtures()
+        if request.args.get("order") == "stage":
+            # Left to right as placed on the Stage plan; unplaced ones after.
+            positions = (_load_stage_layout() or {}).get("positions") or {}
+            fixtures = effects.order_fixtures(fixtures, positions, "stage", False)
         for fixture in fixtures:
             fixture["channel_info"] = _fixture_channels_info(fixture)
         return jsonify({"fixtures": fixtures})
@@ -6324,6 +6344,59 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
         "channels_zeroed": len(updates),
         "groups": target_groups,
     }
+
+
+# ----------------------------------------------------------------------------
+# Grand master — QLC+'s own output master (see grand_master.py)
+# ----------------------------------------------------------------------------
+
+def _load_grand_master() -> int:
+    try:
+        return grand_master.stored_level(json.loads(GRAND_MASTER_FILE.read_text()))
+    except (OSError, ValueError):
+        return grand_master.FULL
+
+
+def _save_grand_master(level: int) -> None:
+    try:
+        GRAND_MASTER_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_text(GRAND_MASTER_FILE, json.dumps({"value": int(level)}))
+    except OSError as e:
+        log.warning("grand_master_save_failed", error=str(e))
+
+
+_grand_master_level = _load_grand_master()
+
+
+def _grand_master_state() -> dict:
+    level = _grand_master_level
+    return {"value": level, "percent": grand_master.percent(level), "mock": MOCK_DMX,
+            "scales": "intensity"}
+
+
+@app.route("/api/grand_master", methods=["GET"])
+def get_grand_master():
+    """The grand master level. It scales every intensity channel (dimmers and
+    red/green/blue/amber/white) in QLC+ on output; stored looks never change."""
+    return jsonify(_grand_master_state())
+
+
+@app.route("/api/grand_master", methods=["POST"])
+def set_grand_master():
+    """Body: {"value": 0-255} or {"percent": 0-100}."""
+    global _grand_master_level
+    level, err = grand_master.level_from_body(request.get_json(silent=True))
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+    try:
+        _qlc_run(_qlc_send_commands([grand_master.command(level)]), timeout=5)
+    except Exception as e:
+        return jsonify({"success": False, "error": f"QLC+ didn't take it: {type(e).__name__}"}), 502
+    _grand_master_level = level
+    _save_grand_master(level)
+    state = _grand_master_state()
+    _emit("grand_master", {"value": level, "percent": state["percent"]})
+    return jsonify({"success": True, **state})
 
 
 @app.route("/api/blackout", methods=["POST"])
