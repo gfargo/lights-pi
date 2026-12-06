@@ -46,8 +46,45 @@ English and re-running it through another LLM would be wasted latency.
 ## Tool Catalog
 
 All 91 tools are defined in [mcp-server/server.py](../mcp-server/server.py).
-The in-app chat agent has 62 of them (see
-[CONTROL_SERVER_ARCHITECTURE.md](CONTROL_SERVER_ARCHITECTURE.md#apichat--agentic-conversation)).
+
+### The in-app Chat agent uses this catalog (#201)
+
+The Chat tab's agent runs these same tools. `control-server/mcp_tools.py`
+is generated from `server.py` (each `@mcp.tool()` function's code, with
+its `_get`/`_post`/`_patch`/`_delete` pointed at Flask in-process), and
+the LLM sees the same parameters and docstrings an MCP client does. Which
+tools Chat gets is a setting: Diagnostics → **Chat tools**, or
+`GET`/`PUT /api/chat/tools`.
+
+| Preset | What Chat can use |
+|---|---|
+| **Operator** (default) | Read anything; run scenes, cue lists, cue stacks, chases, effects, palettes, audio; pre-show check and snapshot saving. No deletes, no create/update of show structure, no workspace switching, no raw DMX. |
+| **Show builder** | All 91 tools. |
+| **Custom** | Per-section and per-tool choices. A tool with no saved choice follows its operator-safe flag. |
+
+`PUT /api/chat/tools` takes `{"preset": "operator" | "builder" | "custom",
+"tools": {"create_effect": true, ...}}` (`tools` only for custom) and
+returns the grouped view the panel draws. The setting lives in
+`~/.qlcplus/chat_tools.json` and is part of show snapshots.
+
+With `LIGHTS_PASSWORD` set, `set_channel`, `batch_action`,
+`load_workspace`, `delete_workspace`, `restore_show_snapshot` and
+`get_logs` are off for Chat whatever the setting says (MCP clients still
+have them: they hold the password themselves).
+
+**Adding or changing an MCP tool:**
+
+1. Edit `mcp-server/server.py`. Tool bodies may only use `_get`, `_post`,
+   `_patch`, `_delete` and `_q`, so the code also runs in-process.
+2. Give the tool a section and an operator-safe flag in
+   `control-server/chat_tools.py` (`TOOLS`).
+3. Regenerate: `python control-server/chat_tools.py`.
+
+`tests/test_chat_tools.py` fails when a tool is missing from `TOOLS` or
+`mcp_tools.py` is stale, and an integration test checks that Chat's
+parameters match the MCP schemas. Older Chat names
+(`update_scene_from_rig`, `save_palette`) still run for conversations that
+used them.
 
 Write tools return the control server's error body on failure
 (`{"success": false, "status_code": 404, "error": "Scene not found: X"}`)
@@ -335,7 +372,8 @@ MCP server, which also connects from 127.0.0.1. Two things follow:
 
 The in-app chat agent calls the same routes through Flask's test client and
 authenticates with the same header, so chat tools keep working with a
-password set.
+password set. With a password set, Chat never gets the six admin and raw
+DMX tools listed above, whatever its tools setting says.
 
 FastMCP also supports a full OAuth provider — overkill for a LAN rig, but the
 right choice if the endpoint is ever exposed off-network through the

@@ -1,0 +1,1277 @@
+"""MCP tool catalog for the Chat agent (#201). GENERATED: do not edit.
+
+Made from mcp-server/server.py by ``python control-server/chat_tools.py``.
+Each function is an MCP tool's own code; app.py points the transport at the
+control server in-process, so Chat runs exactly what MCP agents run.
+"""
+# ruff: noqa
+from typing import Any
+from urllib.parse import quote
+
+_transport = None
+
+
+def set_transport(fn) -> None:
+    """fn(method, path, body, params) -> dict, the tool's result."""
+    global _transport
+    _transport = fn
+
+
+def _q(name: Any) -> str:
+    return quote(str(name), safe="")
+
+
+def _get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    return _transport("GET", path, None, params)
+
+
+def _post(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    return _transport("POST", path, payload or {}, None)
+
+
+def _patch(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    return _transport("PATCH", path, payload or {}, None)
+
+
+def _delete(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    return _transport("DELETE", path, payload, None)
+
+
+def get_status() -> dict:
+    """Return overall system health: AI provider, QLC+ service, workspace, WebSocket."""
+    return _get("/api/status")
+
+
+def list_fixtures() -> dict:
+    """List every fixture in the loaded workspace with channel metadata.
+
+    Each fixture has: id, name, manufacturer, model, mode, universe, address,
+    channels, and channel_info (per-channel role/preset/colour from .qxf).
+    """
+    return _get("/api/fixtures")
+
+
+def get_fixture_channels(fixture_id: int) -> dict:
+    """Return resolved per-channel info (offset, name, role, colour) for a single fixture."""
+    return _get(f"/api/fixture_channels/{int(fixture_id)}")
+
+
+def list_groups() -> dict:
+    """List fixture groups (named subsets of fixtures used to target a subset of lights)."""
+    return _get("/api/groups")
+
+
+def list_scenes() -> dict:
+    """List saved scene functions in the workspace (id, name, path, fixture_values count)."""
+    return _get("/api/scenes")
+
+
+def list_templates() -> dict:
+    """List built-in lighting templates (party, ambient, youtube-studio, spotlight, etc)."""
+    return _get("/api/templates")
+
+
+def get_channel_values() -> dict:
+    """Return the current live DMX channel values from QLC+ as a {channel: value} map."""
+    return _get("/api/channel_values")
+
+
+def list_workspaces() -> dict:
+    """List all .qxw workspace files available on the Pi, with the active one flagged."""
+    return _get("/api/workspaces")
+
+
+def get_current_workspace() -> dict:
+    """Return the name and path of the currently active workspace."""
+    return _get("/api/workspaces/current")
+
+
+def load_workspace(name: str) -> dict:
+    """Switch the active workspace. Only do this when the user asked for it.
+
+    Restarts QLC+: the lights blink or drop out for a few seconds and the
+    new workspace's fixtures, scenes and groups replace the current ones.
+    Don't call it during a show. Copies the named .qxw to default.qxw,
+    updates the pointer and busts the scene-swatch cache (or returns
+    needs_manual_restart when the sudoers config is absent).
+
+    Args:
+        name: Workspace stem or filename (e.g. 'venue-a' or 'venue-a.qxw').
+    """
+    safe = name if name.endswith(".qxw") else name + ".qxw"
+    return _post(f"/api/workspaces/{_q(safe)}/load")
+
+
+def create_workspace(name: str, copy_from: str | None = None) -> dict:
+    """Create a new workspace (empty skeleton or copied from an existing one).
+
+    Args:
+        name:      New workspace name (stem or .qxw filename).
+        copy_from: Optional existing workspace to copy from.
+    """
+    payload: dict[str, Any] = {"name": name}
+    if copy_from:
+        payload["copy_from"] = copy_from
+    return _post("/api/workspaces", payload)
+
+
+def delete_workspace(name: str) -> dict:
+    """Delete a workspace file permanently: its scenes, chases and fixtures
+    go with it and there is no undo. Only do this when the user asked for it.
+    Refuses to delete the currently active workspace.
+
+    Args:
+        name: Workspace stem or filename (e.g. 'old-venue' or 'old-venue.qxw').
+    """
+    safe = name if name.endswith(".qxw") else name + ".qxw"
+    return _delete(f"/api/workspaces/{_q(safe)}")
+
+
+def activate_scene(scene: str, fade: str | None = None) -> dict:
+    """Apply an existing saved scene. Accepts scene name or numeric ID.
+
+    fade crossfades from the current look ("3s", "0:02" or milliseconds);
+    "0" snaps. Without it the scene's own fade-in time (set in QLC+ or with
+    the Scenes tab's Fade-in time) is used."""
+    return _post(f"/api/scenes/{_q(scene)}/activate", {"fade": fade} if fade not in (None, "") else {})
+
+
+def apply_template(template: str, groups: list[str] | None = None) -> dict:
+    """Apply a built-in template (e.g. 'party', 'ambient', 'youtube-studio').
+
+    Args:
+        template: Name from list_templates().
+        groups:   Optional list of group names to target. Omit to apply to all fixtures.
+    """
+    return _post("/api/action", {
+        "action": "apply_template",
+        "parameters": {"template": template},
+        "groups": groups,
+    })
+
+
+def adjust_brightness(value: str, groups: list[str] | None = None) -> dict:
+    """Set or nudge overall brightness on the master/dimmer/intensity channels.
+
+    Args:
+        value:  Absolute 0-255, percentage like '75%', or relative like '+30' / '-20'.
+        groups: Optional list of group names to target. Omit for all fixtures.
+    """
+    return _post("/api/action", {
+        "action": "adjust_brightness",
+        "parameters": {"value": value},
+        "groups": groups,
+    })
+
+
+def adjust_color(
+    color: str,
+    intensity: str | None = None,
+    groups: list[str] | None = None,
+) -> dict:
+    """Set the color of the lights.
+
+    Args:
+        color:     One of red, green, blue, purple, magenta, cyan, white, cool,
+                   warm, amber. Maps to per-fixture RGBA/WWA channels via presets.
+        intensity: Optional absolute 0-255, percentage like '75%', or relative
+                   like '+30' / '-20'. Defaults to full intensity.
+        groups:    Optional list of group names to target. Omit for all fixtures.
+    """
+    return _post("/api/action", {
+        "action": "adjust_color",
+        "parameters": {"color": color, "intensity": intensity or "255"},
+        "groups": groups,
+    })
+
+
+def list_cue_lists() -> dict:
+    """List every saved cue list with runtime status (whether it's currently playing)."""
+    return _get("/api/cue_lists")
+
+
+def describe_cue_list(cue_list: str) -> dict:
+    """Return a single cue list's full definition plus runtime status.
+
+    Includes each cue's timestamp (in human-readable form like "0:32.500"
+    and as raw at_ms), its action, parameters, and target groups.
+
+    Accepts the cue list's numeric ID or case-insensitive name.
+    """
+    return _get(f"/api/cue_lists/{_q(cue_list)}")
+
+
+def get_active_cue_lists() -> dict:
+    """List only cue lists currently playing, with elapsed time and cues
+    fired so far. Empty list if nothing is running."""
+    return _get("/api/cue_lists/active")
+
+
+def create_cue_list(
+    name: str,
+    cues: list[dict],
+    description: str | None = None,
+) -> dict:
+    """Create a new cue list.
+
+    Each cue is a dict with a timestamp and an action specification:
+
+      Timestamp (use one):
+        "at_ms":  32500
+        "at":     "0:32.500"  or  "32s"  or  "32500ms"  or  "1:23:45"
+
+      Action (use one):
+        "scene":  "Chorus"                      # → activate_scene
+        "chase":  "Sunset"                      # → start_chase
+        "action": "strobe",  "parameters": {...}    # any execute_lighting_action
+        "action": "blackout"                    # no parameters
+        "action": "start_effect", "parameters": {"effect": "Sea drift"}
+        "action": "stop_effect",  "parameters": {"effect": "Sea drift"}   # no effect: stop all
+        "action": "apply_palette", "parameters": {"palette": "Warm wash", "fade": "2s"}
+
+      Optional:
+        "groups": ["key-lights"]                # restrict to these groups
+
+    Example — 30-second YouTube intro:
+
+      create_cue_list(
+        name="YouTube Intro",
+        description="30s series intro",
+        cues=[
+          {"at": "0:00",     "scene": "Daylight"},
+          {"at": "0:08",     "chase": "Sunset"},
+          {"at": "0:15.500", "scene": "Warm"},
+          {"at": "0:22",     "action": "strobe",   "parameters": {"rate": 8}},
+          {"at": "0:24",     "action": "strobe",   "parameters": {"rate": "off"}},
+          {"at": "0:28",     "action": "fade",     "parameters": {"target": "0", "duration": "2"}},
+          {"at": "0:30",     "action": "blackout"},
+        ],
+      )
+
+    Scene and chase references are validated against the workspace at
+    creation time — broken refs cause the whole create to fail with a
+    structured list of which cues are bad.
+    """
+    return _post("/api/cue_lists", {
+        "name": name,
+        "description": description or "",
+        "cues": cues,
+    })
+
+
+def update_cue_list(
+    cue_list: str,
+    new_name: str | None = None,
+    description: str | None = None,
+    cues: list[dict] | None = None,
+) -> dict:
+    """Update a cue list — rename, change description, or replace cues entirely.
+
+    The cues array, if provided, REPLACES the existing one. To add or
+    remove individual cues, read the current cues via describe_cue_list,
+    modify the list, then pass the modified array here.
+
+    Args:
+        cue_list:    Current name or numeric ID.
+        new_name:    Optional new name.
+        description: Optional new description.
+        cues:        Optional replacement cue array.
+    """
+    payload: dict[str, Any] = {}
+    if new_name is not None:
+        payload["name"] = new_name
+    if description is not None:
+        payload["description"] = description
+    if cues is not None:
+        payload["cues"] = cues
+    return _patch(f"/api/cue_lists/{_q(cue_list)}", payload)
+
+
+def delete_cue_list(cue_list: str) -> dict:
+    """Delete a cue list permanently. Stops playback first if it's running."""
+    return _delete(f"/api/cue_lists/{_q(cue_list)}")
+
+
+def go_cue_list(cue_list: str, at: str | None = None) -> dict:
+    """GO — start the cue list playing, from the top or from a point.
+
+    ``at`` starts part-way through ("2:30", "150s" or milliseconds): the
+    look for that moment is applied first, then later cues fire on time.
+    The server doesn't play audio itself — start your audio source at the
+    same point.
+
+    If the cue list is already running, the old run is cancelled and a
+    fresh run starts (matches "press GO twice = restart").
+    """
+    return _post(f"/api/cue_lists/{_q(cue_list)}/go", {"at": at} if at not in (None, "") else {})
+
+
+def pause_cue_list(cue_list: str) -> dict:
+    """Pause a running cue list: the look and the elapsed time hold."""
+    return _post(f"/api/cue_lists/{_q(cue_list)}/pause", {})
+
+
+def resume_cue_list(cue_list: str) -> dict:
+    """Resume a paused cue list from where it stopped; the current cue's
+    look is re-applied and later cues fire on time."""
+    return _post(f"/api/cue_lists/{_q(cue_list)}/resume", {})
+
+
+def seek_cue_list(cue_list: str, at: str) -> dict:
+    """Jump a running cue list to a time ("2:30", "150s" or ms), keeping it
+    playing or paused. The look for that moment is applied at once."""
+    return _post(f"/api/cue_lists/{_q(cue_list)}/seek", {"at": at})
+
+
+def stop_cue_list(cue_list: str) -> dict:
+    """Stop a running cue list.
+
+    Fixtures hold whatever state the last fired cue left them in —
+    follow with blackout() or activate_scene() if you want a
+    deterministic finish state.
+    """
+    return _post(f"/api/cue_lists/{_q(cue_list)}/stop", {})
+
+
+def list_cue_stacks() -> dict:
+    """List cue stacks, plus the active stack's position (current cue, next
+    cue, any fade running)."""
+    return _get("/api/cue_stacks")
+
+
+def describe_cue_stack(cue_stack: str) -> dict:
+    """Every cue in a stack (number, label, note, look, fade/delay/follow
+    times) and the current position. cue_stack is a name or numeric ID."""
+    return _get(f"/api/cue_stacks/{_q(cue_stack)}")
+
+
+def create_cue_stack(name: str, cues: list[dict] | None = None, description: str = "") -> dict:
+    """Create a cue stack: numbered cues the operator fires one at a time
+    with GO, the way a theatre show runs.
+
+    Each cue: {"number": 1, "label": "Preset", "note": "house open",
+               "scene": "Daylight",          # or "look": {"values": {"1": 255}}
+               "fade": "3s",                 # crossfade time (also fade_ms)
+               "fade_out": "5s",             # optional: separate time for levels going down
+               "delay": "0s",                # optional: wait after GO before fading
+               "follow": "2s",               # optional: auto-GO the next cue this long after
+               "effects_start": ["Sea drift"],   # optional: start saved effects on GO
+               "effects_stop": ["Front wave"]}   # optional: stop some, or "all"
+    Instead of "scene"/"look", "palette": "Warm wash" or "palettes": [...]
+    layers saved palettes (read at GO time, so editing one updates the cue).
+    Numbers can have decimals (2.5) to slot cues in between.
+    """
+    payload: dict = {"name": name, "description": description}
+    if cues is not None:
+        payload["cues"] = cues
+    return _post("/api/cue_stacks", payload)
+
+
+def update_cue_stack(cue_stack: str, cues: list[dict] | None = None, name: str | None = None,
+                     description: str | None = None) -> dict:
+    """Rename a cue stack or replace its whole cue array. To change one cue,
+    read the cues with describe_cue_stack, edit, and send them all back
+    (keep each cue's "id" so the live position survives renumbering)."""
+    payload: dict = {}
+    if cues is not None:
+        payload["cues"] = cues
+    if name is not None:
+        payload["name"] = name
+    if description is not None:
+        payload["description"] = description
+    return _patch(f"/api/cue_stacks/{_q(cue_stack)}", payload)
+
+
+def delete_cue_stack(cue_stack: str) -> dict:
+    """Delete a cue stack (releases it first if it's the active one)."""
+    return _delete(f"/api/cue_stacks/{_q(cue_stack)}")
+
+
+def record_cue(cue_stack: str, number: float | None = None, label: str = "", fade: str = "",
+               note: str = "") -> dict:
+    """Record what the rig is showing right now as a cue. Without a number it
+    goes on the end; recording onto an existing number replaces its look and
+    keeps its other settings. fade is like "3s" (default 3 s for new cues)."""
+    payload: dict = {"label": label, "note": note}
+    if number is not None:
+        payload["number"] = number
+    if fade:
+        payload["fade"] = fade
+    return _post(f"/api/cue_stacks/{_q(cue_stack)}/record", payload)
+
+
+def cue_stack_go(cue_stack: str, cue: str | None = None) -> dict:
+    """GO: fade to the next cue in the stack (the first one if it isn't
+    running yet). Give cue (a number like "12" or a cue id) to jump straight
+    to it instead. A GO during a fade starts the next fade from wherever the
+    lights have got to."""
+    payload: dict = {}
+    if cue not in (None, ""):
+        payload["cue"] = cue
+    return _post(f"/api/cue_stacks/{_q(cue_stack)}/go", payload)
+
+
+def cue_stack_back(cue_stack: str) -> dict:
+    """Back: fade to the previous cue, using that cue's own fade time."""
+    return _post(f"/api/cue_stacks/{_q(cue_stack)}/back", {})
+
+
+def cue_stack_release(cue_stack: str) -> dict:
+    """Stop any fade or follow in progress and clear the stack's position.
+    The lights stay as they are; follow with blackout() for dark."""
+    return _post(f"/api/cue_stacks/{_q(cue_stack)}/release", {})
+
+
+def list_effects() -> dict:
+    """Saved effects, which are running, and the tap and audio tempos."""
+    return _get("/api/effects")
+
+
+def create_effect(name: str, type: str = "dimmer_wave", groups: list[str] | None = None,
+                  bpm: float = 60, speed_mode: str = "bpm", beats: float = 4, size: float = 1.0,
+                  spread: float | None = None, order: str = "stage", reverse: bool = False,
+                  colors: list[str] | None = None, palettes: list[str] | None = None,
+                  seconds_per_color: float | None = None, hold: float = 0.0,
+                  each_fixture: str | None = None, fixtures: list[int] | None = None,
+                  seed: int | None = None, start: bool = False) -> dict:
+    """Save an effect that runs on top of the look.
+
+    type: "dimmer_wave" (smooth dip), "dimmer_pulse" (flash and decay),
+    "rainbow", "two_color" (fade between two hex colours, e.g.
+    ["#ff3000", "#0040ff"]) or "color_cycle" (crossfade slowly through
+    2-16 colours in a loop: `colors` as hex, or `palettes` as colour
+    palette names/ids). One cycle lasts `beats` beats at `bpm`;
+    speed_mode "tap" or "audio" follows tap tempo or the audio BPM instead.
+    For color_cycle, `beats` is per colour, or give `seconds_per_color`
+    (0.5-3600) to run on time instead; `hold` 0-0.95 is the share of each
+    step that holds the colour before fading on.
+    size 0-1 is how deep it goes; spread 0 moves every fixture together,
+    1 spreads one cycle across the line, in Stage-plan order left to right
+    (order="fixtures" for fixture order). groups and/or fixtures (ids from
+    list_fixtures) choose the fixtures; neither means every fixture.
+    Spread defaults to 1, or 0 for a
+    color_cycle. For a color_cycle, each_fixture is "together" (unison,
+    the default), "chase" (the colours travel across the rig by spread) or
+    "random" (every fixture loops through the same colours in its own
+    shuffled order at its own pace, ±20%, so they drift and rarely line up;
+    the shuffle is saved with the effect and kept until reshuffle_effect;
+    pass seed to bring back a shuffle you liked). start=True runs it at once."""
+    speed = {"mode": speed_mode, "bpm": bpm}
+    if type == "color_cycle" and seconds_per_color is not None:
+        speed = {"mode": "time", "bpm": bpm, "seconds": seconds_per_color}
+    body = {"name": name, "type": type, "speed": speed,
+            "beats": beats, "size": size, "order": order,
+            "reverse": reverse, "start": start}
+    if spread is not None:
+        body["spread"] = spread
+    if type == "color_cycle":
+        body["hold"] = hold
+        if each_fixture:
+            body["mode"] = each_fixture
+            if each_fixture == "chase" and spread is None:
+                body["spread"] = 1.0
+    if groups:
+        body["groups"] = groups
+    if fixtures:
+        body["fixtures"] = fixtures
+    if seed is not None:
+        body["seed"] = seed
+    if colors:
+        body["colors"] = colors
+    if palettes:
+        body["palettes"] = palettes
+    return _post("/api/effects", body)
+
+
+def describe_effect(effect: str) -> dict:
+    """One saved effect by name or id: every setting (type, fixtures, speed,
+    colours or palettes, hold, mode, seed) and whether it's running."""
+    return _get(f"/api/effects/{_q(effect)}")
+
+
+def update_effect(effect: str, name: str | None = None, type: str | None = None,
+                  groups: list[str] | None = None, fixtures: list[int] | None = None,
+                  bpm: float | None = None, speed_mode: str | None = None,
+                  seconds_per_color: float | None = None, beats: float | None = None,
+                  size: float | None = None, spread: float | None = None, order: str | None = None,
+                  reverse: bool | None = None, colors: list[str] | None = None,
+                  palettes: list[str] | None = None, hold: float | None = None,
+                  each_fixture: str | None = None, seed: int | None = None) -> dict:
+    """Change a saved effect; only the settings you pass change. A running
+    effect picks the change up at once. Same settings as create_effect.
+    groups=[] / fixtures=[] clear that selection (both empty: every fixture).
+    For a color_cycle, palettes=[] switches back to `colors`, and
+    seconds_per_color switches it to time-based speed (speed_mode "bpm",
+    "tap" or "audio" switches it back to beats)."""
+    body: dict[str, Any] = {}
+    for key, value in (("name", name), ("type", type), ("groups", groups), ("fixtures", fixtures),
+                       ("beats", beats), ("size", size), ("spread", spread), ("order", order),
+                       ("reverse", reverse), ("colors", colors), ("palettes", palettes),
+                       ("hold", hold), ("mode", each_fixture), ("seed", seed)):
+        if value is not None:
+            body[key] = value
+    if bpm is not None or speed_mode is not None or seconds_per_color is not None:
+        # "speed" is replaced whole, so start from the effect's current speed.
+        current = _get(f"/api/effects/{_q(effect)}")
+        if current.get("success") is False:
+            return current
+        speed = dict((current.get("effect") or {}).get("speed") or {"mode": "bpm", "bpm": 60})
+        if bpm is not None:
+            speed["bpm"] = bpm
+        if seconds_per_color is not None:
+            speed["seconds"] = seconds_per_color
+            speed["mode"] = "time"
+        if speed_mode is not None:
+            speed["mode"] = speed_mode
+        body["speed"] = speed
+    if not body:
+        return {"success": False, "error": "Nothing to change: pass at least one setting"}
+    return _patch(f"/api/effects/{_q(effect)}", body)
+
+
+def reshuffle_effect(effect: str) -> dict:
+    """Give a random-mode colour cycle a new shuffle: every fixture gets a
+    new colour order, pace and starting point. Applies at once if it's
+    running. The new seed is in the reply (pass it to update_effect later
+    to bring this shuffle back)."""
+    return _patch(f"/api/effects/{_q(effect)}", {"reshuffle": True})
+
+
+def tap_tempo() -> dict:
+    """Tap tempo: call once on every beat (two or more taps set the BPM).
+    Effects with speed_mode "tap" follow it."""
+    return _post("/api/effects/tap", {})
+
+
+def start_effect(effect: str) -> dict:
+    """Start (or restart) a saved effect by name or id."""
+    return _post(f"/api/effects/{_q(effect)}/start", {})
+
+
+def stop_effect(effect: str | None = None) -> dict:
+    """Stop one effect, or every effect when none is named. Its channels go
+    back to the look underneath."""
+    return _post(f"/api/effects/{_q(effect)}/stop" if effect else "/api/effects/stop", {})
+
+
+def delete_effect(effect: str) -> dict:
+    """Delete a saved effect (stops it first if it's running)."""
+    return _delete(f"/api/effects/{_q(effect)}")
+
+
+def list_palettes() -> dict:
+    """Every palette (named colour, intensity or full-look preset) with its
+    levels and the cue stack cues that use it."""
+    return _get("/api/palettes")
+
+
+def create_palette(name: str, kind: str = "look", groups: list[str] | None = None,
+                   fixtures: list[int] | None = None, values: dict | None = None) -> dict:
+    """Create a palette. kind: "color" (colour channels only), "intensity"
+    (dimmer, or the colour channels on fixtures without one) or "look" (every
+    channel). Without values it captures the live output on those fixtures
+    (all fixtures if no groups/fixtures). Cue stack cues use it with
+    {"palette": name} or look {"palettes": [name, ...]} (later ones win)."""
+    body: dict = {"name": name, "kind": kind}
+    if groups:
+        body["groups"] = groups
+    if fixtures:
+        body["fixtures"] = fixtures
+    if values:
+        body["values"] = values
+    return _post("/api/palettes", body)
+
+
+def update_palette(palette: str, name: str | None = None, values: dict | None = None,
+                   record: bool = False) -> dict:
+    """Rename a palette, replace its values ({channel: level}), or with
+    record=True re-capture it from the live output. Every cue using it plays
+    the change on its next GO."""
+    if record:
+        result = _post(f"/api/palettes/{_q(palette)}/record", {})
+        if not result.get("success") or (name is None and values is None):
+            return result
+        palette = str(result["palette"]["id"])
+    body = {k: v for k, v in (("name", name), ("values", values)) if v is not None}
+    return _patch(f"/api/palettes/{_q(palette)}", body) if body else _get(f"/api/palettes/{_q(palette)}")
+
+
+def apply_palette(palette: str) -> dict:
+    """Put a palette's levels on the rig now."""
+    return _post(f"/api/palettes/{_q(palette)}/apply", {})
+
+
+def delete_palette(palette: str, force: bool = False) -> dict:
+    """Delete a palette. Refused while cues use it unless force=True (those
+    cues then show it as missing)."""
+    return _delete(f"/api/palettes/{_q(palette)}" + ("?force=1" if force else ""))
+
+
+def preshow_check() -> dict:
+    """Is the rig ready for the show? Checks the DMX interface, the QLC+ link,
+    the workspace, power (under-voltage), temperature, disk, services, Wi-Fi
+    and the fixture walk. Returns "ready", a one-line "summary", "problems"
+    (failures first, then warnings) and every check with its status."""
+    return _get("/api/preshow")
+
+
+def record_fixture_walk(fixture_id: int, result: str | None) -> dict:
+    """Record whether a fixture responded during the pre-show fixture walk:
+    result "pass", "fail", or None to clear it. Flash the fixture first with
+    identify_fixture so someone can see it."""
+    return _post("/api/preshow/walk", {"fixture_id": fixture_id, "result": result})
+
+
+def resume_show(action: str = "check") -> dict:
+    """After the lights server restarts mid-show: action "check" says what
+    was interrupted (the cue stack is already back on its cue; effects and
+    cue lists that were running wait for a resume). "resume" restarts those
+    effects and brings the cue lists back paused where they were; "dismiss"
+    forgets them. Only resume or dismiss when the user asked."""
+    if action == "check":
+        return _get("/api/show/resume")
+    if action not in ("resume", "dismiss"):
+        return {"success": False, "error": "action must be check, resume or dismiss"}
+    return _post("/api/show/resume", {"dismiss": action == "dismiss"})
+
+
+def list_show_snapshots() -> dict:
+    """Saved show snapshots, newest first: name, when, and what each holds."""
+    return _get("/api/snapshots")
+
+
+def save_show_snapshot(name: str, note: str = "") -> dict:
+    """Save the whole show (workspace with its scenes and chases, cue lists,
+    cue stacks, groups, MIDI bindings, OSC settings, stage plan) as one
+    snapshot that can be restored later."""
+    return _post("/api/snapshots", {"name": name, "note": note})
+
+
+def restore_show_snapshot(file: str, confirm: bool = False) -> dict:
+    """Replace the whole show with a saved snapshot (file from
+    list_show_snapshots) and restart QLC+. Only do this when the user asked
+    for it; pass confirm=True. The current show is saved first as an
+    automatic "Before restoring" snapshot, so it can be undone."""
+    return _post(f"/api/snapshots/{_q(file)}/restore", {"confirm": confirm})
+
+
+def list_chases() -> dict:
+    """List every chase (Chaser function) in the loaded workspace.
+
+    Returns each chase with id, name, step count, direction, run_order, and
+    its function-level speed (fade_in_ms / hold_ms / fade_out_ms).
+    """
+    return _get("/api/chases")
+
+
+def describe_chase(chase: str) -> dict:
+    """Return the full definition of a chase including each step's scene
+    reference (with friendly name lookup) and per-step timing overrides.
+
+    Useful before starting a chase or duplicating its structure into a
+    new one. Accepts the chase's numeric ID or its name (case-insensitive).
+    """
+    return _get(f"/api/chases/{_q(chase)}")
+
+
+def create_chase(
+    name: str,
+    steps: list,
+    fade_in_ms: int = 500,
+    hold_ms: int = 2000,
+    fade_out_ms: int = 500,
+    direction: str = "Forward",
+    run_order: str = "Loop",
+    path: str = "AI Generated",
+) -> dict:
+    """Create a new chase referencing existing scenes.
+
+    Each step can be:
+      - a scene name string: "Warm Wash"
+      - a scene numeric ID: 42
+      - a dict with per-step overrides:
+            {"scene": "Amber", "hold_ms": 4000, "fade_in_ms": 1000}
+
+    Steps reference scenes by ID or case-insensitive name; the server
+    resolves them and rejects the request if any step points at a
+    non-existent scene.
+
+    Args:
+        name:        Display name for the chase (must be unique).
+        steps:       Ordered list of steps. See above for accepted shapes.
+        fade_in_ms:  Default fade-in time per step (ms). Per-step overrides
+                     in the step dict take precedence.
+        hold_ms:     Default hold time per step (ms).
+        fade_out_ms: Default fade-out time per step (ms).
+        direction:   "Forward" or "Backward".
+        run_order:   "Loop", "SingleShot", "PingPong", or "Random".
+        path:        Folder path within QLC+ for organization.
+
+    To start the chase after creating it, call start_chase(name) or
+    start_chase(id) with the returned chase ID.
+
+    Example:
+        create_chase(
+            name="Sunset",
+            steps=[
+                {"scene": "Daylight", "hold_ms": 3000},
+                {"scene": "Warm Wash", "hold_ms": 5000},
+                {"scene": "Deep Amber", "hold_ms": 8000},
+                {"scene": "Off",        "hold_ms": 2000},
+            ],
+            fade_in_ms=1500,
+            fade_out_ms=1500,
+            run_order="SingleShot",
+        )
+    """
+    return _post("/api/chases", {
+        "name": name,
+        "steps": steps,
+        "fade_in_ms":  int(fade_in_ms),
+        "hold_ms":     int(hold_ms),
+        "fade_out_ms": int(fade_out_ms),
+        "direction":   direction,
+        "run_order":   run_order,
+        "path":        path,
+    })
+
+
+def delete_chase(chase: str) -> dict:
+    """Delete a chase from the workspace permanently.
+
+    Accepts the chase's name or numeric ID. A chase that doesn't exist
+    gives success=False with status_code 404 and the server's message.
+    """
+    return _delete(f"/api/chases/{_q(chase)}")
+
+
+def start_chase(chase: str) -> dict:
+    """Start chase playback. Accepts name or numeric ID.
+
+    QLC+ runs the chase according to its direction + run_order — it will
+    loop forever for run_order: "Loop", play once for "SingleShot", etc.
+    Use stop_chase() to stop a running loop.
+    """
+    return _post(f"/api/chases/{_q(chase)}/start", {})
+
+
+def stop_chase(chase: str) -> dict:
+    """Stop chase playback. Accepts name or numeric ID.
+
+    The fixtures stay in whatever state the last step left them in —
+    follow with blackout() or activate_scene() to set a new state.
+    """
+    return _post(f"/api/chases/{_q(chase)}/stop", {})
+
+
+def strobe(
+    rate: str | float | int,
+    intensity: str | int | None = None,
+    groups: list[str] | None = None,
+) -> dict:
+    """Strobe the targeted fixtures at the given rate.
+
+    First-class abstraction over each fixture's dedicated strobe channel —
+    no need to know per-fixture channel offsets or DMX value ranges. The
+    server maps rate → DMX value via the .qxf role parser.
+
+    Args:
+        rate:      Frequency in Hz (0-20). Use "off" / 0 / "0Hz" to stop.
+                   Rates above 20Hz clamp to 20Hz (typically the fastest
+                   stage fixtures will reliably strobe).
+        intensity: Optional brightness applied to the fixture's dimmer
+                   channel so the strobe is visible (0-255 / "75%" /
+                   "+30" / "-20"). If omitted, brightness is left alone —
+                   strobe happens at whatever level the fixture is
+                   currently at.
+        groups:    Optional list of group names to limit the strobe.
+                   Omit to strobe every fixture with a strobe channel.
+
+    Common rates:
+        1-3 Hz   — slow heartbeat / breathing
+        5-8 Hz   — typical party strobe
+        12-15 Hz — aggressive accent
+        18-20 Hz — pulse-machine territory
+
+    Fixtures without a dedicated strobe channel are listed in the
+    response under skipped — use blackout() and adjust_color() via
+    batch_action for brightness-cycled "strobe" effects on those.
+    """
+    return _post("/api/action", {
+        "action": "strobe",
+        "parameters": {
+            "rate": rate,
+            "intensity": intensity,
+        },
+        "groups": groups,
+    })
+
+
+def palette(assignments: dict) -> dict:
+    """Assign different colors / Kelvin values to different groups in one
+    round trip — the "set the room" primitive.
+
+    Each entry in `assignments` maps a group name to a value. Value shapes:
+
+      "warm"                                  → color preset name
+      3200                                    → Kelvin number
+      "5600K"                                 → Kelvin (with "K" suffix)
+      {"color": "warm", "intensity": "70%"}   → explicit color
+      {"kelvin": 3200, "intensity": "50%"}    → explicit Kelvin
+
+    Numbers in the 1000–40000 range are interpreted as Kelvin; everything
+    else as a color preset name (red, green, blue, warm, cool, amber,
+    magenta, cyan, white, …).
+
+    Use this for moves like three-point lighting:
+        palette({
+            "key-lights":  3200,         # tungsten
+            "fill-lights": 5600,         # daylight
+            "back-lights": "magenta",    # color accent
+        })
+
+    Returns per-group results so the agent can see what was applied to
+    each group and detect partial failures.
+
+    Args:
+        assignments: dict mapping group name → value. Non-empty.
+    """
+    return _post("/api/action", {
+        "action": "palette",
+        "parameters": {"assignments": assignments},
+    })
+
+
+def color_temperature(
+    kelvin: float,
+    intensity: str | int | None = None,
+    groups: list[str] | None = None,
+) -> dict:
+    """Set the targeted fixtures to a Kelvin white balance.
+
+    This is the right tool when an operator thinks in white-balance terms:
+    "set the key lights to 5600K daylight", "drop the wash to 3200K tungsten",
+    "candlelit mood at 1900K". The control server picks the right per-fixture
+    strategy based on which color channels each fixture exposes — WWA fixtures
+    use the warm + cool + amber mix, RGB fixtures use a CCT-to-RGB
+    approximation, RGBW additionally drives the white channel.
+
+    Args:
+        kelvin:    Target color temperature in Kelvin. Clamped to 1800–10000.
+                   Useful reference points:
+                     - 1800: candle / firelight
+                     - 2700: incandescent warm-white bulb
+                     - 3200: tungsten / studio key
+                     - 4000: cool-white fluorescent
+                     - 5600: daylight
+                     - 6500: pure white
+                     - 7500: overcast / north-window
+        intensity: Optional 0-255, percentage like "75%", or relative
+                   "+30" / "-20". Defaults to full intensity.
+        groups:    Optional list of group names to target. Omit for all
+                   fixtures in the workspace.
+    """
+    return _post("/api/action", {
+        "action": "color_temperature",
+        "parameters": {
+            "kelvin": float(kelvin),
+            "intensity": intensity if intensity is not None else "255",
+        },
+        "groups": groups,
+    })
+
+
+def fade(
+    target: str = "0",
+    duration: str = "3",
+    groups: list[str] | None = None,
+) -> dict:
+    """Fade brightness to a target level over a duration in seconds.
+
+    Args:
+        target:   Absolute 0-255 (defaults to 0 = black).
+        duration: Seconds for the fade (defaults to 3).
+        groups:   Optional list of group names to target. Omit for all fixtures.
+    """
+    return _post("/api/action", {
+        "action": "fade",
+        "parameters": {"target": target, "duration": duration},
+        "groups": groups,
+    })
+
+
+def generate_scene(description: str, groups: list[str] | None = None) -> dict:
+    """Generate a new scene from a natural-language description and apply it live.
+
+    Uses the control-server's AI provider to synthesize fixture values from the
+    description. The scene is applied immediately but NOT saved — call save_scene
+    afterwards with the returned scene_xml if you want to persist it.
+
+    Args:
+        description: Free-form text, e.g. 'warm sunset', 'horror movie red glow'.
+        groups:      Optional list of group names to target.
+    """
+    return _post("/api/action", {
+        "action": "generate_scene",
+        "parameters": {"description": description},
+        "groups": groups,
+    })
+
+
+def set_channel(fixture_id: int, channel: int, value: int) -> dict:
+    """Set a single DMX channel on a fixture directly. Power-user escape hatch.
+
+    Writes straight to the rig with no fade, preset or role mapping: a wrong
+    channel can switch on a strobe, macro or motor mode. Prefer
+    adjust_color, color_temperature, palette or activate_scene; use this
+    only when the user asked for a specific channel value.
+
+    Args:
+        fixture_id: Fixture ID from list_fixtures().
+        channel:    0-based channel offset within the fixture.
+        value:      0-255.
+    """
+    return _post("/api/channel", {
+        "fixture_id": int(fixture_id),
+        "channel": int(channel),
+        "value": max(0, min(255, int(value))),
+    })
+
+
+def save_scene(
+    name: str,
+    scene_xml: str | None = None,
+    snapshot: bool = False,
+    path: str = "AI Generated",
+) -> dict:
+    """Save a scene to the workspace permanently.
+
+    Provide either scene_xml (e.g. the value returned by generate_scene) OR
+    set snapshot=True to capture the current live channel state.
+
+    Args:
+        name:      Display name for the saved scene.
+        scene_xml: QLC+ Scene XML to inject. Mutually exclusive with snapshot.
+        snapshot:  When True, capture current live state instead.
+        path:      Folder path within QLC+ (defaults to 'AI Generated').
+    """
+    return _post("/api/scenes/save", {
+        "name": name,
+        "scene_xml": scene_xml or "",
+        "snapshot": snapshot,
+        "path": path,
+    })
+
+
+def snapshot_scene(name: str, path: str = "AI Generated") -> dict:
+    """Save the current live channel state as a new scene with the given name."""
+    return _post("/api/scenes/snapshot", {"name": name, "path": path})
+
+
+def create_group(
+    name: str,
+    fixtures: list[int],
+    description: str | None = None,
+) -> dict:
+    """Create a new fixture group (named subset of fixtures).
+
+    Args:
+        name:        Group name (must be unique). Used as the identifier.
+        fixtures:    Fixture IDs to include. Use list_fixtures() to discover.
+        description: Optional free-text description.
+    """
+    return _post("/api/groups", {
+        "name": name,
+        "fixtures": [int(f) for f in fixtures],
+        "description": description or "",
+    })
+
+
+def delete_group(name: str) -> dict:
+    """Delete a fixture group. A missing group gives success=False with
+    status_code 404."""
+    return _delete(f"/api/groups/{_q(name)}")
+
+
+def update_group(
+    name: str,
+    new_name: str | None = None,
+    description: str | None = None,
+    fixtures: list[int] | None = None,
+) -> dict:
+    """Rename a group, update its description, or replace its fixture list.
+
+    Pass only the fields you want to change. The fixture list, if provided,
+    REPLACES the existing one (use add_fixtures_to_group / remove_fixtures_from_group
+    for incremental edits).
+    """
+    payload: dict[str, Any] = {}
+    if new_name is not None:
+        payload["name"] = new_name
+    if description is not None:
+        payload["description"] = description
+    if fixtures is not None:
+        payload["fixtures"] = [int(f) for f in fixtures]
+    return _patch(f"/api/groups/{_q(name)}", payload)
+
+
+def add_fixtures_to_group(name: str, fixtures: list[int]) -> dict:
+    """Append fixture IDs to an existing group (preserves current members)."""
+    return _post(f"/api/groups/{_q(name)}/fixtures", {
+        "fixtures": [int(f) for f in fixtures],
+    })
+
+
+def remove_fixtures_from_group(name: str, fixtures: list[int]) -> dict:
+    """Remove fixture IDs from a group. Missing IDs are ignored silently."""
+    return _delete(f"/api/groups/{_q(name)}/fixtures", {"fixtures": [int(f) for f in fixtures]})
+
+
+def describe_scene(scene: str) -> dict:
+    """Return the contents of a saved scene: per-fixture channel values.
+
+    Useful before activating a scene, or to reason about what to change.
+    Returns the fixture name, each channel's offset/name/role, and its value.
+    Accepts scene name or numeric ID.
+    """
+    return _get(f"/api/scenes/{_q(scene)}")
+
+
+def delete_scene(scene: str) -> dict:
+    """Delete a saved scene from the workspace permanently. Accepts name or ID."""
+    return _delete(f"/api/scenes/{_q(scene)}")
+
+
+def rename_scene(
+    scene: str,
+    new_name: str,
+    path: str | None = None,
+) -> dict:
+    """Rename a saved scene. Accepts the current name or numeric ID.
+
+    Args:
+        scene:    Current name or ID of the scene.
+        new_name: New name.
+        path:     Optional new folder path within QLC+ (e.g. "AI Generated").
+    """
+    payload: dict[str, Any] = {"name": new_name}
+    if path is not None:
+        payload["path"] = path
+    return _patch(f"/api/scenes/{_q(scene)}", payload)
+
+
+def update_scene(scene: str, from_rig: bool = False, fade: str | None = None, all_fixtures: bool = False) -> dict:
+    """Change a saved scene without renaming it.
+
+    fade sets the scene's own fade-in ("2s", or ms; "0" snaps), used
+    whenever it's recalled without a fade of its own.
+
+    from_rig=True re-records the scene: its saved levels are overwritten
+    with what the rig shows now (its own fixtures, or every fixture with
+    all_fixtures=True). That can't be undone, so only pass it when the user
+    asked to update the scene from the current look."""
+    if not from_rig and fade in (None, ""):
+        return {"success": False, "error": "Nothing to change: pass from_rig=True and/or fade"}
+    result: dict = {"success": True}
+    if from_rig:
+        result = _post(f"/api/scenes/{_q(scene)}/record", {"all": all_fixtures})
+        if not result.get("success"):
+            return result
+    if fade not in (None, ""):
+        result = _patch(f"/api/scenes/{_q(scene)}", {"fade": fade})
+    return result
+
+
+def duplicate_scene(scene: str, new_name: str) -> dict:
+    """Copy an existing scene under a new name.
+
+    Useful for "start from the warm scene but bluer" — duplicate, then
+    use describe_scene + set_channel or save_scene to tweak the copy.
+    """
+    return _post(f"/api/scenes/{_q(scene)}/duplicate", {"name": new_name})
+
+
+def identify_fixture(
+    fixture_id: int,
+    duration: float = 2.0,
+    pulses: int = 4,
+) -> dict:
+    """Flash a single fixture so the operator can see which physical light it is.
+
+    Pulses the brightness channels on-off-on-off for `duration` seconds
+    (default 2s, max 10s), then restores the previous channel values.
+
+    Useful during rig setup: "I'm flashing fixture 3, is that the front-left par?"
+
+    Args:
+        fixture_id: Fixture ID from list_fixtures().
+        duration:   Total pattern length in seconds (0.5–10).
+        pulses:     Number of on-off cycles within that duration (1–10).
+    """
+    return _post(f"/api/fixtures/{int(fixture_id)}/identify", {
+        "duration": float(duration),
+        "pulses": int(pulses),
+    })
+
+
+def blackout(groups: list[str] | None = None) -> dict:
+    """Instantly zero every channel on the targeted fixtures.
+
+    Distinct from fade(target: "0"): blackout writes EVERY channel on the
+    fixture, not just brightness-role channels, so any active strobe,
+    macro, or color state is also cleared. Use for "kill it all" moments.
+
+    Args:
+        groups: Optional list of group names to target. Omit for the entire rig.
+    """
+    return _post("/api/blackout", {"groups": groups})
+
+
+def get_audio_state() -> dict:
+    """Mic and effect state: available, enabled, bpm, level (0-1),
+    last_onset_kind, sensitivity, and the running effect under "react"."""
+    return _get("/api/audio")
+
+
+def enable_audio_react(
+    effect: str = "flash",
+    react_to: str = "any",
+    decay_ms: int = 250,
+    groups: list[str] | None = None,
+    sensitivity: float | None = None,
+    bands: dict[str, list[str | int]] | None = None,
+) -> dict:
+    """Start listening to the mic and make the lights react.
+
+    Args:
+        effect: "flash" — brightness jumps to full on each hit and fades back
+            to the current look over decay_ms. "amplitude" — colour follows
+            loudness, deep blue when quiet through violet and red to amber
+            when loud. "spectrum" — bands to fixtures: each fixture follows
+            the loudness of the low, mid or high band (red, amber, blue on
+            RGB fixtures).
+        react_to: Which hits flash: "any", "kick" (low thump) or "snare"
+            (bright crack, also claps and hats). Ignored by "amplitude".
+        decay_ms: Flash fade-back time, 50-2000 ms. Short (~150) for fast
+            music, long (~600) for slow.
+        groups: Optional group names to limit the effect. Omit for every fixture.
+        sensitivity: Optional noise gate (RMS, e.g. 0.02). Lower reacts to
+            quieter sound. Usually better set with the Calibrate button.
+        bands: Spectrum only. Which fixtures follow which band, e.g.
+            {"low": ["back"], "mid": ["front"], "high": [3, 4]} (group names
+            or fixture IDs). Omit to split the fixtures into thirds, left to
+            right across the Stage plan.
+
+    Calling it again changes the effect without restarting the mic.
+    Fails with "unavailable" when the Pi has no audio libraries or mic.
+    """
+    payload: dict[str, Any] = {"effect": effect, "react_to": react_to, "decay_ms": int(decay_ms)}
+    if groups:
+        payload["groups"] = groups
+    if sensitivity is not None:
+        payload["sensitivity"] = float(sensitivity)
+    if bands:
+        payload["bands"] = bands
+    return _post("/api/audio/enable", payload)
+
+
+def disable_audio_react() -> dict:
+    """Stop the mic and the effect, and put back the look from before it."""
+    return _post("/api/audio/disable")
+
+
+def set_audio_sensitivity(level: float) -> dict:
+    """Set the mic's noise gate (RMS 0-1, typically 0.005-0.1) without
+    restarting. Lower reacts to quieter sounds; raise it if talking or
+    footsteps trigger flashes."""
+    return _post("/api/audio/sensitivity", {"sensitivity": float(level)})
+
+
+def test_dmx(
+    duration: float = 5.0,
+    groups: list[str] | None = None,
+) -> dict:
+    """Run a known-good color sweep (red → green → blue → restore) across
+    every targeted fixture's color channels.
+
+    Used to verify DMX is actually reaching the rig — "if you don't see
+    the sweep, the problem is somewhere between this server and the
+    fixtures." Channel values are snapshotted before the test and
+    restored at the end, so the rig returns to its pre-test look.
+
+    Args:
+        duration: Total seconds for the sweep (2.0–30.0, default 5.0).
+        groups:   Optional list of group names to limit the test to.
+                  Omit to sweep every fixture in the workspace.
+    """
+    return _post("/api/diagnostics/test_dmx", {
+        "duration": float(duration),
+        "groups": groups,
+    })
+
+
+def get_logs(service: str, n: int = 50) -> dict:
+    """Read the last N lines of a service's systemd journal.
+
+    Useful when diagnosing a misbehaving rig — pull recent log lines
+    instead of asking the user to SSH in.
+
+    Args:
+        service: One of "qlcplus-web", "lighting-control",
+                 "lighting-mcp", "nginx", "dmx-monitor". Other names are
+                 rejected.
+        n:       Number of lines to return (1–500, default 50).
+    """
+    return _get(f"/api/diagnostics/logs/{_q(service)}", params={"n": int(n)})
+
+
+def get_system_info() -> dict:
+    """Return Pi-level health: CPU temperature, load average, memory,
+    disk usage, uptime, USB devices (ENTTEC filter), and systemd unit
+    status for the lighting services.
+
+    All fields are best-effort — anything not available on this platform
+    (e.g. CPU temp on a non-Linux dev machine) is reported as null
+    rather than failing the whole call.
+    """
+    return _get("/api/diagnostics/system")
+
+
+def rf_scan() -> dict:
+    """Survey the 2.4 GHz Wi-Fi band from the Pi's radio and analyse it for
+    wireless-DMX interference: spectral-mask overlap per channel, a
+    recommended D-Fi channel (1-16, estimated frequencies), suggestions,
+    and what the scan can't see. Only works on the Pi itself. Takes a few
+    seconds; doesn't change the lights."""
+    return _post("/api/diagnostics/rf_scan", {})
+
+
+def batch_action(
+    actions: list[dict],
+    stop_on_error: bool = True,
+) -> dict:
+    """Execute an ordered list of actions in one HTTP round trip.
+
+    Each item in `actions` is a dict with the same shape as a single
+    /api/action call:
+        { "action": "adjust_color", "parameters": {...}, "groups": [...] }
+
+    Use this for compound moves like setting key/fill/back to different
+    colors at once (3 actions → 1 round trip).
+
+    Every step writes straight to the rig as it runs; there is no preview
+    or undo, and steps already applied stay applied if a later one fails.
+
+    Args:
+        actions:       Ordered list of action specs.
+        stop_on_error: If True (default), aborts at the first failure and
+                       skips remaining steps. If False, continues through
+                       errors and reports per-step results.
+    """
+    return _post("/api/batch", {
+        "actions": actions,
+        "stop_on_error": bool(stop_on_error),
+    })
+
+
+TOOLS = [get_status, list_fixtures, get_fixture_channels, list_groups, list_scenes, list_templates, get_channel_values, list_workspaces, get_current_workspace, load_workspace, create_workspace, delete_workspace, activate_scene, apply_template, adjust_brightness, adjust_color, list_cue_lists, describe_cue_list, get_active_cue_lists, create_cue_list, update_cue_list, delete_cue_list, go_cue_list, pause_cue_list, resume_cue_list, seek_cue_list, stop_cue_list, list_cue_stacks, describe_cue_stack, create_cue_stack, update_cue_stack, delete_cue_stack, record_cue, cue_stack_go, cue_stack_back, cue_stack_release, list_effects, create_effect, describe_effect, update_effect, reshuffle_effect, tap_tempo, start_effect, stop_effect, delete_effect, list_palettes, create_palette, update_palette, apply_palette, delete_palette, preshow_check, record_fixture_walk, resume_show, list_show_snapshots, save_show_snapshot, restore_show_snapshot, list_chases, describe_chase, create_chase, delete_chase, start_chase, stop_chase, strobe, palette, color_temperature, fade, generate_scene, set_channel, save_scene, snapshot_scene, create_group, delete_group, update_group, add_fixtures_to_group, remove_fixtures_from_group, describe_scene, delete_scene, rename_scene, update_scene, duplicate_scene, identify_fixture, blackout, get_audio_state, enable_audio_react, disable_audio_react, set_audio_sensitivity, test_dmx, get_logs, get_system_info, rf_scan, batch_action]

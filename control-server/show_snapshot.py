@@ -32,6 +32,7 @@ MEMBERS = {
     "audio_chases.json": ("Audio chases", True),
     "effects.json": ("Effects", True),
     "palettes.json": ("Palettes", True),
+    "chat_tools.json": ("Chat tools setting", True),
 }
 IMAGE_TYPES = ("png", "jpg", "webp")
 MAX_MEMBER_BYTES = 16 * 1024 * 1024

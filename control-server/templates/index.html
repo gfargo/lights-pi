@@ -1068,6 +1068,30 @@
             .pre-fx .pre-fx-flash { grid-column: 1 / -1; order: 5; }
         }
 
+        /* ── Chat tools setting (#201) ── */
+        .ct-presets { display: flex; gap: 0; flex-wrap: wrap; margin-bottom: 0.6rem; }
+        .ct-presets button { border-radius: 0; }
+        .ct-presets button + button { margin-left: -1px; }
+        .ct-presets button[aria-pressed="true"] { background: var(--amber-tungsten); color: var(--on-accent); border-color: var(--amber-tungsten); }
+        .ct-sections { display: grid; gap: 0.35rem; margin-top: 0.6rem; }
+        .ct-section { background: var(--ink); border: 1px solid var(--rule); }
+        .ct-section > summary { display: flex; align-items: center; gap: 0.6rem; min-height: var(--hit); padding: 0 0.75rem; cursor: pointer; list-style: none; }
+        .ct-section > summary::-webkit-details-marker { display: none; }
+        .ct-section > summary::after { content: "›"; margin-left: auto; color: var(--paper-50); transition: transform 0.15s; }
+        .ct-section[open] > summary::after { transform: rotate(90deg); }
+        .ct-section-name { color: var(--paper); }
+        .ct-section-count { font-size: var(--fs-meta); color: var(--paper-50); font-variant-numeric: tabular-nums; }
+        .ct-tools { display: grid; gap: 0; padding: 0 0.75rem 0.5rem; border-top: 1px solid var(--rule); }
+        .ct-tool { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.1rem 0.6rem; align-items: start; padding: 0.45rem 0; border-bottom: 1px solid var(--rule); cursor: pointer; }
+        .ct-tool:last-child { border-bottom: 0; }
+        .ct-tool input { margin-top: 0.1rem; grid-row: span 2; }
+        .ct-tool code { font-family: var(--font-mono); font-size: var(--fs-small); color: var(--paper-80); overflow-wrap: anywhere; }
+        .ct-tool small { font-size: var(--fs-meta); color: var(--paper-50); line-height: 1.45; }
+        .ct-tool .ct-flag { color: var(--amber-tungsten); margin-left: 0.4rem; font-family: inherit; }
+        .ct-tool.blocked { opacity: 0.55; cursor: not-allowed; }
+        .chat-tools-badge { margin-right: auto; align-self: center; font-size: var(--fs-meta); color: var(--paper-50); background: none; border: 0; padding: 0.25rem; min-height: var(--hit); cursor: pointer; text-decoration: underline; text-decoration-color: var(--rule-strong); text-underline-offset: 3px; }
+        .chat-tools-badge:hover { color: var(--paper); }
+
         /* ── Effects (#146) ── */
         .fx-tempo { display: inline-flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
         .fx-list { display: grid; gap: 0.35rem; }
@@ -2091,8 +2115,8 @@
                             <div class="chat-welcome-title">Talk to your rig</div>
                             <div class="chat-welcome-sub">
                                 Try natural language. The agent can list fixtures, build groups, create
-                                chases, run cue lists, and dispatch any of the 48 tools — it'll plan multi-step
-                                operations and report back.
+                                chases, run cue lists, and use any tool the Chat tools setting allows — it'll plan
+                                multi-step operations and report back.
                             </div>
                             <div class="chat-suggestions">
                                 <button class="chat-suggest" onclick="sendChatMessage('Show me what fixtures and groups are configured.')">Show me my rig</button>
@@ -2112,6 +2136,8 @@
                             aria-label="Chat message"
                         ></textarea>
                         <div class="chat-actions">
+                            <button class="chat-tools-badge" id="chatToolsBadge" onclick="openChatToolSettings()"
+                                    title="Choose which tools the Chat agent can use">Chat tools…</button>
                             <button class="btn-ghost btn-tiny" onclick="startNewChat()" title="Start a new conversation">New</button>
                             <button class="btn-primary" id="chatSendBtn" onclick="sendChatMessage()">Send</button>
                         </div>
@@ -3049,6 +3075,22 @@
                 </details>
             </div>
 
+            <div class="tool-panel span-2" data-eyebrow="In-app agent" id="chatToolsPanel">
+                <div class="tool-header">
+                    <span class="tool-title">Chat tools</span>
+                    <span class="tool-value" id="chatToolsCount">…</span>
+                </div>
+                <div class="field-hint" style="margin:0 0 0.6rem;">
+                    Which tools the Chat tab's agent can use. <strong>Operator</strong> is the safe show-time set:
+                    run scenes, cues, effects and palettes, with no deleting, workspace switching or raw DMX.
+                    <strong>Show builder</strong> is every tool MCP agents have. Change any tool to make your own set.
+                </div>
+                <div class="ct-presets" role="group" aria-label="Chat tools preset" id="chatToolsPresets"></div>
+                <div id="chatToolsNote" class="field-hint" style="margin:0;"></div>
+                <div id="chatToolsSections" class="ct-sections"><p class="empty-state">Loading…</p></div>
+                <div id="chatToolsResult" class="result-bar"></div>
+            </div>
+
             <div class="tool-panel span-2" data-eyebrow="journalctl">
                 <div class="tool-header">
                     <span class="tool-title">Service logs</span>
@@ -3314,8 +3356,8 @@
             else if (tabName === 'audio')  initAudio();
             else if (tabName === 'midi')   initMidi();
             else if (tabName === 'tools') { populateToolsGroupSelects(); loadEffects(); }
-            else if (tabName === 'diag')  { loadPreshow(); loadSnapshots(); loadSystemInfo(); loadRfSettings(); loadWorkspaces(); loadOscStatus(); }
-            else if (tabName === 'chat')  { renderChatHistory(); loadConversations(); }
+            else if (tabName === 'diag')  { loadPreshow(); loadSnapshots(); loadSystemInfo(); loadRfSettings(); loadWorkspaces(); loadOscStatus(); loadChatToolSettings(); }
+            else if (tabName === 'chat')  { renderChatHistory(); loadConversations(); loadChatToolsBadge(); }
             if (tabName === 'diag') startOscPolling(); else stopOscPolling();
 
             // Persist the active tab in the URL so refresh / share-link works.
@@ -9498,6 +9540,145 @@
         function onRfTransmitterModeChange() {
             const mode = document.getElementById('rfTransmitterMode').value;
             document.getElementById('rfTransmitterChannel').style.display = mode === 'manual' ? '' : 'none';
+        }
+
+        /* ══════════════════════════════════════
+           Chat tools setting (#201): which catalog tools the Chat agent gets.
+           Presets save as-is; touching any tool or group saves Custom with
+           the whole on/off map as it now stands.
+           ══════════════════════════════════════ */
+        let chatToolsView = null;
+
+        function chatToolsSummary(view) {
+            return `Chat can use ${view.count} tool${view.count === 1 ? '' : 's'} · ${view.preset_label}`;
+        }
+
+        async function loadChatToolsBadge() {
+            const badge = document.getElementById('chatToolsBadge');
+            try {
+                const r = await fetch('/api/chat/tools');
+                const view = await r.json();
+                if (view.success) { chatToolsView = view; badge.textContent = chatToolsSummary(view); }
+            } catch (e) { /* keeps "Chat tools…" */ }
+        }
+
+        let chatToolsScrollPending = false;
+
+        function openChatToolSettings() {
+            // The panels above it fill in as they load, so scroll once this
+            // one has rendered and again when the page has settled.
+            chatToolsScrollPending = true;
+            switchTab('diag');
+        }
+
+        function scrollToChatTools() {
+            const panel = document.getElementById('chatToolsPanel');
+            if (panel) panel.scrollIntoView({ block: 'start' });
+        }
+
+        async function loadChatToolSettings() {
+            try {
+                const r = await fetch('/api/chat/tools');
+                const view = await r.json();
+                if (!view.success) throw new Error(view.error || 'failed');
+                renderChatToolSettings(view);
+            } catch (e) {
+                document.getElementById('chatToolsSections').innerHTML =
+                    `<p class="empty-state">Could not load the Chat tools setting: ${escHtml(e.message)}</p>`;
+            }
+        }
+
+        function renderChatToolSettings(view) {
+            chatToolsView = view;
+            if (chatToolsScrollPending) {
+                chatToolsScrollPending = false;
+                requestAnimationFrame(scrollToChatTools);
+                // Keep it in view while the rest of the tab loads (max 3 s).
+                const tab = document.getElementById('diag-tab');
+                if (window.ResizeObserver && tab) {
+                    const ro = new ResizeObserver(scrollToChatTools);
+                    ro.observe(tab);
+                    setTimeout(() => ro.disconnect(), 3000);
+                }
+            }
+            const badge = document.getElementById('chatToolsBadge');
+            if (badge) badge.textContent = chatToolsSummary(view);
+            document.getElementById('chatToolsCount').textContent = `${view.count} of ${view.total}`;
+            document.getElementById('chatToolsPresets').innerHTML = view.presets.map(p =>
+                `<button class="btn-secondary btn-tiny" aria-pressed="${p.key === view.preset}"
+                    onclick="saveChatToolPreset('${p.key}')">${escHtml(p.label)}</button>`).join('');
+            document.getElementById('chatToolsNote').textContent = view.password_mode
+                ? 'A password is set, so raw DMX, workspace switching and deleting, snapshot restore and service logs stay off whatever is chosen here.'
+                : '';
+            const open = new Set([...document.querySelectorAll('.ct-section[open]')].map(d => d.dataset.key));
+            document.getElementById('chatToolsSections').innerHTML = view.sections.map(sec => {
+                const usable = sec.tools.filter(t => !t.blocked);
+                const on = usable.filter(t => t.enabled).length;
+                const tools = sec.tools.map(t => `
+                    <label class="ct-tool${t.blocked ? ' blocked' : ''}">
+                        <input type="checkbox" data-tool="${escHtml(t.name)}" ${t.enabled ? 'checked' : ''}
+                               ${t.blocked ? 'disabled' : ''} onchange="saveChatToolCustom()">
+                        <code>${escHtml(t.name)}${t.operator ? '' : '<span class="ct-flag">builder</span>'}</code>
+                        <small>${escHtml(t.summary)}${t.blocked ? ' Off while a password is set.' : ''}</small>
+                    </label>`).join('');
+                return `<details class="ct-section" data-key="${sec.key}" ${open.has(sec.key) ? 'open' : ''}>
+                    <summary>
+                        <input type="checkbox" data-section="${sec.key}" aria-label="All ${escHtml(sec.label)} tools"
+                               ${on && on === usable.length ? 'checked' : ''} ${usable.length ? '' : 'disabled'}
+                               onclick="event.stopPropagation()" onchange="toggleChatToolSection('${sec.key}', this.checked)">
+                        <span class="ct-section-name">${escHtml(sec.label)}</span>
+                        <span class="ct-section-count">${on}/${sec.tools.length}</span>
+                    </summary>
+                    <div class="ct-tools">${tools}</div>
+                </details>`;
+            }).join('');
+            document.querySelectorAll('#chatToolsSections input[data-section]').forEach(box => {
+                const sec = view.sections.find(s => s.key === box.dataset.section);
+                const usable = sec.tools.filter(t => !t.blocked);
+                const on = usable.filter(t => t.enabled).length;
+                box.indeterminate = on > 0 && on < usable.length;
+            });
+        }
+
+        async function putChatToolSettings(body) {
+            const res = document.getElementById('chatToolsResult');
+            try {
+                const r = await fetch('/api/chat/tools', {
+                    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+                });
+                const view = await r.json();
+                if (!view.success) throw new Error(view.error || 'failed');
+                renderChatToolSettings(view);
+                res.textContent = `Saved. ${chatToolsSummary(view)}.`;
+                res.className = 'result-bar ok';
+            } catch (e) {
+                res.textContent = `Not saved: ${e.message}`;
+                res.className = 'result-bar err';
+                loadChatToolSettings();
+            }
+        }
+
+        function saveChatToolPreset(preset) {
+            if (preset === 'custom') {
+                saveChatToolCustom();
+            } else {
+                putChatToolSettings({ preset });
+            }
+        }
+
+        function saveChatToolCustom() {
+            const tools = {};
+            document.querySelectorAll('#chatToolsSections input[data-tool]').forEach(box => {
+                if (!box.disabled) tools[box.dataset.tool] = box.checked;
+            });
+            putChatToolSettings({ preset: 'custom', tools });
+        }
+
+        function toggleChatToolSection(key, on) {
+            document.querySelectorAll(`.ct-section[data-key="${key}"] input[data-tool]`).forEach(box => {
+                if (!box.disabled) box.checked = on;
+            });
+            saveChatToolCustom();
         }
 
         async function loadRfSettings() {

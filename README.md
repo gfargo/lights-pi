@@ -1362,7 +1362,7 @@ history, and an optional shared password (`LIGHTS_PASSWORD`).
 ## 💬 Agentic Chat (v2.11+)
 
 The web UI's **Chat** tab is a full Claude/ChatGPT-style conversation where
-the LLM has access to 62 of the 91 MCP tools and can plan multi-step lighting
+the LLM uses the same tools as MCP agents and can plan multi-step lighting
 operations autonomously:
 
 > *"Set up three-point lighting with tungsten key, daylight fill, magenta back, and save it as 'photoshoot'."*
@@ -1377,6 +1377,24 @@ across devices.
 
 Set `AI_PROVIDER=anthropic` or `openai` in `.env` plus your `AI_API_KEY`.
 Ollama tool-calling isn't supported yet — it varies too much by model.
+
+**Choosing the Chat agent's tools (v2.26+).** Diagnostics → **Chat tools**
+sets which of the 91 MCP tools Chat can use, and the Chat tab shows the
+active set ("Chat can use 59 tools · Operator", a link to the setting).
+
+- **Operator** (the default): the safe show-time set. Run scenes, cue
+  lists, cue stacks, chases, effects, palettes and audio; read anything.
+  No deleting, no creating or editing show structure, no workspace
+  switching, no raw DMX.
+- **Show builder**: every tool, including create, update and delete for
+  effects, palettes, cue stacks and cue lists.
+- **Custom**: switch a whole section or single tools on or off. A tool added
+  to the MCP catalog later starts on only if it is safe for operators.
+
+With `LIGHTS_PASSWORD` set, `set_channel`, `batch_action`,
+`load_workspace`, `delete_workspace`, `restore_show_snapshot` and
+`get_logs` stay off whatever the setting says. The setting is saved in
+`~/.qlcplus/chat_tools.json` and goes into show snapshots.
 
 ---
 

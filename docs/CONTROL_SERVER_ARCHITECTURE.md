@@ -356,14 +356,16 @@ delete, fork). Long conversations are summarised every
 Tools internally dispatch via Flask's test client back into our own
 endpoints (`POST /api/blackout`, `POST /api/cue_lists/<id>/go`, etc.), so
 the chat agent behaves exactly the same as the MCP server (which is also
-a thin wrapper over the same endpoints). 62-tool curated registry built
-in `_build_chat_tools()`: the everyday part of the 87-tool MCP catalog
-(looks, scenes, groups, chases, cue lists, cue stacks, effects, palettes,
-`preshow_check`, `resume_show`, diagnostics). Left out on purpose: raw
-DMX writes (`set_channel`, `batch_action`), workspace switching, show
-snapshots and other admin tools. Two older names are kept so saved
-conversations replay: `update_scene_from_rig` (MCP `update_scene` with
-`from_rig=True`) and `save_palette` (MCP `create_palette`). When
+a thin wrapper over the same endpoints). The tools are the MCP catalog
+itself (#201): `mcp_tools.py` is generated from `mcp-server/server.py` and
+its HTTP helpers go through `_call_self`. `_build_chat_tools()` filters it
+by the Chat tools setting (`chat_tools.json`, presets Operator / Show
+builder / Custom, see `chat_tools.py` and
+[MCP_SERVER.md](MCP_SERVER.md#the-in-app-chat-agent-uses-this-catalog-201));
+password mode always removes the six admin and raw DMX tools. Two older
+names still run for conversations that used them:
+`update_scene_from_rig` (MCP `update_scene` with `from_rig=True`) and
+`save_palette` (MCP `create_palette`). When
 `LIGHTS_PASSWORD` is set, the test-client calls carry
 `Authorization: Bearer <LIGHTS_PASSWORD>`, the same header the MCP server
 sends, since they have no session cookie.
