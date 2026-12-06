@@ -1191,7 +1191,7 @@
         .fx-color-pair { display: flex; gap: 0.5rem; }
         .fx-color-pair input { width: 56px; height: 36px; background: none; border: 1px solid var(--rule-strong); padding: 2px; }
         .fx-color-pair { flex-wrap: wrap; align-items: center; }
-        .fx-cycle-list select { width: auto; min-width: 9rem; }
+        .fx-cycle-list select, .fx-cycle-list .sw-trigger { width: auto; min-width: 9rem; }
         .fx-cycle-row { grid-column: 1 / -1; }
         .fx-time-pair { display: flex; gap: 0.4rem; }
         .fx-time-pair input { flex: 1 1 4rem; min-width: 4rem; }
@@ -4028,8 +4028,8 @@
 
         function fxPaletteSelect(value) {
             const usable = fxPalettes.filter(p => p.kind === 'color' || p.kind === 'look');
-            const opts = usable.map(p => `<option value="${p.id}" ${String(p.id) === String(value) ? 'selected' : ''}>${escHtml(p.name)}</option>`).join('');
-            return `<select class="field-input" aria-label="Palette">${opts || '<option value="">No colour palettes yet</option>'}</select>`;
+            const opts = usable.map(p => `<option value="${p.id}"${swOptColors(p.colors)} ${String(p.id) === String(value) ? 'selected' : ''}>${escHtml(p.name)}</option>`).join('');
+            return `<select class="field-input" data-swatch aria-label="Palette">${opts || '<option value="">No colour palettes yet</option>'}</select>`;
         }
 
         function fxCycleSetPalettes(ids) {
@@ -4039,6 +4039,7 @@
             box.innerHTML = (picks.length ? picks : ['', '']).map(fxPaletteSelect).join('')
                 + '<button type="button" class="btn-ghost btn-tiny" onclick="fxCycleAdd(\'palettes\')" aria-label="Add a palette">+</button>'
                 + '<button type="button" class="btn-ghost btn-tiny" onclick="fxCycleRemove(\'palettes\')" aria-label="Remove the last palette">−</button>';
+            swatchPickersUpgrade(box);
         }
 
         function fxCycleAdd(kind) {
@@ -4047,12 +4048,20 @@
             if (items.length >= 16) return;
             const html = kind === 'colors' ? `<input type="color" value="${escHtml(items.length ? items[items.length - 1].value : '#0030ff')}" aria-label="Colour">` : fxPaletteSelect('');
             (items.length ? items[items.length - 1] : box.firstChild).insertAdjacentHTML(items.length ? 'afterend' : 'beforebegin', html);
+            if (kind !== 'colors') swatchPickersUpgrade(box);
         }
 
         function fxCycleRemove(kind) {
             const box = document.getElementById(kind === 'colors' ? 'fxCycleColors' : 'fxCyclePalettes');
             const items = box.querySelectorAll(kind === 'colors' ? 'input' : 'select');
-            if (items.length > 2) items[items.length - 1].remove();
+            if (items.length <= 2) return;
+            const last = items[items.length - 1];
+            // A palette select is a swatch picker: its button goes too.
+            if (last._swTrigger) {
+                if (swState && swState.sel === last) swClose();
+                last._swTrigger.remove();
+            }
+            last.remove();
         }
 
         function fxStepLabel(seconds) {
