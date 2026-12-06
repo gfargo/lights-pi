@@ -6360,7 +6360,10 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
         # brightness fades, audio-reactive lighting, tap and audio chases, and
         # (unless a cue list's own cue fired it) running timed cue lists,
         # which pause where they are so GO/resume carries on.
-        _cue_stack_cancel()
+        if _stack_rt.get("timeline") is None or _stack_rt["following"]:
+            # A stack cue's timeline keeps its watch: it pauses with the
+            # timeline (or the blackout is one of the timeline's own cues).
+            _cue_stack_cancel()
         _fx_stop(None, restore=False)
         _look_cancel()
         _fade_gen += 1
@@ -9300,6 +9303,8 @@ def _go_cue_list(cue_list: dict, at_ms: float = 0, *, external: bool = False, pa
         existing = _active_cue_lists.get(cl_id)
     if existing and existing.get("task"):
         existing["task"].cancel()
+    if existing:
+        existing["stopped"] = True         # a cue stack waiting on the old run lets go
 
     # A fresh registry entry per run, so the old run's cleanup can't remove it.
     now = time.time()
@@ -9384,6 +9389,7 @@ def _stop_cue_list(cl_id: int) -> bool:
         entry = _active_cue_lists.get(cl_id)
     if not entry:
         return False
+    entry["stopped"] = True                # a cue stack waiting on its end lets go
     task = entry.get("task")
     if task is not None:
         task.cancel()
@@ -9405,11 +9411,49 @@ def _stop_cue_list(cl_id: int) -> bool:
 
 @app.route("/api/cue_lists", methods=["GET"])
 def list_cue_lists():
-    """List every saved cue list with runtime status for any currently playing."""
+    """List every saved cue list with runtime status for any currently playing.
+    ?colors=1 adds "colors": the main colour of each scene or palette cue, in
+    time order, for the swatch strips in the cue stack picker."""
     data = _load_cue_lists()
-    return jsonify({
-        "cue_lists": [_serialize_cue_list(cl, include_runtime=True) for cl in data["cue_lists"]],
-    })
+    out = [_serialize_cue_list(cl, include_runtime=True) for cl in data["cue_lists"]]
+    if request.args.get("colors"):
+        try:
+            fixtures = get_workspace_fixtures()
+        except Exception:       # noqa: BLE001
+            fixtures = []
+        for row, cl in zip(out, data["cue_lists"], strict=True):
+            row["colors"] = _cue_list_colors(cl, fixtures)
+    return jsonify({"cue_lists": out})
+
+
+CUE_LIST_SWATCH_MAX = 24
+
+
+def _cue_list_colors(cl: dict, fixtures: list) -> list:
+    """The main colour of each scene or palette cue in a timeline, in time
+    order (None for a dark one), for the swatch strips in the pickers. Each
+    look is read once however often the timeline uses it."""
+    seen: dict = {}
+    out = []
+    for cue in sorted(cl.get("cues") or [], key=lambda c: c.get("at_ms", 0)):
+        params = cue.get("parameters") or {}
+        if cue.get("action") == "activate_scene":
+            ref = params.get("scene") or params.get("name") or params.get("id")
+            look = {"scene_id": str(ref)} if ref not in (None, "") else None
+        elif cue.get("action") == "apply_palette":
+            ref = params.get("palette") or params.get("name") or params.get("id")
+            look = {"palettes": [str(ref)]} if ref not in (None, "") else None
+        else:
+            continue
+        if look is None:
+            continue
+        key = json.dumps(look, sort_keys=True)
+        if key not in seen:
+            seen[key] = _dominant_color(_cue_colors({"look": look}, fixtures))
+        out.append(seen[key])
+        if len(out) >= CUE_LIST_SWATCH_MAX:
+            break
+    return out
 
 
 @app.route("/api/cue_lists/active", methods=["GET"])
@@ -9736,6 +9780,24 @@ def clear_resolved_rehearsal_marks(cl_id_or_name):
         if gone:
             _save_rehearsal_marks(store)
     return jsonify({"success": True, "deleted": gone})
+
+
+@app.route("/api/cue_lists/<cl_id_or_name>/stack_cues", methods=["GET"])
+def cue_list_stack_cues(cl_id_or_name):
+    """A timeline's scene and palette cues as cue stack cues, in time order,
+    without making a stack: what "Add its looks" puts in a stack's run order.
+    Same rules as to_cue_stack; ``left_out`` lists what a stack can't hold."""
+    _, cl = _find_cue_list(cl_id_or_name)
+    if cl is None:
+        return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
+
+    def scene_fade(ref):
+        scene = _find_scene_element(ref)
+        return _scene_fade_in_ms(scene) if scene is not None else None
+
+    raw, notes = cue_stack.from_cue_list(cl.get("cues") or [], _format_time_ms, scene_fade)
+    return jsonify({"success": True, "cue_list": {"id": cl["id"], "name": cl["name"]},
+                    "cues": raw, "left_out": notes})
 
 
 @app.route("/api/cue_lists/<cl_id_or_name>/to_cue_stack", methods=["POST"])
@@ -10426,7 +10488,12 @@ def _preview_stack_cue(cue: dict, resolve) -> dict:
         pairs, note = {}, f"could not read the look: {e}"
     else:
         number = cue_stack.format_cue_number(cue["number"])
-        note = None if pairs else f"Cue {number} has no look: {_cue_look_label(cue)}"
+        if pairs:
+            note = None
+        elif cue_stack.timeline_ref(cue) is not None:
+            note = f"Cue {number} runs a timeline ({_cue_look_label(cue)}); the preview doesn't play it"
+        else:
+            note = f"Cue {number} has no look: {_cue_look_label(cue)}"
     fx = []
     stop = cue.get("effects_stop")
     for ref in (["all"] if stop == "all" else stop or []):
@@ -11135,6 +11202,7 @@ CUE_STACK_FRAME_S = 0.04          # 25 frames a second: smooth, light on the lin
 _stack_rt: dict = {
     "stack_id": None, "index": None, "cue_id": None, "run": 0,
     "fade": None, "following": False, "levels": {}, "overridden": set(), "blackout": False,
+    "timeline": None,
 }
 _stack_task = None
 
@@ -11188,6 +11256,8 @@ def _cue_look_values(cue: dict) -> dict:
     """{absolute channel: level} for a cue's look, resolved now (so a scene
     edited after the cue was written plays its current values)."""
     look = cue.get("look") or {}
+    if "cue_list" in look:
+        return {}                          # a timeline brings its own looks
     if "values" in look:
         return {int(ch): int(v) for ch, v in look["values"].items()}
     if "palettes" in look:
@@ -11218,6 +11288,9 @@ def _cue_colors(cue: dict, fixtures: list) -> list:
 
 def _cue_look_label(cue: dict) -> str:
     look = cue.get("look") or {}
+    if "cue_list" in look:
+        cl = _find_cue_list(look["cue_list"])[1]
+        return f"Timeline: {cl['name']}" if cl is not None else f"Missing timeline {look['cue_list']}"
     if "values" in look:
         return f"Recorded look ({len(look['values'])} channels)"
     if "palettes" in look:
@@ -11236,8 +11309,22 @@ def _serialize_cue_stack(stack: dict) -> dict:
         "name": stack["name"],
         "description": stack.get("description", ""),
         "cue_count": len(stack.get("cues", [])),
-        "cues": [{**cue_stack.public_cue(c), "look_label": _cue_look_label(c)} for c in stack.get("cues", [])],
+        "cues": [{**cue_stack.public_cue(c), "look_label": _cue_look_label(c), **_cue_timeline_summary(c)}
+                 for c in stack.get("cues", [])],
     }
+
+
+def _cue_timeline_summary(cue: dict) -> dict:
+    """For a cue that runs a timeline: {"timeline": {id, name, duration_ms,
+    cue_count, song}} (null when the timeline is gone), else nothing."""
+    ref = cue_stack.timeline_ref(cue)
+    if ref is None:
+        return {}
+    cl = _find_cue_list(ref)[1]
+    if cl is None:
+        return {"timeline": None}
+    return {"timeline": {"id": cl["id"], "name": cl["name"], "duration_ms": _cue_list_length_ms(cl),
+                         "cue_count": len(cl.get("cues") or []), "song": bool(cl.get("audio_file"))}}
 
 
 def _cue_stack_state() -> dict:
@@ -11246,7 +11333,7 @@ def _cue_stack_state() -> dict:
     stack = _find_cue_stack(rt["stack_id"])[1] if rt["stack_id"] is not None else None
     if stack is None:
         return {"active": False, "stack": None, "current": None, "next": None, "fade": None, "following": False,
-                "blackout": rt.get("blackout", False)}
+                "blackout": rt.get("blackout", False), "timeline": None}
     cues = stack.get("cues", [])
     idx = rt["index"]
     # Renumbering or deleting may have moved the current cue: follow its id.
@@ -11267,7 +11354,23 @@ def _cue_stack_state() -> dict:
         "fade": fade_out,
         "following": rt["following"],
         "blackout": rt.get("blackout", False),
+        "timeline": _cue_stack_timeline_state(),
     }
+
+
+def _cue_stack_timeline_state() -> dict | None:
+    """The timeline the current stack cue started, with its progress, or None."""
+    tl = _stack_rt.get("timeline")
+    if not tl:
+        return None
+    entry = tl["entry"]
+    clock = entry.get("clock")
+    pos = cue_transport.position(clock, time.time()) if clock else 0
+    prog = cue_stack.timeline_progress(pos, tl["length_ms"], paused=bool(clock and clock["paused"]),
+                                       stopped=bool(entry.get("stopped")))
+    return {"cue_id": tl["cue_id"], "cue_list_id": tl["cue_list_id"], "name": tl["name"],
+            "cue_count": tl["cue_count"], "elapsed": _format_time_ms(prog["elapsed_ms"]),
+            "duration": _format_time_ms(tl["length_ms"]), **prog}
 
 
 def _emit_cue_stack_state() -> None:
@@ -11413,6 +11516,8 @@ def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None) -> tuple[dic
             msg = "Already on the last cue" if direction == "next" else "Already on the first cue"
             return _cue_stack_state(), msg, 409
     cue = cues[index]
+    if cue_stack.timeline_ref(cue) is not None:
+        return _cue_stack_go_timeline(stack, index, cue, resume=current == index and cue_ref is not None)
     target = _cue_look_values(cue)
     if not target:
         number = cue_stack.format_cue_number(cue["number"])
@@ -11420,12 +11525,126 @@ def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None) -> tuple[dic
 
     _cue_stack_cancel()
     _look_cancel()                     # a scene still fading in would fight the cue
+    _cue_stack_leave_timeline()
     rt["run"] += 1
     rt.update(stack_id=stack["id"], index=index, cue_id=cue["id"], blackout=False)
     _cue_stack_effects(cue)
     _stack_task = _qlc_submit(_run_cue_stack_fade_async(rt["run"], cue, target))
     _emit_cue_stack_state()
     return _cue_stack_state(), None, 200
+
+
+def _cue_list_length_ms(cl: dict) -> int:
+    """How long a timeline runs: its last cue or its song, whichever is later."""
+    wave = _load_waveform_sidecar(cl["id"]) if cl.get("audio_file") else None
+    return cue_stack.timeline_length_ms(cl.get("duration_ms", 0), wave and wave.get("audio_duration_ms"))
+
+
+def _cue_stack_go_timeline(stack: dict, index: int, cue: dict, *, resume: bool = False):
+    """GO on a cue that runs a timeline: start it from the top (its own
+    timing, effects and song), and follow on when it ends if the cue says so.
+    A jump to the current cue while its timeline is paused (a blackout, a
+    resume after a restart) carries on from where it was instead."""
+    global _stack_task
+    rt = _stack_rt
+    number = cue_stack.format_cue_number(cue["number"])
+    _, cl = _find_cue_list(cue_stack.timeline_ref(cue))
+    if cl is None:
+        return _cue_stack_state(), f"Cue {number}: {_cue_look_label(cue)}", 404
+    if not cl.get("cues"):
+        return _cue_stack_state(), f"Cue {number}: the timeline {cl['name']} has no cues", 400
+    tl = rt.get("timeline")
+    live = tl and tl["cue_id"] == cue["id"] and _active_cue_lists.get(cl["id"]) is tl["entry"]
+    if resume and live and tl["entry"]["clock"]["paused"]:
+        _cue_stack_cancel()
+        _cue_list_transport(cl["id"], "resume")
+        rt["run"] += 1
+        rt["blackout"] = False
+        _stack_task = _qlc_submit(_run_cue_stack_timeline_async(rt["run"], cue, tl["entry"], tl["length_ms"]))
+        _emit_cue_stack_state()
+        return _cue_stack_state(), None, 200
+
+    _cue_stack_cancel()
+    _look_cancel()
+    _cue_stack_leave_timeline()
+    rt["run"] += 1
+    rt.update(stack_id=stack["id"], index=index, cue_id=cue["id"], blackout=False)
+    _cue_stack_effects(cue)
+    _go_cue_list(cl, 0)
+    _cue_stack_attach_timeline(cue, cl, _active_cue_lists.get(cl["id"]))
+    _emit_cue_stack_state()
+    return _cue_stack_state(), None, 200
+
+
+def _cue_stack_attach_timeline(cue: dict, cl: dict, entry: dict | None) -> None:
+    """Tie a running timeline to the current stack cue and start the task
+    that follows on at its end (hub side)."""
+    global _stack_task
+    if entry is None:
+        return
+    length = _cue_list_length_ms(cl)
+    _stack_rt["timeline"] = {
+        "cue_id": cue["id"], "cue_list_id": cl["id"], "name": cl["name"], "cue_count": len(cl.get("cues") or []),
+        "length_ms": length, "entry": entry,
+        "effects": cue_stack.timeline_effects(cl.get("cues")),
+        "audio_react": cue_stack.timeline_uses_audio_react(cl.get("cues")),
+    }
+    _stack_task = _qlc_submit(_run_cue_stack_timeline_async(_stack_rt["run"], cue, entry, length))
+
+
+def _cue_stack_leave_timeline() -> None:
+    """The stack moves on from a timeline cue: stop the timeline (if it is
+    still that run) and the effects and audio react it started, so one song's
+    lighting doesn't run on under the next."""
+    tl, _stack_rt["timeline"] = _stack_rt.get("timeline"), None
+    if not tl:
+        return
+    entry = tl["entry"]
+    if _active_cue_lists.get(tl["cue_list_id"]) is entry:
+        _stop_cue_list(tl["cue_list_id"])
+    entry["stopped"] = True
+    running = [r["effect"] for r in _fx_running.values()]
+    for ref in tl["effects"]:
+        effect = effects.find(running, ref)
+        if effect is not None:
+            _fx_stop(effect["id"])
+    if tl["audio_react"] and _audio_react:
+        _stop_audio_react()
+
+
+CUE_STACK_TIMELINE_TICK_S = 0.1
+
+
+async def _run_cue_stack_timeline_async(run: int, cue: dict, entry: dict, length_ms: int) -> None:
+    """Watch a timeline a stack cue started (on the QLC+ loop) and run the
+    cue's follow once it has played to its end. Its clock is the timeline's
+    own, so a pause or a seek moves the end too. A hand stop (or the same
+    timeline started again elsewhere) ends the watch with no follow.
+    Plain dict reads only: no green primitives here."""
+    rt = _stack_rt
+    try:
+        while True:
+            if rt["run"] != run or entry.get("stopped"):
+                return
+            clock = entry.get("clock")
+            pos = cue_transport.position(clock, time.time()) if clock else 0
+            if pos >= length_ms:
+                break
+            left = (length_ms - pos) / 1000
+            await asyncio.sleep(max(0.01, min(CUE_STACK_TIMELINE_TICK_S, left)))
+        if cue["follow_ms"] is not None and rt["run"] == run:
+            rt["following"] = True
+            _call_on_hub(_emit_cue_stack_state)
+            await asyncio.sleep(cue["follow_ms"] / 1000)
+            rt["following"] = False
+            if rt["run"] == run:
+                _call_on_hub(_cue_stack_follow, run)
+                return
+        _call_on_hub(_emit_cue_stack_state)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        print(f"[cue-stack] timeline watch error: {type(exc).__name__}: {exc}")
 
 
 def _cue_stack_effects(cue: dict) -> None:
@@ -11455,6 +11674,7 @@ def _cue_stack_effects(cue: dict) -> None:
 def _cue_stack_release() -> dict:
     """Stop any fade or follow and forget the position. Output stays as it is."""
     _cue_stack_cancel()
+    _cue_stack_leave_timeline()
     _stack_rt["run"] += 1
     _stack_rt.update(stack_id=None, index=None, cue_id=None, blackout=False)
     _emit_cue_stack_state()
@@ -11468,7 +11688,30 @@ def _cue_stack_body_cues(body, existing=None):
         first = errors[0]
         return None, (jsonify({"success": False, "error": first["error"], "cue_errors": errors}), 400)
     _link_cue_palettes(cues)
+    err = _link_cue_timelines(cues)
+    if err:
+        return None, (jsonify({"success": False, "error": err}), 400)
     return cues, None
+
+
+def _link_cue_timelines(cues: list) -> str | None:
+    """Store a timeline cue's timeline by id, so renaming the timeline keeps
+    the cue. A timeline that doesn't exist is an error."""
+    stored = None
+    for cue in cues:
+        ref = cue_stack.timeline_ref(cue)
+        if ref is None:
+            continue
+        if stored is None:
+            stored = _load_cue_lists()["cue_lists"]
+        needle = ref.strip().lower()
+        found = next((cl for cl in stored if str(cl["id"]) == ref.strip() or cl["name"].lower() == needle), None)
+        if found is None:
+            return f"Cue {cue_stack.format_cue_number(cue['number'])}: timeline not found: {ref}"
+        cue["look"]["cue_list"] = str(found["id"])
+        if not cue.get("label"):
+            cue["label"] = found["name"][:cue_stack.MAX_TEXT]
+    return None
 
 
 @app.route("/api/cue_stacks", methods=["GET"])
@@ -12687,9 +12930,32 @@ def _show_resume_apply(dismiss: bool = False) -> dict:
             continue
         _go_cue_list(found, cl["pos_ms"], paused=True)
         lists.append({"id": cl["id"], "name": cl["name"], "at": _format_time_ms(cl["pos_ms"])})
+        _show_resume_reattach_timeline(found)
     _show_resume["result"] = {"effects": started, "cue_lists": lists, "errors": errors}
     _emit("show_resume", _show_resume_public())
     return {"success": not errors, **_show_resume_public()}
+
+
+def _show_resume_reattach_timeline(cl: dict) -> None:
+    """A stack whose current cue ran this timeline picks it back up (paused,
+    as the timeline comes back), so GO on that cue carries it on and its
+    follow still runs at the end."""
+    rt = _stack_rt
+    if rt["stack_id"] is None or rt["cue_id"] is None:
+        return
+    stack = _find_cue_stack(rt["stack_id"])[1]
+    cues = (stack or {}).get("cues") or []
+    index = cue_stack.find_cue_index(cues, rt["cue_id"])
+    if index is None:
+        return
+    ref = cue_stack.timeline_ref(cues[index])
+    found = _find_cue_list(ref)[1] if ref is not None else None
+    if found is None or found["id"] != cl["id"]:
+        return
+    _cue_stack_cancel()
+    _stack_rt["timeline"] = None
+    _cue_stack_attach_timeline(cues[index], cl, _active_cue_lists.get(cl["id"]))
+    _emit_cue_stack_state()
 
 
 @app.route("/api/show/resume", methods=["GET"])

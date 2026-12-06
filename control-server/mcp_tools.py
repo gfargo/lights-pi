@@ -429,7 +429,11 @@ def list_cue_stacks() -> dict:
 
 def describe_cue_stack(cue_stack: str) -> dict:
     """Every cue in a stack (number, label, note, look, fade/delay/follow
-    times) and the current position. cue_stack is a name or numeric ID."""
+    times) and the current position. cue_stack is a name or numeric ID.
+    A cue whose look is {"cue_list": id} runs that whole timeline on GO; it
+    carries "timeline" (name, duration_ms, cue_count, song). While it runs,
+    the state's "timeline" gives the timeline's progress (elapsed_ms,
+    duration_ms, paused, ended)."""
     return _get(f"/api/cue_stacks/{_q(cue_stack)}")
 
 
@@ -455,6 +459,15 @@ def create_cue_stack(name: str, cues: list[dict] | None = None, description: str
     flash falls back to.
     Instead of "scene"/"look", "palette": "Warm wash" or "palettes": [...]
     layers saved palettes (read at GO time, so editing one updates the cue).
+    "cue_list": "SW Review 1 Bedroom Scene" (a timeline's name or ID; also
+    "timeline") makes a cue that runs that whole timeline from the top on GO,
+    with its own timing, effects and song: a show becomes a running order of
+    songs. Such a cue has no fade or delay of its own; "follow" counts from
+    the end of the timeline ("0s" goes on to the next cue as soon as it ends,
+    no follow waits for GO). The next GO, Back or release stops the timeline
+    and the effects it started. To use a timeline's looks as plain cues
+    instead, read them with describe_cue_list and give each as a "scene" or
+    "palette" cue.
     Numbers can have decimals (2.5) to slot cues in between.
     Limits: name 80 characters, description 1000, a cue's label and note 200
     each. Longer text is refused, not cut.
@@ -469,7 +482,9 @@ def update_cue_stack(cue_stack: str, cues: list[dict] | None = None, name: str |
                      description: str | None = None) -> dict:
     """Rename a cue stack or replace its whole cue array. To change one cue,
     read the cues with describe_cue_stack, edit, and send them all back
-    (keep each cue's "id" so the live position survives renumbering)."""
+    (keep each cue's "id" so the live position survives renumbering).
+    Cues take the same forms as create_cue_stack, including "cue_list" for a
+    cue that runs a whole timeline."""
     payload: dict = {}
     if cues is not None:
         payload["cues"] = cues
@@ -502,7 +517,9 @@ def cue_stack_go(cue_stack: str, cue: str | None = None) -> dict:
     """GO: fade to the next cue in the stack (the first one if it isn't
     running yet). Give cue (a number like "12" or a cue id) to jump straight
     to it instead. A GO during a fade starts the next fade from wherever the
-    lights have got to."""
+    lights have got to. A cue that runs a timeline starts it from the top;
+    jumping to the current timeline cue while its timeline is paused (after
+    a blackout or a resume) carries it on instead."""
     payload: dict = {}
     if cue not in (None, ""):
         payload["cue"] = cue

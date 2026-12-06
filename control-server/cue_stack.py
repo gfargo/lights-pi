@@ -12,7 +12,11 @@ A cue:
       "note": "on the line 'goodnight'",
       "look": {"scene_id": "16"}   # a scene, resolved at GO time
            or {"palettes": ["3", "7"]}           # palettes (#145), layered, read at GO time
-           or {"values": {"1": 255, "2": 40}},   # a recorded look (absolute channels)
+           or {"values": {"1": 255, "2": 40}}    # a recorded look (absolute channels)
+           or {"cue_list": "12"},                # a whole timeline, run from the top on GO
+                                                 # (its own timing, effects and song); no
+                                                 # fade or delay, and follow_ms counts from
+                                                 # the end of the timeline
       "fade_ms": 3000,             # channels going up (and down, unless fade_out_ms)
       "fade_out_ms": None,         # channels going down, if different
       "delay_ms": 0,               # wait after GO before the fade starts
@@ -91,19 +95,28 @@ def normalize_cue(raw, parse_time_ms) -> tuple[dict | None, str | None]:
 
     look = raw.get("look")
     if not isinstance(look, dict):
-        # Shorthand: {"scene": "Sunset"}, {"scene_id": "16"} or {"palette": "Warm wash"}.
+        # Shorthand: {"scene": "Sunset"}, {"scene_id": "16"}, {"palette": "Warm wash"}
+        # or {"cue_list": "SW Review 1"} (also "timeline").
         scene = raw.get("scene_id", raw.get("scene"))
         palette = raw.get("palettes", raw.get("palette"))
-        if scene not in (None, ""):
+        timeline = raw.get("cue_list", raw.get("timeline"))
+        if timeline not in (None, ""):
+            look = {"cue_list": timeline}
+        elif scene not in (None, ""):
             look = {"scene_id": scene}
         elif palette not in (None, "", []):
             look = {"palettes": palette if isinstance(palette, list) else [palette]}
         else:
             look = None
     if not isinstance(look, dict):
-        return None, ("look is required: {\"scene_id\": …}, {\"palettes\": [names]} "
-                      "or {\"values\": {channel: level}}")
-    if "palettes" in look or "palette" in look:
+        return None, ("look is required: {\"scene_id\": …}, {\"palettes\": [names]}, "
+                      "{\"values\": {channel: level}} or {\"cue_list\": timeline}")
+    if "cue_list" in look or "timeline" in look:
+        ref = look.get("cue_list", look.get("timeline"))
+        if ref in (None, "") or isinstance(ref, (bool, dict, list)):
+            return None, "look.cue_list must name a timeline"
+        look = {"cue_list": str(ref).strip()[:MAX_TEXT]}
+    elif "palettes" in look or "palette" in look:
         refs = look.get("palettes", look.get("palette"))
         refs = refs if isinstance(refs, list) else [refs]
         clean_refs = [str(r).strip()[:MAX_TEXT] for r in refs
@@ -143,6 +156,9 @@ def normalize_cue(raw, parse_time_ms) -> tuple[dict | None, str | None]:
         if not ok:
             return None, f"{key} must be a time from 0 to 1 hour (ms, or like \"3s\")"
         times[key] = ms
+    if "cue_list" in look:
+        # The timeline brings its own fades and timing.
+        times.update(fade_ms=0, fade_out_ms=None, delay_ms=0)
 
     fx = {}
     for key in ("effects_start", "effects_stop"):
@@ -369,3 +385,57 @@ def from_cue_list(cues: list, format_time, scene_fade=None) -> tuple[list, list]
         what = (action or "unknown").replace("_", " ")
         notes.append(f"{when}: {what} (a stack cue needs a scene or palette)")
     return out, notes
+
+
+# ---------------------------------------------------------------------------
+# Timeline cues: a stack cue that runs a whole timed cue list
+# ---------------------------------------------------------------------------
+
+def timeline_ref(cue: dict | None) -> str | None:
+    """The timeline a cue runs (its id or name as stored), else None."""
+    look = (cue or {}).get("look") or {}
+    ref = look.get("cue_list") if isinstance(look, dict) else None
+    return str(ref) if ref not in (None, "") else None
+
+
+def timeline_length_ms(duration_ms, song_ms=None) -> int:
+    """How long a timeline runs: to its last cue or the end of its song,
+    whichever is later. The stack's follow counts from here."""
+    out = 0
+    for value in (duration_ms, song_ms):
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            out = max(out, int(value))
+    return out
+
+
+def timeline_effects(cues: list) -> list:
+    """Effect refs a timeline starts anywhere in it (lower-case, in order,
+    once each): what to stop when the stack moves on from it."""
+    out: list = []
+    for cue in cues or []:
+        if cue.get("action") != "start_effect":
+            continue
+        params = cue.get("parameters") or {}
+        ref = _action_ref(params, "effect", "name", "id")
+        if ref and ref.lower() not in out:
+            out.append(ref.lower())
+    return out
+
+
+def timeline_uses_audio_react(cues: list) -> bool:
+    """Whether a timeline starts audio-reactive lighting anywhere in it."""
+    return any(c.get("action") == "audio_react" for c in cues or [])
+
+
+def timeline_progress(pos_ms, length_ms: int, *, paused: bool, stopped: bool) -> dict:
+    """What show mode shows of a timeline a stack cue started."""
+    pos = max(0, int(pos_ms or 0))
+    ended = bool(length_ms) and pos >= length_ms
+    return {
+        "elapsed_ms": min(pos, length_ms) if length_ms else pos,
+        "duration_ms": length_ms,
+        "paused": bool(paused) and not stopped and not ended,
+        "ended": ended,
+        "stopped": bool(stopped) and not ended,
+        "running": not stopped and not ended,
+    }

@@ -2057,6 +2057,20 @@
         .pick-chosen .btn-tiny { min-width: 32px; padding: 0 0.4rem; }
         .pick-empty { padding: 0.75rem 0.6rem; color: var(--paper-50); font-size: var(--fs-small); }
         .pick-fade { max-width: 8rem; font-family: var(--font-mono); }
+        .pick-src { margin-top: 0.4rem; }
+        .pick-src button { min-height: 36px; }
+        #stkPickModal .modal-panel { max-width: 860px; }   /* two lists of long show names side by side */
+        .rp-seg.pick-src button[aria-pressed="true"] { background: var(--amber-tungsten); color: var(--on-accent); }
+        .pick-row { display: flex; align-items: stretch; border-bottom: 1px solid var(--rule); }
+        .pick-row .pick-scene { border-bottom: 0; flex: 1 1 auto; min-width: 0; }
+        .pick-row .pick-looks { flex: 0 0 auto; align-self: center; margin-right: 0.4rem; }
+        .pick-scene .pick-strip { width: 3.5rem; }
+        .pick-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; padding: 0.3rem 0; }
+        .pick-text .pick-scene-name { flex: 0 0 auto; }
+        .pick-meta { color: var(--paper-50); font-family: var(--font-mono); font-size: var(--fs-meta); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .pick-kind { flex: 0 0 auto; padding: 0 0.3rem; border: 1px solid var(--rule-strong); color: var(--paper-60); font-size: var(--fs-meta); }
+        .pick-follow { display: flex; align-items: center; gap: 0.5rem; min-height: 40px; margin-top: 0.4rem; font-size: var(--fs-small); color: var(--paper-80); }
+        .pick-follow input { width: 1.1rem; height: 1.1rem; }
         .pick-err { min-height: 1.4em; margin: 0.5rem 0 0; color: var(--signal-red); }
         @media (max-width: 600px) {
             .pick-wrap { grid-template-columns: 1fr; }
@@ -2738,11 +2752,11 @@
 
                 <div class="stk-table" id="stkCues" oninput="stkFieldChanged(event)" onchange="stkFieldChanged(event)"></div>
                 <div class="tool-actions">
-                    <button class="btn-secondary" onclick="stkAddCue()">+ Add cues from scenes</button>
+                    <button class="btn-secondary" onclick="stkAddCue()" title="Pick scenes, palettes or timelines">+ Add cues</button>
                     <button class="btn-ghost" onclick="stkRenumber()" title="Number the cues 1, 2, 3 in their current order">Renumber 1, 2, 3</button>
                     <button class="btn-primary" onclick="stkRecord()" title="Save what the rig is showing now as a new cue">Record current look</button>
                 </div>
-                <p class="hint">Drag a cue by its <b>⠿</b> handle to move it (or focus the handle and use the arrow keys); the cues are renumbered 1, 2, 3. Times are in seconds. <b>Out</b> is a separate time for levels going down. <b>Follow</b> fires the next cue by itself that long after this one finishes. Decimal cue numbers (2.5) slot a cue in between.</p>
+                <p class="hint">Drag a cue by its <b>⠿</b> handle to move it (or focus the handle and use the arrow keys); the cues are renumbered 1, 2, 3. Times are in seconds. <b>Out</b> is a separate time for levels going down. <b>Follow</b> fires the next cue by itself that long after this one finishes. A cue whose look is a <b>timeline</b> runs the whole timeline on GO, with its own timing, effects and song; <b>After end</b> fires the next cue that long after the timeline ends. Decimal cue numbers (2.5) slot a cue in between.</p>
             </section>
 
             <div class="cuelists-header">
@@ -2920,7 +2934,7 @@
                     </div>
                 </div>
             </div>
-            <!-- New cue stack / add cues: pick scenes in run order -->
+            <!-- New cue stack / add cues: pick scenes, palettes or timelines in run order -->
             <div id="stkPickModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="stkPickTitle">
                 <div class="modal-overlay" onclick="stkPickClose()"></div>
                 <div class="modal-panel">
@@ -2935,7 +2949,12 @@
                             <label class="field-label" for="stkPickDesc">Description (optional)</label>
                             <input type="text" id="stkPickDesc" class="field-input" maxlength="1000" placeholder="Opening set, up to the interval" autocomplete="off">
                         </div>
-                        <label class="field-label" id="stkPickCuesLabel">Cues<span class="field-hint">Tap scenes in the order the show runs them. Each one becomes a cue. A scene can appear more than once.</span></label>
+                        <label class="field-label" id="stkPickCuesLabel">Cues<span class="field-hint" id="stkPickHint">Tap scenes in the order the show runs them. Each one becomes a cue. A scene can appear more than once.</span></label>
+                        <div class="rp-seg pick-src" role="group" aria-label="Pick from">
+                            <button type="button" data-src="scene" aria-pressed="true" onclick="stkPickSource('scene')">Scenes</button>
+                            <button type="button" data-src="palette" aria-pressed="false" onclick="stkPickSource('palette')">Palettes</button>
+                            <button type="button" data-src="timeline" aria-pressed="false" onclick="stkPickSource('timeline')">Timelines</button>
+                        </div>
                         <div class="pick-wrap">
                             <div class="pick-col">
                                 <input type="search" id="stkPickFilter" class="field-input" placeholder="Find a scene" aria-label="Find a scene" autocomplete="off" oninput="stkPickRenderScenes()">
@@ -2946,7 +2965,8 @@
                                 <ol id="stkPickChosen" class="pick-chosen" aria-labelledby="stkPickCuesLabel"></ol>
                             </div>
                         </div>
-                        <label class="field-label" for="stkPickFade">Fade into each cue, seconds<span class="field-hint">Leave it empty to use each scene’s own fade-in time.</span></label>
+                        <label class="pick-follow" id="stkPickFollowWrap" hidden><input type="checkbox" id="stkPickFollow"> When a timeline ends, go on to the next cue by itself</label>
+                        <label class="field-label" for="stkPickFade">Fade into each cue, seconds<span class="field-hint">Leave it empty to use each scene’s own fade-in time. Timelines keep their own timing.</span></label>
                         <input type="text" id="stkPickFade" class="field-input pick-fade" inputmode="decimal" value="3" autocomplete="off">
                         <p class="hint pick-err" id="stkPickErr" role="alert"></p>
                     </div>
@@ -6499,6 +6519,7 @@
             const n = parseFloat(t);
             return Number.isFinite(n) && n >= 0 ? Math.round(n * 1000) : NaN;
         }
+        function stkClock(ms) { const t = Math.floor(Math.max(0, ms) / 1000); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; }
         function stkCueTitle(c) { return c ? `Cue ${c.number_text}${c.label ? ' · ' + c.label : ''}` : '—'; }
 
         async function loadCueStacks() {
@@ -6890,14 +6911,24 @@
             loadPalettes();
         }
 
-        /* ── New cue stack / add cues: scenes picked in run order ── */
-        let stkPick = null;   // { mode: 'new' | 'add', chosen: [scene, ...] }
+        /* ── New cue stack / add cues: scenes, palettes or timelines picked in run order ──
+           Each pick becomes a cue. A timeline becomes one cue that runs the
+           whole timeline on GO (its timing, effects and song); "Looks" adds
+           its scene and palette cues instead, one cue each. */
+        let stkPick = null;   // { mode: 'new' | 'add', source, chosen: [{kind, id, name, ...}] }
+        let stkPickTimelines = null;   // /api/cue_lists?colors=1, loaded on first use
+        const STK_PICK_SOURCES = {
+            scene: { find: 'Find a scene', hint: 'Tap scenes in the order the show runs them. Each one becomes a cue. A scene can appear more than once.' },
+            palette: { find: 'Find a palette', hint: 'Tap palettes in the order the show runs them. Each one becomes a cue that applies it.' },
+            timeline: { find: 'Find a timeline', hint: 'Tap timelines in the order the show runs them. GO starts each one from the top, with its own timing, effects and song. “Looks” adds its scenes and palettes as plain cues instead.' },
+        };
 
         async function newCueStack() { await stkPickOpen('new'); }
 
         async function stkPickOpen(mode) {
             if (!allScenesData.length) { try { await loadScenes(); } catch (e) { /* the list says so */ } }
-            stkPick = { mode, chosen: [] };
+            stkPick = { mode, source: 'scene', chosen: [] };
+            stkPickTimelines = null;
             const isNew = mode === 'new';
             document.getElementById('stkPickTitle').textContent = isNew ? 'New cue stack' : `Add cues to ${stk ? stk.name : 'the stack'}`;
             document.getElementById('stkPickMeta').hidden = !isNew;
@@ -6906,8 +6937,9 @@
             document.getElementById('stkPickFilter').value = '';
             document.getElementById('stkPickFade').value = '3';
             document.getElementById('stkPickFade').classList.remove('invalid');
+            document.getElementById('stkPickFollow').checked = false;
             document.getElementById('stkPickErr').textContent = '';
-            stkPickRenderScenes();
+            stkPickSource('scene', true);
             stkPickRenderChosen();
             document.getElementById('stkPickModal').classList.add('open');
             document.getElementById(isNew ? 'stkPickName' : 'stkPickFilter').focus();
@@ -6918,27 +6950,104 @@
             stkPick = null;
         }
 
+        async function stkPickSource(src, quiet) {
+            if (!stkPick || !STK_PICK_SOURCES[src]) return;
+            stkPick.source = src;
+            document.querySelectorAll('.pick-src button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.src === src)));
+            const filter = document.getElementById('stkPickFilter');
+            filter.placeholder = STK_PICK_SOURCES[src].find;
+            filter.setAttribute('aria-label', STK_PICK_SOURCES[src].find);
+            document.getElementById('stkPickHint').textContent = STK_PICK_SOURCES[src].hint;
+            document.getElementById('stkPickScenes').setAttribute('aria-label', { scene: 'Scenes', palette: 'Palettes', timeline: 'Timelines' }[src]);
+            stkPickRenderScenes();
+            if (src === 'palette' && !allPalettes.length) { await loadPalettes(); stkPickRenderScenes(); }
+            if (src === 'timeline' && !stkPickTimelines) {
+                try {
+                    const d = await fetch('/api/cue_lists?colors=1').then(r => r.json());
+                    stkPickTimelines = d.cue_lists || [];
+                } catch (e) { stkPickTimelines = []; }
+                if (stkPick && stkPick.source === 'timeline') stkPickRenderScenes();
+            }
+            if (!quiet) filter.focus();
+        }
+
+        // A run of colours as a hard-stop strip, for palettes and timelines.
+        function stkPickStrip(colors) {
+            const c = (colors || []).map(h => h || '#000000');
+            if (!c.length) return '';
+            const w = 100 / c.length;
+            const stops = c.map((h, i) => `${h} ${(i * w).toFixed(2)}% ${((i + 1) * w).toFixed(2)}%`).join(', ');
+            return ` style="background-image:linear-gradient(to right, ${stops})"`;
+        }
+
+        function stkPickItems() {
+            const src = stkPick ? stkPick.source : 'scene';
+            if (src === 'palette') return allPalettes.map(p => ({ kind: 'palette', id: p.id, name: p.name, colors: p.colors }));
+            if (src === 'timeline') return (stkPickTimelines || []).map(t => ({
+                kind: 'timeline', id: t.id, name: t.name, colors: t.colors, duration: t.duration,
+                duration_ms: t.duration_ms, cue_count: t.cue_count, song: !!t.audio_file,
+            }));
+            return allScenesData.map(s => ({ kind: 'scene', id: s.id, name: s.name, path: s.path, swatch: s.swatch, fade_ms: s.fade_ms }));
+        }
+
         function stkPickRenderScenes() {
             const box = document.getElementById('stkPickScenes');
+            const src = stkPick ? stkPick.source : 'scene';
             const q = document.getElementById('stkPickFilter').value.trim().toLowerCase();
-            const scenes = allScenesData.filter(s => !q || s.name.toLowerCase().includes(q) || (s.path || '').toLowerCase().includes(q));
-            if (!allScenesData.length) { box.innerHTML = '<p class="pick-empty">No scenes yet. Save one from the console or Chat first.</p>'; return; }
-            if (!scenes.length) { box.innerHTML = '<p class="pick-empty">No scene matches.</p>'; return; }
-            box.innerHTML = scenes.map(s => {
-                const sw = s.swatch ? ` style="background-image:url('${escHtml(s.swatch)}')"` : '';
-                return `<button type="button" class="pick-scene" onclick="stkPickAdd(${s.id})" title="${escHtml(s.path || s.name)}">
+            const all = stkPickItems();
+            if (src === 'timeline' && !stkPickTimelines) { box.innerHTML = '<p class="pick-empty">Loading timelines…</p>'; return; }
+            if (!all.length) {
+                const none = {
+                    scene: 'No scenes yet. Save one from the console or Chat first.',
+                    palette: 'No palettes yet. Save one on the Palettes tab first.',
+                    timeline: 'No timelines yet. Build one with “New timeline” first.' };
+                box.innerHTML = `<p class="pick-empty">${none[src]}</p>`;
+                return;
+            }
+            const items = all.filter(s => !q || s.name.toLowerCase().includes(q) || (s.path || '').toLowerCase().includes(q));
+            if (!items.length) { box.innerHTML = `<p class="pick-empty">No ${src} matches.</p>`; return; }
+            box.innerHTML = items.map(s => {
+                const id = escHtml(JSON.stringify(String(s.id)));
+                if (s.kind === 'timeline') {
+                    const meta = `${stkClock(s.duration_ms || 0)} · ${s.cue_count} cue${s.cue_count === 1 ? '' : 's'}${s.song ? ' · ♪ song' : ''}`;
+                    return `<div class="pick-row">
+                        <button type="button" class="pick-scene" onclick="stkPickAdd('timeline', ${id})" title="Add ${escHtml(s.name)}: GO runs the whole timeline">
+                            <span class="pick-swatch pick-strip"${stkPickStrip(s.colors)}></span><span class="pick-text"><span class="pick-scene-name">${escHtml(s.name)}</span><span class="pick-meta">${escHtml(meta)}</span></span><span class="pick-scene-plus" aria-hidden="true">+</span></button>
+                        <button type="button" class="btn-ghost btn-tiny pick-looks" onclick="stkPickAddLooks(${id})" title="Add its scenes and palettes as cues of their own, without its timing, effects or song" aria-label="Add the looks of ${escHtml(s.name)}">Looks</button>
+                    </div>`;
+                }
+                const sw = s.kind === 'scene' ? (s.swatch ? ` style="background-image:url('${escHtml(s.swatch)}')"` : '') : stkPickStrip(s.colors);
+                return `<button type="button" class="pick-scene" onclick="stkPickAdd('${s.kind}', ${id})" title="${escHtml(s.path || s.name)}">
                     <span class="pick-swatch"${sw}></span><span class="pick-scene-name">${escHtml(s.name)}</span><span class="pick-scene-plus" aria-hidden="true">+</span></button>`;
             }).join('');
         }
 
-        function stkPickAdd(id) {
-            const scene = allScenesData.find(s => s.id === id);
-            if (!scene || !stkPick) return;
-            stkPick.chosen.push(scene);
+        function stkPickPush(items) {
+            stkPick.chosen.push(...items);
             document.getElementById('stkPickErr').textContent = '';
             stkPickRenderChosen();
             const list = document.getElementById('stkPickChosen');
             list.scrollTop = list.scrollHeight;
+        }
+
+        function stkPickAdd(kind, id) {
+            if (!stkPick) return;
+            const item = stkPickItems().find(s => s.kind === kind && String(s.id) === String(id));
+            if (item) stkPickPush([item]);
+        }
+
+        async function stkPickAddLooks(id) {
+            if (!stkPick) return;
+            const err = document.getElementById('stkPickErr');
+            try {
+                const d = await fetch(`/api/cue_lists/${encodeURIComponent(id)}/stack_cues`).then(r => r.json());
+                if (!d.success) { err.textContent = d.error || 'Couldn’t read that timeline'; return; }
+                if (!stkPick) return;
+                if (!d.cues.length) { err.textContent = `${d.cue_list.name} has no scene or palette cues to add.`; return; }
+                stkPickPush(d.cues.map(c => ({ kind: 'cue', id: `${id}:${c.number}`, name: c.label, cue: c, from: d.cue_list.name })));
+                const left = d.left_out.length;
+                err.textContent = left ? `Added ${d.cues.length} look${d.cues.length === 1 ? '' : 's'} from ${d.cue_list.name}. ${left} of its cues (effects, chases and the like) ${left === 1 ? 'has' : 'have'} no place in a stack.` : '';
+            } catch (e) { err.textContent = 'No answer from the server.'; }
         }
 
         function stkPickMove(i, by) {
@@ -6960,15 +7069,19 @@
             const c = stkPick ? stkPick.chosen : [];
             const isNew = stkPick && stkPick.mode === 'new';
             document.getElementById('stkPickCount').textContent = c.length ? `${c.length} cue${c.length === 1 ? '' : 's'}` : '';
+            document.getElementById('stkPickFollowWrap').hidden = !c.some(s => s.kind === 'timeline');
             document.getElementById('stkPickOk').textContent = isNew
                 ? (c.length ? `Create with ${c.length} cue${c.length === 1 ? '' : 's'}` : 'Create empty stack')
                 : (c.length > 1 ? `Add ${c.length} cues` : 'Add cue');
             if (!c.length) {
-                list.innerHTML = `<li class="pick-empty">${isNew ? 'None yet. You can also leave this empty and Record looks later.' : 'Tap a scene to add it.'}</li>`;
+                list.innerHTML = `<li class="pick-empty">${isNew ? 'None yet. You can also leave this empty and Record looks later.' : 'Tap a scene, palette or timeline to add it.'}</li>`;
                 return;
             }
+            const kind = s => s.kind === 'timeline' ? `<span class="pick-kind" title="Timeline: GO runs the whole thing, ${stkClock(s.duration_ms || 0)} long">▶ ${stkClock(s.duration_ms || 0)}</span>`
+                : s.kind === 'palette' ? '<span class="pick-kind">Palette</span>'
+                : s.kind === 'cue' ? `<span class="pick-kind" title="A look from ${escHtml(s.from)}">Look</span>` : '';
             list.innerHTML = c.map((s, i) => `<li>
-                <span class="pick-n">${i + 1}</span><span class="pick-scene-name">${escHtml(s.name)}</span>
+                <span class="pick-n">${i + 1}</span><span class="pick-scene-name">${escHtml(s.name)}</span>${kind(s)}
                 <button type="button" class="btn-ghost btn-tiny" data-up onclick="stkPickMove(${i}, -1)" ${i === 0 ? 'disabled' : ''} aria-label="Move ${escHtml(s.name)} earlier">↑</button>
                 <button type="button" class="btn-ghost btn-tiny" data-down onclick="stkPickMove(${i}, 1)" ${i === c.length - 1 ? 'disabled' : ''} aria-label="Move ${escHtml(s.name)} later">↓</button>
                 <button type="button" class="btn-ghost btn-tiny" onclick="stkPickRemove(${i})" aria-label="Remove ${escHtml(s.name)}">✕</button>
@@ -6980,17 +7093,21 @@
             const ms = stkMs(fadeEl.value);
             fadeEl.classList.toggle('invalid', Number.isNaN(ms));
             if (Number.isNaN(ms)) return null;
-            return stkPick.chosen.map((s, i) => ({
-                number: startAt + i, label: s.name.slice(0, 80), note: '', look: { scene_id: String(s.id) },
-                fade_ms: ms === null ? (s.fade_ms || 0) : ms, fade_out_ms: null, delay_ms: 0, follow_ms: null,
-            }));
+            const follow = document.getElementById('stkPickFollow').checked ? 0 : null;
+            return stkPick.chosen.map((s, i) => {
+                const base = { number: startAt + i, label: s.name.slice(0, 80), note: '', fade_out_ms: null, delay_ms: 0, follow_ms: null };
+                if (s.kind === 'timeline') return { ...base, look: { cue_list: String(s.id) }, fade_ms: 0, follow_ms: follow };
+                if (s.kind === 'cue') return { ...base, ...s.cue, number: startAt + i };
+                if (s.kind === 'palette') return { ...base, look: { palettes: [String(s.id)] }, fade_ms: ms ?? 0 };
+                return { ...base, look: { scene_id: String(s.id) }, fade_ms: ms === null ? (s.fade_ms || 0) : ms };
+            });
         }
 
         async function stkPickSubmit() {
             if (!stkPick) return;
             const err = document.getElementById('stkPickErr');
             if (stkPick.mode === 'add') {
-                if (!stkPick.chosen.length) { err.textContent = 'Pick at least one scene.'; return; }
+                if (!stkPick.chosen.length) { err.textContent = 'Pick at least one scene, palette or timeline.'; return; }
                 const last = stk.cues.length ? Math.floor(Math.max(...stk.cues.map(c => parseFloat(c.number) || 0))) : 0;
                 const cues = stkPickCues(last + 1);
                 if (!cues) { err.textContent = 'The fade needs to be a number of seconds.'; return; }
@@ -7054,6 +7171,7 @@
                 if (!allScenesData.length) { try { await loadScenes(); } catch (e) { /* names still show */ } }
                 if (!allPalettes.length) await loadPalettes();
                 try { stkEffects = ((await fetch('/api/effects?colors=1').then(x => x.json())).effects) || []; } catch (e) { stkEffects = []; }
+                try { stkTimelines = ((await fetch('/api/cue_lists?colors=1').then(x => x.json())).cue_lists) || []; } catch (e) { stkTimelines = []; }
                 const d = await fetch(`/api/cue_stacks/${id}`).then(r => r.json());
                 if (!d.success) { if (!quiet) alert(d.error || 'Could not open the cue stack'); return false; }
                 stk = { id: d.cue_stack.id, name: d.cue_stack.name, cues: d.cue_stack.cues.map(c => ({ ...c })), dirty: false, state: d.state };
@@ -7090,9 +7208,23 @@
             document.getElementById('stkSave').disabled = !dirty;
         }
 
+        let stkTimelines = [];
+        const stkIsTimeline = c => !!(c && c.look && c.look.cue_list != null);
+
         function stkLookOptions(cue) {
             const look = cue.look || {};
             const opts = [];
+            if (stkTimelines.length || look.cue_list != null) {
+                opts.push('<optgroup label="Timelines (GO runs the whole timeline)">');
+                let tlFound = false;
+                for (const t of stkTimelines) {
+                    const sel = look.cue_list != null && String(t.id) === String(look.cue_list);
+                    if (sel) tlFound = true;
+                    opts.push(`<option value="tl:${t.id}"${swOptColors((t.colors || []).filter(Boolean))}${sel ? ' selected' : ''}>Timeline: ${escHtml(t.name)} (${stkClock(t.duration_ms || 0)})</option>`);
+                }
+                if (look.cue_list != null && !tlFound) opts.push(`<option value="tl:${escHtml(String(look.cue_list))}" selected>${escHtml(cue.look_label || 'Missing timeline')}</option>`);
+                opts.push('</optgroup>');
+            }
             if (look.values) opts.push(`<option value="__rec" selected>Recorded look (${Object.keys(look.values).length} ch)</option>`);
             const pals = look.palettes || null;
             if (pals && pals.length > 1) opts.push(`<option value="__multi" selected>${escHtml(cue.look_label || 'Several palettes')}</option>`);
@@ -7134,13 +7266,18 @@
                     <label class="stk-f stk-num"><span>Cue</span><input class="field-input" inputmode="decimal" value="${escHtml(String(c.number))}" data-k="number" aria-label="Cue number"></label>
                     <label class="stk-f stk-label"><span>Label</span><input class="field-input" value="${escHtml(c.label || '')}" data-k="label" maxlength="200" placeholder="What it is"></label>
                     <label class="stk-f stk-look"><span>Look</span><select class="field-input" data-k="look" data-swatch>${stkLookOptions(c)}</select></label>
+                    ${stkIsTimeline(c) ? `
+                    <label class="stk-f stk-t" title="The timeline brings its own fades"><span>Fade s</span><input class="field-input" value="" placeholder="own" disabled></label>
+                    <label class="stk-f stk-t" title="The timeline brings its own fades"><span>Out s</span><input class="field-input" value="" placeholder="—" disabled></label>
+                    <label class="stk-f stk-t" title="GO starts the timeline at once"><span>Delay s</span><input class="field-input" value="" placeholder="—" disabled></label>
+                    <label class="stk-f stk-t" title="Go on to the next cue this many seconds after the timeline ends (0 = straight away). Empty waits for GO."><span>After end s</span><input class="field-input" inputmode="decimal" value="${stkSec(c.follow_ms)}" data-k="follow_ms" placeholder="wait"></label>` : `
                     <label class="stk-f stk-t"><span>Fade s</span><input class="field-input" inputmode="decimal" value="${stkSec(c.fade_ms)}" data-k="fade_ms" placeholder="0"></label>
                     <label class="stk-f stk-t"><span>Out s</span><input class="field-input" inputmode="decimal" value="${stkSec(c.fade_out_ms)}" data-k="fade_out_ms" placeholder="same"></label>
                     <label class="stk-f stk-t"><span>Delay s</span><input class="field-input" inputmode="decimal" value="${c.delay_ms ? stkSec(c.delay_ms) : ''}" data-k="delay_ms" placeholder="0"></label>
-                    <label class="stk-f stk-t"><span>Follow s</span><input class="field-input" inputmode="decimal" value="${stkSec(c.follow_ms)}" data-k="follow_ms" placeholder="off"></label>
+                    <label class="stk-f stk-t"><span>Follow s</span><input class="field-input" inputmode="decimal" value="${stkSec(c.follow_ms)}" data-k="follow_ms" placeholder="off"></label>`}
                     <label class="stk-f stk-note"><span>Note</span><input class="field-input" value="${escHtml(c.note || '')}" data-k="note" maxlength="200" placeholder="Operator note"></label>
                     <span class="stk-row-actions">
-                        <button class="btn-ghost btn-tiny" onclick="stkJump(${i})" title="Fade to this cue now">Go to</button>
+                        <button class="btn-ghost btn-tiny" onclick="stkJump(${i})" title="${stkIsTimeline(c) ? 'Run this timeline now, from the top' : 'Fade to this cue now'}">Go to</button>
                         <button class="btn-ghost btn-tiny" onclick="stkDuplicateCue(${i})" title="Copy this cue, numbered between it and the next">Copy</button>
                         <button class="btn-ghost btn-tiny" onclick="stkDeleteCue(${i})" aria-label="Delete cue ${escHtml(String(c.number))}">✕</button>
                     </span>
@@ -7241,8 +7378,14 @@
             else if (k === 'audio_react') stkSetAudio(cue, el.value);
             else if (k === 'effects_stop') { if (el.value !== '__keep') { if (el.value === 'all') cue.effects_stop = 'all'; else if (el.value) cue.effects_stop = [el.value]; else delete cue.effects_stop; } }
             else if (k === 'look') {
-                if (el.value.startsWith('pal:')) cue.look = { palettes: [el.value.slice(4)] };
+                const wasTimeline = stkIsTimeline(cue);
+                if (el.value.startsWith('tl:')) {
+                    cue.look = { cue_list: el.value.slice(3) };
+                    cue.fade_ms = 0; cue.fade_out_ms = null; cue.delay_ms = 0;
+                }
+                else if (el.value.startsWith('pal:')) cue.look = { palettes: [el.value.slice(4)] };
                 else if (el.value !== '__rec' && el.value !== '__multi') cue.look = { scene_id: el.value };
+                if (wasTimeline !== stkIsTimeline(cue)) { stkSetDirty(true); stkRender(); return; }
             }
             else {
                 const ms = stkMs(el.value);
@@ -7444,7 +7587,7 @@
         // between cues 1.5 s is enough to notice a GO from another device.
         function stkPollMs() {
             const s = stk && stk.state;
-            return s && (s.fade || s.following) ? 400 : 1500;
+            return s && (s.fade || s.following || (s.timeline && s.timeline.running && !s.timeline.paused)) ? 400 : 1500;
         }
 
         async function stkPollState() {
@@ -7472,6 +7615,19 @@
             const bar = document.getElementById('stkFadeBar');
             const label = document.getElementById('stkFadeLabel');
             cancelAnimationFrame(stkRaf);
+            const tl = mine && s.timeline && s.current && s.timeline.cue_id === s.current.id ? s.timeline : null;
+            if (tl) {
+                const t0 = performance.now() - tl.elapsed_ms;
+                const tick = () => {
+                    const ms = tl.running && !tl.paused ? Math.min(tl.duration_ms, performance.now() - t0) : tl.elapsed_ms;
+                    bar.style.width = tl.duration_ms ? Math.min(100, ms / tl.duration_ms * 100) + '%' : '0%';
+                    const status = tl.ended ? (s.following ? 'ended, following on…' : 'ended') : tl.stopped ? 'stopped' : tl.paused ? 'paused' : 'running';
+                    label.textContent = `${tl.name} · ${stkClock(ms)} / ${stkClock(tl.duration_ms)} · ${status}`;
+                    if (tl.running && !tl.paused && ms < tl.duration_ms) stkRaf = requestAnimationFrame(tick);
+                };
+                tick();
+                return;
+            }
             if (fade && fade.waiting) { label.textContent = `Delay ${stkSec(fade.delay_ms)} s`; bar.style.width = '0%'; }
             else if (fade && fade.duration_ms > 0) {
                 const t0 = performance.now() - fade.elapsed_ms;
