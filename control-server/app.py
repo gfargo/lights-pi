@@ -13899,7 +13899,7 @@ _CHAT_SYSTEM_PROMPT = (
     "When the user wants a looping motion sequence, use chases. "
     "For Kelvin requests, use color_temperature with the Kelvin number directly. "
     "Be concise — operators don't want long explanations, they want lights changed. "
-    "Your tools are chosen in the Chat tools setting (Diagnostics tab): if a request needs "
+    "Your tools are chosen in the Chat tools setting (Settings tab): if a request needs "
     "a tool you don't have, say so and point there instead of improvising with other tools."
 )
 

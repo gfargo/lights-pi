@@ -19,7 +19,7 @@ provider key in the Pi's `.env` (step 11).
 
 1. Deploy the current `main`: `bash scripts/deploy.sh`, then hard-refresh
    the browser.
-2. **Diagnostics → Show snapshots → Save snapshot**, named "Before rig
+2. **Check → Show snapshots → Save snapshot**, named "Before rig
    test". Step 12 puts everything back from it.
 3. On the iPad: **Settings → Display → Auto-Lock → Never** for the session,
    and add `http://<pi>:5000/show` to the home screen.
@@ -34,7 +34,7 @@ provider key in the Pi's `.env` (step 11).
 
 ## 1. Pre-show check
 
-**Diagnostics → Run check.** Then the **fixture walk**: press **Flash** on
+**Check → Run check.** Then the **fixture walk**: press **Flash** on
 each fixture, look at the stage, and mark **Works** or **Doesn't**.
 
 **Pass:**
@@ -152,7 +152,7 @@ Plug the controller into the Pi and open the **MIDI** tab.
 ## 6. TouchOSC on the iPad
 
 This needs the layout from [PR #131](https://github.com/gfargo/lights-pi/pull/131).
-Once it's merged and deployed, download the layout from **Diagnostics → OSC
+Once it's merged and deployed, download the layout from **Settings → OSC
 → Download layout (.tosc)**. Until then, use a file built for this rig.
 
 1. In TouchOSC: add an **OSC** connection over **UDP**: host = the Pi's
@@ -233,7 +233,7 @@ This step checks that what it draws is what the fixtures do.
 4. Tap a fixture in the drawer and compare its level with the Console.
 5. Switch to **3D** on the iPad. Orbit and zoom, then open a timeline with
    a song attached and press **▶ Play** in the drawer for the whole song.
-6. While it plays, look at the stage, then at **Pi health** in Diagnostics.
+6. While it plays, look at the stage, then at **Pi health** in Check.
 
 **Pass:**
 - Every fixture shows the right hue. Whites and ambers can be a little off,
@@ -266,14 +266,14 @@ This step checks that what it draws is what the fixtures do.
   two missed or extra.
 - Builds rise into the drop and the drop snaps (no fade).
 - Kick bumps land on the kick on the real rig, not just in the preview.
-- The upload of a full song finishes, and Diagnostics still shows plenty
+- The upload of a full song finishes, and Check still shows plenty
   of free disk space.
 
 ## 11. Chat with the v2.26.0 tools
 
 Needs `AI_PROVIDER` and its key in `~/control-server/.env` on the Pi.
 
-1. In **Diagnostics → Chat tools**, check it says **Operator** (59 of 94).
+1. In **Settings → Chat tools**, check it says **Operator** (59 of 94).
 2. On the **Chat** tab, ask:
    - "What's playing, and which scenes and cue stacks do we have?"
    - "GO the next cue in *(the step 3 stack)*."
@@ -296,7 +296,7 @@ Needs `AI_PROVIDER` and its key in `~/control-server/.env` on the Pi.
 
 ## 12. Afterwards
 
-- To put the show back as it was, use **Diagnostics → Show snapshots** and
+- To put the show back as it was, use **Check → Show snapshots** and
   **Restore** "Before rig test". Restoring saves an automatic "Before
   restoring" snapshot first, so it can be undone.
 - Set the iPad's Auto-Lock back.

@@ -398,6 +398,13 @@
         .tab.active::after { left: 0.5rem; right: 0.5rem; }
         .tab-icon { display: none; width: 22px; height: 22px; flex-shrink: 0; }
         .tab-more { display: none; }
+        /* Tablet widths: eleven tabs fit from about 700px if they sit closer.
+           Below that the row scrolls, and switchTab keeps the active one in view. */
+        @media (min-width: 601px) and (max-width: 960px) {
+            .tabs { gap: 0; }
+            .tab { padding: 0 0.55rem; }
+            .tab.active::after { left: 0.3rem; right: 0.3rem; }
+        }
         .tab-content { display: none; }
         .tab-content.active { display: block; }
 
@@ -1018,7 +1025,7 @@
         .scene-pick-btn:hover { color: var(--paper); border-color: var(--paper-40); }
 
         /* ══════════════════════════════════════
-           Tool panels (Audio / Tools / Diagnostics)
+           Tool panels (Audio / Tools / Check / Settings)
            Eyebrow label comes from data-eyebrow on .tool-panel.
            ══════════════════════════════════════ */
         .panel-grid { display: grid; grid-template-columns: 1fr; gap: 1rem; align-items: start; }
@@ -1085,7 +1092,7 @@
         }
         .palette-row .pr-group { font-size: var(--fs-body); color: var(--paper-80); }
 
-        /* ── Diagnostics ── */
+        /* ── Check and Settings tabs ── */
         .system-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 0.5rem; }
         .system-card { background: var(--ink); border: 1px solid var(--rule); padding: 0.75rem 0.85rem; min-width: 0; }
         .system-card .sc-label { font-size: var(--fs-small); color: var(--paper-60); }
@@ -2155,7 +2162,8 @@
             <button class="tab tab-secondary" onclick="switchTab('audio', this)" role="tab" aria-selected="false"><span>Audio</span></button>
             <button class="tab tab-secondary" onclick="switchTab('midi', this)" role="tab" aria-selected="false"><span>MIDI</span></button>
             <button class="tab tab-secondary" onclick="switchTab('tools', this)" role="tab" aria-selected="false"><span>Tools</span></button>
-            <button class="tab tab-secondary" onclick="switchTab('diag', this)" role="tab" aria-selected="false"><span>Diagnostics</span></button>
+            <button class="tab tab-secondary" onclick="switchTab('diag', this)" role="tab" aria-selected="false"><span>Check</span></button>
+            <button class="tab tab-secondary" onclick="switchTab('settings', this)" role="tab" aria-selected="false"><span>Settings</span></button>
             <button class="tab-more" id="tabMoreBtn" onclick="toggleMoreSheet()" aria-haspopup="dialog" aria-controls="moreSheet" aria-expanded="false"><svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="19" cy="12" r="2" fill="currentColor"/></svg><span>More</span></button>
         </div>
 
@@ -2168,8 +2176,9 @@
             <a class="more-item" href="/show"><span class="more-item-text"><span>Show mode</span><span class="more-item-hint">Locked full screen for running the show</span></span><span class="more-item-chev" aria-hidden="true">›</span></a>
             <button class="more-item" data-tab="audio" onclick="switchTab('audio')"><span class="more-item-text"><span>Audio</span><span class="more-item-hint">BPM detection and onset flash</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <button class="more-item" data-tab="midi" onclick="switchTab('midi')"><span class="more-item-text"><span>MIDI</span><span class="more-item-hint">Faders and buttons on a controller</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
-            <button class="more-item" data-tab="tools" onclick="switchTab('tools')"><span class="more-item-text"><span>Tools</span><span class="more-item-hint">Kelvin, strobe, three-point palette</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
-            <button class="more-item" data-tab="diag" onclick="switchTab('diag')"><span class="more-item-text"><span>Diagnostics</span><span class="more-item-hint">Pi health, RF scan, logs, workspaces</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
+            <button class="more-item" data-tab="tools" onclick="switchTab('tools')"><span class="more-item-text"><span>Tools</span><span class="more-item-hint">Effects, Kelvin, strobe, three-point palette</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
+            <button class="more-item" data-tab="diag" onclick="switchTab('diag')"><span class="more-item-text"><span>Check</span><span class="more-item-hint">Pre-show check, snapshots, Pi health, RF scan, logs</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
+            <button class="more-item" data-tab="settings" onclick="switchTab('settings')"><span class="more-item-text"><span>Settings</span><span class="more-item-hint">Workspaces, OSC, AI models, chat tools</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <button class="more-item" onclick="closeMoreSheet(); openDrawer();"><span class="more-item-text"><span>Fixture groups</span><span class="more-item-hint">Create, rename and light groups</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
         </div>
 
@@ -3046,10 +3055,11 @@
         </div>
 
         <!-- ══════════════════════════════════════
-             Diagnostics tab — system health, test_dmx, log tail
+             Check tab (key diag) — pre-show check, snapshots, system health,
+             test_dmx, log tail
              ══════════════════════════════════════ -->
         <div id="diag-tab" class="tab-content">
-            <div class="section-title">Diagnostics</div>
+            <div class="section-title">Check</div>
             <div class="panel-grid">
 
             <div class="tool-panel span-2" data-eyebrow="Before doors">
@@ -3171,7 +3181,7 @@
                 <div id="rfApList" class="rf-ap-list"></div>
             </div>
 
-            <div class="tool-panel" data-eyebrow="Diagnostic sweep">
+            <div class="tool-panel span-2" data-eyebrow="Diagnostic sweep">
                 <div class="tool-header">
                     <span class="tool-title">Test DMX</span>
                     <span class="field-hint">Runs an R → G → B → restore sweep. Snapshots + restores channel state.</span>
@@ -3187,7 +3197,34 @@
                 <div id="testDmxResult" class="result-bar"></div>
             </div>
 
-            <div class="tool-panel" data-eyebrow="Workspace">
+            <div class="tool-panel span-2" data-eyebrow="journalctl">
+                <div class="tool-header">
+                    <span class="tool-title">Service logs</span>
+                    <button class="btn-secondary btn-tiny" id="logsCopyBtn" onclick="copyLogs()" title="Copy log output to clipboard">Copy</button>
+                </div>
+                <div class="tool-actions" style="margin-bottom:0.75rem;">
+                    <select id="logService" class="field-input" style="flex:1;">
+                        <option value="lighting-control">lighting-control</option>
+                        <option value="lighting-mcp">lighting-mcp</option>
+                        <option value="qlcplus-web">qlcplus-web</option>
+                        <option value="nginx">nginx</option>
+                    </select>
+                    <input type="number" id="logLines" class="field-input" value="50" min="1" max="500" step="10" style="width:80px;">
+                    <button class="btn-primary" onclick="loadLogs()">Tail</button>
+                </div>
+                <pre id="logsViewer" class="logs-viewer">Click Tail to load.</pre>
+            </div>
+            </div>
+        </div>
+
+        <!-- ══════════════════════════════════════
+             Settings tab — workspace, OSC, AI models and the Chat agent's tools
+             ══════════════════════════════════════ -->
+        <div id="settings-tab" class="tab-content">
+            <div class="section-title">Settings</div>
+            <div class="panel-grid">
+
+            <div class="tool-panel span-2" data-eyebrow="Workspace" id="workspacesPanel">
                 <div class="tool-header">
                     <span class="tool-title">Workspaces</span>
                     <button class="btn-secondary btn-tiny" onclick="loadWorkspaces(false)">Refresh</button>
@@ -3213,7 +3250,7 @@
                 </label>
             </div>
 
-            <div class="tool-panel span-2" data-eyebrow="TouchOSC, QLab">
+            <div class="tool-panel span-2" data-eyebrow="TouchOSC, QLab" id="oscPanel">
                 <div class="tool-header">
                     <span class="tool-title">OSC</span>
                     <span class="tool-value" id="oscState">…</span>
@@ -3243,6 +3280,19 @@
                 </details>
             </div>
 
+            <div class="tool-panel span-2" data-eyebrow="In-app agent" id="aiModelsPanel">
+                <div class="tool-header">
+                    <span class="tool-title">AI models</span>
+                </div>
+                <div class="field-hint" style="margin:0 0 0.6rem;">
+                    Which model the Chat tab and <strong>Ask AI</strong> on a timeline cue use. A faster model answers sooner;
+                    a more capable one picks and makes better looks. Leave a box empty to use the one from <code>.env</code>.
+                    Any model ID your provider accepts works; the list only suggests some.
+                </div>
+                <div id="aiModelsBody"><p class="empty-state">Loading…</p></div>
+                <div id="aiModelsResult" class="result-bar"></div>
+            </div>
+
             <div class="tool-panel span-2" data-eyebrow="In-app agent" id="chatToolsPanel">
                 <div class="tool-header">
                     <span class="tool-title">Chat tools</span>
@@ -3257,37 +3307,6 @@
                 <div id="chatToolsNote" class="field-hint" style="margin:0;"></div>
                 <div id="chatToolsSections" class="ct-sections"><p class="empty-state">Loading…</p></div>
                 <div id="chatToolsResult" class="result-bar"></div>
-            </div>
-
-            <div class="tool-panel span-2" data-eyebrow="In-app agent" id="aiModelsPanel">
-                <div class="tool-header">
-                    <span class="tool-title">AI models</span>
-                </div>
-                <div class="field-hint" style="margin:0 0 0.6rem;">
-                    Which model the Chat tab and <strong>Ask AI</strong> on a timeline cue use. A faster model answers sooner;
-                    a more capable one picks and makes better looks. Leave a box empty to use the one from <code>.env</code>.
-                    Any model ID your provider accepts works; the list only suggests some.
-                </div>
-                <div id="aiModelsBody"><p class="empty-state">Loading…</p></div>
-                <div id="aiModelsResult" class="result-bar"></div>
-            </div>
-
-            <div class="tool-panel span-2" data-eyebrow="journalctl">
-                <div class="tool-header">
-                    <span class="tool-title">Service logs</span>
-                    <button class="btn-secondary btn-tiny" id="logsCopyBtn" onclick="copyLogs()" title="Copy log output to clipboard">Copy</button>
-                </div>
-                <div class="tool-actions" style="margin-bottom:0.75rem;">
-                    <select id="logService" class="field-input" style="flex:1;">
-                        <option value="lighting-control">lighting-control</option>
-                        <option value="lighting-mcp">lighting-mcp</option>
-                        <option value="qlcplus-web">qlcplus-web</option>
-                        <option value="nginx">nginx</option>
-                    </select>
-                    <input type="number" id="logLines" class="field-input" value="50" min="1" max="500" step="10" style="width:80px;">
-                    <button class="btn-primary" onclick="loadLogs()">Tail</button>
-                </div>
-                <pre id="logsViewer" class="logs-viewer">Click Tail to load.</pre>
             </div>
             </div>
         </div>
@@ -3488,7 +3507,7 @@
                 — replaceState (vs. pushState) keeps the back button useful
                 because tab clicks don't become history entries.
            ══════════════════════════════════════ */
-        const VALID_TABS = ['chat', 'ai', 'console', 'stage', 'cuelists', 'chases', 'audio', 'midi', 'tools', 'diag'];
+        const VALID_TABS = ['chat', 'ai', 'console', 'stage', 'cuelists', 'chases', 'audio', 'midi', 'tools', 'diag', 'settings'];
         let currentTab = 'ai';
 
         function switchTab(tabName, btn) {
@@ -3508,6 +3527,14 @@
             btn.classList.add('active');
             btn.setAttribute('aria-selected','true');
             currentTab = tabName;
+            // When the top row scrolls sideways, bring the active tab into view
+            // (only the row moves; scrollIntoView could scroll the page too).
+            const row = btn.parentElement;
+            if (row && row.scrollWidth > row.clientWidth) {
+                const b = btn.getBoundingClientRect(), r = row.getBoundingClientRect();
+                if (b.left < r.left) row.scrollLeft -= r.left - b.left;
+                else if (b.right > r.right) row.scrollLeft += b.right - r.right;
+            }
 
             // Phone bottom bar: More lights up for the tabs that live in its
             // sheet; the sheet marks the current one and closes.
@@ -3540,9 +3567,10 @@
             else if (tabName === 'audio')  initAudio();
             else if (tabName === 'midi')   initMidi();
             else if (tabName === 'tools') { populateToolsGroupSelects(); loadEffects(); }
-            else if (tabName === 'diag')  { loadPreshow(); loadSnapshots(); loadSystemInfo(); loadResponseTimes(0); loadIntegrity(); loadSystemChecks(); loadVersion(); loadRfSettings(); loadWorkspaces(); loadOscStatus(); loadChatToolSettings(); loadAiModels(); }
+            else if (tabName === 'diag')  { loadPreshow(); loadSnapshots(); loadSystemInfo(); loadResponseTimes(0); loadIntegrity(); loadSystemChecks(); loadVersion(); loadRfSettings(); }
+            else if (tabName === 'settings') { loadWorkspaces(); loadOscStatus(); loadChatToolSettings(); loadAiModels(); }
             else if (tabName === 'chat')  { renderChatHistory(); loadConversations(); loadChatToolsBadge(); }
-            if (tabName === 'diag') startOscPolling(); else stopOscPolling();
+            if (tabName === 'settings') startOscPolling(); else stopOscPolling();
 
             // Persist the active tab in the URL so refresh / share-link works.
             try {
@@ -3957,7 +3985,7 @@
                 loadSnapshots();
                 setTimeout(() => { loadPreshow(); }, 4000);
             } catch (e) {
-                snapResult('No answer — check Diagnostics. The restore may not have run.', false);
+                snapResult('No answer — look in the Check tab. The restore may not have run.', false);
             } finally { btn.disabled = false; }
         }
 
@@ -4250,7 +4278,7 @@
                     const d = await r.json().catch(() => ({}));
                     alert(d.error || 'Couldn’t delete the effect');
                 }
-            } catch (e) { alert('No answer — check Diagnostics. The effect was not deleted.'); }
+            } catch (e) { alert('No answer — look in the Check tab. The effect was not deleted.'); }
             loadEffects();
         }
 
@@ -6106,7 +6134,7 @@
                     const d = await r.json().catch(() => ({}));
                     alert(d.error || 'Couldn’t delete the cue stack');
                 }
-            } catch (e) { alert('No answer — check Diagnostics. The cue stack was not deleted.'); }
+            } catch (e) { alert('No answer — look in the Check tab. The cue stack was not deleted.'); }
             loadCueStacks();
         }
 
@@ -10079,8 +10107,8 @@
            Workspaces
            ══════════════════════════════════════ */
         /* ══════════════════════════════════════
-           OSC (Diagnostics tab): where the listener is, where feedback goes, and
-           what has arrived recently. Polls every 3 s while Diagnostics is open so a
+           OSC (Settings tab): where the listener is, where feedback goes, and
+           what has arrived recently. Polls every 3 s while Settings is open so a
            button pressed in TouchOSC shows up here.
            ══════════════════════════════════════ */
         let oscPollTimer = null;
@@ -10452,7 +10480,7 @@
                 where.textContent = 'OSC is turned off (OSC_ENABLED=false in the Pi’s .env).';
             } else if (!d.listening) {
                 state.textContent = 'not listening';
-                where.textContent = `Could not open UDP port ${d.listen_port}. Another program may be using it; see the service logs below.`;
+                where.textContent = `Could not open UDP port ${d.listen_port}. Another program may be using it; see Check → Service logs.`;
             } else {
                 state.textContent = `UDP ${d.listen_port}`;
                 const ips = (d.addresses || []).join(' or ') || 'this Pi’s address';
@@ -10626,7 +10654,7 @@
         }
 
         /* ══════════════════════════════════════
-           Diagnostics
+           Check tab: RF environment
            ══════════════════════════════════════ */
 
         // Populate the D-Fi-style channel dropdown once (1-16 — see
@@ -10669,7 +10697,7 @@
             // The panels above it fill in as they load, so scroll once this
             // one has rendered and again when the page has settled.
             chatToolsScrollPending = true;
-            switchTab('diag');
+            switchTab('settings');
         }
 
         function scrollToChatTools() {
@@ -10740,7 +10768,7 @@
                 chatToolsScrollPending = false;
                 requestAnimationFrame(scrollToChatTools);
                 // Keep it in view while the rest of the tab loads (max 3 s).
-                const tab = document.getElementById('diag-tab');
+                const tab = document.getElementById('settings-tab');
                 if (window.ResizeObserver && tab) {
                     const ro = new ResizeObserver(scrollToChatTools);
                     ro.observe(tab);

@@ -53,7 +53,7 @@ The Chat tab's agent runs these same tools. `control-server/mcp_tools.py`
 is generated from `server.py` (each `@mcp.tool()` function's code, with
 its `_get`/`_post`/`_patch`/`_delete` pointed at Flask in-process), and
 the LLM sees the same parameters and docstrings an MCP client does. Which
-tools Chat gets is a setting: Diagnostics → **Chat tools**, or
+tools Chat gets is a setting: Settings → **Chat tools**, or
 `GET`/`PUT /api/chat/tools`.
 
 | Preset | What Chat can use |

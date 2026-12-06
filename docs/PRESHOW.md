@@ -2,7 +2,7 @@
 
 Two things for before the doors open (#143): know the rig works, and be able
 to get back to exactly this show if something gets changed or broken during
-the run. Both are at the top of the **Diagnostics** tab, and on the API and
+the run. Both are at the top of the **Check** tab, and on the API and
 MCP.
 
 ## Pre-show check

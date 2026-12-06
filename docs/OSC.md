@@ -22,7 +22,7 @@ sudo ufw allow 8000/udp comment 'OSC (TouchOSC, QLab)'
 
 ## 2. Check it from the control UI
 
-Open **Diagnostics** (under More on a phone) and find **OSC**. It shows:
+Open **Settings** (under More on a phone) and find **OSC**. It shows:
 
 - the address and port to point devices at, for example `192.168.1.20`, port `8000`;
 - where feedback goes (see below), with **Send test**;
@@ -56,7 +56,7 @@ network.
 **Names.** OSC addresses can't contain spaces. Use the scene's number
 (`/scene/6`), or its name in lower case with dashes for spaces and
 punctuation: "Lights OFF" is `/scene/lights-off`, "White - Cool" is
-`/scene/white-cool`. The Diagnostics panel lists both for every scene and
+`/scene/white-cool`. The OSC panel lists both for every scene and
 chase.
 
 **Buttons.** TouchOSC buttons send 1 when pressed and 0 when released.

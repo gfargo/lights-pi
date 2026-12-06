@@ -578,7 +578,7 @@ cp .env.example .env
 | `BRAND_SHORT_NAME`      | _(derived)_              | Home-screen label, 12 characters max (Pi `.env`) |
 | `BRAND_ACCENT`          | `#ff6a1f`                | Action colour as a hex value (Pi `.env`) |
 | `BOOT_RESTORE`          | `1`                      | Put the last look back after a cold boot; `0` disables (Pi `.env`) |
-| `QLC_WATCHDOG`          | `1`                      | Watch the QLC+ link and report it in Diagnostics; `0` disables (Pi `.env`) |
+| `QLC_WATCHDOG`          | `1`                      | Watch the QLC+ link and report it in the Check tab; `0` disables (Pi `.env`) |
 | `QLC_AUTO_RESTART`      | `1`                      | Let the watchdog restart a wedged QLC+; `0` reports only (Pi `.env`) |
 | `RF_HISTORY_INTERVAL_S` | `900`                    | Seconds between RF scans kept as history; `0` disables (Pi `.env`) |
 | `QLC_HOST`              | `localhost`              | Host of the QLC+ web socket; the port is `QLC_PORT` (Pi `.env`) |
@@ -1423,7 +1423,7 @@ across devices.
 Set `AI_PROVIDER=anthropic` or `openai` in `.env` plus your `AI_API_KEY`.
 Ollama tool-calling isn't supported yet — it varies too much by model.
 
-**Choosing the Chat agent's tools (v2.26+).** Diagnostics → **Chat tools**
+**Choosing the Chat agent's tools (v2.26+).** Settings → **Chat tools**
 sets which of the 94 MCP tools Chat can use, and the Chat tab shows the
 active set ("Chat can use 59 tools · Operator", a link to the setting).
 
