@@ -150,6 +150,14 @@ class TestFromCueList:
         normalized, errors = cs.normalize_cues(out, _ms)
         assert errors == [] and len(normalized) == 2
 
+    def test_cue_note_comes_before_the_time(self):
+        cues = [{"at_ms": 16000, "action": "activate_scene", "parameters": {"scene": "Red"}, "note": "guitar solo"}]
+        out, _ = cs.from_cue_list(cues, self._fmt)
+        assert out[0]["note"] == "guitar solo · was at 0:16"
+        long = [{**cues[0], "note": "x" * 200}]
+        out, _ = cs.from_cue_list(long, self._fmt)
+        assert len(out[0]["note"]) == cs.MAX_TEXT
+
     def test_scene_without_fade_uses_the_scenes_own(self):
         cues = [{"at_ms": 0, "action": "activate_scene", "parameters": {"scene": "Red"}}]
         out, _ = cs.from_cue_list(cues, self._fmt, scene_fade=lambda ref: 1500)

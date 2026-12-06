@@ -8799,7 +8799,7 @@ def _normalize_cue(raw_cue) -> dict:
 
     Returns a dict with one of:
         {"error": "..."}           — couldn't parse
-        {"at_ms", "action", "parameters", "groups"}
+        {"at_ms", "action", "parameters", "groups"} (+ "note" when the cue has one)
 
     Accepted shapes for the action portion:
         {"scene": "Name"}                  → activate_scene
@@ -8810,6 +8810,23 @@ def _normalize_cue(raw_cue) -> dict:
     if not isinstance(raw_cue, dict):
         return {"error": f"Cue must be an object, got {type(raw_cue).__name__}"}
 
+    norm = _normalize_cue_action(raw_cue)
+    if "error" in norm:
+        return norm
+    note_raw = raw_cue.get("note")
+    if note_raw not in (None, ""):
+        if not isinstance(note_raw, str):
+            return {"error": "Cue 'note' must be text"}
+        note = " ".join(note_raw.split())
+        if len(note) > cue_stack.MAX_TEXT:
+            return {"error": f"Cue 'note' is longer than {cue_stack.MAX_TEXT} characters"}
+        if note:
+            norm["note"] = note
+    return norm
+
+
+def _normalize_cue_action(raw_cue: dict) -> dict:
+    """_normalize_cue without the note: time, action and groups."""
     at_input = raw_cue.get("at") if "at" in raw_cue else raw_cue.get("at_ms")
     if at_input is None:
         return {"error": "Cue missing 'at' or 'at_ms'"}
@@ -8925,6 +8942,7 @@ def _serialize_cue(cue: dict) -> dict:
         "action": cue["action"],
         "parameters": cue["parameters"],
         "groups": cue.get("groups"),
+        **({"note": cue["note"]} if cue.get("note") else {}),
     }
 
 

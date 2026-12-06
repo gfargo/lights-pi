@@ -127,6 +127,7 @@
         .now .cue-num { font-size: clamp(3rem, 8vw, 6rem); line-height: 1; }
         .now .cue-label { font-size: clamp(1.5rem, 3.4vw, 2.5rem); line-height: 1.15; }
         .now .cue-note { font-size: clamp(1.125rem, 2.2vw, 1.5rem); }
+        .cue-note-text { margin-top: 4px; color: var(--text); -webkit-line-clamp: 2; }
         .cue-empty { font-size: clamp(1.25rem, 2.6vw, 1.875rem); color: var(--text-40); }
 
         /* ── Coming up: every cue still to come. The page never scrolls;
@@ -463,7 +464,7 @@
     function listCueHtml(c, i, extra) {
         if (!c) return null;
         return `<div class="cue-head"><span class="cue-num">${i + 1}</span><span class="cue-label">${esc(SU.listCueLabel(c))}</span></div>` +
-            `<div class="cue-note">${esc(extra)}</div>`;
+            `<div class="cue-note">${esc(extra)}</div>` + (c.note ? `<div class="cue-note cue-note-text">${esc(c.note)}</div>` : '');
     }
 
     // ── Coming up ──

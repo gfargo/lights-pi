@@ -99,3 +99,34 @@ class TestNormalizeCue:
     def test_human_readable_fractional_seconds(self):
         result = _normalize_cue({"at": "0:15.500", "scene": "X"})
         assert result["at_ms"] == 15_500
+
+
+class TestCueNote:
+    """Timeline cues can carry a note (shown in Show mode)."""
+
+    def test_note_is_kept_and_tidied(self):
+        result = _normalize_cue({"at": "3:15", "palette": "SW Devil", "note": "  on the\n guitar solo "})
+        assert result["note"] == "on the guitar solo"
+
+    def test_no_note_no_key(self):
+        assert "note" not in _normalize_cue({"at": "0:00", "scene": "A"})
+        assert "note" not in _normalize_cue({"at": "0:00", "scene": "A", "note": ""})
+        assert "note" not in _normalize_cue({"at": "0:00", "scene": "A", "note": "   "})
+
+    def test_note_on_any_action(self):
+        result = _normalize_cue({"at": "1:00", "action": "blackout", "note": "on the scream"})
+        assert result["action"] == "blackout" and result["note"] == "on the scream"
+
+    def test_bad_notes(self):
+        assert "error" in _normalize_cue({"at": "0:00", "scene": "A", "note": 5})
+        assert "error" in _normalize_cue({"at": "0:00", "scene": "A", "note": "x" * 201})
+        assert len(_normalize_cue({"at": "0:00", "scene": "A", "note": "x" * 200})["note"]) == 200
+
+    def test_action_errors_still_win(self):
+        assert "error" in _normalize_cue({"at": "0:00", "note": "hi"})
+
+    def test_serialized_cue_carries_the_note(self):
+        from app import _serialize_cue
+        cue = _normalize_cue({"at": "0:30", "scene": "A", "note": "doors"})
+        assert _serialize_cue(cue)["note"] == "doors"
+        assert "note" not in _serialize_cue(_normalize_cue({"at": "0:30", "scene": "A"}))

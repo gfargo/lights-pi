@@ -2059,6 +2059,8 @@
 
         /* Look editor: a scene's or palette's levels, fixture by fixture. */
         .tl-ins-value { flex: 1 1 14rem; min-width: 0; }
+        .tl-ins-note { margin-top: 0.5rem; }
+        .tl-ins-note .hint { font-weight: 400; }
         .tl-ins-value-row { display: flex; gap: 0.4rem; align-items: stretch; }
         .tl-ins-value-row > select, .tl-ins-value-row > .sw-trigger, .tl-ins-value-row > input { flex: 1; min-width: 0; }
         .tl-peek { display: inline-flex; align-items: center; justify-content: center; min-width: var(--hit); padding: 0 0.5rem; }
@@ -7238,12 +7240,14 @@
                 action: cue.action,
                 parameters: { ...(cue.parameters || {}) },
                 groups: cue.groups || null,
+                ...(cue.note ? { note: cue.note } : {}),
             };
         }
 
         function tlToApi(cue) {
             const out = { at_ms: Math.max(0, Math.round(cue.at_ms)), action: cue.action, parameters: cue.parameters || {} };
             if (cue.groups && cue.groups.length) out.groups = cue.groups;
+            if (cue.note) out.note = cue.note;
             return out;
         }
 
@@ -7540,7 +7544,7 @@
                 const fadeMs = tlCueFadeMs(cue, sceneByName);
                 const fadePx = Math.min(width, fadeMs * tl.k);
                 const fadeSpan = fadePx >= 2 ? `<span class="tl-fade" style="width:${fadePx}px" aria-hidden="true"></span>` : '';
-                const aria = `Cue ${i + 1} at ${tlFormat(cue.at_ms)}: ${label}${fadeMs ? `, fades in over ${tlFadeText(fadeMs)}` : ''}`;
+                const aria = `Cue ${i + 1} at ${tlFormat(cue.at_ms)}: ${label}${fadeMs ? `, fades in over ${tlFadeText(fadeMs)}` : ''}${cue.note ? `. Note: ${cue.note}` : ''}`;
                 return `<button type="button" class="${cls.join(' ')}" style="${style}" data-key="${cue.key}"
                             aria-pressed="${tl.selected.has(cue.key)}" aria-label="${escHtml(aria)}" title="${escHtml(aria)}">
                         ${fadeSpan}
@@ -7708,6 +7712,9 @@
                             <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>` : ''}</div></div>
                     ${fadeField}
                 </div>${groups}
+                <div class="tl-ins-note"><label class="field-label" for="tlInsNote">Note <span class="hint">· shown in Show mode</span></label>
+                    <input id="tlInsNote" class="field-input" maxlength="200" value="${escHtml(cue.note || '')}"
+                        placeholder="on the guitar solo · wait for the door slam" onchange="timelineEditNote(this)"></div>
                 <div class="tl-inspector-actions">
                     <button class="btn-secondary btn-tiny" onclick="timelinePreviewCue()" title="Preview this cue (P)">Preview this cue</button>
                     ${tl.wave || tl.audioEnv ? `<button class="btn-secondary btn-tiny" onclick="timelineSnapCue()"
@@ -8267,6 +8274,14 @@
                 params.fade_ms = Math.round(secs * 1000);
             }
             cue.parameters = params; tlChanged(); tlRender();
+        }
+
+        function timelineEditNote(input) {
+            const cue = tlSelectedOne(); if (!cue) return;
+            const note = input.value.replace(/\s+/g, ' ').trim().slice(0, 200);
+            if ((cue.note || '') === note) return;
+            if (note) cue.note = note; else delete cue.note;
+            tlChanged();
         }
 
         function timelineEditKind(kind) {
