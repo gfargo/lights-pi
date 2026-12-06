@@ -2083,6 +2083,18 @@ def _load_last_look() -> dict[int, int]:
         return {}
 
 
+# Bumped when QLC+'s output was reset (a qlcplus-web restart): the effect and
+# audio-react runners clear their "last sent" caches and send every channel
+# again. A plain int, read on the QLC+ loop thread: no green primitives.
+_output_resend_gen = 0
+
+
+def _request_output_resend() -> None:
+    """Have the effect and audio-react runners resend every channel."""
+    global _output_resend_gen
+    _output_resend_gen += 1
+
+
 def _parse_systemd_show_property(output: str, key: str) -> str:
     """Extract `key=value` from `systemctl show -p <key>` output. Pure."""
     prefix = f"{key}="
@@ -2119,14 +2131,27 @@ def _restart_restore_values(current_values, saved_values, effect_channels):
     return [(ch, v) for ch, v in sorted(saved_values.items()) if ch not in owned]
 
 
+def _effect_base_look() -> dict:
+    """{channel: level} beneath running effects and audio react. One snapshot
+    of each dict: the hub swaps them, never pops (#169)."""
+    audio_base = (_audio_react or {}).get("base") or {}
+    return {**_fx_base, **audio_base}
+
+
+def _effect_owned_channels() -> set:
+    """Channels a running effect or audio react draws every frame."""
+    return set(_effect_base_look())
+
+
 def _restore_after_qlc_restart():
     """QLC+ just (re)started — it transmits all-zeros until something sets a
     look, so an unattended crash-restart blacks the venue out exactly like a
     reboot does. Re-apply the saved look once output is confirmed all-zero
     (ignoring channels running effects own)."""
-    # The effect runner only sends channels whose level changed, so after a
-    # restart it would leave QLC+'s zeros on any it holds steady.
-    _fx_request_resend()
+    # The effect and audio-react runners only send channels whose level
+    # changed, so after a restart they'd leave QLC+'s zeros on any they hold
+    # steady (a flash between hits sits at its base).
+    _request_output_resend()
     saved = _load_last_look()
     if not saved:
         return
@@ -2137,12 +2162,12 @@ def _restore_after_qlc_restart():
     while time.time() < deadline:
         current = get_current_channel_values()
         if current:
-            owned = set(_fx_base)
+            owned = _effect_owned_channels()
             values = _restart_restore_values(current, saved, owned)
             if values is not None:
                 ok = set_channel_values(values) if values else True
                 lit = sum(1 for _, v in values if v)
-                under = f", {len(owned)} channels left to running effects" if owned else ""
+                under = f", {len(owned)} channels left to running effects/audio react" if owned else ""
                 print(f"qlc-restart-restore: re-applied last look ({lit} lit channels{under}) ok={ok}")
             else:
                 print("qlc-restart-restore: output already non-zero, leaving it alone")
@@ -2170,8 +2195,8 @@ def _last_look_saver_loop():
             values = get_current_channel_values()
             if not values or not any(values.values()):
                 continue  # never overwrite the saved look with a blackout
-            if _fx_base:
-                values = {**values, **_fx_base}   # the look under running effects, not one frame of them
+            # The look under running effects and audio react, not one frame of them.
+            values = {**values, **_effect_base_look()}
             snap = {str(k): int(v) for k, v in sorted(values.items())}
             if snap == last_written:
                 continue
@@ -11957,7 +11982,6 @@ EFFECTS_FRAME_S = 0.04            # 25 frames a second, like the audio effects
 _fx_running: dict = {}            # effect id -> {"effect", "plan", "channels", "started"}
 _fx_base: dict = {}               # channel -> level underneath the running effects
 _fx_task = None
-_fx_resend_gen = 0                # bumped to make the runner resend every channel
 _fx_taps: list = []
 _fx_tap_bpm: float | None = None
 
@@ -12082,12 +12106,12 @@ async def _run_effects_async() -> None:
     cycles: dict = {}
     anchors: dict = {}   # eid → where its cycles count from on a beat clock
     last_t = time.time()
-    resend_gen = _fx_resend_gen
+    resend_gen = _output_resend_gen
     try:
         while True:
             now = time.time()
-            if resend_gen != _fx_resend_gen:   # QLC+ restarted: what we sent is gone
-                resend_gen = _fx_resend_gen
+            if resend_gen != _output_resend_gen:   # QLC+ restarted: what we sent is gone
+                resend_gen = _output_resend_gen
                 last_sent.clear()
             if not _fx_running:
                 last_sent.clear()
@@ -12129,12 +12153,6 @@ async def _run_effects_async() -> None:
         raise
     except Exception as exc:
         print(f"[effects] error: {type(exc).__name__}: {exc}")
-
-
-def _fx_request_resend() -> None:
-    """Have the effect runner send every channel again on its next frame."""
-    global _fx_resend_gen
-    _fx_resend_gen += 1
 
 
 def _fx_ensure_task() -> None:
@@ -13796,6 +13814,7 @@ def _spectrum_band_of(fixtures: list, bands) -> dict:
 async def _run_audio_react_async(cfg: dict) -> None:
     """Render the effect until _audio_react stops being *cfg*."""
     last_sent: dict = {}
+    resend_gen = _output_resend_gen
     seen_onset, _ = _audio_engine.onset_snapshot()
     flash_at = None
     hit_strength = 1.0
@@ -13803,6 +13822,9 @@ async def _run_audio_react_async(cfg: dict) -> None:
     strobe_value = _strobe_dmx_value(cfg.get("vibrate_hz")) if vibrate and cfg.get("strobe") else None
     try:
         while _audio_react is cfg:
+            if resend_gen != _output_resend_gen:   # QLC+ restarted: what we sent is gone
+                resend_gen = _output_resend_gen
+                last_sent.clear()
             now_ms = time.time() * 1000
             onset_ms, kind = _audio_engine.onset_snapshot()
             if onset_ms != seen_onset:
