@@ -153,6 +153,10 @@ class AudioEngine:
     def __init__(self):
         self._threading = threading
         self._lock = threading.Lock()
+        # PortAudio re-scans (terminate + initialize) close every open
+        # stream. Held across a re-scan and the stream open that follows it,
+        # so the device watcher can't re-scan under a mic that's starting.
+        self._pa_lock = threading.Lock()
         self._subscribers: list = []
         self._running = False
         self._thread: threading.Thread | None = None
@@ -204,6 +208,7 @@ class AudioEngine:
         """Run capture on *module*'s threads and locks (call before start)."""
         self._threading = module
         self._lock = module.Lock()
+        self._pa_lock = module.Lock()
 
     def set_dispatch(self, dispatch) -> None:
         """*dispatch(callback, event)* delivers one event to one subscriber."""
@@ -345,13 +350,17 @@ class AudioEngine:
             return None
         try:
             import sounddevice as sd
-            if not self._running:   # a re-scan would cut a running stream
-                try:
-                    sd._terminate()
-                    sd._initialize()
-                except Exception:
-                    pass
-            return [dict(d) for d in sd.query_devices()]
+            with self._pa_lock:
+                # A re-scan would cut a running stream. Checked under the
+                # lock: a capture thread that's starting has set _running
+                # before it takes the lock to open its stream.
+                if not self._running:
+                    try:
+                        sd._terminate()
+                        sd._initialize()
+                    except Exception:
+                        pass
+                return [dict(d) for d in sd.query_devices()]
         except Exception as exc:
             print(f"[audio-engine] device list failed: {exc}")
             return None
@@ -456,61 +465,67 @@ class AudioEngine:
             import numpy as np
             import sounddevice as sd
 
-            # PortAudio lists devices once, when it starts. Re-scan so a mic
-            # plugged in after the server started is found.
-            try:
-                sd._terminate()
-                sd._initialize()
-            except Exception as exc:
-                print(f"[audio-engine] device re-scan failed: {exc}")
-
             def _accepts(rate):
                 sd.check_input_settings(device=self._device, channels=1,
                                         samplerate=rate, dtype="float32")
                 return True
 
-            sr = pick_samplerate(_accepts)
-            if sr is None:
-                raise RuntimeError(
-                    "the input device accepts none of "
-                    + ", ".join(f"{r} Hz" for r in CAPTURE_RATES))
-            print(f"[audio-engine] capturing at {sr} Hz")
             hop = 512
             buf = 1024
+            # Re-scan through stream open under the PortAudio lock (see
+            # __init__); the stream starts below, outside it.
+            with self._pa_lock:
+                # PortAudio lists devices once, when it starts. Re-scan so a
+                # mic plugged in after the server started is found.
+                try:
+                    sd._terminate()
+                    sd._initialize()
+                except Exception as exc:
+                    print(f"[audio-engine] device re-scan failed: {exc}")
+                sr = pick_samplerate(_accepts)
+                if sr is None:
+                    raise RuntimeError(
+                        "the input device accepts none of "
+                        + ", ".join(f"{r} Hz" for r in CAPTURE_RATES))
+                stream = sd.InputStream(
+                    device=self._device,
+                    channels=1,
+                    samplerate=sr,
+                    blocksize=hop,
+                    dtype="float32",
+                )
+            print(f"[audio-engine] capturing at {sr} Hz")
+            try:   # the stream is open: close it if setup fails
+                onset_det = aubio.onset("complex", buf, hop, sr)
+                tempo_det = aubio.tempo("specdiff", buf, hop, sr)
 
-            onset_det = aubio.onset("complex", buf, hop, sr)
-            tempo_det = aubio.tempo("specdiff", buf, hop, sr)
+                # Hit classification looks at the last 2048 samples (~46 ms,
+                # ~21 Hz bins) so the kick band has enough resolution.
+                fft_size = 2048
+                window = np.hanning(fft_size).astype("float32")
+                ring = np.zeros(fft_size, dtype="float32")
+                tracker = LevelTracker()
+                # Per-band loudness: each band gains itself, so a bass-heavy mix
+                # still moves the high band. Faster release than overall loudness
+                # so the bands pulse.
+                bins = band_bins(sr, fft_size)
+                band_trackers = [LevelTracker(attack=0.6, release=0.15) for _ in BANDS]
+                band_scale = fft_size / 4   # Hann-windowed rfft magnitude → ~signal amplitude
+                # Beat phase from the onset curve (aubio's descriptor plus the
+                # low band's flux, computed with the band levels every other hop).
+                beat_tracker = BeatTracker(hop / sr)
+                low_a, low_b = bins["low"]
+                prev_low = None
+                low_flux = 0.0
+                hop_count = 0
+                last_level_emit = 0.0
+                last_bpm_emitted = -1.0
+                last_bpm_emit = 0.0
+            except BaseException:
+                stream.close()
+                raise
 
-            # Hit classification looks at the last 2048 samples (~46 ms,
-            # ~21 Hz bins) so the kick band has enough resolution.
-            fft_size = 2048
-            window = np.hanning(fft_size).astype("float32")
-            ring = np.zeros(fft_size, dtype="float32")
-            tracker = LevelTracker()
-            # Per-band loudness: each band gains itself, so a bass-heavy mix
-            # still moves the high band. Faster release than overall loudness
-            # so the bands pulse.
-            bins = band_bins(sr, fft_size)
-            band_trackers = [LevelTracker(attack=0.6, release=0.15) for _ in BANDS]
-            band_scale = fft_size / 4   # Hann-windowed rfft magnitude → ~signal amplitude
-            # Beat phase from the onset curve (aubio's descriptor plus the
-            # low band's flux, computed with the band levels every other hop).
-            beat_tracker = BeatTracker(hop / sr)
-            low_a, low_b = bins["low"]
-            prev_low = None
-            low_flux = 0.0
-            hop_count = 0
-            last_level_emit = 0.0
-            last_bpm_emitted = -1.0
-            last_bpm_emit = 0.0
-
-            with sd.InputStream(
-                device=self._device,
-                channels=1,
-                samplerate=sr,
-                blocksize=hop,
-                dtype="float32",
-            ) as stream:
+            with stream:   # starts it; closes it when capture ends
                 while self._running:
                     data, _ = stream.read(hop)
                     read_at = time.time()
