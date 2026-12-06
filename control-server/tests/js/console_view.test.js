@@ -29,6 +29,8 @@ test('swatchRgb mixes colour and applies the dimmer', () => {
 test('masterScope and hint say how the master reaches each fixture', () => {
     assert.deepEqual(CV.masterScope([proH, par56, smoke]), { dimmer: [1], colour: [4], none: [9] });
     assert.equal(CV.masterHint([proH, par56]),
-        'Scales 1 fixture through dimmer and colour, 1 fixture through colour only (no dimmer).');
+        'Dims every light by the same amount: 1 fixture through the dimmer, 1 fixture through colour (no dimmer).');
+    assert.equal(CV.masterHint([par56, smoke]),
+        'Dims every light by the same amount: 1 fixture through colour (no dimmer). 1 fixture with no dimmer or colour isn’t affected.');
     assert.equal(CV.masterHint([]), 'No fixtures yet.');
 });

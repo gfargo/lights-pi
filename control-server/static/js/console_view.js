@@ -5,11 +5,10 @@
  * Pure: no DOM, no network. Loaded by templates/index.html as
  * window.ConsoleView, and by tests/js/console_view.test.js under node.
  *
- * QLC+'s grand master scales every channel in its Intensity group: dimmers
- * and the red/green/blue/amber/white (and warm/cool/UV) LEDs. So a fixture
- * with a dimmer dims through both, and one without dims through its colour
- * channels. masterScope() sorts the rig into those two kinds for the hint
- * under the fader.
+ * The grand master dims every fixture by the same amount: a fixture with a
+ * dimmer through its dimmer (its colour channels are kept out of the
+ * master, see grand_master.py), one without through its colour channels.
+ * masterScope() sorts the rig into those kinds for the hint under the fader.
  */
 (function (root, factory) {
     const api = factory();
@@ -72,10 +71,12 @@
     function masterHint(fixtures) {
         const s = masterScope(fixtures);
         const parts = [];
-        if (s.dimmer.length) parts.push(`${plural(s.dimmer.length, 'fixture')} through dimmer and colour`);
-        if (s.colour.length) parts.push(`${plural(s.colour.length, 'fixture')} through colour only (no dimmer)`);
-        if (s.none.length) parts.push(`${plural(s.none.length, 'fixture')} not at all`);
-        return parts.length ? `Scales ${parts.join(', ')}.` : 'No fixtures yet.';
+        if (s.dimmer.length) parts.push(`${plural(s.dimmer.length, 'fixture')} through the dimmer`);
+        if (s.colour.length) parts.push(`${plural(s.colour.length, 'fixture')} through colour (no dimmer)`);
+        if (!parts.length && !s.none.length) return 'No fixtures yet.';
+        let out = parts.length ? `Dims every light by the same amount: ${parts.join(', ')}.` : '';
+        if (s.none.length) out += `${out ? ' ' : ''}${plural(s.none.length, 'fixture')} with no dimmer or colour ${s.none.length === 1 ? 'isn’t' : 'aren’t'} affected.`;
+        return out;
     }
 
     return { roleValues, swatchRgb, masterScope, masterHint, COLOUR_ROLES };

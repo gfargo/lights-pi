@@ -784,6 +784,8 @@
         .gm-bar.is-down .gm-value { color: var(--signal-amber); }
         .gm-hint { grid-column: 1 / -1; margin: 0; font-size: var(--fs-meta); color: var(--paper-60); }
         .gm-full[hidden] { display: none; }
+        .gm-restart { grid-column: 1 / -1; margin: 0.15rem 0 0.25rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.75rem; font-size: var(--fs-meta); color: var(--signal-amber); }
+        .gm-restart[hidden] { display: none; }
         .rp-seg.console-layout button[aria-pressed="true"] { background: var(--amber-tungsten); color: var(--on-accent); }
 
         /* Compact Console: every fixture on one desktop screen. Narrower
@@ -2476,7 +2478,11 @@
                        oninput="setGrandMaster(this.value)" aria-describedby="gmHint">
                 <output class="gm-value" id="gmValue" for="gmSlider">100%</output>
                 <button type="button" class="btn-ghost btn-tiny gm-full" id="gmFull" onclick="setGrandMaster(255, true)" hidden>Full</button>
-                <p class="gm-hint" id="gmHint">QLC+’s grand master: it scales the output, never the stored scenes, palettes or cues.</p>
+                <p class="gm-hint" id="gmHint">Dims the whole rig on output; stored scenes, palettes and cues don’t change.</p>
+                <p class="gm-restart" id="gmRestart" hidden>
+                    <span>Lights with a dimmer still dim faster than the rest until QLC+ restarts and reads the new setting. The current look comes back on its own.</span>
+                    <button type="button" class="btn-secondary btn-tiny" onclick="applyEvenMaster(this)">Restart QLC+</button>
+                </p>
             </div>
             <div id="blindBar" class="blind-bar" hidden>
                 <span><strong>Blind.</strong> The faders edit a copy; the rig isn't changing. Save it as a scene or record it into a cue stack, or show it on the rig.</span>
@@ -4825,8 +4831,7 @@
                 }).join('');
                 applyConsoleLayout();
                 document.getElementById('gmHint').textContent =
-                    'QLC+’s grand master. ' + ConsoleView.masterHint(fixtureData)
-                    + ' Stored scenes, palettes and cues don’t change.';
+                    ConsoleView.masterHint(fixtureData) + ' Stored scenes, palettes and cues don’t change.';
 
                 await Promise.all([refreshChannelValues(), refreshGrandMaster()]);
                 startConsolePolling();
@@ -4895,7 +4900,19 @@
                 if (gmSend.busy || Date.now() - gmSend.at < 1500) return;
                 document.getElementById('gmSlider').value = d.value;
                 showGrandMaster(d.value);
+                document.getElementById('gmRestart').hidden = !d.restart_needed;
             } catch (e) {}
+        }
+        async function applyEvenMaster(btn) {
+            btn.disabled = true;
+            btn.textContent = 'Restarting…';
+            try {
+                const r = await fetch('/api/grand_master/apply', { method: 'POST' });
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok || !d.success) alert('QLC+ didn’t restart: ' + (d.error || r.status));
+                else document.getElementById('gmRestart').hidden = true;
+            } catch (e) { alert('QLC+ didn’t restart: ' + e.message); }
+            finally { btn.disabled = false; btn.textContent = 'Restart QLC+'; }
         }
         async function setGrandMaster(value, moveSlider) {
             if (moveSlider) document.getElementById('gmSlider').value = value;

@@ -40,3 +40,32 @@ def test_fixtures_in_stage_order(flask_client):
     assert staged == [2, 1]
     # The plain list keeps workspace order for everything else.
     assert [f["id"] for f in client.get("/api/fixtures").get_json()["fixtures"]] == [1, 2]
+
+
+def _channels(fixture):
+    # Test Dimmer: dimmer + RGB; Test RGB: colour only.
+    if fixture["name"] == "Test Dimmer":
+        return [{"offset": 0, "role": "dimmer"}, {"offset": 1, "role": "red"},
+                {"offset": 2, "role": "green"}, {"offset": 3, "role": "blue"}]
+    return [{"offset": 0, "role": "red"}, {"offset": 1, "role": "green"}, {"offset": 2, "role": "blue"}]
+
+
+def test_even_master_marks_colour_on_dimmer_fixtures_only(gm_client, monkeypatch):
+    import xml.etree.ElementTree as ET
+    (client, _), app_module = gm_client
+    monkeypatch.setattr(app_module, "_fixture_channels_info", _channels)
+    assert app_module._ensure_even_master() == 1
+    ns = "{http://www.qlcplus.org/Workspace}"
+    root = ET.parse(app_module.WORKSPACE_PATH).getroot()
+    ltp = {f.find(f"{ns}Name").text: (f.find(f"{ns}ForcedLTP").text if f.find(f"{ns}ForcedLTP") is not None else None)
+           for f in root.iter(f"{ns}Fixture")}
+    assert ltp == {"Test Dimmer": "1,2,3", "Test RGB": None}
+    # Idempotent, and the workspace still loads.
+    assert app_module._ensure_even_master() == 0
+    assert [f["id"] for f in app_module.get_workspace_fixtures()] == [1, 2]
+    restarts = []
+    monkeypatch.setattr(app_module, "IS_LOCAL", True)
+    monkeypatch.setattr(app_module, "MOCK_DMX", False)
+    monkeypatch.setattr(app_module, "_restart_qlc", lambda: restarts.append(1) or {"success": True})
+    body = client.post("/api/grand_master/apply").get_json()
+    assert body == {"success": True, "marked": 0, "restarted": True} and restarts == [1]
