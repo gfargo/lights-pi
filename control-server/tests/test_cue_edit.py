@@ -201,3 +201,46 @@ class TestCreated:
             {"kind": "palette", "name": "Ice 2"},
             {"kind": "effect", "name": "Shiver"},
         ]
+
+
+class TestLibraryColours:
+    SWATCH = ("data:image/svg+xml;charset=utf-8,%3Csvg%3E%3Crect fill=%27rgb(255,0,0)%27/%3E"
+              "%3Crect fill=%27rgb(255,0,0)%27/%3E%3Crect fill=%27rgb(0,64,255)%27/%3E%3C/svg%3E")
+
+    def test_swatch_colours_most_common_first(self):
+        assert cue_edit.swatch_colors(self.SWATCH) == ["#ff0000", "#0040ff"]
+        assert cue_edit.swatch_colors(None) == []
+
+    def test_rig_items_carry_colours_and_speed(self):
+        rig = cue_edit.summarize_rig(
+            scenes=[{"name": "Red", "swatch": self.SWATCH}, {"name": "Plain"}],
+            palettes=[{"name": "Ice", "kind": "look", "color": "#a0c0ff", "note": "act 3"}],
+            effects=[{"name": "Drift", "type": "color_cycle", "colors": ["#0040ff"], "beats": 4,
+                      "speed": {"mode": "bpm", "bpm": 77}},
+                     {"name": "Tap", "type": "dimmer_pulse", "speed": {"mode": "tap", "bpm": 60}}],
+        )
+        assert rig["scenes"] == [{"name": "Red", "colors": ["#ff0000", "#0040ff"]}, "Plain"]
+        assert rig["palettes"] == [{"name": "Ice", "kind": "look", "color": "#a0c0ff", "note": "act 3"}]
+        assert rig["effects"][0] == {"name": "Drift", "type": "color_cycle", "colors": ["#0040ff"],
+                                     "speed": "4 beats at 77 BPM"}
+        assert rig["effects"][1]["speed"] == "follows tap tempo"
+
+    def test_hex_color(self):
+        assert cue_edit.hex_color((300, -5, 16)) == "#ff0010"
+        assert cue_edit.hex_color(None) is None
+
+
+class TestSource:
+    def test_tools_and_rules(self):
+        assert cue_edit.tools_for("existing") == ("describe_scene",)
+        assert cue_edit.tools_for("new") == cue_edit.CATALOG_TOOLS == cue_edit.tools_for("any")
+        ctx = cue_edit.build_context("x", cues(), 2)
+        assert "Don't make anything new" in cue_edit.user_message(ctx, "p", "existing")
+        assert "something new" in cue_edit.user_message(ctx, "p", "new")
+        assert "\n\nChange cue" in cue_edit.user_message(ctx, "p")
+
+    def test_uses_created(self):
+        made = [{"kind": "palette", "name": "Glacier"}, {"kind": "effect", "name": "Shiver"}]
+        assert cue_edit.uses_created({"parameters": {"palette": "glacier"}}, made)
+        assert cue_edit.uses_created({"parameters": {"effect": "Shiver"}}, made)
+        assert not cue_edit.uses_created({"parameters": {"palette": "Ice"}}, made)

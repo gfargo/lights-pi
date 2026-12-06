@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import math
+import re
+import urllib.parse
 
 # One request, a few tool rounds: look something up, make a palette, propose.
 MAX_ROUNDS = 4
@@ -29,6 +31,34 @@ MAX_FADE_MS = 3600 * 1000
 # create_effect are wrapped in app.py so they never reach the rig
 # (apply=False, start=False).
 CATALOG_TOOLS = ("generate_scene", "create_palettes", "create_effect", "describe_scene")
+LOOKUP_TOOLS = ("describe_scene",)
+
+# Where the change may come from, chosen in the Ask AI box:
+#   existing: only scenes, palettes, effects and chases already in the library
+#   new:      make a palette or effect for it, even if something close exists
+#   any:      the model decides (prefers what exists)
+SOURCES = ("any", "existing", "new")
+SOURCE_RULES = {
+    "any": "",
+    "existing": "The user wants only what already exists: pick from the scenes, palettes, "
+                "effects and chases in the context. Don't make anything new.",
+    "new": "The user wants something new: make a palette (generate_scene, then create_palettes) "
+           "or an effect (create_effect) for this cue, even if something close exists, and "
+           "propose a cue that uses it.",
+}
+
+
+def tools_for(source: str) -> tuple:
+    """The catalog tools the agent gets for a source."""
+    return LOOKUP_TOOLS if source == "existing" else CATALOG_TOOLS
+
+
+def uses_created(cue: dict, created: list) -> bool:
+    """Whether *cue* uses one of the palettes or effects in *created*."""
+    params = cue.get("parameters") or {}
+    names = {(c["kind"], c["name"].lower()) for c in created}
+    return (("palette", str(params.get("palette", "")).lower()) in names
+            or ("effect", str(params.get("effect", "")).lower()) in names)
 
 # action → the parameter that names what it uses
 TARGET_PARAM = {
@@ -176,6 +206,75 @@ def clean_song(song) -> dict | None:
     return out or None
 
 
+_RGB_RE = re.compile(r"rgb\((\d{1,3}),\s*(\d{1,3}),\s*(\d{1,3})\)")
+
+
+def hex_color(rgb) -> str | None:
+    try:
+        r, g, b = (max(0, min(255, int(v))) for v in rgb)
+    except (TypeError, ValueError):
+        return None
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def swatch_colors(swatch, limit: int = 4) -> list:
+    """The distinct colours in a scene swatch (the SVG data URI /api/scenes
+    returns, one rect per fixture), most common first, as hex."""
+    if not isinstance(swatch, str):
+        return []
+    counts: dict = {}
+    for m in _RGB_RE.finditer(urllib.parse.unquote(swatch)):
+        h = hex_color(m.groups())
+        counts[h] = counts.get(h, 0) + 1
+    return [h for h, _ in sorted(counts.items(), key=lambda kv: -kv[1])][:limit]
+
+
+def _scene_item(s: dict):
+    colors = swatch_colors(s.get("swatch"))
+    return {"name": s["name"], "colors": colors} if colors else s["name"]
+
+
+def _palette_item(p: dict):
+    item = {"name": p["name"]}
+    if p.get("kind"):
+        item["kind"] = p["kind"]
+    if p.get("color"):
+        item["color"] = p["color"]
+    if p.get("note"):
+        item["note"] = str(p["note"])[:80]
+    return item
+
+
+def _effect_item(e: dict):
+    item = {"name": e["name"]}
+    if e.get("type"):
+        item["type"] = e["type"]
+    if e.get("colors"):
+        item["colors"] = list(e["colors"])[:8]
+    if e.get("palettes"):
+        item["palettes"] = list(e["palettes"])[:8]
+    speed = e.get("speed") or {}
+    if speed.get("mode") == "time" and speed.get("seconds"):
+        item["speed"] = f"{speed['seconds']}s per colour"
+    elif speed.get("mode") in ("tap", "audio"):
+        item["speed"] = f"follows {speed['mode']} tempo"
+    elif speed.get("bpm"):
+        item["speed"] = f"{e.get('beats', 4):g} beats at {speed['bpm']:g} BPM"
+    return item
+
+
+def _items(items, fn) -> list:
+    out = []
+    for it in items or []:
+        if isinstance(it, str):
+            out.append(it)
+        elif isinstance(it, dict) and it.get("name"):
+            out.append(fn(it))
+        if len(out) >= MAX_NAMES:
+            break
+    return out
+
+
 def _names(items, extra=None) -> list:
     out = []
     for it in items or []:
@@ -194,7 +293,9 @@ def _names(items, extra=None) -> list:
 
 def summarize_rig(fixtures=None, groups=None, scenes=None, palettes=None,
                   effects=None, chases=None) -> dict:
-    """The rig as the model needs it: names, kinds and a little per fixture."""
+    """The rig and its library as the model needs them: fixtures, groups,
+    and every scene (with its colours), palette (kind, colour, note), effect
+    (type, colours, speed) and chase by name."""
     fx = []
     for f in (fixtures or [])[:MAX_FIXTURES]:
         if not isinstance(f, dict):
@@ -214,9 +315,9 @@ def summarize_rig(fixtures=None, groups=None, scenes=None, palettes=None,
     return {
         "fixtures": fx,
         "groups": grp,
-        "scenes": _names(scenes),
-        "palettes": _names(palettes, extra=("kind",)),
-        "effects": _names(effects, extra=("type",)),
+        "scenes": _items(scenes, _scene_item),
+        "palettes": _items(palettes, _palette_item),
+        "effects": _items(effects, _effect_item),
         "chases": _names(chases),
     }
 
@@ -252,9 +353,11 @@ def build_context(cue_list_name: str, cues: list, index: int, song=None, rig=Non
     return ctx
 
 
-def user_message(context: dict, prompt: str) -> str:
+def user_message(context: dict, prompt: str, source: str = "any") -> str:
+    rule = SOURCE_RULES.get(source, "")
     return (
         "Context:\n" + json.dumps(context, separators=(",", ":")) +
+        (f"\n\n{rule}" if rule else "") +
         f"\n\nChange cue {context['cue']['number']} ({context['cue']['at']}): {prompt}"
     )
 

@@ -1,0 +1,126 @@
+"""Which model each AI feature uses: the pure half.
+
+Two purposes run through the tool-calling providers: the Chat agent
+("chat") and Ask AI on a timeline cue ("cue_edit"). Each can use its own
+model per provider, so a fast model can drive Chat while cue edits get a
+more capable one, or the other way round.
+
+A model comes from, first to last:
+  1. the saved setting (~/.qlcplus/ai_models.json, set in Tools → AI models),
+  2. the environment: OPENAI_EDIT_MODEL / ANTHROPIC_EDIT_MODEL for cue_edit,
+  3. the provider's model (OPENAI_MODEL / ANTHROPIC_MODEL / AI_MODEL).
+
+No Flask, no disk: app.py reads and writes the file.
+"""
+from __future__ import annotations
+
+import re
+
+PROVIDERS = ("openai", "anthropic")
+PURPOSES = (
+    ("chat", "Chat"),
+    ("cue_edit", "Ask AI on a cue"),
+)
+PURPOSE_KEYS = tuple(k for k, _ in PURPOSES)
+ENV_VARS = {
+    ("openai", "cue_edit"): "OPENAI_EDIT_MODEL",
+    ("anthropic", "cue_edit"): "ANTHROPIC_EDIT_MODEL",
+}
+
+# Offered in the setting's picker. Any model ID the provider accepts can be
+# typed instead; these are only suggestions and are not checked here.
+SUGGESTIONS = {
+    "openai": [
+        {"id": "gpt-6-luna", "note": "fast, low cost"},
+        {"id": "gpt-6.1-terra", "note": "balanced: more capable, still quick"},
+        {"id": "gpt-5.6-luna", "note": "fast, low cost (older)"},
+        {"id": "gpt-5.6-terra", "note": "balanced (older)"},
+        {"id": "gpt-4.1", "note": "the old default"},
+    ],
+    "anthropic": [
+        {"id": "claude-haiku-5-5", "note": "fast, low cost"},
+        {"id": "claude-sonnet-5-5", "note": "balanced"},
+        {"id": "claude-opus-5-5", "note": "most capable, slower"},
+    ],
+}
+
+_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$")
+
+
+def valid_model(value) -> bool:
+    return isinstance(value, str) and bool(_MODEL_RE.match(value))
+
+
+def normalize(raw) -> dict:
+    """The saved setting, keeping only valid models:
+    {provider: {purpose: model}} with blank meaning "not set"."""
+    out = {p: {} for p in PROVIDERS}
+    if not isinstance(raw, dict):
+        return out
+    for provider in PROVIDERS:
+        section = raw.get(provider)
+        if not isinstance(section, dict):
+            continue
+        for purpose in PURPOSE_KEYS:
+            value = section.get(purpose)
+            if isinstance(value, str) and valid_model(value.strip()):
+                out[provider][purpose] = value.strip()
+    return out
+
+
+def parse_update(body) -> tuple[dict | None, list[str]]:
+    """A PUT body {provider: {purpose: model or ""}} → (saved setting, errors).
+    An empty string clears that model back to the environment's."""
+    errors = []
+    if not isinstance(body, dict):
+        return None, ["Send {provider: {purpose: model}}."]
+    out = {p: {} for p in PROVIDERS}
+    for provider, section in body.items():
+        if provider not in PROVIDERS:
+            errors.append(f"Unknown provider {provider!r}.")
+            continue
+        if not isinstance(section, dict):
+            errors.append(f"{provider}: send {{purpose: model}}.")
+            continue
+        for purpose, value in section.items():
+            if purpose not in PURPOSE_KEYS:
+                errors.append(f"{provider}: unknown use {purpose!r}.")
+            elif value in (None, ""):
+                continue
+            elif not isinstance(value, str) or not valid_model(value.strip()):
+                errors.append(f"{provider} {purpose}: {value!r} isn't a model ID.")
+            else:
+                out[provider][purpose] = value.strip()
+    return (None, errors) if errors else (out, [])
+
+
+def env_model(provider: str, purpose: str, env: dict, base: str) -> str:
+    """The environment's model for a purpose, else the provider's model."""
+    var = ENV_VARS.get((provider, purpose))
+    value = (env.get(var) or "").strip() if var else ""
+    return value if valid_model(value) else base
+
+
+def resolve(provider: str, purpose: str, saved: dict, env: dict, base: str) -> str:
+    saved_model = (saved.get(provider) or {}).get(purpose)
+    return saved_model or env_model(provider, purpose, env, base)
+
+
+def describe(saved: dict, env: dict, bases: dict, chain: list) -> dict:
+    """For the settings panel: every provider in the failover chain, each
+    purpose's model now, what the environment would give, and suggestions."""
+    providers = []
+    for provider in chain:
+        if provider not in PROVIDERS:
+            continue
+        uses = []
+        for purpose, label in PURPOSES:
+            default = env_model(provider, purpose, env, bases.get(provider, ""))
+            saved_model = (saved.get(provider) or {}).get(purpose, "")
+            uses.append({
+                "purpose": purpose, "label": label,
+                "model": saved_model or default, "saved": saved_model, "default": default,
+                "env": ENV_VARS.get((provider, purpose)),
+            })
+        providers.append({"provider": provider, "uses": uses, "suggestions": SUGGESTIONS.get(provider, [])})
+    return {"providers": providers}

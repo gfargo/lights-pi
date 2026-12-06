@@ -59,6 +59,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 # Local QLC+ fixture definition parser (.qxf)
 sys.path.insert(0, str(Path(__file__).parent))
+import ai_models
 import audio_react
 import chat_store
 import chat_tools
@@ -619,13 +620,28 @@ def _parse_failover_chain(raw: str, default_provider: str) -> list:
     return seen if seen else ([default_provider] if default_provider in _VALID else [])
 
 
-def _provider_config(provider: str) -> tuple:
-    """Return (model, api_key) for the given provider."""
+AI_MODELS_FILE = Path.home() / ".qlcplus" / "ai_models.json"
+
+
+def _load_ai_models() -> dict:
+    """The saved per-feature models (Tools → AI models); {} when unset."""
+    try:
+        return ai_models.normalize(json.loads(AI_MODELS_FILE.read_text()))
+    except (OSError, ValueError):
+        return ai_models.normalize(None)
+
+
+def _provider_config(provider: str, purpose: str = "chat") -> tuple:
+    """Return (model, api_key) for the given provider and use ("chat" or
+    "cue_edit"): the saved setting, then OPENAI_EDIT_MODEL /
+    ANTHROPIC_EDIT_MODEL for cue edits, then the provider's model."""
     if provider == "anthropic":
-        return _ANTHROPIC_MODEL, _ANTHROPIC_API_KEY
-    if provider == "openai":
-        return _OPENAI_MODEL, _OPENAI_API_KEY
-    return "", ""
+        base, key = _ANTHROPIC_MODEL, _ANTHROPIC_API_KEY
+    elif provider == "openai":
+        base, key = _OPENAI_MODEL, _OPENAI_API_KEY
+    else:
+        return "", ""
+    return ai_models.resolve(provider, purpose, _load_ai_models(), os.environ, base), key
 
 
 # Ordered failover chain resolved once at startup.
@@ -13644,7 +13660,9 @@ def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max
                     "model": model,
                     "messages": openai_messages,
                     "tools": openai_tools,
-                    "max_tokens": 4096,
+                    # max_tokens is refused by OpenAI's reasoning models;
+                    # max_completion_tokens works for those and gpt-4.1 alike.
+                    "max_completion_tokens": 4096,
                     **({"tool_choice": "required" if tool_choice == "any" else tool_choice}
                        if tool_choice else {}),
                 },
@@ -13737,21 +13755,25 @@ def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max
 # Failover orchestrator
 # ----------------------------------------------------------------------------
 
-def _run_chat_with_failover(incoming_messages: list, tools: list, **loop_kwargs) -> dict:
+def _run_chat_with_failover(incoming_messages: list, tools: list, purpose: str = "chat",
+                            model_override: str | None = None, **loop_kwargs) -> dict:
     """Run one chat turn through the failover chain.
 
     Iterates _AI_FAILOVER_CHAIN; skips providers whose circuit breaker is open
     or whose API key is missing. On a failover-eligible error records the failure
     and continues to the next provider. Returns the loop result dict augmented
-    with 'served_by', 'switched', and 'attempts'. *loop_kwargs* go to the
-    provider loop (max_iters, system, tool_choice, stop_when).
+    with 'served_by', 'served_model', 'switched', and 'attempts'. *purpose*
+    picks each provider's model (_provider_config); *model* overrides it for
+    every provider (*model_override*). *loop_kwargs* go to the provider loop (max_iters,
+    system, tool_choice, stop_when).
     """
     chain = _AI_FAILOVER_CHAIN
     attempts: list = []
     messages_to_try = list(incoming_messages)
 
     for provider in chain:
-        model, api_key = _provider_config(provider)
+        provider_model, api_key = _provider_config(provider, purpose)
+        model = model_override or provider_model
         if not api_key:
             logging.warning("chat_failover: skipping %s — no API key configured", provider)
             attempts.append({"provider": provider, "skipped": "no_api_key"})
@@ -13797,6 +13819,7 @@ def _run_chat_with_failover(incoming_messages: list, tools: list, **loop_kwargs)
                 _breaker_record_success(_provider_breaker, provider)
 
         result["served_by"] = provider
+        result["served_model"] = model
         result["switched"] = bool(chain) and provider != chain[0]
         result["attempts"] = attempts
         return result
@@ -13974,7 +13997,7 @@ def handle_chat():
     tools = _build_chat_tools(history=incoming_messages)
     result = _run_chat_with_failover(list(incoming_messages), tools)
     served_by = result.get("served_by") or AI_PROVIDER
-    served_model = _provider_config(served_by)[0] if served_by else AI_MODEL
+    served_model = result.get("served_model") or (_provider_config(served_by)[0] if served_by else AI_MODEL)
 
     # Persist the new turns (everything that wasn't already in the DB).
     new_turns = result.get("messages", [])[existing_count:]
@@ -14014,23 +14037,36 @@ def _cue_edit_rig() -> dict:
     def items(result, key):
         value = result.get(key) if isinstance(result, dict) else None
         return value if isinstance(value, list) else []
+    pals = items(mcp_tools.list_palettes(), "palettes")
+    try:
+        rgb_plans = []
+        for f in get_workspace_fixtures():
+            fx = audio_react.plan_fixture(_fixture_roles(f), lambda off, f=f: _absolute_channel(f, off))
+            if fx["rgb"]:
+                rgb_plans.append(fx["rgb"])
+        for p in pals:
+            rgb = effects.palette_swatch(p.get("values") or {}, rgb_plans)
+            if rgb is not None:
+                p["color"] = cue_edit.hex_color(rgb)
+    except Exception as e:   # colours are a nicety; the names still go
+        log.warning("cue_edit_palette_colors_failed", error=str(e))
     return cue_edit.summarize_rig(
         fixtures=items(mcp_tools.list_fixtures(), "fixtures"),
         groups=items(mcp_tools.list_groups(), "groups"),
         scenes=items(mcp_tools.list_scenes(), "scenes"),
-        palettes=items(mcp_tools.list_palettes(), "palettes"),
+        palettes=pals,
         effects=items(mcp_tools.list_effects(), "effects"),
         chases=items(mcp_tools.list_chases(), "chases"),
     )
 
 
-def _cue_edit_tools(current: dict, known_groups: list, state: dict) -> list[dict]:
+def _cue_edit_tools(current: dict, known_groups: list, state: dict, source: str = "any") -> list[dict]:
     """propose_cue plus the catalog tools in cue_edit.CATALOG_TOOLS, made safe
     for editing: a generated scene is never applied and a new effect never
     starts."""
     by_name = {t["name"]: t for t in _chat_tool_catalog()}
     tools = []
-    for name in cue_edit.CATALOG_TOOLS:
+    for name in cue_edit.tools_for(source):
         tool = by_name.get(name)
         if tool is None:
             continue
@@ -14039,10 +14075,18 @@ def _cue_edit_tools(current: dict, known_groups: list, state: dict) -> list[dict
             handler = (lambda h: lambda a: h({**(a or {}), "apply": False}))(handler)
         elif name == "create_effect":
             handler = (lambda h: lambda a: h({**(a or {}), "start": False}))(handler)
-        tools.append({**tool, "handler": handler})
+
+        def recorded(args, _h=handler, _name=name):
+            out = _h(args)
+            state["calls"].append({"name": _name, "input": args or {}, "output": out})
+            return out
+        tools.append({**tool, "handler": recorded})
 
     def propose(args):
         cue, err = cue_edit.proposal_to_cue(current, args, known_groups)
+        if not err and source == "new" and not cue_edit.uses_created(cue, cue_edit.created_items(state["calls"])):
+            err = ("The user asked for something new: make a palette or effect first "
+                   "(create_palettes or create_effect), then propose a cue that uses it.")
         if not err:
             norm = _normalize_cue(cue)
             err = norm.get("error") or _validate_cue_action(norm)
@@ -14055,6 +14099,30 @@ def _cue_edit_tools(current: dict, known_groups: list, state: dict) -> list[dict
 
     tools.append({**cue_edit.PROPOSE_TOOL, "handler": propose})
     return tools
+
+
+def _ai_models_view(saved: dict | None = None) -> dict:
+    saved = _load_ai_models() if saved is None else saved
+    return ai_models.describe(saved, os.environ, {"openai": _OPENAI_MODEL, "anthropic": _ANTHROPIC_MODEL},
+                              _AI_FAILOVER_CHAIN)
+
+
+@app.route("/api/ai/models", methods=["GET"])
+def get_ai_models():
+    """Which model Chat and Ask AI on a cue use, per provider in the chain."""
+    return jsonify({"success": True, "provider": AI_PROVIDER, **_ai_models_view()})
+
+
+@app.route("/api/ai/models", methods=["PUT", "POST"])
+def put_ai_models():
+    """Save {provider: {"chat": model, "cue_edit": model}}; "" goes back to
+    the environment's model. Replaces the whole setting."""
+    saved, errors = ai_models.parse_update(request.get_json(silent=True))
+    if errors:
+        return jsonify({"success": False, "error": " ".join(errors)}), 400
+    AI_MODELS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write_text(AI_MODELS_FILE, json.dumps(saved, indent=2))
+    return jsonify({"success": True, "provider": AI_PROVIDER, **_ai_models_view(saved)})
 
 
 @app.route("/api/cue_lists/<cl_id_or_name>/cues/<int:index>/suggest_edit", methods=["POST"])
@@ -14095,15 +14163,22 @@ def suggest_cue_edit(cl_id_or_name, index):
         }), 400
     if not any(_provider_config(p)[1] for p in _AI_FAILOVER_CHAIN):
         return jsonify({"success": False, "error": "No API key is set for the AI provider."}), 400
+    model_override = body.get("model")
+    if model_override is not None and not ai_models.valid_model(model_override):
+        return jsonify({"success": False, "error": "model must be a model ID like gpt-6.1-terra."}), 400
+    source = body.get("source", "any")
+    if source not in cue_edit.SOURCES:
+        return jsonify({"success": False, "error": f"source must be one of {', '.join(cue_edit.SOURCES)}."}), 400
 
     current = cues[index]
     rig = _cue_edit_rig()
     context = cue_edit.build_context(cl["name"], cues, index, cue_edit.clean_song(body.get("song")), rig)
-    state = {"cue": None, "summary": "", "errors": []}
-    tools = _cue_edit_tools(current, [g["name"] for g in rig["groups"]], state)
+    state = {"cue": None, "summary": "", "errors": [], "calls": []}
+    tools = _cue_edit_tools(current, [g["name"] for g in rig["groups"]], state, source)
     started = time.monotonic()
     result = _run_chat_with_failover(
-        [{"role": "user", "content": cue_edit.user_message(context, prompt)}], tools,
+        [{"role": "user", "content": cue_edit.user_message(context, prompt, source)}], tools,
+        purpose="cue_edit", model_override=model_override,
         max_iters=cue_edit.MAX_ROUNDS, system=cue_edit.SYSTEM_PROMPT, tool_choice="any",
         stop_when=lambda: state["cue"] is not None,
     )
@@ -14112,7 +14187,8 @@ def suggest_cue_edit(cl_id_or_name, index):
     tool_calls = result.get("tool_calls", [])
     meta = {
         "provider": served_by,
-        "model": _provider_config(served_by)[0] if served_by else AI_MODEL,
+        "model": result.get("served_model") or (_provider_config(served_by, "cue_edit")[0] if served_by else ""),
+        "source": source,
         "rounds": sum(1 for m in result.get("messages", []) if m.get("role") == "assistant"),
         "elapsed_ms": elapsed_ms,
         "created": cue_edit.created_items(tool_calls),

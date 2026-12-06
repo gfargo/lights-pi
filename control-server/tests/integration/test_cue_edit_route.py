@@ -36,7 +36,9 @@ def provider(monkeypatch):
     import app as app_module
 
     monkeypatch.setattr(app_module, "_AI_FAILOVER_CHAIN", ["anthropic"])
-    monkeypatch.setattr(app_module, "_provider_config", lambda p: ("test-model", "test-key"))
+    monkeypatch.setattr(app_module, "_ANTHROPIC_MODEL", "test-model")
+    monkeypatch.setattr(app_module, "_ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.delenv("ANTHROPIC_EDIT_MODEL", raising=False)
     script, sent = [], []
 
     def fake_post(url, headers=None, json=None, timeout=None):
@@ -174,7 +176,9 @@ def test_openai_path(flask_client, monkeypatch):
 
     client, _ = flask_client
     monkeypatch.setattr(app_module, "_AI_FAILOVER_CHAIN", ["openai"])
-    monkeypatch.setattr(app_module, "_provider_config", lambda p: ("gpt-test", "k"))
+    monkeypatch.setattr(app_module, "_OPENAI_MODEL", "gpt-test")
+    monkeypatch.setattr(app_module, "_OPENAI_API_KEY", "k")
+    monkeypatch.delenv("OPENAI_EDIT_MODEL", raising=False)
     sent = []
 
     def fake_post(url, headers=None, json=None, timeout=None):
@@ -189,6 +193,8 @@ def test_openai_path(flask_client, monkeypatch):
     body = _ok(client.post(f"/api/cue_lists/{cl_id}/cues/1/suggest_edit", json={"prompt": "ice"}))
     assert body["cue"]["parameters"]["palette"] == "Ice"
     assert sent[0]["tool_choice"] == "required"
+    assert sent[0]["model"] == "gpt-test"
+    assert sent[0]["max_completion_tokens"] == 4096 and "max_tokens" not in sent[0]
     assert sent[0]["messages"][0]["content"].startswith("You edit one cue")
 
 
@@ -208,7 +214,7 @@ class TestRefusals:
 
         client, _ = flask_client
         monkeypatch.setattr(app_module, "_AI_FAILOVER_CHAIN", ["anthropic"])
-        monkeypatch.setattr(app_module, "_provider_config", lambda p: ("m", ""))
+        monkeypatch.setattr(app_module, "_ANTHROPIC_API_KEY", "")
         cl_id = _setup(client)
         assert client.post(f"/api/cue_lists/{cl_id}/cues/1/suggest_edit", json={"prompt": "x"}).status_code == 400
 
@@ -234,3 +240,89 @@ def test_chat_loop_defaults_unchanged(flask_client, provider):
     assert "tool_choice" not in sent[0]["payload"]
     assert sent[0]["payload"]["system"] == app_module._CHAT_SYSTEM_PROMPT
     json.dumps(result)
+
+
+class TestModels:
+    def test_saved_edit_model_is_used_and_chat_keeps_its_own(self, flask_client, provider):
+        import app as app_module
+
+        client, _ = flask_client
+        script, sent = provider
+        cl_id = _setup(client)
+        view = _ok(client.put("/api/ai/models", json={"anthropic": {"cue_edit": "claude-sonnet-5-5"}}))
+        uses = {u["purpose"]: u for u in view["providers"][0]["uses"]}
+        assert uses["cue_edit"]["model"] == "claude-sonnet-5-5" and uses["cue_edit"]["default"] == "test-model"
+        assert uses["chat"]["model"] == "test-model"
+        script.append(_tool_use("propose_cue", {"palette": "Ice", "summary": "x"}))
+        body = _ok(client.post(f"/api/cue_lists/{cl_id}/cues/1/suggest_edit", json={"prompt": "ice"}))
+        assert sent[0]["payload"]["model"] == "claude-sonnet-5-5"
+        assert body["model"] == "claude-sonnet-5-5"
+        assert app_module._provider_config("anthropic")[0] == "test-model"
+
+    def test_env_edit_model_then_request_override(self, flask_client, provider, monkeypatch):
+        client, _ = flask_client
+        script, sent = provider
+        cl_id = _setup(client)
+        monkeypatch.setenv("ANTHROPIC_EDIT_MODEL", "claude-haiku-5-5")
+        url = f"/api/cue_lists/{cl_id}/cues/1/suggest_edit"
+        script += [_tool_use("propose_cue", {"palette": "Ice", "summary": "x"})] * 2
+        _ok(client.post(url, json={"prompt": "ice"}))
+        assert sent[0]["payload"]["model"] == "claude-haiku-5-5"
+        _ok(client.post(url, json={"prompt": "ice", "model": "claude-opus-5-5"}))
+        assert sent[1]["payload"]["model"] == "claude-opus-5-5"
+        assert client.post(url, json={"prompt": "ice", "model": "no spaces allowed"}).status_code == 400
+
+    def test_bad_settings_are_refused_and_blank_clears(self, flask_client):
+        client, _ = flask_client
+        assert client.put("/api/ai/models", json={"mystery": {"chat": "x"}}).status_code == 400
+        assert client.put("/api/ai/models", json={"anthropic": {"chat": "bad id!"}}).status_code == 400
+        assert client.put("/api/ai/models", json={"anthropic": {"tea": "x"}}).status_code == 400
+        _ok(client.put("/api/ai/models", json={"anthropic": {"chat": ""}}))
+
+
+class TestSource:
+    def test_existing_only_gets_no_create_tools(self, flask_client, provider):
+        client, _ = flask_client
+        script, sent = provider
+        cl_id = _setup(client)
+        script.append(_tool_use("propose_cue", {"palette": "Ice", "summary": "x"}))
+        body = _ok(client.post(f"/api/cue_lists/{cl_id}/cues/1/suggest_edit",
+                               json={"prompt": "ice", "source": "existing"}))
+        assert {t["name"] for t in sent[0]["payload"]["tools"]} == {"describe_scene", "propose_cue"}
+        assert "only what already exists" in sent[0]["payload"]["messages"][0]["content"]
+        assert body["source"] == "existing"
+
+    def test_new_must_use_something_it_made(self, flask_client, provider):
+        client, _ = flask_client
+        script, sent = provider
+        cl_id = _setup(client)
+        script += [
+            _tool_use("propose_cue", {"palette": "Ice", "summary": "x"}, 1),
+            _tool_use("create_palettes", {"palettes": [{"name": "Glacier", "kind": "look", "values": {"1": 9}}]}, 2),
+            _tool_use("propose_cue", {"palette": "Glacier", "summary": "New."}, 3),
+        ]
+        body = _ok(client.post(f"/api/cue_lists/{cl_id}/cues/1/suggest_edit",
+                               json={"prompt": "ice", "source": "new"}))
+        assert "something new" in sent[1]["payload"]["messages"][2]["content"][0]["content"]
+        assert body["cue"]["parameters"]["palette"] == "Glacier"
+        assert body["created"] == [{"kind": "palette", "name": "Glacier"}]
+
+    def test_unknown_source(self, flask_client, provider):
+        client, _ = flask_client
+        cl_id = _setup(client)
+        assert client.post(f"/api/cue_lists/{cl_id}/cues/1/suggest_edit",
+                           json={"prompt": "x", "source": "magic"}).status_code == 400
+
+
+def test_context_carries_library_colours(flask_client, provider):
+    client, _ = flask_client
+    script, sent = provider
+    cl_id = _setup(client)
+    _ok(client.post("/api/effects", json={"name": "Drift", "type": "color_cycle",
+                                          "colors": ["#0040ff", "#00c0ff"], "start": False}))
+    script.append(_tool_use("propose_cue", {"palette": "Ice", "summary": "x"}))
+    _ok(client.post(f"/api/cue_lists/{cl_id}/cues/1/suggest_edit", json={"prompt": "ice"}))
+    ctx = json.loads(sent[0]["payload"]["messages"][0]["content"].split("\n", 1)[1].split("\n\n")[0])
+    drift = next(e for e in ctx["rig"]["effects"] if e["name"] == "Drift")
+    assert drift["colors"] == ["#0040ff", "#00c0ff"] and drift["type"] == "color_cycle"
+    assert {p["name"] for p in ctx["rig"]["palettes"]} == {"Ice", "Ember"}

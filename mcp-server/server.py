@@ -428,7 +428,8 @@ def update_cue_list(
 
 
 @mcp.tool()
-def suggest_cue_edit(cue_list: str, cue: int, prompt: str, song: dict | None = None) -> dict:
+def suggest_cue_edit(cue_list: str, cue: int, prompt: str, source: str = "any",
+                     song: dict | None = None) -> dict:
     """Ask the AI to change one cue of a cue list: "colder and sudden",
     "a slow red pulse", "fade in over the build". It picks an existing
     scene, palette, effect or chase, or makes a palette or effect, and
@@ -439,10 +440,12 @@ def suggest_cue_edit(cue_list: str, cue: int, prompt: str, song: dict | None = N
         cue_list: Name or numeric ID.
         cue:      The cue's number in time order, from 1.
         prompt:   What the cue should do instead.
+        source:   "existing" (only what's in the library), "new" (make a
+                  palette or effect for it) or "any" (the AI decides).
         song:     Optional {"tempo_bpm", "section", "moments": [{"kind",
                   "at_ms", "what"}]} describing the music around the cue.
     """
-    payload: dict[str, Any] = {"prompt": prompt}
+    payload: dict[str, Any] = {"prompt": prompt, "source": source}
     if song:
         payload["song"] = song
     return _post(f"/api/cue_lists/{_q(cue_list)}/cues/{int(cue) - 1}/suggest_edit", payload, timeout=300)
