@@ -20,6 +20,12 @@ test('isTypingTarget: text fields, selects and contenteditable keep their keys',
     assert.equal(TK.isTypingTarget({ tagName: 'DIV', isContentEditable: true }), true);
 });
 
+test('isTypingTarget: custom dropdowns (combobox / listbox) keep their keys', () => {
+    assert.equal(TK.isTypingTarget({ tagName: 'BUTTON', getAttribute: n => (n === 'role' ? 'combobox' : null) }), true);
+    assert.equal(TK.isTypingTarget({ tagName: 'DIV', role: 'listbox' }), true);
+    assert.equal(TK.isTypingTarget({ tagName: 'BUTTON', getAttribute: () => null }), false);
+});
+
 test('isTypingTarget: buttons, sliders and the page are not typing', () => {
     assert.equal(TK.isTypingTarget(null), false);
     assert.equal(TK.isTypingTarget({ tagName: 'BODY' }), false);

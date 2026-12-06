@@ -4548,8 +4548,10 @@ def list_scenes():
             try:
                 elem = elems_by_id.get(s["id"])
                 s["swatch"] = _get_scene_swatch(s["id"], elem, mtime, fixtures=fixtures) if elem is not None else None
+                s["colors"] = _get_scene_colors(s["id"], elem, mtime, fixtures=fixtures) if elem is not None else []
             except Exception:
                 s["swatch"] = None
+                s["colors"] = []
             s["fade_ms"] = _scene_fade_in_ms(elem) if elem is not None else 0
         return jsonify({"scenes": scenes})
     except Exception as e:
@@ -5830,19 +5832,66 @@ def _scene_value_breakdown(scene_root, fixtures=None) -> list:
     return out
 
 
+def _rgb_hex(rgb) -> str | None:
+    """(r, g, b) as "#rrggbb", or None for no colour."""
+    if not rgb:
+        return None
+    return "#" + "".join(f"{max(0, min(255, int(v))):02x}" for v in rgb[:3])
+
+
+def _scene_colors(scene_root, fixtures=None) -> list:
+    """The colour a scene gives each fixture it sets, in workspace order:
+    "#rrggbb", or None for a fixture whose levels carry no colour."""
+    breakdown = _scene_value_breakdown(scene_root, fixtures=fixtures)
+    return [_rgb_hex(_fixture_values_to_rgb(fix["channels"])) for fix in breakdown]
+
+
+def _palette_colors(values: dict, fixtures: list, channel_info_fn) -> list:
+    """The colour a palette gives each fixture it covers: "#rrggbb", or None
+    when the levels it sets on that fixture carry no colour.
+
+    *values* is the palette's {"absolute channel": level}. Only the channels
+    the palette sets count, so a colour palette without a dimmer shows its
+    colour at full, and an intensity palette shows as grey at its level.
+    Fixtures it doesn't touch are left out."""
+    lookup = {}
+    for k, v in (values or {}).items():
+        try:
+            lookup[int(k)] = int(v)
+        except (TypeError, ValueError):
+            continue
+    out = []
+    for fixture in fixtures:
+        try:
+            base = int(fixture.get("universe", 0)) * 512 + int(fixture.get("address", 0))
+        except (TypeError, ValueError):
+            continue
+        channels = []
+        for ci in channel_info_fn(fixture):
+            ch = base + int(ci.get("offset", 0)) + 1
+            if ch in lookup:
+                channels.append({"offset": ci.get("offset", 0), "role": ci.get("role"), "value": lookup[ch]})
+        if channels:
+            out.append(_rgb_hex(_fixture_values_to_rgb(channels)))
+    return out
+
+
 def _scene_swatch_svg(scene_root, fixtures=None) -> str:
     """Return a data:image/svg+xml URI with one color band per fixture.
 
     Falls back to a dark neutral strip when no color roles are resolvable.
     """
-    breakdown = _scene_value_breakdown(scene_root, fixtures=fixtures)
-    if not breakdown:
+    colors = _scene_colors(scene_root, fixtures=fixtures)
+    if not colors:
         return _neutral_swatch_svg()
 
     bands = []
-    for fix in breakdown:
-        rgb = _fixture_values_to_rgb(fix["channels"])
-        bands.append(f"rgb({rgb[0]},{rgb[1]},{rgb[2]})" if rgb else "rgb(34,34,34)")
+    for hexcol in colors:
+        if hexcol:
+            r, g, b = (int(hexcol[i:i + 2], 16) for i in (1, 3, 5))
+            bands.append(f"rgb({r},{g},{b})")
+        else:
+            bands.append("rgb(34,34,34)")
 
     n = len(bands)
     bw = 100.0 / n
@@ -5881,6 +5930,19 @@ def _get_scene_swatch(scene_id: int, scene_elem, workspace_mtime: float, fixture
         except Exception:
             _scene_swatch_cache[scene_id] = None
     return _scene_swatch_cache[scene_id]
+
+
+def _get_scene_colors(scene_id: int, scene_elem, workspace_mtime: float, fixtures=None) -> list:
+    """Cached _scene_colors for a scene; shares the swatch cache and its
+    invalidation (the workspace changing, or a scene being saved)."""
+    _get_scene_swatch(scene_id, scene_elem, workspace_mtime, fixtures=fixtures)
+    key = ("colors", scene_id)
+    if key not in _scene_swatch_cache:
+        try:
+            _scene_swatch_cache[key] = _scene_colors(scene_elem, fixtures=fixtures)
+        except Exception:
+            _scene_swatch_cache[key] = []
+    return _scene_swatch_cache[key]
 
 
 @app.route("/api/scenes/<scene_id>", methods=["GET"])
@@ -8146,11 +8208,67 @@ async def _mock_chase_run(function_id: int, chase_info: dict, gen: int) -> None:
 # ------------------------------- endpoints ----------------------------------
 
 
+def _dominant_color(colors: list) -> str | None:
+    """The colour most of a look's fixtures show ("#rrggbb"), first seen on a
+    tie; None when every fixture is dark or has no colour."""
+    counts: dict = {}
+    for c in colors or []:
+        if c and c != "#000000":
+            counts[c] = counts.get(c, 0) + 1
+    if not counts:
+        return None
+    best = max(counts.values())
+    return next(c for c in counts if counts[c] == best)
+
+
+def _chase_step_colors(chase_element, scene_elems: dict, workspace_mtime: float, fixtures: list) -> list:
+    """One colour per chase step, in step order: the main colour of the
+    step's scene (None for a dark step or a scene that no longer exists)."""
+    steps = []
+    for step in _find_children(chase_element, "Step"):
+        number = step.get("Number", "0")
+        scene_id = (step.get("Values") or (step.text or "")).strip()
+        steps.append((int(number) if number.isdigit() else 0, scene_id))
+    steps.sort(key=lambda x: x[0])
+    out = []
+    for _n, scene_id in steps:
+        sid = int(scene_id) if scene_id.isdigit() else scene_id
+        elem = scene_elems.get(sid)
+        colors = _get_scene_colors(sid, elem, workspace_mtime, fixtures=fixtures) if elem is not None else []
+        out.append(_dominant_color(colors))
+    return out
+
+
 @app.route("/api/chases", methods=["GET"])
 def list_chases():
-    """List all chases (Chaser functions) in the loaded workspace."""
+    """List all chases (Chaser functions) in the loaded workspace.
+
+    ?colors=1 adds "colors" to each chase: one "#rrggbb" (or null) per step,
+    for the swatch pickers. Off by default: tap tempo fetches this list on
+    every tap."""
     try:
-        return jsonify({"chases": get_workspace_chases()})
+        chases = get_workspace_chases()
+        if request.args.get("colors") and chases:
+            root = _workspace_root()
+            engine = _engine_element(root)
+            fixtures = get_workspace_fixtures(root=root)
+            try:
+                mtime = WORKSPACE_PATH.stat().st_mtime
+            except OSError:
+                mtime = 0.0
+            scene_elems = dict(_iter_scene_functions(engine)) if engine is not None else {}
+            funcs = {}
+            for func in (_engine_functions(engine) if engine is not None else []):
+                if func.get("Type") == "Chaser":
+                    fid = func.get("ID", "")
+                    funcs[int(fid) if fid.isdigit() else fid] = func
+            for c in chases:
+                try:
+                    func = funcs.get(c["id"])
+                    c["colors"] = _chase_step_colors(func, scene_elems, mtime, fixtures) if func is not None else []
+                except Exception:
+                    c["colors"] = []
+        return jsonify({"chases": chases})
     except Exception as e:
         return jsonify({"error": str(e), "chases": []}), 500
 
@@ -11576,7 +11694,18 @@ def _palette_stacks() -> list:
 @app.route("/api/palettes", methods=["GET"])
 def list_palettes():
     stacks = _palette_stacks()
-    return jsonify({"palettes": [palettes.public(p, stacks) for p in _load_palettes()["palettes"]]})
+    out = [palettes.public(p, stacks) for p in _load_palettes()["palettes"]]
+    # Each palette's colour per fixture it covers, for the swatch pickers.
+    try:
+        fixtures = get_workspace_fixtures()
+    except Exception:
+        fixtures = []
+    for p in out:
+        try:
+            p["colors"] = _palette_colors(p.get("values") or {}, fixtures, _fixture_channels_info)
+        except Exception:
+            p["colors"] = []
+    return jsonify({"palettes": out})
 
 
 @app.route("/api/palettes", methods=["POST"])
