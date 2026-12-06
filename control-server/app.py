@@ -8817,12 +8817,17 @@ def list_cue_lists():
 
 @app.route("/api/cue_lists/active", methods=["GET"])
 def list_active_cue_lists():
-    """List only cue lists that are currently playing, with elapsed time."""
+    """List only cue lists that are currently playing, with elapsed time.
+
+    Every open Show tab polls this, so when nothing is playing it answers
+    without reading the cue list file off the SD card."""
+    with _active_cue_lists_lock:
+        snapshot = dict(_active_cue_lists)
+    if not snapshot:
+        return jsonify({"active": []})
     data = _load_cue_lists()
     by_id = {cl["id"]: cl for cl in data["cue_lists"]}
     active = []
-    with _active_cue_lists_lock:
-        snapshot = dict(_active_cue_lists)
     for cl_id, runtime in snapshot.items():
         cl = by_id.get(cl_id)
         if cl is None:

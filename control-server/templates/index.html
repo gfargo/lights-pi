@@ -4158,9 +4158,10 @@
             const tick = async () => {
                 if (stopped) return;
                 if (!document.hidden) { try { await fn(); } catch (e) { /* next tick retries */ } }
-                if (!stopped) timer = setTimeout(tick, document.hidden ? Math.max(ms, 1000) : ms);
+                const next = typeof ms === 'function' ? ms() : ms;
+                if (!stopped) timer = setTimeout(tick, document.hidden ? Math.max(next, 1000) : next);
             };
-            timer = setTimeout(tick, ms);
+            timer = setTimeout(tick, typeof ms === 'function' ? ms() : ms);
             return { stop() { stopped = true; clearTimeout(timer); timer = null; } };
         }
 
@@ -5241,14 +5242,36 @@
         let cueListBuilderCues = [];
         let activeCueListsPoll = null;
 
+        /* One status poll for the Show tab: the "playing" banner, the list
+           rows and an open timeline's playhead all come from
+           /api/cue_lists/active. Every second while something plays, every
+           5 s when nothing does, and no requests at all when the Show tab
+           isn't showing or the page is hidden. kickCueListPoll() asks
+           straight away (after Go, say). */
+        const CUE_POLL_PLAYING_MS = 1000, CUE_POLL_IDLE_MS = 5000;
         function ensureCueListPolling() {
-            // Poll active cue lists every 1s while on the cuelists tab to update
-            // elapsed time + cues_fired indicators.
             if (activeCueListsPoll) return;
-            activeCueListsPoll = setInterval(() => {
-                if (currentTab === 'cuelists') refreshActiveCueLists();
-            }, 1000);
+            kickCueListPoll(CUE_POLL_IDLE_MS);
         }
+        // A kick starts a new round: an answer still in flight from the
+        // previous round neither reschedules (that would run two loops) nor
+        // moves the playhead (it may predate the Go that kicked).
+        let cuePollRound = 0;
+        function kickCueListPoll(ms = 0) {
+            cuePollRound += 1;
+            clearTimeout(activeCueListsPoll);
+            activeCueListsPoll = setTimeout(cueListPollTick, ms);
+        }
+        async function cueListPollTick() {
+            const round = cuePollRound;
+            let playing = false;
+            if (currentTab === 'cuelists' && !document.hidden) playing = await refreshActiveCueLists();
+            if (round !== cuePollRound) return;
+            activeCueListsPoll = setTimeout(cueListPollTick, playing ? CUE_POLL_PLAYING_MS : CUE_POLL_IDLE_MS);
+        }
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden && activeCueListsPoll && currentTab === 'cuelists') kickCueListPoll(0);
+        });
 
         /* ══════════════════════════════════════════════════════════════
            Cue stacks (#140): numbered cues fired by hand with GO. The list
@@ -5552,7 +5575,7 @@
                 stkRender();
                 stkRenderState();
                 if (stkPoll) stkPoll.stop();
-                stkPoll = makePoller(stkPollState, 400);
+                stkPoll = makePoller(stkPollState, stkPollMs);
             } catch (e) { alert('Could not open the cue stack: ' + e.message); }
         }
 
@@ -5837,6 +5860,13 @@
         function stkRelease() { stkTransport('release'); }
         function stkJump(i) { stkTransport('go', { cue: stk.cues[i].id }); }
 
+        // Fast while a fade, delay or follow is running so the bar moves;
+        // between cues 1.5 s is enough to notice a GO from another device.
+        function stkPollMs() {
+            const s = stk && stk.state;
+            return s && (s.fade || s.following) ? 400 : 1500;
+        }
+
         async function stkPollState() {
             if (!stk || currentTab !== 'cuelists') return;
             try {
@@ -5915,14 +5945,18 @@
             } catch (e) { console.error(e); }
         }
 
+        // Returns true while any cue list is playing.
         async function refreshActiveCueLists() {
+            const round = cuePollRound;
             try {
                 const r = await fetch('/api/cue_lists/active');
                 const data = await r.json();
+                if (round === cuePollRound) tlApplyActive(data.active || []);
                 const banner = document.getElementById('cuelistsActive');
                 if (!data.active || !data.active.length) {
                     banner.style.display = 'none';
-                    return;
+                    document.querySelectorAll('[id^="cl-row-"].playing').forEach(row => row.classList.remove('playing'));
+                    return false;
                 }
                 banner.style.display = 'block';
                 banner.innerHTML = data.active.map(a => {
@@ -5943,7 +5977,8 @@
                     if (banner_active_ids.has(id)) row.classList.add('playing');
                     else row.classList.remove('playing');
                 });
-            } catch (e) { /* silent */ }
+                return true;
+            } catch (e) { return !!(tl && tl.runtime); }
         }
 
         function formatMs(ms) {
@@ -6751,7 +6786,7 @@
                 tl.runtime = { elapsed: 0, at: performance.now(), running: true };
                 tlSetStatus('Playing from the top.');
                 tlPlaceTransport(); tlAnimate();
-                clearTimeout(tlPollTimer); tlPollTimer = setTimeout(tlPollRuntime, 300);
+                kickCueListPoll(300);
             } catch (e) { tlSetStatus('Go failed: ' + e.message, true); }
         }
 
@@ -6766,6 +6801,7 @@
                 tl.runtime = { elapsed: data.runtime.elapsed_ms, at: performance.now(), running: true, paused: data.runtime.paused };
                 tlSetStatus(`Jumped to ${tlFormat(at)}.`);
                 tlPlaceTransport(); tlAnimate();
+                kickCueListPoll(300);
                 return;
             }
             if (tl.dirty) { if (!(await saveTimeline())) return; }
@@ -6777,7 +6813,7 @@
                 tl.runtime = { elapsed: at, at: performance.now(), running: true, paused: false };
                 tlSetStatus(`Playing from ${tlFormat(at)}.`);
                 tlPlaceTransport(); tlAnimate();
-                clearTimeout(tlPollTimer); tlPollTimer = setTimeout(tlPollRuntime, 300);
+                kickCueListPoll(300);
             } catch (e) { tlSetStatus('Go failed: ' + e.message, true); }
         }
 
@@ -6790,6 +6826,7 @@
             tl.runtime = { elapsed: data.runtime.elapsed_ms, at: performance.now(), running: true, paused: data.runtime.paused };
             tlSetStatus(op === 'pause' ? `Paused at ${tlFormat(data.runtime.elapsed_ms)}. The lights hold.` : 'Playing.');
             tlPlaceTransport(); tlAnimate();
+            kickCueListPoll(300);
         }
 
         async function timelineStop() {
@@ -6798,26 +6835,20 @@
             tl.runtime = null;
             tlPlaceTransport();
             tlSetStatus('Stopped. The lights hold the last cue.');
+            kickCueListPoll(300);
         }
 
-        let tlPollTimer = null;
-        async function tlPollRuntime() {
-            clearTimeout(tlPollTimer);
+        // The open timeline's playhead, from the Show tab's shared status
+        // poll (it used to fetch the whole cue list every second).
+        function tlPollRuntime() { kickCueListPoll(0); }
+        function tlApplyActive(active) {
             if (!tl) return;
-            const id = tl.id;
-            try {
-                if (currentTab === 'cuelists' && !document.hidden) {
-                    const r = await fetch(`/api/cue_lists/${id}`);
-                    const data = await r.json();
-                    if (tl && tl.id === id && data.success) {
-                        const rt = data.cue_list.runtime || {};
-                        tl.runtime = rt.running ? { elapsed: rt.elapsed_ms, at: performance.now(), running: true, paused: !!rt.paused } : null;
-                        tlPlaceTransport();
-                        if (tl.runtime) tlAnimate();
-                    }
-                }
-            } catch (e) { /* keep polling */ }
-            if (tl) tlPollTimer = setTimeout(tlPollRuntime, 1000);
+            const a = active.find(x => x.id === tl.id);
+            const was = tl.runtime;
+            tl.runtime = a ? { elapsed: a.elapsed_ms, at: performance.now(), running: true, paused: !!a.paused } : null;
+            if (!was && !tl.runtime) return;
+            tlPlaceTransport();
+            if (tl.runtime) tlAnimate();
         }
 
         function tlElapsed() {
