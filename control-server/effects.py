@@ -477,6 +477,25 @@ def frame(effect: dict, plan: list, base: dict, cycles: float) -> dict:
     return out
 
 
+RAINBOW_SWATCH = ["#ff0000", "#ffff00", "#00ff00", "#00ffff", "#0000ff", "#ff00ff"]
+
+
+def swatch_colors(effect: dict, palette_color=None) -> list:
+    """The colours an effect runs through, for the swatch pickers: a
+    two-colour fade's pair, a colour cycle's colours in order (a palette
+    step as *palette_color(ref)*, "#rrggbb" or None), a rainbow's hue sweep.
+    Dimmer effects carry no colour: []."""
+    etype = effect.get("type")
+    if etype == "rainbow":
+        return list(RAINBOW_SWATCH)
+    if etype == "color_cycle" and effect.get("palettes"):
+        return [palette_color(ref) if palette_color else None for ref in effect["palettes"]]
+    if etype in ("two_color", "color_cycle"):
+        return ["#{:02x}{:02x}{:02x}".format(*rgb) if (rgb := _hex(c)) else None
+                for c in effect.get("colors") or []]
+    return []
+
+
 def public(effect: dict, running: bool = False) -> dict:
     return {**effect, "type_label": TYPES.get(effect["type"], effect["type"]), "running": running,
             "osc": f"/effect/{slug(effect['name'])}"}

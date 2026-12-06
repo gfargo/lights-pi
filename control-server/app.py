@@ -11526,9 +11526,36 @@ def _fx_state() -> dict:
 
 @app.route("/api/effects", methods=["GET"])
 def list_effects():
+    """Saved effects, with whether each is running. ?colors=1 adds "swatch"
+    to each: the colours it runs through (effects.swatch_colors), for the
+    swatch pickers. Not "colors": that's an effect's own setting."""
     running = set(_fx_running)
-    return jsonify({"effects": [effects.public(e, e["id"] in running) for e in _load_effects()["effects"]],
-                    "types": effects.TYPES, **_fx_state()})
+    out = [effects.public(e, e["id"] in running) for e in _load_effects()["effects"]]
+    if request.args.get("colors"):
+        cache: dict = {}
+        fixtures: list = []   # loaded once, on the first palette step
+
+        def palette_color(ref):
+            if ref not in cache:
+                try:
+                    found, _missing = _resolve_palettes([ref])
+                    if not found:
+                        cache[ref] = None
+                        return None
+                    if not fixtures:
+                        fixtures.extend(get_workspace_fixtures())
+                    values = found[0].get("values") or {}
+                    cache[ref] = _dominant_color(_palette_colors(values, fixtures, _fixture_channels_info))
+                except Exception:
+                    cache[ref] = None
+            return cache[ref]
+
+        for e in out:
+            try:
+                e["swatch"] = effects.swatch_colors(e, palette_color)
+            except Exception:
+                e["swatch"] = []
+    return jsonify({"effects": out, "types": effects.TYPES, **_fx_state()})
 
 
 @app.route("/api/effects/<ref>", methods=["GET"])

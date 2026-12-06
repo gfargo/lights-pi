@@ -2831,7 +2831,7 @@
                 </div>
                 <p class="hint">Step a chase at the detected BPM instead of its fixed speed.</p>
                 <div class="tool-actions" style="flex-wrap:wrap;gap:0.5rem;">
-                    <select id="audioChaseSelect" class="field-input" style="flex:1;min-width:10rem;">
+                    <select id="audioChaseSelect" class="field-input" data-swatch="step" aria-label="Chase to step at the detected BPM" style="flex:1;min-width:10rem;">
                         <option value="">— pick a chase —</option>
                     </select>
                     <button class="btn-secondary" onclick="stopAudioChase()">Stop</button>
@@ -2883,11 +2883,11 @@
                         </div>
                         <div data-for="scene">
                             <label class="field-label" for="midiScene">Scene</label>
-                            <select class="field-input" id="midiScene"></select>
+                            <select class="field-input" id="midiScene" data-swatch></select>
                         </div>
                         <div data-for="chase_toggle">
                             <label class="field-label" for="midiChase">Chase</label>
-                            <select class="field-input" id="midiChase"></select>
+                            <select class="field-input" id="midiChase" data-swatch="step"></select>
                         </div>
                         <div data-for="stack_go stack_back">
                             <label class="field-label" for="midiStack">Cue stack</label>
@@ -2895,7 +2895,7 @@
                         </div>
                         <div data-for="effect_toggle">
                             <label class="field-label" for="midiEffect">Effect</label>
-                            <select class="field-input" id="midiEffect"></select>
+                            <select class="field-input" id="midiEffect" data-swatch="colour"></select>
                         </div>
                         <label class="field-label" for="midiName">Name <span class="field-hint">optional</span></label>
                         <input class="field-input" id="midiName" maxlength="60" placeholder="Front wash">
@@ -5590,6 +5590,8 @@
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = [...sel.classList].filter(c => c !== 'sw-native').concat('sw-trigger').join(' ');
+            // Inline layout (flex:1 in a toolbar row) moves to the button the user sees.
+            if (sel.getAttribute('style')) btn.setAttribute('style', sel.getAttribute('style'));
             btn.setAttribute('role', 'combobox');
             btn.setAttribute('aria-haspopup', 'listbox');
             btn.setAttribute('aria-expanded', 'false');
@@ -6040,7 +6042,7 @@
             try {
                 if (!allScenesData.length) { try { await loadScenes(); } catch (e) { /* names still show */ } }
                 if (!allPalettes.length) await loadPalettes();
-                try { stkEffects = ((await fetch('/api/effects').then(x => x.json())).effects) || []; } catch (e) { stkEffects = []; }
+                try { stkEffects = ((await fetch('/api/effects?colors=1').then(x => x.json())).effects) || []; } catch (e) { stkEffects = []; }
                 const d = await fetch(`/api/cue_stacks/${id}`).then(r => r.json());
                 if (!d.success) { alert(d.error || 'Could not open the cue stack'); return; }
                 stk = { id: d.cue_stack.id, name: d.cue_stack.name, cues: d.cue_stack.cues.map(c => ({ ...c })), dirty: false, state: d.state };
@@ -6136,16 +6138,16 @@
         function stkEffectFields(c) {
             const start = c.effects_start || [];
             const stop = c.effects_stop || [];
-            const opt = (name, sel) => `<option value="${escHtml(name)}"${sel ? ' selected' : ''}>${escHtml(name)}</option>`;
+            const opt = (e, sel) => `<option value="${escHtml(e.name)}"${swOptColors(e.swatch)}${sel ? ' selected' : ''}>${escHtml(e.name)}</option>`;
             const startOpts = ['<option value="">nothing</option>']
                 .concat(start.length > 1 ? [`<option value="__keep" selected>${escHtml(start.join(', '))}</option>`] : [])
-                .concat(stkEffects.map(e => opt(e.name, start.length === 1 && start[0].toLowerCase() === e.name.toLowerCase())));
+                .concat(stkEffects.map(e => opt(e, start.length === 1 && start[0].toLowerCase() === e.name.toLowerCase())));
             const stopOpts = ['<option value="">nothing</option>', `<option value="all"${stop === 'all' ? ' selected' : ''}>all effects</option>`]
                 .concat(Array.isArray(stop) && stop.length > 1 ? [`<option value="__keep" selected>${escHtml(stop.join(', '))}</option>`] : [])
-                .concat(stkEffects.map(e => opt(e.name, Array.isArray(stop) && stop.length === 1 && stop[0].toLowerCase() === e.name.toLowerCase())));
+                .concat(stkEffects.map(e => opt(e, Array.isArray(stop) && stop.length === 1 && stop[0].toLowerCase() === e.name.toLowerCase())));
             const fx = stkEffects.length ? `
-                <label class="stk-f"><span>On GO, start effect</span><select class="field-input" data-k="effects_start">${startOpts.join('')}</select></label>
-                <label class="stk-f"><span>and stop</span><select class="field-input" data-k="effects_stop">${stopOpts.join('')}</select></label>` : '';
+                <label class="stk-f"><span>On GO, start effect</span><select class="field-input" data-k="effects_start" data-swatch="colour">${startOpts.join('')}</select></label>
+                <label class="stk-f"><span>and stop</span><select class="field-input" data-k="effects_stop" data-swatch="colour">${stopOpts.join('')}</select></label>` : '';
             return `<div class="stk-fx">${fx}
                 <label class="stk-f"><span>Audio react</span><select class="field-input" data-k="audio_react">${stkAudioOptions(c)}</select></label>
             </div>`;
@@ -6836,7 +6838,7 @@
                 if (!data.success) { alert(data.error || 'Could not open the timeline'); return; }
                 if (!allScenesData.length) { try { await loadScenes(); } catch (e) { /* names still show */ } }
                 if (!allPalettes.length) { try { await loadPalettes(); } catch (e) { /* palettes optional */ } }
-                try { tlEffects = ((await fetch('/api/effects').then(x => x.json())).effects) || []; } catch (e) { tlEffects = []; }
+                try { tlEffects = ((await fetch('/api/effects?colors=1').then(x => x.json())).effects) || []; } catch (e) { tlEffects = []; }
                 tl = {
                     id: data.cue_list.id,
                     name: data.cue_list.name,
@@ -7155,7 +7157,7 @@
             const sceneOpts = allScenesData.map(s => `<option value="${escHtml(s.name)}"${swOptColors(s.colors)} ${s.name === cue.parameters.scene ? 'selected' : ''}>${escHtml(s.name)}</option>`).join('');
             const actionText = kind === 'action' ? tlCueLabel(cue) : '';
             const palOpts = allPalettes.map(p => `<option value="${escHtml(p.name)}"${swOptColors(p.colors)} ${p.name === cue.parameters.palette ? 'selected' : ''}>${escHtml(p.name)}</option>`).join('');
-            const fxOpts = (tlEffects || []).map(e => `<option value="${escHtml(e.name)}" ${e.name === cue.parameters.effect ? 'selected' : ''}>${escHtml(e.name)}</option>`).join('');
+            const fxOpts = (tlEffects || []).map(e => `<option value="${escHtml(e.name)}"${swOptColors(e.swatch)} ${e.name === cue.parameters.effect ? 'selected' : ''}>${escHtml(e.name)}</option>`).join('');
             const value = kind === 'scene'
                 ? `<select id="tlInsValue" class="field-input" data-swatch onchange="timelineEditValue(this.value)"><option value="">— pick a scene —</option>${sceneOpts}</select>`
                 : kind === 'chase'
@@ -7163,9 +7165,9 @@
                     : kind === 'palette'
                         ? `<select id="tlInsValue" class="field-input" data-swatch onchange="timelineEditValue(this.value)"><option value="">— pick a palette —</option>${palOpts}</select>`
                         : kind === 'effect_start'
-                            ? `<select id="tlInsValue" class="field-input" onchange="timelineEditValue(this.value)"><option value="">— pick an effect —</option>${fxOpts}</select>`
+                            ? `<select id="tlInsValue" class="field-input" data-swatch="colour" onchange="timelineEditValue(this.value)"><option value="">— pick an effect —</option>${fxOpts}</select>`
                             : kind === 'effect_stop'
-                                ? `<select id="tlInsValue" class="field-input" onchange="timelineEditValue(this.value)"><option value="">All effects</option>${fxOpts}</select>`
+                                ? `<select id="tlInsValue" class="field-input" data-swatch="colour" onchange="timelineEditValue(this.value)"><option value="">All effects</option>${fxOpts}</select>`
                                 : kind === 'audio'
                                     ? `<select id="tlInsValue" class="field-input" onchange="timelineEditValue(this.value)">${stkAudioOptions({ audio_react: cue.parameters }, true)}</select>`
                                     : kind === 'audio_stop'
@@ -7350,7 +7352,7 @@
             } else {
                 tl.ask.result = data;
                 tlSetStatus(data.changes.length ? 'Proposal ready: Apply keeps it as one undo step.' : 'The AI kept the cue as it is.');
-                if ((data.created || []).length) { loadPalettes(); fetch('/api/effects').then(x => x.json()).then(d => { tlEffects = d.effects || []; }).catch(() => {}); }
+                if ((data.created || []).length) { loadPalettes(); fetch('/api/effects?colors=1').then(x => x.json()).then(d => { tlEffects = d.effects || []; }).catch(() => {}); }
             }
             tlRenderInspector();
         }
@@ -8025,7 +8027,9 @@
             const list = type === 'scene' ? allScenesData : type === 'palette' ? allPalettes : (type === 'effect' || type === 'stop_effect') ? (tlEffects || []) : null;
             if (!list) return '';
             const first = type === 'stop_effect' ? '<option value="">All effects</option>' : `<option value="">— pick ${type === 'effect' ? 'an effect' : 'a ' + type} —</option>`;
-            return first + list.map(x => `<option value="${escHtml(x.name)}"${swOptColors(x.colors)} ${x.name === value ? 'selected' : ''}>${escHtml(x.name)}</option>`).join('');
+            // Effects carry their picker colours as "swatch" ("colors" is an effect setting).
+            const fx = type === 'effect' || type === 'stop_effect';
+            return first + list.map(x => `<option value="${escHtml(x.name)}"${swOptColors(fx ? x.swatch : x.colors)} ${x.name === value ? 'selected' : ''}>${escHtml(x.name)}</option>`).join('');
         }
 
         // One layer's controls. Numbers are stored as ms; fades are typed in seconds.
@@ -8040,7 +8044,8 @@
                 return `<label>${label} <input class="field-input" inputmode="decimal" value="${shown}" onchange="tlSugLayerSet(${at},'${field}',${parse})">${unit ? ' ' + unit : ''}</label>`;
             };
             if (['scene', 'palette', 'effect', 'stop_effect'].includes(layer.type)) {
-                const swatch = layer.type === 'scene' || layer.type === 'palette' ? ' data-swatch' : '';
+                const swatch = layer.type === 'scene' || layer.type === 'palette' ? ' data-swatch'
+                    : layer.type === 'effect' || layer.type === 'stop_effect' ? ' data-swatch="colour"' : '';
                 parts.push(`<select class="field-input sug-value"${swatch} aria-label="${SUG_KINDS[kind].label} layer ${i + 1}: which" onchange="tlSugLayerSet(${at},'value',this.value)">${tlSugValueOptions(layer.type, layer.value)}</select>`);
             }
             if (layer.type === 'scene' || layer.type === 'palette') parts.push(isBuild ? '<span>fades over the build</span>' : num('fade_ms', layer.fade_ms || 0, 's', 'Fade', 's'));
@@ -10109,11 +10114,11 @@
                     fetch('/api/midi/mappings').then(r => r.json()),
                     fetch('/api/fixtures').then(r => r.json()),
                     fetch('/api/scenes').then(r => r.json()),
-                    fetch('/api/chases').then(r => r.json()),
+                    fetch('/api/chases?colors=1').then(r => r.json()),
                     fetch('/api/cue_stacks').then(r => r.json()).catch(() => ({})),
                 ]);
                 midi.stacks = st.cue_stacks || [];
-                midi.effects = ((await fetch('/api/effects').then(r => r.json()).catch(() => ({}))).effects) || [];
+                midi.effects = ((await fetch('/api/effects?colors=1').then(r => r.json()).catch(() => ({}))).effects) || [];
                 midi.mappings = m.mappings || [];
                 midi.fixtures = f.fixtures || [];
                 midi.scenes = s.scenes || s || [];
@@ -10247,20 +10252,23 @@
             document.getElementById('midiOutMin').value = action.out_min ?? 0;
             document.getElementById('midiOutMax').value = action.out_max ?? 255;
             document.getElementById('midiScene').innerHTML = midi.scenes.length
-                ? midi.scenes.map(s => `<option value="${s.id}">${escHtml(s.name)}</option>`).join('')
+                ? midi.scenes.map(s => `<option value="${s.id}"${swOptColors(s.colors)}>${escHtml(s.name)}</option>`).join('')
                 : '<option value="">No scenes yet</option>';
             if (action.scene_id != null) document.getElementById('midiScene').value = String(action.scene_id);
+            swatchPickerRefresh(document.getElementById('midiScene'));
             document.getElementById('midiChase').innerHTML = midi.chases.length
-                ? midi.chases.map(c => `<option value="${c.id}">${escHtml(c.name)}</option>`).join('')
+                ? midi.chases.map(c => `<option value="${c.id}"${swOptColors(c.colors)}>${escHtml(c.name)}</option>`).join('')
                 : '<option value="">No chases yet</option>';
             if (action.chase_id != null) document.getElementById('midiChase').value = String(action.chase_id);
+            swatchPickerRefresh(document.getElementById('midiChase'));
             document.getElementById('midiStack').innerHTML = '<option value="">The active cue stack</option>'
                 + midi.stacks.map(x => `<option value="${x.id}">${escHtml(x.name)}</option>`).join('');
             document.getElementById('midiStack').value = action.stack_id != null ? String(action.stack_id) : '';
             document.getElementById('midiEffect').innerHTML = (midi.effects || []).length
-                ? midi.effects.map(x => `<option value="${x.id}">${escHtml(x.name)}</option>`).join('')
+                ? midi.effects.map(x => `<option value="${x.id}"${swOptColors(x.swatch)}>${escHtml(x.name)}</option>`).join('')
                 : '<option value="">No effects yet (Tools tab)</option>';
             if (action.effect_id != null) document.getElementById('midiEffect').value = String(action.effect_id);
+            swatchPickerRefresh(document.getElementById('midiEffect'));
             document.getElementById('midiName').value = edit.name || '';
             document.getElementById('midiBindError').textContent = '';
             midiSyncBindFields();
@@ -11779,15 +11787,12 @@
             if (_audioInitialized) return;
             _audioInitialized = true;
             fetch('/api/audio').then(r => r.json()).then(_applyAudioState).catch(function() {});
-            fetch('/api/chases').then(r => r.json()).then(function(data) {
+            fetch('/api/chases?colors=1').then(r => r.json()).then(function(data) {
                 const sel = document.getElementById('audioChaseSelect');
                 if (!sel) return;
-                (data.chases || []).forEach(function(ch) {
-                    const opt = document.createElement('option');
-                    opt.value = ch.id;
-                    opt.textContent = ch.name || ('Chase ' + ch.id);
-                    sel.appendChild(opt);
-                });
+                sel.innerHTML = '<option value="">— pick a chase —</option>' +
+                    (data.chases || []).map(ch => `<option value="${escHtml(String(ch.id))}"${swOptColors(ch.colors)}>${escHtml(ch.name || ('Chase ' + ch.id))}</option>`).join('');
+                swatchPickerRefresh(sel);
             }).catch(function() {});
         }
 
