@@ -1238,6 +1238,7 @@
         .rf-legend span { display: inline-flex; align-items: center; gap: 0.35rem; }
         .rf-legend .swatch { width: 10px; height: 10px; display: inline-block; }
         .rf-suggestions { margin-top: 0.75rem; display: flex; flex-direction: column; gap: 0.35rem; }
+        .rf-tx-note { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.5rem; margin: 0 0 0.6rem; }
         .rf-suggestion { font-size: var(--fs-small); color: var(--paper-80); padding: 0.5rem 0.7rem; line-height: 1.45; background: var(--ink); border-left: 2px solid var(--amber-tungsten); }
         .rf-suggestion.transmitter { border-left-color: var(--arc-cyan); color: var(--paper); }
         .rf-ap-list { margin-top: 0.75rem; display: flex; flex-direction: column; gap: 0.2rem; }
@@ -3163,18 +3164,9 @@
                     Surveys WiFi traffic sharing the band with your wireless DMX transmitter. Receiver-side
                     signal isn't observable — this only reports what the Pi's own radio hears. QLC+ has no
                     visibility into this either — DMX addressing and the transmitter's RF channel are
-                    separate layers, so tell us what the transmitter's own display shows for a concrete check.
+                    separate layers, so the scan uses the transmitter channel you set in Settings.
                 </div>
-                <div class="tool-actions" style="margin-bottom:0.6rem;">
-                    <select id="rfTransmitterMode" class="field-input" style="flex:0 0 auto;" onchange="onRfTransmitterModeChange()">
-                        <option value="unknown">Transmitter channel: not set</option>
-                        <option value="auto">Auto (transmitter picks its own channel)</option>
-                        <option value="manual">Manual — channel:</option>
-                    </select>
-                    <select id="rfTransmitterChannel" class="field-input" style="flex:0 0 90px;display:none;"></select>
-                    <button class="btn-secondary btn-tiny" onclick="saveRfSettings()">Save</button>
-                    <span id="rfSettingsSaved" class="field-hint"></span>
-                </div>
+                <p class="field-hint rf-tx-note" id="rfTxNote">Transmitter channel: …</p>
                 <div id="rfScanResult" class="result-bar">Click Scan to survey the band.</div>
                 <div id="rfSpectrum"></div>
                 <div id="rfSuggestions" class="rf-suggestions"></div>
@@ -3278,6 +3270,27 @@
                     <summary>Addresses for this workspace</summary>
                     <div id="oscBook"><p class="hint">Loading…</p></div>
                 </details>
+            </div>
+
+            <div class="tool-panel span-2" data-eyebrow="2.4 GHz, wireless DMX" id="rfSettingsPanel">
+                <div class="tool-header">
+                    <span class="tool-title">Wireless DMX transmitter</span>
+                </div>
+                <div class="field-hint" style="margin-bottom:0.5rem;">
+                    The RF channel your wireless DMX transmitter uses, as its own display shows it. QLC+ can't
+                    see it: DMX addressing and the transmitter's RF channel are separate layers. The RF scan in
+                    Check marks this channel and judges the Wi-Fi interference on it.
+                </div>
+                <div class="tool-actions">
+                    <select id="rfTransmitterMode" class="field-input" style="flex:0 0 auto;" onchange="onRfTransmitterModeChange()" aria-label="Transmitter channel">
+                        <option value="unknown">Transmitter channel: not set</option>
+                        <option value="auto">Auto (transmitter picks its own channel)</option>
+                        <option value="manual">Manual — channel:</option>
+                    </select>
+                    <select id="rfTransmitterChannel" class="field-input" style="flex:0 0 auto;width:6.5rem;display:none;" aria-label="Transmitter channel number"></select>
+                    <button class="btn-secondary btn-tiny" onclick="saveRfSettings()">Save</button>
+                    <span id="rfSettingsSaved" class="field-hint"></span>
+                </div>
             </div>
 
             <div class="tool-panel span-2" data-eyebrow="In-app agent" id="aiModelsPanel">
@@ -3568,7 +3581,7 @@
             else if (tabName === 'midi')   initMidi();
             else if (tabName === 'tools') { populateToolsGroupSelects(); loadEffects(); }
             else if (tabName === 'diag')  { loadPreshow(); loadSnapshots(); loadSystemInfo(); loadResponseTimes(0); loadIntegrity(); loadSystemChecks(); loadVersion(); loadRfSettings(); }
-            else if (tabName === 'settings') { loadWorkspaces(); loadOscStatus(); loadChatToolSettings(); loadAiModels(); }
+            else if (tabName === 'settings') { loadWorkspaces(); loadOscStatus(); loadRfSettings(); loadChatToolSettings(); loadAiModels(); }
             else if (tabName === 'chat')  { renderChatHistory(); loadConversations(); loadChatToolsBadge(); }
             if (tabName === 'settings') startOscPolling(); else stopOscPolling();
 
@@ -10874,9 +10887,26 @@
                 modeSel.value = (t && t.mode) || 'unknown';
                 if (t && t.mode === 'manual' && t.channel) chSel.value = String(t.channel);
                 onRfTransmitterModeChange();
+                renderRfTxNote(t);
             } catch (e) {
                 // Non-fatal — form just stays at defaults.
             }
+        }
+
+        // The RF scan panel (Check) shows the setting; it's changed in Settings.
+        function renderRfTxNote(t) {
+            const el = document.getElementById('rfTxNote');
+            if (!el) return;
+            const what = !t || !t.mode || t.mode === 'unknown' ? 'not set, so the scan can’t judge your channel'
+                : t.mode === 'auto' ? 'Auto (the transmitter picks its own)'
+                : `CH${String(t.channel).padStart(2, '0')}`;
+            el.innerHTML = `Transmitter channel: ${escHtml(what)}. <button type="button" class="btn-ghost btn-tiny" onclick="openRfSettings()">Change in Settings</button>`;
+        }
+
+        function openRfSettings() {
+            switchTab('settings');
+            const panel = document.getElementById('rfSettingsPanel');
+            if (panel) requestAnimationFrame(() => panel.scrollIntoView({ block: 'start' }));
         }
 
         async function saveRfSettings() {
@@ -10892,6 +10922,7 @@
                 });
                 const data = await r.json();
                 savedEl.textContent = data.success ? '✓ saved' : `✗ ${data.error || 'failed'}`;
+                if (data.success) renderRfTxNote({ mode, channel });
             } catch (e) {
                 savedEl.textContent = `✗ ${e.message}`;
             }
