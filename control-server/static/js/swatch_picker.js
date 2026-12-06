@@ -183,5 +183,28 @@
         return `${list.length} ${noun}${list.length === 1 ? '' : 's'}: ${names.join(', ')}`;
     }
 
-    return { normHex, luminance, isDim, chips, encode, decode, moveIndex, typeahead, colorName, describe, OFF };
+    /*
+     * Live colours by fixture id, from /api/stage/colors' fixtures
+     * ({id, rgb: [r, g, b] | null, level}). A fixture with no colour channels
+     * shows as grey at its level, so a lit dimmer-only light still reads as
+     * on; an unlit one is '#000000' (an 'off' chip).
+     */
+    function liveColors(fixtures) {
+        const hex2 = v => Math.max(0, Math.min(255, Math.round(Number(v) || 0))).toString(16).padStart(2, '0');
+        const out = new Map();
+        for (const f of Array.isArray(fixtures) ? fixtures : []) {
+            if (!f || f.id == null) continue;
+            const rgb = Array.isArray(f.rgb) && f.rgb.length >= 3 ? f.rgb : null;
+            const hex = rgb ? '#' + rgb.slice(0, 3).map(hex2).join('') : '#' + hex2(f.level).repeat(3);
+            out.set(String(f.id), hex);
+        }
+        return out;
+    }
+
+    /* One live colour per fixture id in *ids*, in that order (null for a fixture the rig didn't report). */
+    function groupColors(ids, live) {
+        return (Array.isArray(ids) ? ids : []).map(id => (live && live.get(String(id))) || null);
+    }
+
+    return { normHex, luminance, isDim, chips, encode, decode, moveIndex, typeahead, colorName, describe, liveColors, groupColors, OFF };
 });

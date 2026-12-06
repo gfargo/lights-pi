@@ -114,3 +114,25 @@ test('typeahead: no match, empty input, disabled options', () => {
     assert.equal(SP.typeahead(NAMES, '', 0), -1);
     assert.equal(SP.typeahead(NAMES, 'r', 0, [false, false, false, true, false, false]), 4);
 });
+
+test('liveColors: rgb as hex, colourless fixtures as grey at their level', () => {
+    const live = SP.liveColors([
+        { id: 0, rgb: [255, 0, 180], level: 255 },
+        { id: 3, rgb: null, level: 128 },
+        { id: 4, rgb: null, level: 0 },
+        { id: 5, rgb: [300, -2, 16.4], level: 255 },
+        { rgb: [1, 2, 3] },
+    ]);
+    assert.equal(live.get('0'), '#ff00b4');
+    assert.equal(live.get('3'), '#808080');
+    assert.equal(live.get('4'), '#000000');
+    assert.equal(live.get('5'), '#ff0010');
+    assert.equal(live.size, 4);
+});
+
+test('groupColors: one colour per fixture in group order, null when unknown', () => {
+    const live = SP.liveColors([{ id: 1, rgb: [0, 0, 255] }, { id: 2, rgb: [255, 0, 0] }]);
+    assert.deepEqual(SP.groupColors([2, '1', 9], live), ['#ff0000', '#0000ff', null]);
+    assert.deepEqual(SP.groupColors(undefined, live), []);
+    assert.equal(SP.chips(SP.groupColors([9], live)).chips[0], SP.OFF);
+});
