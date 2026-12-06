@@ -80,7 +80,8 @@ first, so one cue can swap one effect for another.
 
 A cue can also start or stop audio-reactive lighting
 ([AUDIO_REACTIVE.md](AUDIO_REACTIVE.md)). In the cue editor, pick it under
-**Audio react**: flash on every hit, on the kick or on the snare, colour
+**Audio react**: flash on every hit, on the kick or on the snare, flash and
+vibrate (a 600 ms shimmering fade) on every hit or on the kick, colour
 following loudness, or the spectrum. Through the API or MCP the cue takes
 the same settings as `enable_audio_react`:
 
@@ -88,8 +89,16 @@ the same settings as `enable_audio_react`:
 "audio_react": {"effect": "flash", "react_to": "kick", "decay_ms": 150, "groups": ["Pars"]}
 ```
 
-and `"audio_react_stop": true` stops it. A cue that sets groups, bands or
-its own decay shows as one entry in the editor and keeps them.
+and `"audio_react_stop": true` stops it. For hits that shimmer out, add
+`"decay_style": "vibrate"` (optionally `"vibrate_hz"` and `"strobe": true`):
+
+```json
+"audio_react": {"effect": "flash", "react_to": "kick", "decay_ms": 600, "decay_style": "vibrate"}
+```
+
+A cue that sets groups, bands, strobe or its own decay or rate shows as one
+entry in the editor and keeps them. The virtual rig preview can't hear the
+mic, so it notes that the cue vibrates on hits instead of drawing it.
 
 - The microphone turns on if it's off, with the last device and sensitivity.
 - The cue's look fades in underneath: the flash falls back to it, and

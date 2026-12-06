@@ -2729,6 +2729,22 @@
                     <input type="range" id="audioDecay" class="strobe-slider" min="50" max="1000" step="25" value="250"
                            oninput="document.getElementById('audioDecayValue').textContent=this.value+' ms'">
                     <div class="tool-tick-row two"><span>Short · fast music</span><span>Long · slow</span></div>
+                    <label class="field-label" for="audioDecayStyle" style="margin-top:0.75rem;">Fade style</label>
+                    <select id="audioDecayStyle" class="field-input" onchange="syncAudioEffectFields()">
+                        <option value="smooth" selected>Smooth</option>
+                        <option value="vibrate">Vibrate (shimmers as it fades)</option>
+                    </select>
+                    <div id="audioVibrateFields" hidden>
+                        <div class="tool-header" style="margin-top:0.75rem;">
+                            <label class="field-label" for="audioVibrateHz" style="margin:0;">Vibrate rate</label>
+                            <span class="tool-value" id="audioVibrateHzValue">12 Hz</span>
+                        </div>
+                        <input type="range" id="audioVibrateHz" class="strobe-slider" min="4" max="15" step="1" value="12"
+                               oninput="document.getElementById('audioVibrateHzValue').textContent=this.value+' Hz'">
+                        <label class="field-label" style="margin-top:0.5rem;display:flex;gap:0.5rem;align-items:center;">
+                            <input type="checkbox" id="audioVibrateStrobe"> Use the strobe channel where a fixture has one
+                        </label>
+                    </div>
                 </div>
                 <p class="hint" id="audioEffectHint">Every fixture flashes to full on each hit and fades back to the current look.</p>
                 <div class="tool-actions">
@@ -5797,24 +5813,43 @@
         }
 
         // Audio react on GO: the common settings as presets. Anything an MCP
-        // agent set with groups, bands or its own decay shows as "keep".
+        // agent set with groups, bands, strobe or its own decay or rate shows
+        // as "keep". The vibrate presets fade over 600 ms, long enough to see
+        // the shimmer.
         const STK_AUDIO_PRESETS = [
             ['flash:any', 'Flash on every hit'], ['flash:kick', 'Flash on kick'],
-            ['flash:snare', 'Flash on snare'], ['amplitude', 'Colour follows loudness'],
+            ['flash:snare', 'Flash on snare'],
+            ['vibrate:any', 'Flash + vibrate on every hit'], ['vibrate:kick', 'Flash + vibrate on kick'],
+            ['amplitude', 'Colour follows loudness'],
             ['spectrum', 'Spectrum (low, mid, high)'],
         ];
+        const STK_VIBRATE_DECAY_MS = 600;
+
+        function stkAudioPresetKey(r) {
+            if (r.effect !== 'flash') return r.effect;
+            return (r.decay_style === 'vibrate' ? 'vibrate:' : 'flash:') + (r.react_to || 'any');
+        }
 
         function stkAudioKey(r) {
             if (!r || !r.effect) return '';
-            const plain = !r.groups && !r.bands && (r.decay_ms == null || r.decay_ms === 250);
+            const vibrate = r.effect === 'flash' && r.decay_style === 'vibrate';
+            const decay = vibrate ? STK_VIBRATE_DECAY_MS : 250;
+            const plain = !r.groups && !r.bands && (r.decay_ms == null || r.decay_ms === decay)
+                && (!vibrate || (!r.strobe && (r.vibrate_hz == null || r.vibrate_hz === 12)));
             if (!plain) return '__keep';
-            return r.effect === 'flash' ? 'flash:' + (r.react_to || 'any') : r.effect;
+            const key = stkAudioPresetKey(r);
+            return STK_AUDIO_PRESETS.some(p => p[0] === key) ? key : '__keep';
         }
 
         function stkAudioWords(r) {
-            const name = (STK_AUDIO_PRESETS.find(p => p[0] === (r.effect === 'flash' ? 'flash:' + (r.react_to || 'any') : r.effect)) || [, r.effect])[1];
+            const vibrate = r.effect === 'flash' && r.decay_style === 'vibrate';
+            const name = (STK_AUDIO_PRESETS.find(p => p[0] === stkAudioPresetKey(r))
+                || [, vibrate ? 'Flash + vibrate on ' + (r.react_to || 'any') : r.effect])[1];
+            const decay = vibrate ? STK_VIBRATE_DECAY_MS : 250;
             const extra = [r.groups && r.groups.length ? r.groups.join(', ') : '', r.bands ? 'own bands' : '',
-                           r.decay_ms != null && r.decay_ms !== 250 ? r.decay_ms + ' ms' : ''].filter(Boolean);
+                           r.decay_ms != null && r.decay_ms !== decay ? r.decay_ms + ' ms' : '',
+                           vibrate && r.vibrate_hz != null && r.vibrate_hz !== 12 ? r.vibrate_hz + ' Hz' : '',
+                           vibrate && r.strobe ? 'strobe' : ''].filter(Boolean);
             return name + (extra.length ? ' (' + extra.join('; ') + ')' : '');
         }
 
@@ -5832,6 +5867,8 @@
             delete cue.audio_react; delete cue.audio_react_stop;
             if (value === 'stop') cue.audio_react_stop = true;
             else if (value.startsWith('flash:')) cue.audio_react = { effect: 'flash', react_to: value.slice(6) };
+            else if (value.startsWith('vibrate:')) cue.audio_react = { effect: 'flash', react_to: value.slice(8),
+                                                                       decay_ms: STK_VIBRATE_DECAY_MS, decay_style: 'vibrate' };
             else if (value) cue.audio_react = { effect: value };
         }
 
@@ -10969,7 +11006,7 @@
                 const react = state.react;
                 const effState = document.getElementById('audioEffectState');
                 if (effState) effState.textContent = react
-                    ? ({ flash: 'Flashing', amplitude: 'Following loudness', spectrum: 'Bands to fixtures' }[react.effect] || react.effect)
+                    ? ({ flash: react.decay_style === 'vibrate' ? 'Flashing, vibrating' : 'Flashing', amplitude: 'Following loudness', spectrum: 'Bands to fixtures' }[react.effect] || react.effect)
                     : 'Off';
                 const perBand = react && react.fixtures_per_band;
                 ['Low', 'Mid', 'High'].forEach(name => {
@@ -10982,6 +11019,13 @@
                     document.getElementById('audioReactTo').value = react.react_to || 'any';
                     document.getElementById('audioDecay').value = react.decay_ms || 250;
                     document.getElementById('audioDecayValue').textContent = (react.decay_ms || 250) + ' ms';
+                    const vibrate = react.decay_style === 'vibrate';
+                    document.getElementById('audioDecayStyle').value = vibrate ? 'vibrate' : 'smooth';
+                    if (vibrate) {
+                        document.getElementById('audioVibrateHz').value = Math.round(react.vibrate_hz || 12);
+                        document.getElementById('audioVibrateHzValue').textContent = Math.round(react.vibrate_hz || 12) + ' Hz';
+                        document.getElementById('audioVibrateStrobe').checked = !!react.strobe;
+                    }
                     syncAudioEffectFields();
                 }
             }
@@ -10993,8 +11037,12 @@
             const effect = document.getElementById('audioEffect').value;
             document.getElementById('audioFlashFields').hidden = effect !== 'flash';
             document.getElementById('audioSpectrumFields').hidden = effect !== 'spectrum';
+            const vibrate = document.getElementById('audioDecayStyle').value === 'vibrate';
+            document.getElementById('audioVibrateFields').hidden = !vibrate;
             document.getElementById('audioEffectHint').textContent = {
-                flash: 'Every fixture flashes to full on each hit and fades back to the current look.',
+                flash: vibrate
+                    ? 'Every fixture flashes to full on each hit, then flickers as it fades back to the current look. A harder hit vibrates longer and deeper.'
+                    : 'Every fixture flashes to full on each hit and fades back to the current look.',
                 amplitude: 'Colour follows how loud it is: deep blue when quiet, through violet and red, to amber when loud. Stopping puts the previous look back.',
                 spectrum: 'Each fixture follows one band: bass (red), mids (amber) or highs (blue). Fixtures are split into thirds from left to right across the Stage plan, or in fixture order if they aren’t all on it. Stopping puts the previous look back.',
                 '': 'The mic keeps listening (tempo for audio chases) but the lights don’t react.',
@@ -11012,6 +11060,11 @@
                 react_to: document.getElementById('audioReactTo').value || 'any',
                 decay_ms: parseInt(document.getElementById('audioDecay').value, 10) || 250,
             };
+            if (effect === 'flash' && document.getElementById('audioDecayStyle').value === 'vibrate') {
+                body.decay_style = 'vibrate';
+                body.vibrate_hz = parseInt(document.getElementById('audioVibrateHz').value, 10) || 12;
+                body.strobe = document.getElementById('audioVibrateStrobe').checked;
+            }
             if (_audioReactTargets.groups) body.groups = _audioReactTargets.groups;
             if (effect === 'spectrum' && _audioReactTargets.bands) body.bands = _audioReactTargets.bands;
             return body;

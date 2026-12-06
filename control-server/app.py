@@ -9274,6 +9274,7 @@ PREVIEW_UNSIMULATED = {
     "generate_scene": "makes a new scene with the AI when it fires, so there's nothing to show yet",
     "apply_template": "builds its scene with lightsctl when it fires, so there's nothing to show yet",
 }
+PREVIEW_VIBRATE_NOTE = "; on the rig each hit flashes and vibrates as it fades"
 
 
 def _strobe_hz(dmx) -> float:
@@ -9421,6 +9422,8 @@ def _preview_resolver(fixtures: list):
                 return [("effect_stop", None)]
             effect = effects.find(cached("effects", lambda: _load_effects()["effects"]), ref)
             return [("effect_stop", effect["id"])] if effect else [("note", f"effect not found: {ref}")]
+        if action == "audio_react" and params.get("decay_style") == "vibrate":
+            return [("note", PREVIEW_UNSIMULATED["audio_react"] + PREVIEW_VIBRATE_NOTE)]
         if action in PREVIEW_UNSIMULATED:
             return [("note", PREVIEW_UNSIMULATED[action])]
         return [("note", f"unknown action {action!r}")]
@@ -12465,6 +12468,9 @@ async def _run_audio_react_async(cfg: dict) -> None:
     last_sent: dict = {}
     seen_onset, _ = _audio_engine.onset_snapshot()
     flash_at = None
+    hit_strength = 1.0
+    vibrate = cfg.get("decay_style") == "vibrate"
+    strobe_value = _strobe_dmx_value(cfg.get("vibrate_hz")) if vibrate and cfg.get("strobe") else None
     try:
         while _audio_react is cfg:
             now_ms = time.time() * 1000
@@ -12473,7 +12479,19 @@ async def _run_audio_react_async(cfg: dict) -> None:
                 seen_onset = onset_ms
                 if audio_react.hit_matches(cfg["react_to"], kind):
                     flash_at = onset_ms
-            if cfg["effect"] == "flash":
+                    if vibrate:
+                        hit_strength = _audio_engine.hit_strength_snapshot()
+            if cfg["effect"] == "flash" and vibrate:
+                elapsed = now_ms - flash_at if flash_at else -1.0
+                level = audio_react.vibrate_envelope(
+                    elapsed, cfg["decay_ms"], hit_strength, cfg["vibrate_hz"], seed=int(flash_at or 0))
+                length, _depth = audio_react.vibrate_shape(hit_strength)
+                smooth = audio_react.flash_envelope(elapsed, cfg["decay_ms"] * length)
+                strobing = strobe_value is not None and audio_react.vibrate_strobe_on(
+                    elapsed, cfg["decay_ms"], hit_strength)
+                frame = audio_react.vibrate_frame(
+                    cfg["plan"], cfg["base"], level, smooth, strobe_value if strobing else None)
+            elif cfg["effect"] == "flash":
                 strength = audio_react.flash_envelope(now_ms - flash_at, cfg["decay_ms"]) if flash_at else 0.0
                 frame = audio_react.flash_frame(cfg["plan"], cfg["base"], strength)
             elif cfg["effect"] == "spectrum":
@@ -12523,10 +12541,14 @@ def _start_audio_react(settings: dict) -> dict:
         fx = audio_react.plan_fixture(_fixture_roles(f), lambda off, f=f: _absolute_channel(f, off))
         if band_of:
             fx["band"] = band_of[f["id"]]
+        if not (settings.get("decay_style") == "vibrate" and settings.get("strobe")):
+            fx["strobe"] = None  # only a vibrate with strobe drives it
         plan.append(fx)
     channels = set()
     for fx in plan:
         channels.update(fx["brightness"])
+        if fx.get("strobe") is not None:
+            channels.add(fx["strobe"])
         if fx["dimmer"] is not None:
             channels.add(fx["dimmer"])
         if fx["rgb"]:
@@ -12562,6 +12584,9 @@ def _audio_react_state() -> dict | None:
     if not cfg:
         return None
     state = {k: cfg.get(k) for k in ("effect", "react_to", "decay_ms", "groups", "bands")}
+    if cfg.get("decay_style") == "vibrate":
+        state.update({k: cfg.get(k) for k in ("decay_style", "vibrate_hz", "strobe")})
+        state["strobe_fixtures"] = sum(1 for fx in cfg["plan"] if fx.get("strobe") is not None)
     state["fixtures"] = len(cfg["plan"])
     if cfg.get("effect") == "spectrum":
         counts = collections.Counter(fx.get("band") for fx in cfg["plan"])
