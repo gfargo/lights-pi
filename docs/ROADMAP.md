@@ -49,6 +49,8 @@ details are on the [releases page](https://github.com/gfargo/lights-pi/releases)
 | Virtual rig preview in 2D and 3D, with the song, live look and cue stacks (#202, #206, #207, #209) | v2.25.0 |
 | Suggested cues from a song's drops, builds and hits (#200, #208, #210) | v2.25.0 |
 | Colour cycle effect, random per fixture; MCP effect tools (#199) | v2.25.0 |
+| Chat uses the MCP tool catalog, with a Chat tools setting (#201, #214) | v2.26.0 |
+| Lighter Show tab polling; suggest-cues count, Song button, cue re-sort (#212, #213) | v2.26.0 |
 
 ## Open
 
@@ -62,5 +64,6 @@ Built and tested in software, still to be tried on the real rig ([RIG_RUN_SHEET.
 - A fresh install from a blank SD card with the v2.24.4 setup: [FRESH_INSTALL_TEST.md](FRESH_INSTALL_TEST.md).
 - The virtual rig preview ([VIRTUAL_RIG_PREVIEW.md](VIRTUAL_RIG_PREVIEW.md)): check that its colours match the real fixtures for a few scenes, and that the 3D view runs smoothly on the iPad.
 - Suggested cues from the audio ([AUDIO_CUE_SUGGESTIONS.md](AUDIO_CUE_SUGGESTIONS.md)) on real songs: tested on synthetic tracks and the mock rig only.
+- Chat with the v2.26.0 tool catalog, through a real conversation with Anthropic or OpenAI: the longer tool descriptions have only been tested without a provider.
 
 New ideas go to GitHub issues rather than this file.
