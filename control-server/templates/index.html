@@ -1848,7 +1848,7 @@
         .scenes-fade select { width: auto; min-height: 36px; padding-top: 0; padding-bottom: 0; }
         .pal-head { margin-top: 1.5rem; }
         .pal-new { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) auto; gap: 0.5rem; margin-bottom: 0.25rem; }
-        @media (max-width: 700px) { .pal-new { grid-template-columns: 1fr 1fr; } .pal-new #palName { grid-column: 1 / -1; } .pal-new button { grid-column: 1 / -1; } }
+        @media (max-width: 700px) { .pal-new { grid-template-columns: 1fr 1fr; } .pal-new #palName { grid-column: 1 / -1; } .pal-new > .btn-primary { grid-column: 1 / -1; } }
         .stk-head-actions a.btn-ghost { text-decoration: none; display: inline-flex; align-items: center; }
         a.more-item { text-decoration: none; color: inherit; }
         .stk-row {
@@ -2525,7 +2525,7 @@
                         <option value="intensity">Intensity</option>
                         <option value="look">Full look</option>
                     </select>
-                    <select id="palGroup" class="field-input" aria-label="Which fixtures"><option value="">All fixtures</option></select>
+                    <select id="palGroup" class="field-input" data-swatch aria-label="Which fixtures"><option value="">All fixtures</option></select>
                     <button class="btn-primary" onclick="palCreate()">Save current look</button>
                 </div>
                 <div id="palResult" class="result-bar"></div>
@@ -3051,7 +3051,7 @@
                         <select class="field-input" id="midiAction" onchange="midiSyncBindFields()"></select>
                         <div data-for="channel">
                             <label class="field-label" for="midiFixture">Fixture</label>
-                            <select class="field-input" id="midiFixture" onchange="midiFillChannels()"></select>
+                            <select class="field-input" id="midiFixture" data-swatch onchange="midiFillChannels()"></select>
                             <label class="field-label" for="midiChannel">Channel</label>
                             <select class="field-input" id="midiChannel"></select>
                             <details>
@@ -3072,7 +3072,7 @@
                         </div>
                         <div data-for="stack_go stack_back">
                             <label class="field-label" for="midiStack">Cue stack</label>
-                            <select class="field-input" id="midiStack"></select>
+                            <select class="field-input" id="midiStack" data-swatch="cue"></select>
                         </div>
                         <div data-for="effect_toggle">
                             <label class="field-label" for="midiEffect">Effect</label>
@@ -3524,7 +3524,7 @@
             <span class="rp-stack" id="rpStack" hidden>
                 <button type="button" class="btn-secondary btn-tiny" onclick="rigPreviewStackGo('back')" title="Back one cue, in the preview only">Back</button>
                 <button type="button" class="btn-go btn-tiny" id="rpStackGo" onclick="rigPreviewStackGo('next')" title="GO the next cue, in the preview only: the rig and the live stack don't move">GO</button>
-                <select id="rpStackJump" class="field-input btn-tiny" aria-label="Jump to a cue, in the preview only" onchange="rigPreviewStackJump(this)"><option value="">Jump to…</option></select>
+                <select id="rpStackJump" class="field-input btn-tiny" data-swatch aria-label="Jump to a cue, in the preview only" onchange="rigPreviewStackJump(this)"><option value="">Jump to…</option></select>
                 <button type="button" class="btn-ghost btn-tiny" onclick="rigPreviewStackRestart()" title="Forget the GOs pressed here and start again from the top">↺ Restart</button>
             </span>
             <div class="rp-scrub">
@@ -6302,13 +6302,12 @@
             const box = document.getElementById('palettesList');
             if (!box) return;
             const groupSel = document.getElementById('palGroup');
+            // "Which fixtures" is one of TOOLS_GROUP_PICKERS: loadGroups fills it
+            // with live colours, and they're refreshed whenever this list loads.
             if (groupSel && groupSel.options.length <= 1) {
                 if (!allGroupsData.length) { try { await loadGroups(); } catch (e) { /* all fixtures still works */ } }
-                for (const g of allGroupsData) {
-                    const name = g.name || g;
-                    groupSel.insertAdjacentHTML('beforeend', `<option value="${escHtml(name)}">${escHtml(name)}</option>`);
-                }
-            }
+                else populateToolsGroupSelects();
+            } else toolsGroupColorsRefresh(0);
             if (!allPalettes.length) { box.innerHTML = '<p class="empty-state">No palettes yet. Set the lights, pick what to keep, and press Save current look.</p>'; return; }
             box.innerHTML = allPalettes.map(p => {
                 const users = p.used_by || [];
@@ -8040,6 +8039,11 @@
                 };
                 lookEdRender();
                 if (lookEdLive()) lookEdPush();
+                const ed = lookEd;
+                setTimeout(async () => {
+                    const live = await fetchLiveColors();
+                    if (live && lookEd === ed) { ed.live = live; lookEdAddColors(); }
+                }, lookEdLive() ? 400 : 0);
             } catch (e) {
                 document.getElementById('lookEdBody').innerHTML = `<p class="tl-ask-error" role="alert">Couldn't load ${escHtml(name)}: ${escHtml(e.message)}</p>`;
             }
@@ -8121,11 +8125,21 @@
                 <div class="look-ed-top">
                     <label><input type="checkbox" ${lookEdLive() ? 'checked' : ''} onchange="lookEdSetLive(this.checked)"> Show on the rig</label>
                     ${anyRgb ? `<label>All colours <input type="color" value="#ffffff" oninput="lookEdColorAll(this.value)" aria-label="Colour for every fixture"></label>` : ''}
-                    ${outLook.length ? `<select class="field-input" style="width:auto;" onchange="lookEdAdd(this.value); this.value='';" aria-label="Add a fixture">
+                    ${outLook.length ? `<select class="field-input" style="width:auto;" data-swatch onchange="lookEdAdd(this.value); this.value='';" aria-label="Add a fixture">
                         <option value="">+ Add a fixture</option>${outLook.map(f => `<option value="${f.id}">${escHtml(f.name)}</option>`).join('')}</select>` : ''}
                 </div>
                 ${cards || '<p class="hint">No fixtures yet. Add one above.</p>'}`;
+            lookEdAddColors();
             lookEdDirtyUI();
+        }
+
+        // "+ Add a fixture" shows each fixture in its live colour, so you can
+        // tell which light you're adding. Fetched when the editor opens.
+        function lookEdAddColors() {
+            const sel = document.querySelector('#lookEdBody select[data-swatch]');
+            if (!sel) return;
+            if (lookEd && lookEd.live) swSetFixtureColors(sel, lookEd.live);
+            else swatchPickerRefresh(sel);
         }
 
         function lookEdDirtyUI() {
@@ -9765,8 +9779,9 @@
         function rigPreviewStackOptions(stack) {
             const sel = document.getElementById('rpStackJump');
             const html = '<option value="">Jump to…</option>' + stack.map(c =>
-                `<option value="${escHtml(c.number_text)}">${escHtml(c.number_text)}${c.label ? ' · ' + escHtml(c.label) : ''}</option>`).join('');
-            if (sel.innerHTML !== html) sel.innerHTML = html;
+                `<option value="${escHtml(c.number_text)}"${swOptColors(c.colors)}>${escHtml(c.number_text)}${c.label ? ' · ' + escHtml(c.label) : ''}</option>`).join('');
+            // Leave an open list alone: its rows point at these options.
+            if (sel.innerHTML !== html && !(swState && swState.sel === sel)) { sel.innerHTML = html; swatchPickerRefresh(sel); }
         }
 
         // The stack cue (by number: cues not saved yet have no id) the preview
@@ -9809,6 +9824,7 @@
         function rigPreviewStackJump(sel) {
             const id = sel.value;
             sel.value = '';
+            swatchPickerRefresh(sel);
             if (id) rigPreviewStackPress(id);
         }
 
@@ -11139,12 +11155,12 @@
         }
 
         // The group pickers for Kelvin, strobe, the effect editor's Fixtures
-        // (Tools) and Test DMX (Check) show each group's fixtures in their live colours (/api/stage/colors,
+        // (Tools), the palette editor's Which fixtures and Test DMX (Check) show each group's fixtures in their live colours (/api/stage/colors,
         // as the Stage tab draws them), so you see which lights a change hits
         // and what they show now. Refreshed when Tools or Check opens, after
         // Apply / strobe Stop and after a DMX sweep restores the look (not
         // after Strobe: mid-flash colours mean nothing).
-        const TOOLS_GROUP_PICKERS = ['kelvinGroup', 'strobeGroup', 'fxGroup', 'testDmxGroup'];
+        const TOOLS_GROUP_PICKERS = ['kelvinGroup', 'strobeGroup', 'fxGroup', 'palGroup', 'testDmxGroup'];
         let toolsLiveColors = null;
         let toolsLiveOrder = [];
         function toolsGroupOptions() {
@@ -11164,6 +11180,19 @@
             });
             renderPaletteRows();
             toolsGroupColorsRefresh(0);
+        }
+        // Live colour by fixture id (a Map), or null when the rig can't say.
+        async function fetchLiveColors() {
+            if (!window.SwatchPicker) return null;
+            try { return SwatchPicker.liveColors((await fetch('/api/stage/colors').then(r => r.json())).fixtures); } catch (e) { return null; }
+        }
+        // One live-colour chip on each option of a fixture picker (option value = fixture id).
+        function swSetFixtureColors(sel, live) {
+            for (const o of sel.options) {
+                const c = o.value !== '' && live.get(String(o.value));
+                if (c) o.dataset.colors = SwatchPicker.encode([c]); else delete o.dataset.colors;
+            }
+            if (!(swState && swState.sel === sel)) swatchPickerRefresh(sel);
         }
         let toolsColorsTimer = null;
         function toolsGroupColorsRefresh(delay) {
@@ -11306,7 +11335,7 @@
                     fetch('/api/fixtures').then(r => r.json()),
                     fetch('/api/scenes').then(r => r.json()),
                     fetch('/api/chases?colors=1').then(r => r.json()),
-                    fetch('/api/cue_stacks').then(r => r.json()).catch(() => ({})),
+                    fetch('/api/cue_stacks?colors=1').then(r => r.json()).catch(() => ({})),
                 ]);
                 midi.stacks = st.cue_stacks || [];
                 midi.effects = ((await fetch('/api/effects?colors=1').then(r => r.json()).catch(() => ({}))).effects) || [];
@@ -11439,6 +11468,8 @@
                 ? midi.fixtures.map(f => `<option value="${f.id}">${escHtml(f.name)}</option>`).join('')
                 : '<option value="">No fixtures in this workspace</option>';
             if (action.fixture_id != null) document.getElementById('midiFixture').value = String(action.fixture_id);
+            swatchPickerRefresh(document.getElementById('midiFixture'));
+            fetchLiveColors().then(live => { if (live) swSetFixtureColors(document.getElementById('midiFixture'), live); });
             midiFillChannels(action.channel_offset);
             document.getElementById('midiOutMin').value = action.out_min ?? 0;
             document.getElementById('midiOutMax').value = action.out_max ?? 255;
@@ -11453,8 +11484,9 @@
             if (action.chase_id != null) document.getElementById('midiChase').value = String(action.chase_id);
             swatchPickerRefresh(document.getElementById('midiChase'));
             document.getElementById('midiStack').innerHTML = '<option value="">The active cue stack</option>'
-                + midi.stacks.map(x => `<option value="${x.id}">${escHtml(x.name)}</option>`).join('');
+                + midi.stacks.map(x => `<option value="${x.id}"${swOptColors(x.colors)}>${escHtml(x.name)}</option>`).join('');
             document.getElementById('midiStack').value = action.stack_id != null ? String(action.stack_id) : '';
+            swatchPickerRefresh(document.getElementById('midiStack'));
             document.getElementById('midiEffect').innerHTML = (midi.effects || []).length
                 ? midi.effects.map(x => `<option value="${x.id}"${swOptColors(x.swatch)}>${escHtml(x.name)}</option>`).join('')
                 : '<option value="">No effects yet (Tools tab)</option>';
