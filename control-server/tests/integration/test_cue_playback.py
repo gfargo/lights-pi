@@ -312,6 +312,28 @@ class TestTransport:
         assert labels == ["A", "strobe", "A", "strobe", "B", "C"]   # resume re-applies the look
         assert fired[4] == ("B", 65.0) and fired[5] == ("C", 75.0)
 
+    def test_runs_on_to_the_end_of_the_song(self, monkeypatch):
+        # The last cue at 30 s, the song 50 s long: the run stays registered
+        # (and the page keeps playing) until the song ends.
+        import app as app_module
+        fake_now, fake_sleep, virtual = _scripted_clock([])
+        _recorder(monkeypatch, virtual)
+        entry = self._entry(app_module, end_ms=50_000)
+        app_module._active_cue_lists[42] = entry
+        try:
+            asyncio.run(app_module._run_cue_list_async(42, SHOW, now=fake_now, sleep=fake_sleep, entry=entry))
+        finally:
+            app_module._active_cue_lists.pop(42, None)
+        assert 50.0 <= virtual[0] < 51.0
+
+    def test_without_a_song_ends_at_the_last_cue(self, monkeypatch):
+        import app as app_module
+        fake_now, fake_sleep, virtual = _scripted_clock([])
+        _recorder(monkeypatch, virtual)
+        entry = self._entry(app_module)
+        asyncio.run(app_module._run_cue_list_async(43, SHOW, now=fake_now, sleep=fake_sleep, entry=entry))
+        assert virtual[0] == 30.0
+
     def test_start_from_a_point(self, monkeypatch):
         import app as app_module
         fake_now, fake_sleep, virtual = _scripted_clock([])
