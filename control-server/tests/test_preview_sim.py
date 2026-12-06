@@ -279,7 +279,21 @@ class TestEndpoint:
         assert code == 200
         assert frame_at(data, 0)[0][:3] == [0, 0, 255]
         assert frame_at(data, 1000)[1][4] == pytest.approx(10, abs=0.1)
-        assert frame_at(data, 1000)[0][4] == 0.0      # no strobe channel
+        # No strobe channel: it flashes its colour channels at the same rate.
+        assert frame_at(data, 1000)[0][4] == pytest.approx(10, abs=0.1)
+        assert frame_at(data, 1000)[0][:3] == [0, 0, 255]   # the look underneath stays
+
+    def test_strobe_off_stops_the_flash_and_a_group_limits_it(self, client):
+        app._save_groups({"Left": {"fixtures": [0], "description": ""}})
+        _, data = post(client, {"cues": [
+            {"at": 0, "action": "adjust_color", "parameters": {"color": "blue", "intensity": "100%"}},
+            {"at": 200, "action": "strobe", "parameters": {"rate": 12}, "groups": ["Left"]},
+            {"at": 600, "action": "strobe", "parameters": {"rate": "off"}, "groups": ["Left"]}],
+            "end_ms": 1000, "step_ms": 100})
+        assert frame_at(data, 400)[0][4] == pytest.approx(12, abs=0.1)
+        assert frame_at(data, 400)[1][4] == 0.0              # not in the group
+        assert frame_at(data, 800)[0][4] == 0.0
+        assert not any("strobe" in n for e in data["events"] for n in e.get("notes", []))
 
     def test_blackout(self, client):
         _, data = post(client, {"cues": [{"at": 0, "scene": "Red wash"}, {"at": 500, "action": "blackout"}],

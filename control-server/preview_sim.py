@@ -28,6 +28,10 @@ An op is a tuple:
                                       {"pairs", "fade_ms", "hold_ms"}, order an
                                       iterator of step indexes
     ("chase_stop", key)
+    ("flash", fixture_ids, hz)        a dimmer-flash strobe (fixtures with no
+                                      strobe channel): takes over from the one
+                                      before; ``flash`` maps id → Hz for frames
+    ("flash_stop",)                   stop it
     ("note", text)                    nothing to simulate; *text* says why
 
 Last writer wins on a channel, as on the mock bus. Running effects draw on
@@ -86,6 +90,7 @@ class Sim:
         self.fades: list = []                 # brightness fades, same shape
         self.effects: dict = {}               # effect id -> {"effect", "plan", "t0"}
         self.chases: dict = {}                # key -> {"steps", "order", "next_at", "count"}
+        self.flash: dict = {}                 # fixture id -> Hz of a dimmer-flash strobe
         self.events: list = []                # [{"at_ms", "index", "notes": [...]}]
         self.stack: list | None = None        # resolved cue stack cues (set_stack)
         self.stack_run = 0                    # bumped by each GO: older delays/follows lapse
@@ -210,6 +215,7 @@ class Sim:
                     self._freeze(fade, t)
                 self.fades = []
                 self.effects = {}
+                self.flash = {}
             self._take(pairs, t)
             self.levels.update(pairs)
         elif kind == "effect":
@@ -225,6 +231,10 @@ class Sim:
             self._step_chases(t)
         elif kind == "chase_stop":
             self.chases.pop(op[1], None)
+        elif kind == "flash":
+            self.flash = {str(i): float(op[2]) for i in op[1]} if op[2] > 0 else {}
+        elif kind == "flash_stop":
+            self.flash = {}
         elif kind == "note":
             return op[1]
         else:

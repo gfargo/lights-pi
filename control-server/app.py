@@ -1397,6 +1397,7 @@ def set_channel_values(channel_values):
         return True
     _note_audio_react_base(channel_values)
     _note_effect_base(channel_values)
+    _note_flash_strobe_base(channel_values)
     _note_cue_stack_external_write(channel_values)
     _note_look_fade_external_write(channel_values)
     try:
@@ -3006,15 +3007,23 @@ def _strobe_updates(rate, intensity, fixtures) -> tuple[int, list, list]:
         strobe_offset = roles.get("strobe")
 
         if not isinstance(strobe_offset, int):
-            per_fixture.append({
-                "id": fixture["id"],
-                "name": fixture.get("name", ""),
-                "status": "skipped",
-                "reason": (
-                    "no dedicated strobe channel — use batch_action with "
-                    "blackout/adjust_color for brightness-cycled effects"
-                ),
-            })
+            # No strobe channel: flash its brightness channels instead
+            # (_strobe_flash_levels / the flash runner), so a strobe hits
+            # every light, not only the ones with a strobe channel.
+            if _strobe_flash_offsets(roles):
+                per_fixture.append({
+                    "id": fixture["id"],
+                    "name": fixture.get("name", ""),
+                    "status": "flash",
+                    "applied": {"flash": "off" if rest else "dimmer"},
+                })
+            else:
+                per_fixture.append({
+                    "id": fixture["id"],
+                    "name": fixture.get("name", ""),
+                    "status": "skipped",
+                    "reason": "no strobe channel and no dimmer or colour channels to flash",
+                })
             continue
 
         strobe_abs = _absolute_channel(fixture, strobe_offset)
@@ -3045,6 +3054,158 @@ def _strobe_updates(rate, intensity, fixtures) -> tuple[int, list, list]:
     return dmx_value, updates, per_fixture
 
 
+# Fixtures with no strobe channel strobe by flashing their brightness
+# channels (the dimmer, else the colour channels of a plain RGB par) between
+# the look and 0 at the rate, on the QLC+ loop, until a strobe "off". One
+# flash strobe runs at a time: a new one takes over (channels it no longer
+# targets go back to the look) and "off" stops it whatever it targets.
+_FLASH_STROBE_MAX_HZ = 15.0   # half-periods ≥ 33 ms: about what DMX over the WebSocket keeps up with
+# {"gen", "hz", "levels": {abs channel: level when "on"}}. Swapped whole,
+# never resized in place: the QLC+ loop thread reads it (#169).
+_flash_strobe = {"gen": 0, "hz": 0.0, "levels": {}}
+
+
+def _strobe_flash_offsets(roles) -> list:
+    """The channels a flash strobe toggles: the dimmer, else the
+    brightness-tracking channels (R, G, B of a 3-channel par)."""
+    if isinstance(roles.get("dimmer"), int):
+        return [roles["dimmer"]]
+    return [o for o in roles.get("brightness") or [] if isinstance(o, int)]
+
+
+def _strobe_flash_hz(rate) -> float:
+    """Flash rate for *rate* (the strobe action's), clamped to what a
+    brightness flash can show; 0 means off."""
+    dmx = _strobe_dmx_value(rate)
+    return 0.0 if dmx == 0 else min(_FLASH_STROBE_MAX_HZ, max(0.5, _strobe_hz(dmx)))
+
+
+def _strobe_flash_levels(fixtures, current, intensity=None, keep=None) -> dict:
+    """{abs channel: "on" level} for the fixtures with no strobe channel.
+    "On" is the look now (*current*), or *intensity* when given; channels
+    already flashing keep their level from *keep* (they may be dark mid-flash)."""
+    level = _parse_level(intensity, default=255) if intensity is not None else None
+    keep = keep or {}
+    out = {}
+    for fixture in fixtures:
+        roles = _fixture_roles(fixture)
+        if isinstance(roles.get("strobe"), int):
+            continue
+        for offset in _strobe_flash_offsets(roles):
+            ch = _absolute_channel(fixture, offset)
+            if level is not None:
+                out[ch] = level
+            elif ch in keep:
+                out[ch] = keep[ch]
+            else:
+                out[ch] = max(0, min(255, int(current.get(ch, 0) or 0)))
+    return out
+
+
+def _strobe_flash_lit(elapsed_s: float, hz: float) -> bool:
+    """Whether a flash strobe at *hz* is lit *elapsed_s* after it started:
+    dark for the first half-period (so a hit shows at once), then lit."""
+    if hz <= 0:
+        return True
+    return int(max(0.0, elapsed_s) * hz * 2) % 2 == 1
+
+
+def _strobe_flash_next_s(elapsed_s: float, hz: float) -> float:
+    """Seconds from *elapsed_s* to the flash's next on/off edge."""
+    half = 1.0 / (2 * hz)
+    return half - (max(0.0, elapsed_s) % half) or half
+
+
+async def _send_if_flash_current(commands, gen) -> bool:
+    """Send a flash frame unless the strobe was stopped or replaced. The
+    check sits inside the WebSocket lock, so a stop's restore (queued on the
+    loop after it bumps gen) always lands after the last frame."""
+    if MOCK_DMX:
+        if _flash_strobe["gen"] != gen:
+            return False
+        _mock_dmx.apply_commands(commands)
+        return True
+    ws = await _ensure_qlc_ws()
+    async with _qlc_ws_lock:
+        if _flash_strobe["gen"] != gen:
+            return False
+        for command in commands:
+            await ws.send(command)
+    return True
+
+
+async def _run_flash_strobe_async(gen) -> None:
+    """Flash the strobe's channels until its gen changes. Loop-thread code:
+    plain reads of _flash_strobe, no locks or logging (eventlet)."""
+    t0 = time.monotonic()
+    lit = None
+    try:
+        while _flash_strobe["gen"] == gen:
+            hz = _flash_strobe["hz"]
+            elapsed = time.monotonic() - t0
+            now_lit = _strobe_flash_lit(elapsed, hz)
+            if now_lit != lit:
+                levels = _flash_strobe["levels"]
+                frame = [(ch, v if now_lit else 0) for ch, v in sorted(levels.items())]
+                if not await _send_if_flash_current(_channel_commands(frame), gen):
+                    return
+                lit = now_lit
+            await asyncio.sleep(_strobe_flash_next_s(time.monotonic() - t0, hz))
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        return
+
+
+def _flash_strobe_start(fixtures, rate, intensity=None) -> dict:
+    """Start (or take over) the flash strobe on *fixtures*' brightness
+    channels. Returns the new levels."""
+    global _flash_strobe
+    hz = _strobe_flash_hz(rate)
+    old = _flash_strobe
+    needed = [_absolute_channel(f, o) for f in fixtures
+              if not isinstance(_fixture_roles(f).get("strobe"), int)
+              for o in _strobe_flash_offsets(_fixture_roles(f))]
+    if hz <= 0 or not needed:
+        _flash_strobe_stop()
+        return {}
+    current = get_current_channel_values(max(needed)) if intensity is None else {}
+    levels = _strobe_flash_levels(fixtures, current, intensity, keep=old["levels"])
+    gen = old["gen"] + 1
+    _flash_strobe = {"gen": gen, "hz": hz, "levels": levels}
+    dropped = [(ch, v) for ch, v in old["levels"].items() if ch not in levels]
+    if dropped:
+        set_channel_values(dropped)
+    _qlc_submit(_run_flash_strobe_async(gen))
+    return levels
+
+
+def _flash_strobe_stop(*, restore: bool = True) -> int:
+    """Stop the flash strobe; its channels go back to the look unless
+    *restore* is False (a blackout). Returns how many channels it had."""
+    global _flash_strobe
+    old = _flash_strobe
+    _flash_strobe = {"gen": old["gen"] + 1, "hz": 0.0, "levels": {}}
+    if restore and old["levels"]:
+        set_channel_values(sorted(old["levels"].items()))
+    return len(old["levels"])
+
+
+def _note_flash_strobe_base(channel_values) -> None:
+    """Hub-side writes to a flashing channel (a scene, a colour) change the
+    level it flashes back to. Values only: the dict never changes size."""
+    levels = _flash_strobe["levels"]
+    if not levels:
+        return
+    for ch, val in channel_values:
+        try:
+            ch = int(ch)
+        except (TypeError, ValueError):
+            continue
+        if ch in levels:
+            levels[ch] = max(0, min(255, int(val)))
+
+
 def apply_strobe_live(rate, intensity=None, target_groups=None):
     """Strobe targeted fixtures at the given rate.
 
@@ -3057,9 +3218,10 @@ def apply_strobe_live(rate, intensity=None, target_groups=None):
         target_groups: Optional group names to limit the strobe. Omit to
                        target every fixture in the workspace.
 
-    Fixtures without a dedicated strobe channel are skipped and listed in
-    the response. Use blackout() and adjust_color() / batch_action for
-    fixtures that need brightness-cycled "strobe" effects instead.
+    Fixtures without a dedicated strobe channel flash their dimmer (or
+    colour channels) between the look and 0 at the rate instead, until a
+    strobe "off" (status "flash" in the response). Only fixtures with
+    neither are skipped.
     """
     fixtures = _target_fixtures(target_groups)
     if not fixtures:
@@ -3074,12 +3236,15 @@ def apply_strobe_live(rate, intensity=None, target_groups=None):
 
     skipped = sum(1 for f in per_fixture if f["status"] == "skipped")
     applied_count = sum(1 for f in per_fixture if f["status"] == "applied")
+    flash_count = sum(1 for f in per_fixture if f["status"] == "flash")
 
-    if applied_count == 0:
+    if applied_count == 0 and flash_count == 0:
+        if rest:
+            _flash_strobe_stop()
         return {
             "success": False,
             "output": "",
-            "error": "No fixtures with a strobe channel were targeted",
+            "error": "None of the targeted fixtures has a strobe, dimmer or colour channel",
             "fixtures": per_fixture,
         }
 
@@ -3093,12 +3258,18 @@ def apply_strobe_live(rate, intensity=None, target_groups=None):
         approx_hz = ((dmx_value - _STROBE_DMX_REST_FLOOR) / span) * _STROBE_MAX_HZ
         rate_label = f"~{approx_hz:.1f}Hz"
 
-    success = set_channel_values(updates)
+    success = set_channel_values(updates) if updates else True
+    if rest:
+        _flash_strobe_stop()
+    elif flash_count:
+        _flash_strobe_start(fixtures, rate, intensity)
+        _clear_blackout_flag()
+    flashed = f" ({flash_count} by flashing the dimmer)" if flash_count and not rest else ""
     return {
         "success": success,
         "output": (
             f"Strobe {'stopped' if rest else 'at ' + rate_label} "
-            f"on {applied_count} fixture(s), {skipped} skipped"
+            f"on {applied_count + flash_count} fixture(s){flashed}, {skipped} skipped"
         ),
         "error": "" if success else "Failed to apply strobe via WebSocket",
         "rate": rate_label,
@@ -6043,6 +6214,7 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
         _fx_stop(None, restore=False)
         _look_cancel()
         _fade_gen += 1
+        _flash_strobe_stop(restore=False)
         _stop_audio_react(restore=False)
         for chase_id in list(_tap_runners):
             _stop_tap_runner(chase_id, teardown=False)
@@ -8850,6 +9022,9 @@ def _stop_cue_list(cl_id: int) -> bool:
     with _active_cue_lists_lock:
         if _active_cue_lists.get(cl_id) is entry:
             _active_cue_lists.pop(cl_id, None)
+    # A stop between a strobe cue and its "off" would leave a dimmer flash
+    # running for good; the look comes back instead.
+    _flash_strobe_stop()
     return True
 
 
@@ -9375,10 +9550,19 @@ def _preview_resolver(fixtures: list):
         if action == "strobe":
             if params.get("rate") is None:
                 return [("note", "strobe needs a rate")]
-            _, updates, per_fixture = _strobe_updates(params["rate"], params.get("intensity"), targets(groups))
+            dmx, updates, per_fixture = _strobe_updates(params["rate"], params.get("intensity"), targets(groups))
             ops = [("set", updates)]
-            if not updates:
-                ops.append(("note", "none of these fixtures has a strobe channel"))
+            flash = [f["id"] for f in per_fixture if f["status"] == "flash"]
+            if dmx == 0:
+                ops.append(("flash_stop",))
+            elif flash:
+                ids = {str(i) for i in flash}
+                if params.get("intensity") is not None:
+                    flashing = [f for f in targets(groups) if str(f["id"]) in ids]
+                    ops.append(("set", sorted(_strobe_flash_levels(flashing, {}, params["intensity"]).items())))
+                ops.append(("flash", sorted(ids), _strobe_flash_hz(params["rate"])))
+            if not updates and not flash:
+                ops.append(("note", "none of these fixtures has a strobe, dimmer or colour channel"))
             return ops
         if action == "fade":
             try:
@@ -9638,7 +9822,8 @@ def _preview_run(body: dict, cues: list, cue_errors: list, default_end: float, s
     frames = []
     for _t, out in sim.run(cues, start_ms=start_ms, end_ms=end_ms, step_ms=step_ms):
         colours = _live_fixture_colors(fixtures, out, lambda f: info[str(f["id"])])
-        hz = [_strobe_hz(out.get(ch, 0)) if ch else 0.0 for ch in strobe_ch]
+        hz = [sim.flash.get(str(f["id"]), _strobe_hz(out.get(ch, 0)) if ch else 0.0)
+              for f, ch in zip(fixtures, strobe_ch, strict=True)]
         frames.append(preview_sim.fixture_frame(colours, hz))
 
     return jsonify({
