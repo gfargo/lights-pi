@@ -63,7 +63,13 @@ cue stack** does), without the timing, effects or song.
   there. After a server restart, Resume brings the timeline back paused on
   the same cue, and RESUME carries it on.
 - "With music" in the timeline editor follows the run as for any timeline
-  run, when that timeline is open there. Show mode doesn't play the song.
+  run, when that timeline is open there.
+- Show mode can play each timeline's song too, in that browser, in step with
+  the lights: tick **♪ Music** at the top. It is off every time the page
+  opens, so a show whose music comes from another device stays silent. It
+  plays only a song uploaded to the Pi ("No song on the Pi" otherwise),
+  pauses on blackout, and moves to the next song on GO. If the browser
+  blocks sound, the box reads "Tap to allow"; tap it.
 
 Each cue has:
 
