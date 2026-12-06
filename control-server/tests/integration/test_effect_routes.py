@@ -263,3 +263,18 @@ def test_tap_sets_the_phase(rig, monkeypatch):
     snap = app_module._fx_tap_clock.snapshot()
     pos = beat_clock.position_at(snap, t0 + 1.8 + 0.6 * 3)
     assert abs(pos - round(pos)) < 1e-6
+
+
+def test_list_colors_for_swatch_pickers(rig):
+    """?colors=1 gives each effect a "swatch": the colours it runs through,
+    a palette step as the palette's colour on the rig."""
+    client, _recorded, _submitted, _app = rig
+    _ok(client.post("/api/palettes", json={"name": "Blue", "kind": "color", "values": {"2": 0, "3": 40, "4": 255}}))
+    _ok(client.post("/api/palettes", json={"name": "Green", "kind": "color", "values": {"2": 0, "3": 255, "4": 60}}))
+    _ok(client.post("/api/effects", json={"name": "Fade", "type": "two_color", "colors": ["#FF3000", "#0040ff"]}))
+    _ok(client.post("/api/effects", json={"name": "Pals", "type": "color_cycle", "palettes": ["Blue", "Green"]}))
+    _ok(client.post("/api/effects", json={"name": "Wave", "type": "dimmer_wave"}))
+    by_name = {e["name"]: e for e in _ok(client.get("/api/effects?colors=1"))["effects"]}
+    assert by_name["Fade"]["swatch"] == ["#ff3000", "#0040ff"]
+    assert by_name["Pals"]["swatch"] == ["#0028ff", "#00ff3c"]
+    assert by_name["Wave"]["swatch"] == []

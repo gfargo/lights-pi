@@ -2895,7 +2895,7 @@
                         </div>
                         <div data-for="effect_toggle">
                             <label class="field-label" for="midiEffect">Effect</label>
-                            <select class="field-input" id="midiEffect"></select>
+                            <select class="field-input" id="midiEffect" data-swatch="colour"></select>
                         </div>
                         <label class="field-label" for="midiName">Name <span class="field-hint">optional</span></label>
                         <input class="field-input" id="midiName" maxlength="60" placeholder="Front wash">
@@ -10115,7 +10115,7 @@
                     fetch('/api/cue_stacks').then(r => r.json()).catch(() => ({})),
                 ]);
                 midi.stacks = st.cue_stacks || [];
-                midi.effects = ((await fetch('/api/effects').then(r => r.json()).catch(() => ({}))).effects) || [];
+                midi.effects = ((await fetch('/api/effects?colors=1').then(r => r.json()).catch(() => ({}))).effects) || [];
                 midi.mappings = m.mappings || [];
                 midi.fixtures = f.fixtures || [];
                 midi.scenes = s.scenes || s || [];
@@ -10262,9 +10262,10 @@
                 + midi.stacks.map(x => `<option value="${x.id}">${escHtml(x.name)}</option>`).join('');
             document.getElementById('midiStack').value = action.stack_id != null ? String(action.stack_id) : '';
             document.getElementById('midiEffect').innerHTML = (midi.effects || []).length
-                ? midi.effects.map(x => `<option value="${x.id}">${escHtml(x.name)}</option>`).join('')
+                ? midi.effects.map(x => `<option value="${x.id}"${swOptColors(x.swatch)}>${escHtml(x.name)}</option>`).join('')
                 : '<option value="">No effects yet (Tools tab)</option>';
             if (action.effect_id != null) document.getElementById('midiEffect').value = String(action.effect_id);
+            swatchPickerRefresh(document.getElementById('midiEffect'));
             document.getElementById('midiName').value = edit.name || '';
             document.getElementById('midiBindError').textContent = '';
             midiSyncBindFields();
