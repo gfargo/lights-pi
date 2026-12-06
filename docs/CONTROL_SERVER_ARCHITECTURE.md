@@ -334,6 +334,9 @@ on the SlimPAR Pro W when asked for "soft warm light".
 | POST | `/api/palettes/<ref>/record`, `/apply` | Re-capture from the live output / put on the rig |
 | GET | `/api/preshow` | Pre-show check (#143): verdict, problems, every check, fixtures with walk results |
 | POST | `/api/preshow/walk` | Record a fixture walk result (`fixture_id`, `result`), or `{"reset": true}` |
+| POST | `/api/diagnostics/dmx_readback` | Write test levels to an unused channel, read QLC+'s output back, restore it (`probes.py`) |
+| GET | `/api/diagnostics/response_times` | QLC+ round trips and server pauses over 10 min; `?probe=N` (≤10) times N round trips first |
+| GET | `/api/diagnostics/integrity` | Broken references and unreadable files across the show's stores (`integrity.py`, read-only) |
 | GET/POST | `/api/snapshots` | List / save show snapshots (`name`, `note`) |
 | POST | `/api/snapshots/upload` | Add a snapshot file (multipart `file`, up to 40 MB) |
 | GET/DELETE | `/api/snapshots/<file>` | Download / delete a snapshot |

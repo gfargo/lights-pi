@@ -190,6 +190,35 @@ def check_wifi(wifi: dict | None, addresses: list) -> dict:
     return _check("network", "Network", "ok", detail)
 
 
+def check_readback(result: dict | None) -> dict:
+    """*result*: app._dmx_readback() (probes.readback_verdict plus the channel),
+    or None when it wasn't run because the QLC+ link is down."""
+    if result is None:
+        return _check("dmx_readback", "DMX read-back", "skip", "Not run: the QLC+ link is down")
+    detail = result.get("detail") or ""
+    if result.get("channel"):
+        detail = f"Channel {result['channel']} (unused). {detail}".strip()
+    return _check("dmx_readback", "DMX read-back", result.get("status") or "skip", detail)
+
+
+def check_show_data(report: dict | None) -> dict:
+    """*report*: integrity.scan(). Info findings never count."""
+    if not report:
+        return _check("show_data", "Show data", "skip", "Not checked")
+    first = next((f for f in report.get("findings") or [] if f["severity"] == report.get("status")), None)
+    detail = report.get("summary") or ""
+    if first:
+        detail += f". {first['area']}, {first['item']}: {first['message']}"
+    return _check("show_data", "Show data", report.get("status") or "skip", detail)
+
+
+def check_response_times(times: dict | None) -> dict:
+    verdict = (times or {}).get("verdict")
+    if not verdict:
+        return _check("response_times", "Response times", "skip", "No timings yet")
+    return _check("response_times", "Response times", verdict["status"], verdict["detail"])
+
+
 def check_walk(fixtures: list, walk: dict) -> dict:
     """*fixtures*: [{id, name}]; *walk*: {fixture_id(str): "pass"|"fail"}."""
     if not fixtures:
@@ -205,7 +234,9 @@ def check_walk(fixtures: list, walk: dict) -> dict:
 
 def evaluate(facts: dict) -> dict:
     """The whole check. *facts* keys: health, fixtures, walk, power, temp_c,
-    disk, services, wifi, addresses, power_events, qlc_web (missing ones are treated as unknown)."""
+    disk, services, wifi, addresses, power_events, qlc_web, readback, integrity,
+    response_times (missing ones are treated as unknown; the last three add
+    their lines only when the key is present; readback None means "not run")."""
     health = facts.get("health") or {}
     fixtures = facts.get("fixtures") or []
     checks = [
@@ -213,6 +244,9 @@ def evaluate(facts: dict) -> dict:
         check_qlc(health, facts.get("qlc_web")),
         check_workspace(health, len(fixtures)),
         check_dmx_output(health),
+        *([check_readback(facts.get("readback"))] if "readback" in facts else []),
+        *([check_response_times(facts.get("response_times"))] if "response_times" in facts else []),
+        *([check_show_data(facts.get("integrity"))] if "integrity" in facts else []),
         check_power(facts.get("power"), facts.get("power_events")),
         check_temperature(facts.get("temp_c")),
         check_disk(facts.get("disk")),
