@@ -32,6 +32,9 @@
         if (el.isContentEditable) return true;
         const tag = String(el.tagName || '').toUpperCase();
         if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+        // Custom dropdowns (the swatch picker) take arrows, letters and Space like a <select>.
+        const role = typeof el.getAttribute === 'function' ? el.getAttribute('role') : el.role;
+        if (role === 'combobox' || role === 'listbox') return true;
         if (tag === 'INPUT') return !NON_TEXT_INPUTS.has(String(el.type || 'text').toLowerCase());
         return false;
     }

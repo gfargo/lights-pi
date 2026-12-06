@@ -4376,8 +4376,10 @@ def list_scenes():
             try:
                 elem = elems_by_id.get(s["id"])
                 s["swatch"] = _get_scene_swatch(s["id"], elem, mtime, fixtures=fixtures) if elem is not None else None
+                s["colors"] = _get_scene_colors(s["id"], elem, mtime, fixtures=fixtures) if elem is not None else []
             except Exception:
                 s["swatch"] = None
+                s["colors"] = []
             s["fade_ms"] = _scene_fade_in_ms(elem) if elem is not None else 0
         return jsonify({"scenes": scenes})
     except Exception as e:
@@ -5658,19 +5660,66 @@ def _scene_value_breakdown(scene_root, fixtures=None) -> list:
     return out
 
 
+def _rgb_hex(rgb) -> str | None:
+    """(r, g, b) as "#rrggbb", or None for no colour."""
+    if not rgb:
+        return None
+    return "#" + "".join(f"{max(0, min(255, int(v))):02x}" for v in rgb[:3])
+
+
+def _scene_colors(scene_root, fixtures=None) -> list:
+    """The colour a scene gives each fixture it sets, in workspace order:
+    "#rrggbb", or None for a fixture whose levels carry no colour."""
+    breakdown = _scene_value_breakdown(scene_root, fixtures=fixtures)
+    return [_rgb_hex(_fixture_values_to_rgb(fix["channels"])) for fix in breakdown]
+
+
+def _palette_colors(values: dict, fixtures: list, channel_info_fn) -> list:
+    """The colour a palette gives each fixture it covers: "#rrggbb", or None
+    when the levels it sets on that fixture carry no colour.
+
+    *values* is the palette's {"absolute channel": level}. Only the channels
+    the palette sets count, so a colour palette without a dimmer shows its
+    colour at full, and an intensity palette shows as grey at its level.
+    Fixtures it doesn't touch are left out."""
+    lookup = {}
+    for k, v in (values or {}).items():
+        try:
+            lookup[int(k)] = int(v)
+        except (TypeError, ValueError):
+            continue
+    out = []
+    for fixture in fixtures:
+        try:
+            base = int(fixture.get("universe", 0)) * 512 + int(fixture.get("address", 0))
+        except (TypeError, ValueError):
+            continue
+        channels = []
+        for ci in channel_info_fn(fixture):
+            ch = base + int(ci.get("offset", 0)) + 1
+            if ch in lookup:
+                channels.append({"offset": ci.get("offset", 0), "role": ci.get("role"), "value": lookup[ch]})
+        if channels:
+            out.append(_rgb_hex(_fixture_values_to_rgb(channels)))
+    return out
+
+
 def _scene_swatch_svg(scene_root, fixtures=None) -> str:
     """Return a data:image/svg+xml URI with one color band per fixture.
 
     Falls back to a dark neutral strip when no color roles are resolvable.
     """
-    breakdown = _scene_value_breakdown(scene_root, fixtures=fixtures)
-    if not breakdown:
+    colors = _scene_colors(scene_root, fixtures=fixtures)
+    if not colors:
         return _neutral_swatch_svg()
 
     bands = []
-    for fix in breakdown:
-        rgb = _fixture_values_to_rgb(fix["channels"])
-        bands.append(f"rgb({rgb[0]},{rgb[1]},{rgb[2]})" if rgb else "rgb(34,34,34)")
+    for hexcol in colors:
+        if hexcol:
+            r, g, b = (int(hexcol[i:i + 2], 16) for i in (1, 3, 5))
+            bands.append(f"rgb({r},{g},{b})")
+        else:
+            bands.append("rgb(34,34,34)")
 
     n = len(bands)
     bw = 100.0 / n
@@ -5709,6 +5758,19 @@ def _get_scene_swatch(scene_id: int, scene_elem, workspace_mtime: float, fixture
         except Exception:
             _scene_swatch_cache[scene_id] = None
     return _scene_swatch_cache[scene_id]
+
+
+def _get_scene_colors(scene_id: int, scene_elem, workspace_mtime: float, fixtures=None) -> list:
+    """Cached _scene_colors for a scene; shares the swatch cache and its
+    invalidation (the workspace changing, or a scene being saved)."""
+    _get_scene_swatch(scene_id, scene_elem, workspace_mtime, fixtures=fixtures)
+    key = ("colors", scene_id)
+    if key not in _scene_swatch_cache:
+        try:
+            _scene_swatch_cache[key] = _scene_colors(scene_elem, fixtures=fixtures)
+        except Exception:
+            _scene_swatch_cache[key] = []
+    return _scene_swatch_cache[key]
 
 
 @app.route("/api/scenes/<scene_id>", methods=["GET"])
@@ -11345,7 +11407,18 @@ def _palette_stacks() -> list:
 @app.route("/api/palettes", methods=["GET"])
 def list_palettes():
     stacks = _palette_stacks()
-    return jsonify({"palettes": [palettes.public(p, stacks) for p in _load_palettes()["palettes"]]})
+    out = [palettes.public(p, stacks) for p in _load_palettes()["palettes"]]
+    # Each palette's colour per fixture it covers, for the swatch pickers.
+    try:
+        fixtures = get_workspace_fixtures()
+    except Exception:
+        fixtures = []
+    for p in out:
+        try:
+            p["colors"] = _palette_colors(p.get("values") or {}, fixtures, _fixture_channels_info)
+        except Exception:
+            p["colors"] = []
+    return jsonify({"palettes": out})
 
 
 @app.route("/api/palettes", methods=["POST"])

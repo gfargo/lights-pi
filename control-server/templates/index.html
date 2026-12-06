@@ -73,6 +73,10 @@
             --signal-red:    #f87171;
             --signal-red-deep:   #7a2020;
 
+            /* ── Swatch picker chips (scene / palette dropdowns) ── */
+            --swatch-edge:   var(--rule-strong);   /* outline on black / very dim chips */
+            --swatch-off:    var(--ink);           /* a fixture the look leaves dark or without colour */
+
             /* ── Audio spectrum bands (match audio_react.BAND_COLOURS) ── */
             --band-low:      #ff1800;
             --band-mid:      #ff9600;
@@ -467,6 +471,52 @@
             background-size: 0.35rem 0.35rem; background-repeat: no-repeat;
         }
         .field-input:focus { outline: none; border-color: var(--amber-tungsten); box-shadow: 0 0 0 1px var(--amber-tungsten); }
+
+        /* Swatch picker: a select with data-swatch, for scenes or palettes becomes a
+           button plus a listbox showing each one's colours (swatchPickersUpgrade).
+           The native select stays, visually hidden, and keeps the value. */
+        .sw-native {
+            position: absolute !important; width: 1px !important; min-width: 0 !important; max-width: none !important;
+            height: 1px !important; min-height: 0 !important; padding: 0 !important; border: 0 !important;
+            overflow: hidden; clip: rect(0, 0, 0, 0); opacity: 0; pointer-events: none;
+        }
+        .sw-trigger {
+            display: inline-flex; align-items: center; gap: 0.5rem; text-align: left; cursor: pointer;
+            padding-right: 2.25rem; position: relative; font-weight: 400; letter-spacing: normal; text-transform: none;
+            background-image:
+                linear-gradient(45deg, transparent 50%, var(--paper-60) 50%),
+                linear-gradient(135deg, var(--paper-60) 50%, transparent 50%);
+            background-position: calc(100% - 1.15rem) 52%, calc(100% - 0.8rem) 52%;
+            background-size: 0.35rem 0.35rem; background-repeat: no-repeat;
+        }
+        .sw-trigger:disabled { opacity: 0.5; cursor: default; }
+        .sw-trigger[aria-expanded="true"] { border-color: var(--amber-tungsten); }
+        .sw-trigger:focus-visible { outline: none; border-color: var(--amber-tungsten); box-shadow: 0 0 0 1px var(--amber-tungsten); }
+        .sw-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .sw-chips { display: inline-flex; flex: none; align-items: center; gap: 2px; }
+        .sw-chip { width: 12px; height: 12px; flex: none; }
+        .sw-chip.dim { box-shadow: inset 0 0 0 1px var(--swatch-edge); }
+        .sw-chip.off { background: var(--swatch-off); box-shadow: inset 0 0 0 1px var(--swatch-edge); }
+        .sw-more { font-family: var(--font-mono); font-size: var(--fs-meta); color: var(--paper-50); margin-left: 2px; }
+        .sw-list {
+            position: fixed; z-index: 1100; overflow-y: auto; overscroll-behavior: contain;
+            background: var(--ink-1); border: 1px solid var(--rule-strong); padding: 4px 0;
+        }
+        .sw-list.sheet {
+            left: 0 !important; right: 0; bottom: 0; top: auto !important; width: auto !important; max-height: 60vh !important;
+            border-width: 1px 0 0; padding-bottom: max(4px, env(safe-area-inset-bottom));
+        }
+        .sw-opt {
+            display: flex; align-items: center; gap: 0.65rem; min-height: 36px; padding: 0.3rem 0.75rem;
+            cursor: pointer; font-size: var(--fs-body); color: var(--paper-80);
+        }
+        .sw-list.sheet .sw-opt { min-height: var(--hit); }
+        .sw-opt .sw-chips { width: 6.5rem; }
+        .sw-opt .sw-chip { width: 14px; height: 14px; }
+        .sw-opt.active { background: var(--ink-3); color: var(--paper); }
+        .sw-opt[aria-selected="true"] { color: var(--paper); box-shadow: inset 2px 0 0 var(--amber-tungsten); }
+        .sw-opt[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+        .sw-group { padding: 0.5rem 0.75rem 0.2rem; font-size: var(--fs-meta); color: var(--paper-50); }
         .form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.75rem; }
         input[type="checkbox"] { accent-color: var(--amber-tungsten); width: 18px; height: 18px; }
         .check-row {
@@ -3268,6 +3318,7 @@
     <script src="/static/js/audio_cues.js"></script>
     <script src="/static/js/timeline_keys.js"></script>
     <script src="/static/js/undo_history.js"></script>
+    <script src="/static/js/swatch_picker.js"></script>
     <script>
         /* ── DOM refs ── */
         const commandInput = document.getElementById('commandInput');
@@ -5457,6 +5508,250 @@
             } catch (e) { box.innerHTML = '<p class="empty-state">Could not load cue stacks.</p>'; }
         }
 
+        /* ── Swatch picker (pure logic in static/js/swatch_picker.js) ──
+           A dropdown for scenes and palettes that shows the colours each one
+           sets. Render a select with data-swatch whose options carry data-colors
+           (swOptColors), then call swatchPickersUpgrade(container). The native
+           select stays in the page, visually hidden, and keeps the value:
+           picking sets it and fires its change event, so code that reads
+           .value or listens for change works as before. Focus stays on the
+           button (a select-only combobox): arrows, Home/End, Page keys, Enter,
+           Space, Escape and type-to-jump work as in a native select. */
+        const SW_CHIPS_TRIGGER = 6;
+        const SW_CHIPS_LIST = 6;
+        let swState = null;
+        let swUid = 0;
+
+        function swOptColors(colors) {
+            return window.SwatchPicker && colors && colors.length ? ` data-colors="${SwatchPicker.encode(colors)}"` : '';
+        }
+
+        function swChipsHtml(colors, max) {
+            const c = SwatchPicker.chips(colors, max);
+            const chips = c.chips.map(h => (h === SwatchPicker.OFF
+                ? '<span class="sw-chip off"></span>'
+                : `<span class="sw-chip${SwatchPicker.isDim(h) ? ' dim' : ''}" style="background:${h}"></span>`)).join('');
+            return `<span class="sw-chips" aria-hidden="true">${chips}${c.more ? `<span class="sw-more">+${c.more}</span>` : ''}</span>`;
+        }
+
+        function swOptColorsOf(opt) { return opt && opt.dataset.colors ? SwatchPicker.decode(opt.dataset.colors) : []; }
+
+        function swatchPickersUpgrade(root) {
+            if (!window.SwatchPicker) return;
+            (root || document).querySelectorAll('select[data-swatch]:not(.sw-native)').forEach(swUpgrade);
+        }
+
+        function swLabelFor(sel) {
+            if (sel.getAttribute('aria-label')) return sel.getAttribute('aria-label');
+            if (sel.id) {
+                const l = document.querySelector(`label[for="${CSS.escape(sel.id)}"]`);
+                if (l) return l.textContent.trim();
+            }
+            const wrap = sel.closest('label');
+            const span = wrap && wrap.querySelector('span');
+            return span ? span.textContent.trim() : '';
+        }
+
+        function swUpgrade(sel) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = [...sel.classList].filter(c => c !== 'sw-native').concat('sw-trigger').join(' ');
+            btn.setAttribute('role', 'combobox');
+            btn.setAttribute('aria-haspopup', 'listbox');
+            btn.setAttribute('aria-expanded', 'false');
+            const label = swLabelFor(sel);
+            if (label) btn.setAttribute('aria-label', label);
+            btn.dataset.swKey = sel.id || label;
+            btn._swSelect = sel;
+            sel.classList.add('sw-native');
+            sel.tabIndex = -1;
+            sel.setAttribute('aria-hidden', 'true');
+            sel.before(btn);
+            // A <label for> click or code calling select.focus() lands on the button.
+            sel.addEventListener('focus', () => btn.focus());
+            sel.addEventListener('change', () => swSync(btn));
+            btn.addEventListener('click', () => (swState && swState.btn === btn ? swClose() : swOpen(btn)));
+            btn.addEventListener('keydown', swKey);
+            btn.addEventListener('blur', () => { if (swState && swState.btn === btn) swClose(); });
+            swSync(btn);
+        }
+
+        function swSync(btn) {
+            const sel = btn._swSelect;
+            const opt = sel.options[sel.selectedIndex];
+            const colors = swOptColorsOf(opt);
+            btn.innerHTML = `${colors.length ? swChipsHtml(colors, SW_CHIPS_TRIGGER) : ''}<span class="sw-label">${escHtml(opt ? opt.text : '')}</span>`;
+            btn.title = colors.length ? `${opt.text}: ${SwatchPicker.describe(colors)}` : (opt ? opt.text : '');
+            btn.disabled = sel.disabled;
+        }
+
+        function swOpen(btn) {
+            if (swState) swClose();
+            const sel = btn._swSelect;
+            if (sel.disabled) return;
+            const list = document.createElement('div');
+            list.className = 'sw-list';
+            list.id = `swList${++swUid}`;
+            list.setAttribute('role', 'listbox');
+            if (btn.getAttribute('aria-label')) list.setAttribute('aria-label', btn.getAttribute('aria-label'));
+            const items = [];
+            const addOpt = (opt, parent) => {
+                const colors = swOptColorsOf(opt);
+                const el = document.createElement('div');
+                el.className = 'sw-opt';
+                el.id = `${list.id}o${items.length}`;
+                el.setAttribute('role', 'option');
+                el.setAttribute('aria-selected', String(opt.selected));
+                if (opt.disabled) el.setAttribute('aria-disabled', 'true');
+                el.innerHTML = `${swChipsHtml(colors, SW_CHIPS_LIST)}<span class="sw-label">${escHtml(opt.text)}</span>`;
+                if (colors.length) el.title = SwatchPicker.describe(colors);
+                el.dataset.i = items.length;
+                parent.appendChild(el);
+                items.push({ opt, el });
+            };
+            for (const child of sel.children) {
+                if (child.tagName === 'OPTGROUP') {
+                    const g = document.createElement('div');
+                    g.setAttribute('role', 'group');
+                    g.setAttribute('aria-label', child.label);
+                    g.innerHTML = `<div class="sw-group" aria-hidden="true">${escHtml(child.label)}</div>`;
+                    for (const o of child.children) addOpt(o, g);
+                    list.appendChild(g);
+                } else if (child.tagName === 'OPTION') addOpt(child, list);
+            }
+            // Keep focus on the button while the list is clicked or scrolled.
+            list.addEventListener('pointerdown', e => e.preventDefault());
+            list.addEventListener('click', e => {
+                const el = e.target.closest('.sw-opt');
+                if (el) swChoose(+el.dataset.i);
+            });
+            list.addEventListener('pointermove', e => {
+                const el = e.target.closest('.sw-opt');
+                if (el && e.pointerType === 'mouse') swActivate(+el.dataset.i, false);
+            });
+            document.body.appendChild(list);
+            swState = { btn, sel, list, items, active: -1, buffer: '', timer: null };
+            btn.setAttribute('aria-expanded', 'true');
+            btn.setAttribute('aria-controls', list.id);
+            swPlace();
+            swActivate(items.findIndex(x => x.opt.selected), true);
+            document.addEventListener('pointerdown', swOutside, true);
+            window.addEventListener('resize', swClose);
+            document.addEventListener('scroll', swOnScroll, true);
+        }
+
+        function swPlace() {
+            if (!swState) return;
+            const { btn, list } = swState;
+            if (window.innerWidth < 600) { list.classList.add('sheet'); return; }
+            list.classList.remove('sheet');
+            const r = btn.getBoundingClientRect();
+            const below = window.innerHeight - r.bottom - 8;
+            const above = r.top - 8;
+            const down = below >= 240 || below >= above;
+            const width = Math.min(Math.max(r.width, 320), window.innerWidth - 16);
+            list.style.width = `${width}px`;
+            list.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - width - 8))}px`;
+            list.style.maxHeight = `${Math.max(120, Math.min(360, down ? below : above))}px`;
+            if (down) { list.style.top = `${r.bottom + 2}px`; list.style.bottom = ''; }
+            else { list.style.top = ''; list.style.bottom = `${window.innerHeight - r.top + 2}px`; }
+        }
+
+        function swOnScroll(e) { if (swState && !swState.list.contains(e.target)) swPlace(); }
+
+        function swOutside(e) {
+            if (!swState) return;
+            if (swState.list.contains(e.target) || swState.btn.contains(e.target)) return;
+            swClose();
+        }
+
+        function swClose() {
+            if (!swState) return;
+            const { btn, list, timer } = swState;
+            clearTimeout(timer);
+            list.remove();
+            btn.setAttribute('aria-expanded', 'false');
+            btn.removeAttribute('aria-controls');
+            btn.removeAttribute('aria-activedescendant');
+            swState = null;
+            document.removeEventListener('pointerdown', swOutside, true);
+            window.removeEventListener('resize', swClose);
+            document.removeEventListener('scroll', swOnScroll, true);
+        }
+
+        function swActivate(i, scroll) {
+            if (!swState || i < 0 || i >= swState.items.length) return;
+            const prev = swState.items[swState.active];
+            if (prev) prev.el.classList.remove('active');
+            swState.active = i;
+            const cur = swState.items[i];
+            cur.el.classList.add('active');
+            swState.btn.setAttribute('aria-activedescendant', cur.el.id);
+            if (scroll) cur.el.scrollIntoView({ block: 'nearest' });
+        }
+
+        function swChoose(i) {
+            if (!swState) return;
+            const { btn, sel, items } = swState;
+            const item = items[i];
+            if (!item || item.opt.disabled) return;
+            swClose();
+            const key = btn.dataset.swKey;
+            if (sel.selectedIndex !== item.opt.index) {
+                sel.selectedIndex = item.opt.index;
+                sel.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            // The change may have re-rendered the form: focus the new button for the same field.
+            let target = btn;
+            if (!btn.isConnected && key) target = document.querySelector(`.sw-trigger[data-sw-key="${CSS.escape(key)}"]`);
+            if (target) target.focus({ preventScroll: true });
+        }
+
+        function swKey(e) {
+            const btn = e.currentTarget;
+            const open = swState && swState.btn === btn;
+            const k = e.key;
+            const handled = () => { e.preventDefault(); e.stopPropagation(); };
+            if (e.ctrlKey || e.metaKey) return;
+            if (!open) {
+                if (['ArrowDown', 'ArrowUp', 'Enter', ' ', 'Home', 'End'].includes(k)) {
+                    handled();
+                    swOpen(btn);
+                    if (k === 'Home' || k === 'End') swMove(k);
+                } else if (k.length === 1 && !e.altKey) {
+                    handled();
+                    swOpen(btn);
+                    swType(k);
+                }
+                return;
+            }
+            if (k === 'Escape') { handled(); swClose(); return; }
+            if (k === 'Tab') { swClose(); return; }
+            if (k === 'Enter' || (k === 'ArrowUp' && e.altKey)) { handled(); swChoose(swState.active); return; }
+            if (k === ' ') { handled(); if (swState.buffer) swType(k); else swChoose(swState.active); return; }
+            if (swMove(k)) { handled(); return; }
+            if (k.length === 1 && !e.altKey) { handled(); swType(k); }
+        }
+
+        function swMove(k) {
+            const { items, list, active } = swState;
+            const rowH = items[0] ? items[0].el.offsetHeight || 36 : 36;
+            const page = Math.max(1, Math.floor(list.clientHeight / rowH) - 1);
+            const i = SwatchPicker.moveIndex(k, active, items.length, items.map(x => x.opt.disabled), page);
+            if (i == null) return false;
+            swActivate(i, true);
+            return true;
+        }
+
+        function swType(ch) {
+            const st = swState;
+            clearTimeout(st.timer);
+            st.buffer += ch;
+            st.timer = setTimeout(() => { if (swState === st) st.buffer = ''; }, 600);
+            const i = SwatchPicker.typeahead(st.items.map(x => x.opt.text), st.buffer, st.active, st.items.map(x => x.opt.disabled));
+            if (i >= 0) swActivate(i, true);
+        }
+
         // ── Palettes (#145) ──
         let allPalettes = [];
 
@@ -5748,7 +6043,7 @@
                 for (const p of allPalettes) {
                     const sel = pals && pals.length === 1 && (String(p.id) === String(pals[0]) || p.name.toLowerCase() === String(pals[0]).toLowerCase());
                     if (sel) palFound = true;
-                    opts.push(`<option value="pal:${p.id}"${sel ? ' selected' : ''}>Palette: ${escHtml(p.name)}</option>`);
+                    opts.push(`<option value="pal:${p.id}"${swOptColors(p.colors)}${sel ? ' selected' : ''}>Palette: ${escHtml(p.name)}</option>`);
                 }
                 if (pals && pals.length === 1 && !palFound) opts.push(`<option value="pal:${escHtml(String(pals[0]))}" selected>Missing palette ${escHtml(String(pals[0]))}</option>`);
                 opts.push('</optgroup><optgroup label="Scenes">');
@@ -5759,7 +6054,7 @@
             for (const s of allScenesData) {
                 const sel = look.scene_id != null && (String(s.id) === String(look.scene_id) || s.name === look.scene_id);
                 if (sel) found = true;
-                opts.push(`<option value="${escHtml(String(s.id))}"${sel ? ' selected' : ''}>${escHtml(s.name)}</option>`);
+                opts.push(`<option value="${escHtml(String(s.id))}"${swOptColors(s.colors)}${sel ? ' selected' : ''}>${escHtml(s.name)}</option>`);
             }
             if (look.scene_id != null && !found) opts.unshift(`<option value="${escHtml(String(look.scene_id))}" selected>Missing: ${escHtml(String(look.scene_id))}</option>`);
             if (allPalettes.length) opts.push('</optgroup>');
@@ -5779,7 +6074,7 @@
                     <button type="button" class="stk-grip" data-grip="${i}" aria-label="Move cue ${escHtml(String(c.number))}${c.label ? ' ' + escHtml(c.label) : ''}. Arrow keys move it up or down." title="Drag to move">⠿</button>
                     <label class="stk-f stk-num"><span>Cue</span><input class="field-input" inputmode="decimal" value="${escHtml(String(c.number))}" data-k="number" aria-label="Cue number"></label>
                     <label class="stk-f stk-label"><span>Label</span><input class="field-input" value="${escHtml(c.label || '')}" data-k="label" maxlength="200" placeholder="What it is"></label>
-                    <label class="stk-f stk-look"><span>Look</span><select class="field-input" data-k="look">${stkLookOptions(c)}</select></label>
+                    <label class="stk-f stk-look"><span>Look</span><select class="field-input" data-k="look" data-swatch>${stkLookOptions(c)}</select></label>
                     <label class="stk-f stk-t"><span>Fade s</span><input class="field-input" inputmode="decimal" value="${stkSec(c.fade_ms)}" data-k="fade_ms" placeholder="0"></label>
                     <label class="stk-f stk-t"><span>Out s</span><input class="field-input" inputmode="decimal" value="${stkSec(c.fade_out_ms)}" data-k="fade_out_ms" placeholder="same"></label>
                     <label class="stk-f stk-t"><span>Delay s</span><input class="field-input" inputmode="decimal" value="${c.delay_ms ? stkSec(c.delay_ms) : ''}" data-k="delay_ms" placeholder="0"></label>
@@ -5792,6 +6087,7 @@
                     </span>
                     ${stkEffectFields(c)}
                 </div>`).join('');
+            swatchPickersUpgrade(body);
         }
 
         let stkEffects = [];
@@ -6813,16 +7109,16 @@
             }
             const cue = sel[0];
             const kind = tlCueKind(cue);
-            const sceneOpts = allScenesData.map(s => `<option value="${escHtml(s.name)}" ${s.name === cue.parameters.scene ? 'selected' : ''}>${escHtml(s.name)}</option>`).join('');
+            const sceneOpts = allScenesData.map(s => `<option value="${escHtml(s.name)}"${swOptColors(s.colors)} ${s.name === cue.parameters.scene ? 'selected' : ''}>${escHtml(s.name)}</option>`).join('');
             const actionText = kind === 'action' ? tlCueLabel(cue) : '';
-            const palOpts = allPalettes.map(p => `<option value="${escHtml(p.name)}" ${p.name === cue.parameters.palette ? 'selected' : ''}>${escHtml(p.name)}</option>`).join('');
+            const palOpts = allPalettes.map(p => `<option value="${escHtml(p.name)}"${swOptColors(p.colors)} ${p.name === cue.parameters.palette ? 'selected' : ''}>${escHtml(p.name)}</option>`).join('');
             const fxOpts = (tlEffects || []).map(e => `<option value="${escHtml(e.name)}" ${e.name === cue.parameters.effect ? 'selected' : ''}>${escHtml(e.name)}</option>`).join('');
             const value = kind === 'scene'
-                ? `<select id="tlInsValue" class="field-input" onchange="timelineEditValue(this.value)"><option value="">— pick a scene —</option>${sceneOpts}</select>`
+                ? `<select id="tlInsValue" class="field-input" data-swatch onchange="timelineEditValue(this.value)"><option value="">— pick a scene —</option>${sceneOpts}</select>`
                 : kind === 'chase'
                     ? `<select id="tlInsValue" class="field-input" onchange="timelineEditValue(this.value)"><option value="">— pick a chase —</option></select>`
                     : kind === 'palette'
-                        ? `<select id="tlInsValue" class="field-input" onchange="timelineEditValue(this.value)"><option value="">— pick a palette —</option>${palOpts}</select>`
+                        ? `<select id="tlInsValue" class="field-input" data-swatch onchange="timelineEditValue(this.value)"><option value="">— pick a palette —</option>${palOpts}</select>`
                         : kind === 'effect_start'
                             ? `<select id="tlInsValue" class="field-input" onchange="timelineEditValue(this.value)"><option value="">— pick an effect —</option>${fxOpts}</select>`
                             : kind === 'effect_stop'
@@ -6863,6 +7159,7 @@
                     <button class="btn-danger btn-tiny" onclick="timelineDelete()" title="Delete (Delete or Backspace)">Delete</button>
                 </div>`;
             if (kind === 'chase') populateChaseDropdown('tlInsValue', cue.parameters.chase || '');
+            swatchPickersUpgrade(box);
         }
 
         function tlSelectedOne() {
@@ -7514,7 +7811,7 @@
             const list = type === 'scene' ? allScenesData : type === 'palette' ? allPalettes : (type === 'effect' || type === 'stop_effect') ? (tlEffects || []) : null;
             if (!list) return '';
             const first = type === 'stop_effect' ? '<option value="">All effects</option>' : `<option value="">— pick ${type === 'effect' ? 'an effect' : 'a ' + type} —</option>`;
-            return first + list.map(x => `<option value="${escHtml(x.name)}" ${x.name === value ? 'selected' : ''}>${escHtml(x.name)}</option>`).join('');
+            return first + list.map(x => `<option value="${escHtml(x.name)}"${swOptColors(x.colors)} ${x.name === value ? 'selected' : ''}>${escHtml(x.name)}</option>`).join('');
         }
 
         // One layer's controls. Numbers are stored as ms; fades are typed in seconds.
@@ -7529,7 +7826,8 @@
                 return `<label>${label} <input class="field-input" inputmode="decimal" value="${shown}" onchange="tlSugLayerSet(${at},'${field}',${parse})">${unit ? ' ' + unit : ''}</label>`;
             };
             if (['scene', 'palette', 'effect', 'stop_effect'].includes(layer.type)) {
-                parts.push(`<select class="field-input sug-value" aria-label="${SUG_KINDS[kind].label} layer ${i + 1}: which" onchange="tlSugLayerSet(${at},'value',this.value)">${tlSugValueOptions(layer.type, layer.value)}</select>`);
+                const swatch = layer.type === 'scene' || layer.type === 'palette' ? ' data-swatch' : '';
+                parts.push(`<select class="field-input sug-value"${swatch} aria-label="${SUG_KINDS[kind].label} layer ${i + 1}: which" onchange="tlSugLayerSet(${at},'value',this.value)">${tlSugValueOptions(layer.type, layer.value)}</select>`);
             }
             if (layer.type === 'scene' || layer.type === 'palette') parts.push(isBuild ? '<span>fades over the build</span>' : num('fade_ms', layer.fade_ms || 0, 's', 'Fade', 's'));
             if (layer.type === 'effect') parts.push(isBuild ? '<span>for the build</span>' : num('length_ms', layer.length_ms || 0, 's', 'Stop after', 's') + '<span class="sug-note">0 = keep running</span>');
@@ -7612,6 +7910,7 @@
                     </div>`;
             }).join('');
             document.getElementById('sugRows').innerHTML = rows;
+            swatchPickersUpgrade(document.getElementById('sugRows'));
             const total = suggestions.length;
             document.getElementById('sugFooterNote').textContent = total ? '' : 'Nothing to show yet: give at least one kind a layer.';
             const btn = document.getElementById('sugShow');
