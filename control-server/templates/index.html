@@ -2831,7 +2831,7 @@
                 </div>
                 <p class="hint">Step a chase at the detected BPM instead of its fixed speed.</p>
                 <div class="tool-actions" style="flex-wrap:wrap;gap:0.5rem;">
-                    <select id="audioChaseSelect" class="field-input" style="flex:1;min-width:10rem;">
+                    <select id="audioChaseSelect" class="field-input" data-swatch="step" aria-label="Chase to step at the detected BPM" style="flex:1;min-width:10rem;">
                         <option value="">— pick a chase —</option>
                     </select>
                     <button class="btn-secondary" onclick="stopAudioChase()">Stop</button>
@@ -5590,6 +5590,8 @@
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = [...sel.classList].filter(c => c !== 'sw-native').concat('sw-trigger').join(' ');
+            // Inline layout (flex:1 in a toolbar row) moves to the button the user sees.
+            if (sel.getAttribute('style')) btn.setAttribute('style', sel.getAttribute('style'));
             btn.setAttribute('role', 'combobox');
             btn.setAttribute('aria-haspopup', 'listbox');
             btn.setAttribute('aria-expanded', 'false');
@@ -11779,15 +11781,12 @@
             if (_audioInitialized) return;
             _audioInitialized = true;
             fetch('/api/audio').then(r => r.json()).then(_applyAudioState).catch(function() {});
-            fetch('/api/chases').then(r => r.json()).then(function(data) {
+            fetch('/api/chases?colors=1').then(r => r.json()).then(function(data) {
                 const sel = document.getElementById('audioChaseSelect');
                 if (!sel) return;
-                (data.chases || []).forEach(function(ch) {
-                    const opt = document.createElement('option');
-                    opt.value = ch.id;
-                    opt.textContent = ch.name || ('Chase ' + ch.id);
-                    sel.appendChild(opt);
-                });
+                sel.innerHTML = '<option value="">— pick a chase —</option>' +
+                    (data.chases || []).map(ch => `<option value="${escHtml(String(ch.id))}"${swOptColors(ch.colors)}>${escHtml(ch.name || ('Chase ' + ch.id))}</option>`).join('');
+                swatchPickerRefresh(sel);
             }).catch(function() {});
         }
 
