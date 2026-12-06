@@ -119,6 +119,7 @@ TOOLS: dict[str, tuple[str, bool]] = {
     "list_palettes": ("palettes", True),
     "apply_palette": ("palettes", True),
     "create_palette": ("palettes", False),
+    "create_palettes": ("palettes", False),
     "update_palette": ("palettes", False),
     "delete_palette": ("palettes", False),
     # Audio

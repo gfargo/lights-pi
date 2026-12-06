@@ -21,7 +21,7 @@ KIND_LABELS = {"color": "Colour", "intensity": "Intensity", "look": "Full look"}
 COLOR_ROLES = ("red", "green", "blue", "white", "warm", "cool", "amber", "uv", "lime",
                "cyan", "magenta", "yellow", "indigo")
 MAX_NAME = 60
-MAX_NOTE = 200
+MAX_NOTE = 1000
 MAX_PALETTES = 500
 
 
@@ -75,7 +75,8 @@ NAME_SLASH_ERROR = 'name can\'t contain "/"'
 
 
 def clean_name(raw) -> str:
-    return " ".join(str(raw or "").split())[:MAX_NAME]
+    """Whitespace tidied. Length is checked in normalize, never cut."""
+    return " ".join(str(raw or "").split())
 
 
 def normalize(raw: dict, *, existing: dict | None = None) -> tuple[dict | None, str | None]:
@@ -90,6 +91,8 @@ def normalize(raw: dict, *, existing: dict | None = None) -> tuple[dict | None, 
         return None, "name is required"
     if "name" in raw and "/" in name:
         return None, NAME_SLASH_ERROR
+    if len(name) > MAX_NAME:
+        return None, f"name is longer than {MAX_NAME} characters"
     kind = raw.get("kind", base.get("kind", "look"))
     if kind not in KINDS:
         return None, "kind must be color, intensity or look"
@@ -98,7 +101,9 @@ def normalize(raw: dict, *, existing: dict | None = None) -> tuple[dict | None, 
     if err:
         return None, err
     scope = clean_scope(raw["scope"]) if "scope" in raw else clean_scope(base.get("scope"))
-    note = str(raw.get("note", base.get("note", "")) or "").strip()[:MAX_NOTE]
+    note = str(raw.get("note", base.get("note", "")) or "").strip()
+    if len(note) > MAX_NOTE:
+        return None, f"note is longer than {MAX_NOTE} characters"
     return {**({"id": base["id"]} if "id" in base else {}), "name": name, "kind": kind,
             "scope": scope, "values": values, "note": note}, None
 

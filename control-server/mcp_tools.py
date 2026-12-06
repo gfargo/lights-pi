@@ -371,6 +371,8 @@ def create_cue_stack(name: str, cues: list[dict] | None = None, description: str
     Instead of "scene"/"look", "palette": "Warm wash" or "palettes": [...]
     layers saved palettes (read at GO time, so editing one updates the cue).
     Numbers can have decimals (2.5) to slot cues in between.
+    Limits: name 80 characters, description 1000, a cue's label and note 200
+    each. Longer text is refused, not cut.
     """
     payload: dict = {"name": name, "description": description}
     if cues is not None:
@@ -577,12 +579,15 @@ def list_palettes() -> dict:
 
 
 def create_palette(name: str, kind: str = "look", groups: list[str] | None = None,
-                   fixtures: list[int] | None = None, values: dict | None = None) -> dict:
+                   fixtures: list[int] | None = None, values: dict | None = None,
+                   note: str = "") -> dict:
     """Create a palette. kind: "color" (colour channels only), "intensity"
     (dimmer, or the colour channels on fixtures without one) or "look" (every
     channel). Without values it captures the live output on those fixtures
     (all fixtures if no groups/fixtures). Cue stack cues use it with
-    {"palette": name} or look {"palettes": [name, ...]} (later ones win)."""
+    {"palette": name} or look {"palettes": [name, ...]} (later ones win).
+    name: up to 60 characters; note: up to 1000. Longer is refused, not cut.
+    To make several from values at once, use create_palettes."""
     body: dict = {"name": name, "kind": kind}
     if groups:
         body["groups"] = groups
@@ -590,7 +595,22 @@ def create_palette(name: str, kind: str = "look", groups: list[str] | None = Non
         body["fixtures"] = fixtures
     if values:
         body["values"] = values
+    if note:
+        body["note"] = note
     return _post("/api/palettes", body)
+
+
+def create_palettes(palettes: list[dict]) -> dict:
+    """Create up to 200 palettes in one call, all or none.
+
+    Each: {"name": "Act 1 blue", "kind": "look", "values": {"2": 40, "3": 0},
+           "groups": ["front"], "fixtures": [1, 2], "note": ""}
+    values ({absolute channel: level}) are required: a batch never captures
+    the live output, so it doesn't touch the rig. Names must be new (up to 60
+    characters), notes up to 1000. If any palette is invalid, nothing is
+    saved and "errors" lists each problem by index.
+    """
+    return _post("/api/palettes/batch", {"palettes": palettes})
 
 
 def update_palette(palette: str, name: str | None = None, values: dict | None = None,
@@ -654,7 +674,8 @@ def list_show_snapshots() -> dict:
 def save_show_snapshot(name: str, note: str = "") -> dict:
     """Save the whole show (workspace with its scenes and chases, cue lists,
     cue stacks, groups, MIDI bindings, OSC settings, stage plan) as one
-    snapshot that can be restored later."""
+    snapshot that can be restored later. name: up to 60 characters; note: up
+    to 1000, line breaks kept. Longer is refused, not cut."""
     return _post("/api/snapshots", {"name": name, "note": note})
 
 
@@ -911,20 +932,27 @@ def fade(
     })
 
 
-def generate_scene(description: str, groups: list[str] | None = None) -> dict:
-    """Generate a new scene from a natural-language description and apply it live.
+def generate_scene(description: str, groups: list[str] | None = None, apply: bool = True) -> dict:
+    """Generate a new scene from a natural-language description.
 
     Uses the control-server's AI provider to synthesize fixture values from the
-    description. The scene is applied immediately but NOT saved — call save_scene
-    afterwards with the returned scene_xml if you want to persist it.
+    description. By default the scene is applied to the rig at once but NOT
+    saved: call save_scene afterwards with the returned scene_xml to keep it.
+
+    With apply=False nothing reaches the rig. Use it while someone is on stage
+    or rehearsing. The result has scene_xml (for save_scene) and values,
+    {"channel": level} for create_palette / create_palettes or a cue's
+    recorded look {"values": ...}. With several groups there is one scene per
+    group in "scenes", and "values" holds them all.
 
     Args:
         description: Free-form text, e.g. 'warm sunset', 'horror movie red glow'.
         groups:      Optional list of group names to target.
+        apply:       False to generate without touching the rig.
     """
     return _post("/api/action", {
         "action": "generate_scene",
-        "parameters": {"description": description},
+        "parameters": {"description": description, **({} if apply else {"apply": False})},
         "groups": groups,
     })
 
@@ -1285,4 +1313,4 @@ def batch_action(
     })
 
 
-TOOLS = [get_status, list_fixtures, get_fixture_channels, list_groups, list_scenes, list_templates, get_channel_values, list_workspaces, get_current_workspace, load_workspace, create_workspace, delete_workspace, activate_scene, apply_template, adjust_brightness, adjust_color, list_cue_lists, describe_cue_list, get_active_cue_lists, create_cue_list, update_cue_list, delete_cue_list, go_cue_list, pause_cue_list, resume_cue_list, seek_cue_list, stop_cue_list, list_cue_stacks, describe_cue_stack, create_cue_stack, update_cue_stack, delete_cue_stack, record_cue, cue_stack_go, cue_stack_back, cue_stack_release, list_effects, create_effect, describe_effect, update_effect, reshuffle_effect, tap_tempo, start_effect, stop_effect, delete_effect, list_palettes, create_palette, update_palette, apply_palette, delete_palette, preshow_check, record_fixture_walk, resume_show, list_show_snapshots, save_show_snapshot, restore_show_snapshot, list_chases, describe_chase, create_chase, delete_chase, start_chase, stop_chase, strobe, palette, color_temperature, fade, generate_scene, set_channel, save_scene, snapshot_scene, create_group, delete_group, update_group, add_fixtures_to_group, remove_fixtures_from_group, describe_scene, delete_scene, rename_scene, update_scene, duplicate_scene, identify_fixture, blackout, get_audio_state, enable_audio_react, disable_audio_react, set_audio_sensitivity, test_dmx, get_logs, get_system_info, rf_scan, batch_action]
+TOOLS = [get_status, list_fixtures, get_fixture_channels, list_groups, list_scenes, list_templates, get_channel_values, list_workspaces, get_current_workspace, load_workspace, create_workspace, delete_workspace, activate_scene, apply_template, adjust_brightness, adjust_color, list_cue_lists, describe_cue_list, get_active_cue_lists, create_cue_list, update_cue_list, delete_cue_list, go_cue_list, pause_cue_list, resume_cue_list, seek_cue_list, stop_cue_list, list_cue_stacks, describe_cue_stack, create_cue_stack, update_cue_stack, delete_cue_stack, record_cue, cue_stack_go, cue_stack_back, cue_stack_release, list_effects, create_effect, describe_effect, update_effect, reshuffle_effect, tap_tempo, start_effect, stop_effect, delete_effect, list_palettes, create_palette, create_palettes, update_palette, apply_palette, delete_palette, preshow_check, record_fixture_walk, resume_show, list_show_snapshots, save_show_snapshot, restore_show_snapshot, list_chases, describe_chase, create_chase, delete_chase, start_chase, stop_chase, strobe, palette, color_temperature, fade, generate_scene, set_channel, save_scene, snapshot_scene, create_group, delete_group, update_group, add_fixtures_to_group, remove_fixtures_from_group, describe_scene, delete_scene, rename_scene, update_scene, duplicate_scene, identify_fixture, blackout, get_audio_state, enable_audio_react, disable_audio_react, set_audio_sensitivity, test_dmx, get_logs, get_system_info, rf_scan, batch_action]

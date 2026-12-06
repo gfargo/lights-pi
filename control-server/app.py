@@ -1762,6 +1762,22 @@ def scene_to_channel_values(scene_root):
     return updates
 
 
+def _generated_scene_result(result: dict, scene_xml: str) -> dict:
+    """A generated scene that wasn't sent to the rig: its XML for save_scene
+    and its levels as {"channel": level}, ready for a palette or a cue's
+    recorded look."""
+    try:
+        updates = scene_to_channel_values(_scene_root_from_xml(scene_xml))
+    except (ValueError, ET.ParseError) as e:
+        return {**result, "success": False, "error": f"The generated scene didn't parse: {e}"}
+    if not updates:
+        return {**result, "success": False, "error": "Scene has no applicable FixtureVal channel values"}
+    return {**result, "success": True, "applied": False, "scene_xml": scene_xml,
+            "values": {str(ch): int(val) for ch, val in updates},
+            "output": (result.get("output", "") + "\nGenerated, not applied to the rig.").strip(),
+            "error": ""}
+
+
 def apply_scene_xml_live(scene_xml):
     """Apply generated scene XML immediately via WebSocket channel updates."""
     scene_root = _scene_root_from_xml(scene_xml)
@@ -3450,7 +3466,14 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
         fh.close()
         return Path(path)
 
+    # "apply": false (generate_scene only) builds the scene without sending
+    # it to the rig, for programming while someone is on stage.
+    live = params.get("apply", True) not in (False, "false", "0", 0, "no")
+
     def _generate_and_apply_live(cmd, scene_file, keep_ids=None):
+        if not live and not (IS_LOCAL and WORKSPACE_PATH.exists()):
+            return {"success": False, "output": "",
+                    "error": "Generating without applying needs the control server running on the Pi."}
         result = execute_command(cmd)
         if not IS_LOCAL or not WORKSPACE_PATH.exists():
             return result
@@ -3465,6 +3488,8 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
         try:
             if keep_ids is not None:
                 scene_xml_content = _filter_scene_xml_fixtures(scene_xml_content, keep_ids)
+            if not live:
+                return _generated_scene_result(result, scene_xml_content)
             apply_result = apply_scene_xml_live(scene_xml_content)
         finally:
             scene_file.unlink(missing_ok=True)
@@ -3538,7 +3563,7 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
             return _generate_for_picked(lambda f: _build_scene_cmd(description, f))
         groups = target_groups if target_groups else []
         if groups:
-            combined_output = ""
+            combined_output, scenes, values = "", [], {}
             for gname in groups:
                 scene_file = _temp_scene_file()
                 cmd = _build_scene_cmd(description, scene_file, group_name=gname)
@@ -3546,7 +3571,17 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
                 combined_output += result.get("output", "") + "\n"
                 if not result["success"]:
                     return result
-            return {"success": True, "output": combined_output.strip(), "error": ""}
+                if result.get("scene_xml"):
+                    scenes.append({"group": gname, "scene_xml": result["scene_xml"]})
+                values.update(result.get("values") or {})
+            out = {"success": True, "output": combined_output.strip(), "error": "", "applied": live}
+            if scenes:
+                out["scenes"] = scenes          # one scene per group; save_scene takes each
+            if len(scenes) == 1:
+                out["scene_xml"] = scenes[0]["scene_xml"]
+            if values:
+                out["values"] = values
+            return out
         scene_file = _temp_scene_file()
         cmd = _build_scene_cmd(description, scene_file)
         return _generate_and_apply_live(cmd, scene_file)
@@ -3971,6 +4006,8 @@ def handle_action():
         "output": result.get("output", ""),
         "error": result.get("error", "") if not result["success"] else "",
         "scene_xml": result.get("scene_xml"),
+        # generate_scene: per-group scenes, levels, and whether it reached the rig
+        **{k: result[k] for k in ("scenes", "values", "applied") if k in result},
         "debug": {
             "execute_ms": execute_ms,
             "is_local": IS_LOCAL,
@@ -9054,7 +9091,7 @@ def cue_list_to_cue_stack(cl_id_or_name):
     while name.lower() in taken:
         name, n = f"{base} {n}", n + 1
     stack = {"id": data["next_id"], "name": name,
-             "description": f"From the timeline {cl['name']}"[:200], "cues": cues}
+             "description": f"From the timeline {cl['name']}"[:cue_stack.MAX_DESCRIPTION], "cues": cues}
     data["next_id"] += 1
     data["stacks"].append(stack)
     _save_cue_stacks(data)
@@ -10375,7 +10412,10 @@ def create_cue_stack():
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
         return jsonify({"success": False, "error": "Body must be a JSON object"}), 400
-    name = str(body.get("name") or "").strip()[:80]
+    err = cue_stack.text_error(body)
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+    name = str(body.get("name") or "").strip()
     if not name:
         return jsonify({"success": False, "error": "name is required"}), 400
     if "/" in name:
@@ -10389,7 +10429,7 @@ def create_cue_stack():
         if err:
             return err
     stack = {"id": data["next_id"], "name": name,
-             "description": str(body.get("description") or "").strip()[:200], "cues": cues}
+             "description": str(body.get("description") or "").strip(), "cues": cues}
     data["next_id"] += 1
     data["stacks"].append(stack)
     _save_cue_stacks(data)
@@ -10415,8 +10455,11 @@ def update_cue_stack(stack_ref):
     data, stack = _find_cue_stack(stack_ref)
     if stack is None:
         return jsonify({"success": False, "error": f"Cue stack not found: {stack_ref}"}), 404
+    err = cue_stack.text_error(body)
+    if err:
+        return jsonify({"success": False, "error": err}), 400
     if "name" in body:
-        name = str(body.get("name") or "").strip()[:80]
+        name = str(body.get("name") or "").strip()
         if not name:
             return jsonify({"success": False, "error": "name can't be empty"}), 400
         if "/" in name:
@@ -10425,7 +10468,7 @@ def update_cue_stack(stack_ref):
             return jsonify({"success": False, "error": f"A cue stack called {name} already exists"}), 409
         stack["name"] = name
     if "description" in body:
-        stack["description"] = str(body.get("description") or "").strip()[:200]
+        stack["description"] = str(body.get("description") or "").strip()
     if "cues" in body:
         cues, err = _cue_stack_body_cues(body)
         if err:
@@ -11033,6 +11076,62 @@ def create_palette():
     data["palettes"].append(palette)
     _save_palettes(data)
     return jsonify({"success": True, "palette": palettes.public(palette, _palette_stacks())})
+
+
+MAX_PALETTE_BATCH = 200
+
+
+@app.route("/api/palettes/batch", methods=["POST"])
+def create_palettes():
+    """Create many palettes at once, all or none.
+
+    Body: {"palettes": [{"name": "Act 1 blue", "kind": "look", "values": {"2": 40, ...},
+                         "groups": [...], "fixtures": [...], "note": ""}, ...]}
+    Each needs its values (a batch never captures the live output). If any
+    palette is invalid or its name is taken, nothing is saved and "errors"
+    lists each problem by index.
+    """
+    body = request.get_json(silent=True)
+    items = body.get("palettes") if isinstance(body, dict) else None
+    if not isinstance(items, list) or not items:
+        return jsonify({"success": False, "error": "palettes must be a non-empty array"}), 400
+    if len(items) > MAX_PALETTE_BATCH:
+        return jsonify({"success": False, "error": f"At most {MAX_PALETTE_BATCH} palettes per batch"}), 400
+    data = _load_palettes()
+    if len(data["palettes"]) + len(items) > palettes.MAX_PALETTES:
+        return jsonify({"success": False, "error": f"That would make more than {palettes.MAX_PALETTES} palettes"}), 400
+    taken = {p["name"].lower() for p in data["palettes"]}
+    made, errors = [], []
+    for i, item in enumerate(items):
+        if not isinstance(item, dict):
+            errors.append({"index": i, "error": "each palette must be an object"})
+            continue
+        if item.get("values") in (None, {}):
+            errors.append({"index": i, "error": "values are required in a batch"})
+            continue
+        scope = palettes.clean_scope({"groups": item.get("groups"), "fixtures": item.get("fixtures")})
+        palette, err = palettes.normalize({"name": item.get("name"), "kind": item.get("kind", "look"),
+                                           "scope": scope, "note": item.get("note", ""),
+                                           "values": item["values"]})
+        if not err and palette["name"].lower() in taken:
+            err = f"A palette called {palette['name']} already exists"
+        if err:
+            errors.append({"index": i, "name": item.get("name"), "error": err})
+            continue
+        taken.add(palette["name"].lower())
+        made.append(palette)
+    if errors:
+        first = errors[0]
+        return jsonify({"success": False, "error": f"Palette {first['index'] + 1}: {first['error']}",
+                        "errors": errors, "created": 0}), 400
+    for palette in made:
+        palette["id"] = data["next_id"]
+        data["next_id"] += 1
+        data["palettes"].append(palette)
+    _save_palettes(data)
+    stacks = _palette_stacks()
+    return jsonify({"success": True, "created": len(made),
+                    "palettes": [palettes.public(p, stacks) for p in made]})
 
 
 def _palette_or_404(ref):
@@ -11943,6 +12042,9 @@ def list_snapshots():
 def save_snapshot():
     """Save the whole show. Body: {"name": "Opening night", "note": ""}."""
     body = request.get_json(silent=True) or {}
+    err = show_snapshot.text_error(body.get("name"), body.get("note"))
+    if err:
+        return jsonify({"success": False, "error": err}), 400
     name = show_snapshot.clean_name(body.get("name")) or time.strftime("Snapshot %b %d %H:%M")
     try:
         snap = _snapshot_save(name, note=body.get("note") or "")

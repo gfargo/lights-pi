@@ -70,3 +70,11 @@ def test_names_and_files():
     assert ss.file_name("!!!", 1_700_000_000).endswith("-snapshot.zip")
     for bad in ("../x.zip", "x.zip", "20240101-000000-a.zip/../b", ""):
         assert not ss.safe_file(bad)
+
+
+def test_note_keeps_lines_and_long_text_is_refused():
+    assert ss.clean_note(" Act 1\n\x00 cue  104 \n") == "Act 1\ncue 104"
+    assert ss.text_error("Show", "x" * 1000) is None
+    assert "1000" in ss.text_error("Show", "x" * 1001)
+    assert "60" in ss.text_error("n" * 61, "")
+    assert ss.clean_name("n" * 70) == "n" * 60          # uploads from elsewhere are still cut

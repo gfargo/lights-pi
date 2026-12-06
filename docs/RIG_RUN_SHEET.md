@@ -272,7 +272,7 @@ This step checks that what it draws is what the fixtures do.
 
 Needs `AI_PROVIDER` and its key in `~/control-server/.env` on the Pi.
 
-1. In **Diagnostics → Chat tools**, check it says **Operator** (59 of 91).
+1. In **Diagnostics → Chat tools**, check it says **Operator** (59 of 92).
 2. On the **Chat** tab, ask:
    - "What's playing, and which scenes and cue stacks do we have?"
    - "GO the next cue in *(the step 3 stack)*."

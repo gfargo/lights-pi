@@ -30,7 +30,18 @@ import audio_react
 
 MAX_TIME_MS = 60 * 60 * 1000       # an hour: longer is almost certainly a typo
 MAX_CUES = 999
-MAX_TEXT = 200
+MAX_TEXT = 200                     # a cue's label and note
+MAX_NAME = 80                      # a stack's name
+MAX_DESCRIPTION = 1000             # a stack's description
+
+
+def text_error(body: dict) -> str | None:
+    """A stack's name or description that's too long, refused rather than cut."""
+    if len(str(body.get("name") or "").strip()) > MAX_NAME:
+        return f"name is longer than {MAX_NAME} characters"
+    if len(str(body.get("description") or "").strip()) > MAX_DESCRIPTION:
+        return f"description is longer than {MAX_DESCRIPTION} characters"
+    return None
 
 
 def new_cue_id() -> str:
@@ -147,6 +158,9 @@ def normalize_cue(raw, parse_time_ms) -> tuple[dict | None, str | None]:
         if refs:
             fx[key] = refs[:8]
 
+    for key in ("label", "note"):
+        if len(str(raw.get(key) or "").strip()) > MAX_TEXT:
+            return None, f"{key} is longer than {MAX_TEXT} characters"
     react = raw.get("audio_react")
     if react not in (None, "", {}, False):
         settings, err = audio_react.parse_settings(react, require_effect=True)

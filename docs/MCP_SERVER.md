@@ -45,7 +45,7 @@ English and re-running it through another LLM would be wasted latency.
 
 ## Tool Catalog
 
-All 91 tools are defined in [mcp-server/server.py](../mcp-server/server.py).
+All 92 tools are defined in [mcp-server/server.py](../mcp-server/server.py).
 
 ### The in-app Chat agent uses this catalog (#201)
 
@@ -59,7 +59,7 @@ tools Chat gets is a setting: Diagnostics → **Chat tools**, or
 | Preset | What Chat can use |
 |---|---|
 | **Operator** (default) | Read anything; run scenes, cue lists, cue stacks, chases, effects, palettes, audio; pre-show check and snapshot saving. No deletes, no create/update of show structure, no workspace switching, no raw DMX. |
-| **Show builder** | All 91 tools. |
+| **Show builder** | All 92 tools. |
 | **Custom** | Per-section and per-tool choices. A tool with no saved choice follows its operator-safe flag. |
 
 `PUT /api/chat/tools` takes `{"preset": "operator" | "builder" | "custom",
@@ -116,7 +116,7 @@ and spaces in a name are safe.
 | `palette`           | Assign different colors / Kelvin values to different groups in one call |
 | `strobe`            | Strobe targeted fixtures at a given Hz rate (0-20Hz, or "off") |
 | `fade`              | Fade brightness to target over N seconds                      |
-| `generate_scene`    | AI-synthesize a scene from a description and apply live       |
+| `generate_scene`    | AI-synthesize a scene from a description and apply live, or with `apply=False` return its XML and levels without touching the rig |
 | `set_channel`       | Direct DMX channel write (power-user escape hatch)            |
 | `save_scene`        | Persist a scene XML (e.g. from `generate_scene`) to workspace |
 | `snapshot_scene`    | Capture current live state as a new saved scene               |
@@ -216,6 +216,7 @@ Palettes (#145) are shared presets that cue stack cues refer to by name.
 |-------------------|-------------------------------------------------------------------|
 | `list_palettes`   | Every palette, its levels and the cues that use it                |
 | `create_palette`  | Capture the live output (or given values) as a colour, intensity or full-look palette |
+| `create_palettes` | Create up to 200 palettes from values in one call, all or none |
 | `update_palette`  | Rename, replace the values, or re-capture (`record=True`)         |
 | `apply_palette`   | Put a palette's levels on the rig now                             |
 | `delete_palette`  | Delete (refused while cues use it unless `force=True`)            |
