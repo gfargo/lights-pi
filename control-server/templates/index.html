@@ -2883,7 +2883,7 @@
                         </div>
                         <div data-for="scene">
                             <label class="field-label" for="midiScene">Scene</label>
-                            <select class="field-input" id="midiScene"></select>
+                            <select class="field-input" id="midiScene" data-swatch></select>
                         </div>
                         <div data-for="chase_toggle">
                             <label class="field-label" for="midiChase">Chase</label>
@@ -10249,9 +10249,10 @@
             document.getElementById('midiOutMin').value = action.out_min ?? 0;
             document.getElementById('midiOutMax').value = action.out_max ?? 255;
             document.getElementById('midiScene').innerHTML = midi.scenes.length
-                ? midi.scenes.map(s => `<option value="${s.id}">${escHtml(s.name)}</option>`).join('')
+                ? midi.scenes.map(s => `<option value="${s.id}"${swOptColors(s.colors)}>${escHtml(s.name)}</option>`).join('')
                 : '<option value="">No scenes yet</option>';
             if (action.scene_id != null) document.getElementById('midiScene').value = String(action.scene_id);
+            swatchPickerRefresh(document.getElementById('midiScene'));
             document.getElementById('midiChase').innerHTML = midi.chases.length
                 ? midi.chases.map(c => `<option value="${c.id}"${swOptColors(c.colors)}>${escHtml(c.name)}</option>`).join('')
                 : '<option value="">No chases yet</option>';
