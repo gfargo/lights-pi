@@ -1270,6 +1270,14 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.31.0 — On the beat.** Effects on audio or tap speed follow a beat
+clock locked to where the beats fall, so they pulse on the beat instead of
+drifting through it. Song analysis finds bars and 4-bar phrases, and Suggest
+cues can place cues on any of them. Select a timeline cue and **Ask AI** to
+change it: you see the proposed change before applying it, and one undo
+reverts it. Scene, palette and chase pickers show their colours, and strobes
+now flash every light, not just fixtures with a strobe channel.
+
 **v2.30.0 — Song sections and vibrate.** Suggest cues finds where the
 sound itself changes (brighter, bass in, busier), not just where it gets
 louder. It estimates tempo section by section, and **Snap to the music**
