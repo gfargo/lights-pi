@@ -205,7 +205,10 @@ Effects (#146) run on top of the look. See [EFFECTS.md](EFFECTS.md).
 
 Cue stack cues start and stop effects with `effects_start` / `effects_stop`
 (see `create_cue_stack`); cue lists use the `start_effect`, `stop_effect`
-and `apply_palette` actions (see `create_cue_list`).
+and `apply_palette` actions (see `create_cue_list`). Both can start and stop
+audio react: `audio_react` / `audio_react_stop` on a stack cue, or the
+`audio_react` and `audio_react_stop` actions on a timeline, with the
+settings `enable_audio_react` takes.
 
 Palettes (#145) are shared presets that cue stack cues refer to by name.
 

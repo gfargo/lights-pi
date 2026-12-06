@@ -5756,7 +5756,7 @@
                         <button class="btn-ghost btn-tiny" onclick="stkDuplicateCue(${i})" title="Copy this cue, numbered between it and the next">Copy</button>
                         <button class="btn-ghost btn-tiny" onclick="stkDeleteCue(${i})" aria-label="Delete cue ${escHtml(String(c.number))}">✕</button>
                     </span>
-                    ${stkEffects.length ? stkEffectFields(c) : ''}
+                    ${stkEffectFields(c)}
                 </div>`).join('');
         }
 
@@ -5772,10 +5772,51 @@
             const stopOpts = ['<option value="">nothing</option>', `<option value="all"${stop === 'all' ? ' selected' : ''}>all effects</option>`]
                 .concat(Array.isArray(stop) && stop.length > 1 ? [`<option value="__keep" selected>${escHtml(stop.join(', '))}</option>`] : [])
                 .concat(stkEffects.map(e => opt(e.name, Array.isArray(stop) && stop.length === 1 && stop[0].toLowerCase() === e.name.toLowerCase())));
-            return `<div class="stk-fx">
+            const fx = stkEffects.length ? `
                 <label class="stk-f"><span>On GO, start effect</span><select class="field-input" data-k="effects_start">${startOpts.join('')}</select></label>
-                <label class="stk-f"><span>and stop</span><select class="field-input" data-k="effects_stop">${stopOpts.join('')}</select></label>
+                <label class="stk-f"><span>and stop</span><select class="field-input" data-k="effects_stop">${stopOpts.join('')}</select></label>` : '';
+            return `<div class="stk-fx">${fx}
+                <label class="stk-f"><span>Audio react</span><select class="field-input" data-k="audio_react">${stkAudioOptions(c)}</select></label>
             </div>`;
+        }
+
+        // Audio react on GO: the common settings as presets. Anything an MCP
+        // agent set with groups, bands or its own decay shows as "keep".
+        const STK_AUDIO_PRESETS = [
+            ['flash:any', 'Flash on every hit'], ['flash:kick', 'Flash on kick'],
+            ['flash:snare', 'Flash on snare'], ['amplitude', 'Colour follows loudness'],
+            ['spectrum', 'Spectrum (low, mid, high)'],
+        ];
+
+        function stkAudioKey(r) {
+            if (!r || !r.effect) return '';
+            const plain = !r.groups && !r.bands && (r.decay_ms == null || r.decay_ms === 250);
+            if (!plain) return '__keep';
+            return r.effect === 'flash' ? 'flash:' + (r.react_to || 'any') : r.effect;
+        }
+
+        function stkAudioWords(r) {
+            const name = (STK_AUDIO_PRESETS.find(p => p[0] === (r.effect === 'flash' ? 'flash:' + (r.react_to || 'any') : r.effect)) || [, r.effect])[1];
+            const extra = [r.groups && r.groups.length ? r.groups.join(', ') : '', r.bands ? 'own bands' : '',
+                           r.decay_ms != null && r.decay_ms !== 250 ? r.decay_ms + ' ms' : ''].filter(Boolean);
+            return name + (extra.length ? ' (' + extra.join('; ') + ')' : '');
+        }
+
+        // presetsOnly: a timeline cue that starts it (no "no change" or "stop").
+        function stkAudioOptions(c, presetsOnly) {
+            const key = c.audio_react ? stkAudioKey(c.audio_react) : (c.audio_react_stop ? 'stop' : '');
+            const opt = (v, label) => `<option value="${v}"${key === v ? ' selected' : ''}>${escHtml(label)}</option>`;
+            return (presetsOnly ? [] : [opt('', 'No change'), opt('stop', 'Stop it')])
+                .concat(key === '__keep' ? [opt('__keep', stkAudioWords(c.audio_react))] : [])
+                .concat(STK_AUDIO_PRESETS.map(p => opt(p[0], p[1]))).join('');
+        }
+
+        function stkSetAudio(cue, value) {
+            if (value === '__keep') return;
+            delete cue.audio_react; delete cue.audio_react_stop;
+            if (value === 'stop') cue.audio_react_stop = true;
+            else if (value.startsWith('flash:')) cue.audio_react = { effect: 'flash', react_to: value.slice(6) };
+            else if (value) cue.audio_react = { effect: value };
         }
 
         function stkFieldChanged(e) {
@@ -5787,6 +5828,7 @@
             if (k === 'number') { cue.number = el.value.trim(); if (e.type === 'change') { stkSetDirty(true); stkResort(cue); return; } }
             else if (k === 'label' || k === 'note') cue[k] = el.value;
             else if (k === 'effects_start') { if (el.value !== '__keep') { if (el.value) cue.effects_start = [el.value]; else delete cue.effects_start; } }
+            else if (k === 'audio_react') stkSetAudio(cue, el.value);
             else if (k === 'effects_stop') { if (el.value !== '__keep') { if (el.value === 'all') cue.effects_stop = 'all'; else if (el.value) cue.effects_stop = [el.value]; else delete cue.effects_stop; } }
             else if (k === 'look') {
                 if (el.value.startsWith('pal:')) cue.look = { palettes: [el.value.slice(4)] };
@@ -6341,6 +6383,8 @@
             if (cue.action === 'apply_palette') return '◐ ' + (cue.parameters.palette || '(no palette)') + tlFadeSuffix(cue);
             if (cue.action === 'start_effect') return '∿ ' + (cue.parameters.effect || '(no effect)');
             if (cue.action === 'stop_effect') return '∿ stop ' + (cue.parameters.effect || 'all effects');
+            if (cue.action === 'audio_react') return '♫ ' + stkAudioWords(cue.parameters || {});
+            if (cue.action === 'audio_react_stop') return '♫ stop audio react';
             const params = Object.entries(cue.parameters || {}).map(([k, v]) => `${k}=${v}`).join(' ');
             return params ? `${cue.action} ${params}` : cue.action;
         }
@@ -6351,6 +6395,8 @@
             if (cue.action === 'apply_palette') return 'palette';
             if (cue.action === 'start_effect') return 'effect_start';
             if (cue.action === 'stop_effect') return 'effect_stop';
+            if (cue.action === 'audio_react') return 'audio';
+            if (cue.action === 'audio_react_stop') return 'audio_stop';
             return 'action';
         }
 
@@ -6721,12 +6767,16 @@
                             ? `<select id="tlInsValue" class="field-input" onchange="timelineEditValue(this.value)"><option value="">— pick an effect —</option>${fxOpts}</select>`
                             : kind === 'effect_stop'
                                 ? `<select id="tlInsValue" class="field-input" onchange="timelineEditValue(this.value)"><option value="">All effects</option>${fxOpts}</select>`
-                                : `<input id="tlInsValue" class="field-input" value="${escHtml(actionText)}" placeholder="blackout  or  strobe rate=8" onchange="timelineEditValue(this.value)">`;
+                                : kind === 'audio'
+                                    ? `<select id="tlInsValue" class="field-input" onchange="timelineEditValue(this.value)">${stkAudioOptions({ audio_react: cue.parameters }, true)}</select>`
+                                    : kind === 'audio_stop'
+                                        ? `<input id="tlInsValue" class="field-input" value="Puts the look underneath back" disabled>`
+                                        : `<input id="tlInsValue" class="field-input" value="${escHtml(actionText)}" placeholder="blackout  or  strobe rate=8" onchange="timelineEditValue(this.value)">`;
             const fadeField = (kind === 'scene' || kind === 'palette')
                 ? `<div><label class="field-label" for="tlInsFade">Fade s</label>
                        <input id="tlInsFade" class="field-input" inputmode="decimal" style="width:5.5em;" value="${cue.parameters.fade_ms != null ? cue.parameters.fade_ms / 1000 : ''}" placeholder="${kind === 'scene' ? 'scene' : '0'}" onchange="timelineEditFade(this)"></div>`
                 : '';
-            const valueLabel = { scene: 'Scene', chase: 'Chase', palette: 'Palette', effect_start: 'Effect', effect_stop: 'Effect' }[kind] || 'Action';
+            const valueLabel = { scene: 'Scene', chase: 'Chase', palette: 'Palette', effect_start: 'Effect', effect_stop: 'Effect', audio: 'Reacts with', audio_stop: 'Audio react' }[kind] || 'Action';
             const groups = cue.groups && cue.groups.length ? `<p class="hint" style="margin:0.5rem 0 0;">Only groups: ${escHtml(cue.groups.join(', '))}</p>` : '';
             box.innerHTML = `<div class="tl-inspector-row">
                     <div><label class="field-label" for="tlInsTime">Time</label>
@@ -6738,6 +6788,8 @@
                             <option value="palette" ${kind === 'palette' ? 'selected' : ''}>Palette</option>
                             <option value="effect_start" ${kind === 'effect_start' ? 'selected' : ''}>Start effect</option>
                             <option value="effect_stop" ${kind === 'effect_stop' ? 'selected' : ''}>Stop effect</option>
+                            <option value="audio" ${kind === 'audio' ? 'selected' : ''}>Audio react</option>
+                            <option value="audio_stop" ${kind === 'audio_stop' ? 'selected' : ''}>Stop audio react</option>
                             <option value="action" ${kind === 'action' ? 'selected' : ''}>Action</option>
                         </select></div>
                     <div><label class="field-label" for="tlInsValue">${valueLabel}</label>${value}</div>
@@ -6786,6 +6838,8 @@
             else if (kind === 'palette') { cue.action = 'apply_palette'; cue.parameters = { palette: (allPalettes[0] || {}).name || '' }; }
             else if (kind === 'effect_start') { cue.action = 'start_effect'; cue.parameters = { effect: ((tlEffects || [])[0] || {}).name || '' }; }
             else if (kind === 'effect_stop') { cue.action = 'stop_effect'; cue.parameters = {}; }
+            else if (kind === 'audio') { cue.action = 'audio_react'; cue.parameters = { effect: 'flash', react_to: 'kick' }; }
+            else if (kind === 'audio_stop') { cue.action = 'audio_react_stop'; cue.parameters = {}; }
             else { cue.action = 'blackout'; cue.parameters = {}; }
             tlChanged(); tlRenderInspector();
         }
@@ -6798,6 +6852,13 @@
             else if (kind === 'palette') cue.parameters = { ...cue.parameters, palette: value };
             else if (kind === 'effect_start') cue.parameters = { effect: value };
             else if (kind === 'effect_stop') cue.parameters = value ? { effect: value } : {};
+            else if (kind === 'audio') {
+                if (value === '__keep') return;
+                const holder = {};
+                stkSetAudio(holder, value);
+                cue.parameters = holder.audio_react || { effect: 'flash' };
+            }
+            else if (kind === 'audio_stop') return;
             else {
                 const parts = String(value).trim().split(/\s+/).filter(Boolean);
                 if (!parts.length) return;

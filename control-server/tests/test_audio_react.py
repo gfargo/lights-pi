@@ -351,3 +351,25 @@ class TestRoutes:
 
 def test_flash_envelope_matches_quadratic():
     assert ar.flash_envelope(50, 200) == pytest.approx(math.pow(0.75, 2))
+
+
+# ---------------------------------------------------------------------------
+# Settings (shared by /api/audio/enable and cues)
+# ---------------------------------------------------------------------------
+
+def test_parse_settings_defaults_and_limits():
+    settings, err = ar.parse_settings({})
+    assert err is None and settings["effect"] is None and settings["decay_ms"] == 250
+    settings, _ = ar.parse_settings({"react_to": "kick", "decay_ms": 5, "groups": ["a", 3]})
+    assert settings == {"effect": "flash", "react_to": "kick", "decay_ms": 50, "groups": ["a"], "bands": None}
+    assert ar.parse_settings({}, require_effect=True)[1].startswith("effect must be one of")
+    assert ar.parse_settings({"effect": "flash", "decay_ms": True})[1] == "decay_ms must be a number"
+    assert "bands keys" in ar.parse_settings({"effect": "spectrum", "bands": {"sub": []}})[1]
+    assert ar.parse_settings([])[0] is None
+
+
+def test_describe():
+    assert ar.describe({"effect": "flash", "react_to": "kick", "groups": ["Pars"]}) == "flash on kick (Pars)"
+    assert ar.describe({"effect": "flash", "react_to": "any"}) == "flash on every hit"
+    assert ar.describe({"effect": "spectrum"}) == "spectrum"
+    assert ar.describe(None) == ""

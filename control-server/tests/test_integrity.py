@@ -133,3 +133,23 @@ def test_workspace_error_fails():
 def test_patched_channels():
     assert integrity.patched_channels(FIXTURES) == {1, 2, 3, 4}
     assert 513 in integrity.patched_channels([{"universe": 1, "address": 0, "channels": 1}])
+
+
+def test_audio_react_cues_on_missing_groups_warn():
+    report = _scan({
+        "cue_stacks.json": {"stacks": [{"id": 1, "name": "S", "cues": [
+            {"number": 1, "look": {"values": {"1": 255}},
+             "audio_react": {"effect": "flash", "groups": ["front", "gone"]}},
+            {"number": 2, "look": {"values": {"1": 0}},
+             "audio_react": {"effect": "spectrum", "bands": {"low": ["back"], "high": [2, "1"]}}}]}]},
+        "cue_lists.json": {"cue_lists": [{"id": 1, "name": "T", "cues": [
+            {"at_ms": 0, "action": "audio_react", "parameters": {"effect": "flash", "groups": ["front"]}},
+            {"at_ms": 1000, "action": "audio_react", "parameters": {"effect": "amplitude", "groups": ["x"]}},
+            {"at_ms": 2000, "action": "audio_react_stop", "parameters": {}}]}]},
+        "fixture_groups.json": {"front": {"fixtures": [1]}},
+    })
+    warns = _msgs(report, "warn")
+    assert any("Cue 1" in w and "'gone'" in w and "'front'" not in w for w in warns)
+    assert any("Cue 2" in w and "'back'" in w for w in warns)
+    assert any("0:01" in w and "'x'" in w for w in warns)
+    assert report["fails"] == 0 and len(warns) == 3
