@@ -845,7 +845,9 @@
         .tl-keys dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 0.75rem; margin: 0.5rem 0 0; }
         .tl-keys dt { white-space: nowrap; }
         .tl-keys dd { margin: 0; }
-        .tl-keys kbd { font: inherit; font-size: 0.85em; padding: 0 0.35em; border: 1px solid var(--rule-strong); border-radius: 3px; color: var(--paper); }
+        .tl-keys kbd, .tl-inspector kbd, .tl-menu kbd { font: inherit; font-size: 0.85em; padding: 0 0.35em; border: 1px solid var(--rule-strong); border-radius: 3px; color: var(--paper); }
+        .tl-menu button:has(kbd) { display: flex; align-items: center; justify-content: space-between; gap: 1.5rem; }
+        .tl-menu kbd { color: var(--paper-60); }
         .tl-inspector {
             margin-top: 1rem; background: var(--ink-1); border: 1px solid var(--rule-strong); padding: 0.85rem 1rem;
         }
@@ -2335,7 +2337,7 @@
             <!-- Timeline editor (#29): replaces the list while a cue list is open -->
             <section id="cuelistEditor" class="tl-editor" hidden aria-labelledby="tlName">
                 <div class="tl-head">
-                    <button class="btn-ghost btn-tiny" onclick="closeTimeline()">‹ Show</button>
+                    <button class="btn-ghost btn-tiny" onclick="closeTimeline()" title="Back to the cue lists (Esc)" aria-keyshortcuts="Escape">‹ Show</button>
                     <div class="tl-title">
                         <div id="tlName" class="section-title"></div>
                         <div id="tlMeta" class="hint"></div>
@@ -2343,14 +2345,16 @@
                     <div class="tl-head-actions">
                         <span id="tlDirty" class="tl-dirty" hidden>Unsaved changes</span>
                         <button class="btn-ghost btn-tiny" onclick="timelineToStack()" title="Copy this timeline's scenes, in order, into a cue stack you run with GO. The timeline stays as it is.">Make a cue stack</button>
+                        <button id="tlUndo" class="btn-ghost btn-tiny" onclick="timelineUndo()" disabled aria-label="Undo" title="Undo the last change (⌘/Ctrl Z)" aria-keyshortcuts="Control+Z Meta+Z">↶ Undo</button>
+                        <button id="tlRedo" class="btn-ghost btn-tiny" onclick="timelineRedo()" disabled aria-label="Redo" title="Redo (⇧⌘/Ctrl Z or Ctrl Y)" aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y">↷ Redo</button>
                         <button id="tlRevert" class="btn-ghost btn-tiny" onclick="revertTimeline()" disabled>Revert</button>
-                        <button id="tlSave" class="btn-primary btn-tiny" onclick="saveTimeline()" disabled>Save</button>
+                        <button id="tlSave" class="btn-primary btn-tiny" onclick="saveTimeline()" disabled title="Save (⌘/Ctrl S)" aria-keyshortcuts="Control+S Meta+S">Save</button>
                     </div>
                 </div>
 
                 <div class="tl-toolbar">
                     <div class="tl-group">
-                        <button id="tlGo" class="btn-go btn-tiny" onclick="timelineGo()">▶ Go</button>
+                        <button id="tlGo" class="btn-go btn-tiny" onclick="timelineGo()" title="Run the cue list on the rig from the top. Space doesn't do this: it plays the virtual rig.">▶ Go</button>
                         <button id="tlFrom" class="btn-secondary btn-tiny" onclick="timelineFromCursor()" hidden title="Click the ruler to set the point">▶ From 0:00</button>
                         <button id="tlPause" class="btn-secondary btn-tiny" onclick="timelinePauseResume()" hidden title="Pause or resume the cue list on the rig (Space)">❚❚ Pause</button>
                         <button id="tlStop" class="btn-stop btn-tiny" onclick="timelineStop()" hidden>■ Stop</button>
@@ -2411,8 +2415,8 @@
 
                 <div id="tlMenu" class="tl-menu" role="menu" hidden>
                     <button role="menuitem" onclick="timelineMenu('edit')">Edit</button>
-                    <button role="menuitem" onclick="timelineMenu('duplicate')">Duplicate</button>
-                    <button role="menuitem" class="danger" onclick="timelineMenu('delete')">Delete</button>
+                    <button role="menuitem" onclick="timelineMenu('duplicate')" aria-keyshortcuts="Control+D Meta+D">Duplicate <kbd aria-hidden="true">⌘/Ctrl D</kbd></button>
+                    <button role="menuitem" class="danger" onclick="timelineMenu('delete')" aria-keyshortcuts="Delete">Delete <kbd aria-hidden="true">Del</kbd></button>
                 </div>
             </section>
 
@@ -3201,7 +3205,7 @@
                 <button type="button" id="rpView2d" aria-pressed="true" onclick="rigPreviewSetView('2d')">2D</button>
                 <button type="button" id="rpView3d" aria-pressed="false" onclick="rigPreviewSetView('3d')">3D</button>
             </div>
-            <button class="btn-ghost btn-tiny" onclick="rigPreviewClose()" aria-label="Close the virtual rig">✕</button>
+            <button class="btn-ghost btn-tiny" onclick="rigPreviewClose()" aria-label="Close the virtual rig" title="Close the virtual rig (Esc)" aria-keyshortcuts="Escape">✕</button>
         </div>
         <div class="rp-body" id="rpBody">
             <div class="rp-info" id="rpInfo" hidden role="status" aria-live="polite">
@@ -3247,6 +3251,7 @@
     <script src="/socket.io/socket.io.js"></script>
     <script src="/static/js/audio_cues.js"></script>
     <script src="/static/js/timeline_keys.js"></script>
+    <script src="/static/js/undo_history.js"></script>
     <script>
         /* ── DOM refs ── */
         const commandInput = document.getElementById('commandInput');
@@ -6471,6 +6476,9 @@
                     errorKeys: new Set(),
                 };
                 tl.cues = tl.saved.map(c => ({ ...c, parameters: { ...c.parameters } }));
+                tl.hist = UndoHistory.createHistory({ limit: 100 });
+                tl.hist.reset(tlSnapshot());
+                tlHistUI();
                 document.getElementById('cuelistsList').hidden = true;
                 document.querySelector('#cuelists-tab > .cuelists-header').hidden = true;
                 document.getElementById('cuelistEditor').hidden = false;
@@ -6525,14 +6533,15 @@
 
         function revertTimeline() {
             if (!tl || !tl.dirty) return;
-            if (!confirm('Throw away the changes since the last save?')) return;
+            // No confirm: ⌘/Ctrl Z brings the changes back.
             tl.cues = tl.saved.map(c => ({ ...c, key: tlNewKey(), parameters: { ...c.parameters } }));
             tl.selected.clear();
             tl.errorKeys.clear();
             tlSetDirty(false);
+            tlCommit();
             tlRender();
             tlRenderInspector();
-            tlSetStatus('Reverted to the saved version.');
+            tlSetStatus('Reverted to the last save. ⌘/Ctrl Z brings the changes back.');
         }
 
         async function saveTimeline() {
@@ -6570,6 +6579,7 @@
                 const selectedSig = new Set(ed.cues.filter(c => ed.selected.has(c.key)).map(c => `${Math.round(c.at_ms)}|${c.action}|${JSON.stringify(c.parameters)}`));
                 ed.cues = ed.saved.map(c => ({ ...c, parameters: { ...c.parameters } }));
                 ed.selected = new Set(ed.cues.filter(c => selectedSig.has(`${c.at_ms}|${c.action}|${JSON.stringify(c.parameters)}`)).map(c => c.key));
+                ed.hist.rebase(tlSnapshot());
                 tlSetDirty(false);
                 tlRender(); tlRenderInspector();
                 tlSetStatus('Saved.');
@@ -6752,15 +6762,15 @@
             if (!tl) { box.innerHTML = ''; return; }
             const sel = tl.cues.filter(c => tl.selected.has(c.key));
             if (!sel.length) {
-                box.innerHTML = `<p class="hint" style="margin:0;">Select a cue to edit it. <strong>+ Cue at cursor</strong> adds one at the cursor; click the ruler to move it.</p>`;
+                box.innerHTML = `<p class="hint" style="margin:0;">Select a cue to edit it. <strong>+ Cue at cursor</strong> (<kbd>N</kbd>) adds one at the cursor; click the ruler or use <kbd>←</kbd> <kbd>→</kbd> to move it, and <kbd>[</kbd> <kbd>]</kbd> to step through the cues.</p>`;
                 return;
             }
             if (sel.length > 1) {
                 box.innerHTML = `<p class="hint" style="margin:0 0 0.5rem;">${sel.length} cues selected. Drag any of them, or use ← → (Shift for ×10), to move them together.</p>
                     <div class="tl-inspector-actions">
-                        <button class="btn-secondary btn-tiny" onclick="timelineDuplicate()">Duplicate</button>
-                        <button class="btn-danger btn-tiny" onclick="timelineDelete()">Delete ${sel.length} cues</button>
-                        <button class="btn-ghost btn-tiny" onclick="timelineSelectNone()">Clear selection</button>
+                        <button class="btn-secondary btn-tiny" onclick="timelineDuplicate()" title="Duplicate (⌘/Ctrl D)">Duplicate</button>
+                        <button class="btn-danger btn-tiny" onclick="timelineDelete()" title="Delete (Delete or Backspace)">Delete ${sel.length} cues</button>
+                        <button class="btn-ghost btn-tiny" onclick="timelineSelectNone()" title="Clear the selection (Esc)">Clear selection</button>
                     </div>`;
                 return;
             }
@@ -6809,11 +6819,11 @@
                     ${fadeField}
                 </div>${groups}
                 <div class="tl-inspector-actions">
-                    <button class="btn-secondary btn-tiny" onclick="timelinePreviewCue()">Preview this cue</button>
+                    <button class="btn-secondary btn-tiny" onclick="timelinePreviewCue()" title="Preview this cue (P)">Preview this cue</button>
                     ${tl.wave || tl.audioEnv ? `<button class="btn-secondary btn-tiny" onclick="timelineSnapCue()"
                         title="Move this cue to the strongest moment in the music within 6 s: a drop, pull-back, build or change in the sound. Type a rough time first (about 11:25), then snap.">Snap to the music</button>` : ''}
-                    <button class="btn-secondary btn-tiny" onclick="timelineDuplicate()">Duplicate</button>
-                    <button class="btn-danger btn-tiny" onclick="timelineDelete()">Delete</button>
+                    <button class="btn-secondary btn-tiny" onclick="timelineDuplicate()" title="Duplicate (⌘/Ctrl D)">Duplicate</button>
+                    <button class="btn-danger btn-tiny" onclick="timelineDelete()" title="Delete (Delete or Backspace)">Delete</button>
                 </div>`;
             if (kind === 'chase') populateChaseDropdown('tlInsValue', cue.parameters.chase || '');
         }
@@ -6924,7 +6934,56 @@
             tlChanged();
         }
 
-        function tlChanged() { tlSetDirty(true); tlRender(); }
+        function tlChanged(tag) { tlSetDirty(true); tlCommit(tag); tlRender(); }
+
+        /* ── undo / redo (static/js/undo_history.js) ──
+           Every change goes through tlChanged (or the drag's end), which
+           commits a snapshot; undo and redo put an earlier one back. The
+           history lives on `tl`, so it goes when the timeline closes. */
+        function tlSnapshot() { return { cues: JSON.stringify(tl.cues), selected: [...tl.selected] }; }
+
+        function tlCommit(tag) {
+            if (!tl || !tl.hist) return;
+            tl.hist.commit(tlSnapshot(), tag, performance.now());
+            tlHistUI();
+        }
+
+        function tlHistUI() {
+            if (!tl || !tl.hist) return;
+            document.getElementById('tlUndo').disabled = !tl.hist.canUndo();
+            document.getElementById('tlRedo').disabled = !tl.hist.canRedo();
+        }
+
+        // Unsaved or not, by comparing with the last save (undo can land back on it).
+        function tlRefreshDirty() {
+            const api = (cues) => JSON.stringify([...cues].sort((a, b) => a.at_ms - b.at_ms).map(tlToApi));
+            tlSetDirty(api(tl.cues) !== api(tl.saved));
+        }
+
+        function tlRestore(snap) {
+            tl.cues = JSON.parse(snap.cues);
+            const keys = new Set(tl.cues.map(c => c.key));
+            tl.selected = new Set(snap.selected.filter(k => keys.has(k)));
+            for (const k of [...tl.errorKeys]) if (!keys.has(k)) tl.errorKeys.delete(k);
+            tlRefreshDirty();
+            tlRender(); tlRenderInspector(); tlHistUI();
+        }
+
+        function timelineUndo() {
+            if (!tl || !tl.hist || tl.dragging) return;
+            const snap = tl.hist.undo();
+            if (!snap) { tlSetStatus('Nothing to undo.'); return; }
+            tlRestore(snap);
+            tlSetStatus(`Undone.${tl.hist.canRedo() ? ' ⇧⌘/Ctrl Z redoes it.' : ''}`);
+        }
+
+        function timelineRedo() {
+            if (!tl || !tl.hist || tl.dragging) return;
+            const snap = tl.hist.redo();
+            if (!snap) { tlSetStatus('Nothing to redo.'); return; }
+            tlRestore(snap);
+            tlSetStatus('Redone.');
+        }
 
         /* ── selection + edit commands ── */
         function tlSelect(key, additive) {
@@ -6941,7 +7000,7 @@
             tl.cues = tl.cues.filter(c => !tl.selected.has(c.key));
             tl.selected.clear();
             tlChanged(); tlRenderInspector();
-            tlSetStatus(`Deleted ${n} cue${n === 1 ? '' : 's'}. Save to keep the change, or Revert.`);
+            tlSetStatus(`Deleted ${n} cue${n === 1 ? '' : 's'}. ⌘/Ctrl Z undoes it; Save keeps the change.`);
         }
 
         function timelineDuplicate() {
@@ -6975,7 +7034,7 @@
             const d = Math.max(deltaMs, -minAt);
             if (!d) return;
             sel.forEach(c => { c.at_ms += d; });
-            tlChanged(); tlRenderInspector();
+            tlChanged('nudge'); tlRenderInspector();   // a run of arrow presses is one undo step
         }
 
         /* ── preview + scrub ── */
@@ -7831,7 +7890,7 @@
                 if (!d.pending) {
                     tl.dragging = false;
                     const moved = [...d.orig.entries()].some(([k, v]) => { const c = tl.cues.find(x => x.key === k); return c && c.at_ms !== v; });
-                    if (moved) tlSetDirty(true);
+                    if (moved) { tlSetDirty(true); tlCommit(); }
                     tlRender(); tlRenderInspector();
                 } else if (tl.selected.size > 1 && tl.selected.has(d.key)) {
                     tlSelect(d.key, false);   // plain click inside a multi-selection picks just that cue
@@ -7911,6 +7970,7 @@
                 timeline: !!tl && !ed.hidden && ed.offsetParent !== null,   // open, and its tab is showing
                 rig: !!rp.open,
                 typing: TimelineKeys.isTypingTarget(target),
+                textEntry: TimelineKeys.isTextEntry(target),
                 overlay: !!document.querySelector('.modal.open, #moreSheet.open, #groupsDrawer.open'),
                 menu: !document.getElementById('tlMenu').hidden,
                 selection: tl ? tl.selected.size : 0,
@@ -7933,6 +7993,8 @@
             const sc = document.getElementById('tlScroller');
             switch (r.action) {
                 case 'save': if (tl.dirty) saveTimeline(); break;
+                case 'undo': timelineUndo(); break;
+                case 'redo': timelineRedo(); break;
                 case 'close-menu': tlCloseMenu(); break;
                 case 'rig-deselect': rigPreviewSelect(null); break;
                 case 'select-none': timelineSelectNone(); sc.focus({ preventScroll: true }); break;
