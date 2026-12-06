@@ -840,6 +840,12 @@
         .tl-cursor[hidden], .tl-playhead[hidden] { display: none; }
         .tl-status { min-height: 1.5em; margin: 0.5rem 0 0; font-size: var(--fs-small); color: var(--paper-60); }
         .tl-status.error { color: var(--signal-red); }
+        .tl-keys { margin: 0.25rem 0 0; font-size: var(--fs-small); color: var(--paper-60); }
+        .tl-keys summary { cursor: pointer; }
+        .tl-keys dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 0.75rem; margin: 0.5rem 0 0; }
+        .tl-keys dt { white-space: nowrap; }
+        .tl-keys dd { margin: 0; }
+        .tl-keys kbd { font: inherit; font-size: 0.85em; padding: 0 0.35em; border: 1px solid var(--rule-strong); border-radius: 3px; color: var(--paper); }
         .tl-inspector {
             margin-top: 1rem; background: var(--ink-1); border: 1px solid var(--rule-strong); padding: 0.85rem 1rem;
         }
@@ -2346,24 +2352,24 @@
                     <div class="tl-group">
                         <button id="tlGo" class="btn-go btn-tiny" onclick="timelineGo()">▶ Go</button>
                         <button id="tlFrom" class="btn-secondary btn-tiny" onclick="timelineFromCursor()" hidden title="Click the ruler to set the point">▶ From 0:00</button>
-                        <button id="tlPause" class="btn-secondary btn-tiny" onclick="timelinePauseResume()" hidden>❚❚ Pause</button>
+                        <button id="tlPause" class="btn-secondary btn-tiny" onclick="timelinePauseResume()" hidden title="Pause or resume the cue list on the rig (Space)">❚❚ Pause</button>
                         <button id="tlStop" class="btn-stop btn-tiny" onclick="timelineStop()" hidden>■ Stop</button>
                         <span id="tlClock" class="tl-clock" aria-live="off">0:00.000</span>
                         <label class="tl-live" title="Off: clicking the ruler only moves the cursor and the lights stay as they are. On: the lights follow the cursor."><input type="checkbox" id="tlLive"> Preview on the rig</label>
                     </div>
                     <div class="tl-group">
-                        <button id="tlVirtual" class="btn-secondary btn-tiny" onclick="timelineToggleVirtual()" aria-pressed="false"
-                                title="Watch the cues on a virtual rig, in 2D or 3D. Nothing is sent to the lights.">◫ Virtual rig</button>
+                        <button id="tlVirtual" class="btn-secondary btn-tiny" onclick="timelineToggleVirtual()" aria-pressed="false" aria-keyshortcuts="V"
+                                title="Watch the cues on a virtual rig, in 2D or 3D. Nothing is sent to the lights. (V; Space plays it)">◫ Virtual rig</button>
                     </div>
                     <div class="tl-group" role="group" aria-label="Zoom">
                         <span class="tl-label">Zoom</span>
-                        <button class="btn-ghost btn-tiny" onclick="timelineZoomBy(1/1.6)" aria-label="Zoom out">−</button>
-                        <button class="btn-ghost btn-tiny" onclick="timelineZoomBy(1.6)" aria-label="Zoom in">+</button>
-                        <button class="btn-ghost btn-tiny" onclick="timelineFit()">Fit</button>
+                        <button class="btn-ghost btn-tiny" onclick="timelineZoomBy(1/1.6)" aria-label="Zoom out" title="Zoom out (−)">−</button>
+                        <button class="btn-ghost btn-tiny" onclick="timelineZoomBy(1.6)" aria-label="Zoom in" title="Zoom in (+)">+</button>
+                        <button class="btn-ghost btn-tiny" onclick="timelineFit()" title="Fit the whole timeline (F)">Fit</button>
                         <span id="tlSnap" class="tl-label"></span>
                     </div>
                     <div class="tl-group">
-                        <button class="btn-secondary btn-tiny" onclick="timelineAddCue()">+ Cue at cursor</button>
+                        <button class="btn-secondary btn-tiny" onclick="timelineAddCue()" title="Add a cue at the cursor (N)" aria-keyshortcuts="N">+ Cue at cursor</button>
                     </div>
                     <div class="tl-group">
                         <span class="tl-label">Audio</span>
@@ -2381,7 +2387,7 @@
                 <div class="tl-frame" id="tlFrame">
                     <canvas id="tlCanvas" class="tl-canvas" aria-hidden="true"></canvas>
                     <div id="tlScroller" class="tl-scroller" tabindex="0"
-                         aria-label="Cue timeline. Arrow keys move the selected cues, Delete removes them.">
+                         aria-label="Cue timeline. Space plays or pauses. Arrow keys move the cursor, or the selected cues; Delete removes them. Question mark lists every shortcut.">
                         <div id="tlContent" class="tl-content">
                             <div id="tlScrub" class="tl-scrub" title="Click or drag to move the cursor"></div>
                             <div id="tlLane" class="tl-lane"></div>
@@ -2394,6 +2400,10 @@
                 <div id="tlSuggestBar" class="tl-suggest-bar" hidden></div>
                 <p id="tlStatus" class="tl-status" role="status"></p>
                 <p class="hint">Click or drag along the ruler or waveform to move the cursor. Tick <b>Preview on the rig</b> to see that moment on the lights too. Drag a cue to re-time it; Shift-click to select several and move them together. Right-click or long-press a cue for more. Zoom with Ctrl/⌘ + scroll or a pinch.</p>
+                <details id="tlKeys" class="tl-keys">
+                    <summary><kbd>Space</kbd> plays or pauses · <kbd>[</kbd> <kbd>]</kbd> step through cues · <kbd>?</kbd> all keyboard shortcuts</summary>
+                    <dl id="tlKeysList"></dl>
+                </details>
 
                 <div id="tlInspector" class="tl-inspector"></div>
 
@@ -3207,7 +3217,7 @@
             </div>
         </div>
         <div class="rp-foot">
-            <button type="button" class="btn-secondary btn-tiny" id="rpPlay" onclick="rigPreviewPlayPause()" aria-label="Play the preview">▶ Play</button>
+            <button type="button" class="btn-secondary btn-tiny" id="rpPlay" onclick="rigPreviewPlayPause()" aria-label="Play the preview" aria-keyshortcuts="Space" title="Play or pause the preview (Space)">▶ Play</button>
             <span class="rp-stack" id="rpStack" hidden>
                 <button type="button" class="btn-secondary btn-tiny" onclick="rigPreviewStackGo('back')" title="Back one cue, in the preview only">Back</button>
                 <button type="button" class="btn-go btn-tiny" id="rpStackGo" onclick="rigPreviewStackGo('next')" title="GO the next cue, in the preview only: the rig and the live stack don't move">GO</button>
@@ -3234,6 +3244,7 @@
     <!-- Socket.IO client — served by flask-socketio at this path -->
     <script src="/socket.io/socket.io.js"></script>
     <script src="/static/js/audio_cues.js"></script>
+    <script src="/static/js/timeline_keys.js"></script>
     <script>
         /* ── DOM refs ── */
         const commandInput = document.getElementById('commandInput');
@@ -4457,7 +4468,7 @@
             if (e.key === 'Escape' && drawerOpen) closeDrawer();
             // Spacebar → tap tempo, but only when focus is NOT in a text field.
             // Prevents the space from being typed into chat/inputs while tapping.
-            if (e.key === ' ' || e.code === 'Space') {
+            if ((e.key === ' ' || e.code === 'Space') && !e.defaultPrevented) {
                 const tag = document.activeElement ? document.activeElement.tagName : '';
                 const editable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' ||
                     (document.activeElement && document.activeElement.isContentEditable);
@@ -7761,7 +7772,7 @@
             lane.addEventListener('keydown', (e) => {
                 const block = e.target.closest('.tl-cue');
                 if (!block || !tl) return;
-                if (e.key === 'Enter' || e.key === ' ') {
+                if (e.key === 'Enter') {
                     e.preventDefault();
                     const key = block.dataset.key;
                     tlSelect(key, e.shiftKey);
@@ -7776,43 +7787,132 @@
 
             document.addEventListener('pointerdown', (e) => { if (!e.target.closest('#tlMenu')) tlCloseMenu(); });
 
-            document.getElementById('cuelistEditor').addEventListener('keydown', (e) => {
-                if (!tl) return;
-                const typing = e.target.closest('input, select, textarea');
-                const mod = e.metaKey || e.ctrlKey;
-                if (e.key === 'Escape') {
-                    if (!document.getElementById('tlMenu').hidden) { tlCloseMenu(); return; }
-                    if (!typing) timelineSelectNone();
-                    return;
-                }
-                if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); if (tl.dirty) saveTimeline(); return; }
-                if (typing) return;
-                if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); timelineDuplicate(); return; }
-                if (e.key === 'Delete' || e.key === 'Backspace') {
-                    if (tl.selected.size) {
-                        e.preventDefault(); timelineDelete();
-                        // The deleted cue had focus; keep keys working in the editor.
-                        document.getElementById('tlScroller').focus({ preventScroll: true });
-                    }
-                    return;
-                }
-                if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && tl.selected.size) {
-                    e.preventDefault();
-                    const step = tlSnapStep() * (e.shiftKey ? 10 : 1);
-                    tlNudge(e.key === 'ArrowLeft' ? -step : step);
-                    const first = document.querySelector('#tlLane .tl-cue.selected');
-                    if (first) {
-                        first.focus({ preventScroll: true });
-                        const sc = document.getElementById('tlScroller');
-                        const x = parseFloat(first.style.left);
-                        if (x < sc.scrollLeft || x > sc.scrollLeft + sc.clientWidth - 40) sc.scrollLeft = Math.max(0, x - sc.clientWidth / 3);
-                    }
-                } else if ((e.key === '+' || e.key === '=') && !mod) { timelineZoomBy(1.6); }
-                else if (e.key === '-' && !mod) { timelineZoomBy(1 / 1.6); }
-            });
-
             window.addEventListener('beforeunload', (e) => { if (tl && tl.dirty) { e.preventDefault(); e.returnValue = ''; } });
         }
+
+        /* ── keyboard shortcuts (timeline + virtual rig) ──
+           One page-wide listener; TimelineKeys.routeKey (static/js/timeline_keys.js)
+           decides which open view a key belongs to. Space never starts the
+           live cue list: it plays the virtual rig (and the song, in this
+           browser), or pauses/resumes a cue list that's already running. */
+        function tlScrollTo(ms) {
+            const sc = document.getElementById('tlScroller');
+            const x = tlX(ms);
+            if (x < sc.scrollLeft + 20 || x > sc.scrollLeft + sc.clientWidth - 40) sc.scrollLeft = Math.max(0, x - sc.clientWidth / 3);
+        }
+
+        // Move the cursor from the keyboard. A playing virtual rig keeps playing from there.
+        function tlSetCursor(ms) {
+            if (!tl) return;
+            ms = Math.max(0, Math.min(tlTotalMs(), ms));
+            tl.cursorMs = ms;
+            const cur = document.getElementById('tlCursor');
+            cur.hidden = false;
+            cur.style.left = `${tlX(ms)}px`;
+            if (!tl.runtime) document.getElementById('tlClock').textContent = tlFormat(ms);
+            tlPlaceTransport();
+            if (rp.open && rp.playing) { rp.t = ms; rp.lastTs = performance.now(); rigPreviewAudioStart(); rigPreviewDraw(); }
+            else rigPreviewFollow(ms);
+            if (document.getElementById('tlLive').checked) tlPreview(ms);
+            tlScrollTo(ms);
+        }
+
+        function tlStepToCue(dir) {
+            const sorted = tlSorted();
+            const i = TimelineKeys.neighbourCue(sorted.map(c => c.at_ms), tl.cursorMs || 0, dir);
+            if (i < 0) { tlSetStatus(dir < 0 ? 'No earlier cue.' : 'No later cue.'); return; }
+            const cue = sorted[i];
+            tlSelect(cue.key, false);
+            tlSetCursor(cue.at_ms);
+            tlSetStatus(`Cue ${i + 1} of ${sorted.length} at ${tlFormat(cue.at_ms)}: ${tlCueLabel(cue)}.`);
+            const el = document.querySelector(`#tlLane [data-key="${cue.key}"]`);
+            if (el) el.focus({ preventScroll: true });
+        }
+
+        function tlKeyContext(target) {
+            const ed = document.getElementById('cuelistEditor');
+            return {
+                timeline: !!tl && !ed.hidden && ed.offsetParent !== null,   // open, and its tab is showing
+                rig: !!rp.open,
+                typing: TimelineKeys.isTypingTarget(target),
+                overlay: !!document.querySelector('.modal.open, #moreSheet.open, #groupsDrawer.open'),
+                menu: !document.getElementById('tlMenu').hidden,
+                selection: tl ? tl.selected.size : 0,
+                live: tl && tl.runtime ? (tl.runtime.paused ? 'paused' : 'running') : null,
+                fixture: rp.sel != null,
+            };
+        }
+
+        const TL_KEY_TOGGLES = new Set(['rig-play-pause', 'live-pause-resume', 'rig-open-play', 'toggle-rig', 'help',
+            'close-timeline', 'rig-close', 'add-cue', 'duplicate', 'save']);
+
+        document.addEventListener('keydown', (e) => {
+            if (e.defaultPrevented || e.isComposing || typeof TimelineKeys === 'undefined') return;
+            const r = TimelineKeys.routeKey(
+                { key: e.key, shift: e.shiftKey, mod: e.metaKey || e.ctrlKey, alt: e.altKey },
+                tlKeyContext(e.target));
+            if (!r) return;
+            e.preventDefault();   // no page scroll, no click on a focused button
+            if (e.repeat && TL_KEY_TOGGLES.has(r.action)) return;   // holding Space doesn't flicker
+            const sc = document.getElementById('tlScroller');
+            switch (r.action) {
+                case 'save': if (tl.dirty) saveTimeline(); break;
+                case 'close-menu': tlCloseMenu(); break;
+                case 'rig-deselect': rigPreviewSelect(null); break;
+                case 'select-none': timelineSelectNone(); sc.focus({ preventScroll: true }); break;
+                case 'rig-close': rigPreviewClose(); if (tl) sc.focus({ preventScroll: true }); break;
+                case 'close-timeline': closeTimeline(); break;
+                case 'rig-play-pause': rigPreviewPlayPause(); break;
+                case 'live-pause-resume': timelinePauseResume(); break;
+                case 'rig-open-play':
+                    rigPreviewOpen(tlPreviewSource());
+                    rp.playAfterLoad = true;   // starts (with the song) once the frames are in
+                    tlSetStatus('Playing on the virtual rig. Space pauses; the lights don’t move.');
+                    break;
+                case 'toggle-rig': timelineToggleVirtual(); break;
+                case 'duplicate': timelineDuplicate(); break;
+                case 'select-all':
+                    tl.selected = new Set(tl.cues.map(c => c.key));
+                    tlRender(); tlRenderInspector();
+                    break;
+                case 'delete':
+                    timelineDelete();
+                    sc.focus({ preventScroll: true });   // the deleted cue had focus; keep keys working
+                    break;
+                case 'nudge-cues': {
+                    tlNudge(r.steps * tlSnapStep());
+                    const first = document.querySelector('#tlLane .tl-cue.selected');
+                    if (first) { first.focus({ preventScroll: true }); tlScrollTo(tlMs(parseFloat(first.style.left))); }
+                    break;
+                }
+                case 'move-cursor':
+                    tlSetCursor(TimelineKeys.stepCursor(tl.cursorMs, r.steps, tlSnapStep(), tlTotalMs()));
+                    break;
+                case 'prev-cue': tlStepToCue(-1); break;
+                case 'next-cue': tlStepToCue(1); break;
+                case 'cursor-start': tlSetCursor(0); break;
+                case 'cursor-end': tlSetCursor(tlTotalMs()); break;
+                case 'zoom-in': timelineZoomBy(1.6); break;
+                case 'zoom-out': timelineZoomBy(1 / 1.6); break;
+                case 'zoom-fit': timelineFit(); break;
+                case 'add-cue': timelineAddCue(); break;
+                case 'preview-cue': timelinePreviewCue(); break;
+                case 'help': {
+                    const d = document.getElementById('tlKeys');
+                    d.open = !d.open;
+                    if (d.open) d.scrollIntoView({ block: 'nearest' });
+                    break;
+                }
+            }
+        });
+
+        // The shortcuts list under the timeline, from the same table the tests check.
+        (function tlRenderKeys() {
+            const list = document.getElementById('tlKeysList');
+            if (!list || typeof TimelineKeys === 'undefined') return;
+            list.innerHTML = TimelineKeys.SHORTCUTS.map(([k, what]) =>
+                `<dt>${k.split(' ').map(x => `<kbd>${escHtml(x)}</kbd>`).join(' ')}</dt><dd>${escHtml(what)}</dd>`).join('');
+        })();
 
         /* ══════════════════════════════════════
            Virtual rig preview drawer
@@ -8140,9 +8240,11 @@
             if (rp.playAfterLoad && !rp.playing) {
                 // A GO in the drawer runs in real time, as on the rig.
                 rp.playAfterLoad = false;
+                if (rp.t >= rp.end - 1) rp.t = 0;
                 rp.playing = true;
                 rp.lastTs = performance.now();
                 rigPreviewPlayLabel();
+                rigPreviewAudioStart();
                 rigPreviewTick();
             }
         }
@@ -8301,6 +8403,7 @@
                 b.hidden = false;
                 b.title = `${a.name}: plays along with the preview, in this browser only`;
                 rigPreviewMuteLabel();
+                if (rp.playing && el.paused) rigPreviewAudioStart();   // Play came before the song was ready
             });
             el.addEventListener('error', () => {
                 if (rp.audio !== el || rp.audioKey !== key) return;
@@ -8480,10 +8583,6 @@
                 const frac = Math.min(RP.MAX_H, Math.max(RP.MIN_H, cur + (e.key === 'ArrowUp' ? 0.05 : -0.05)));
                 document.documentElement.style.setProperty('--rp-h', (frac * 100).toFixed(1) + 'vh');
                 localStorage.setItem('lightsPi.rpH', frac.toFixed(3));
-            });
-            document.getElementById('rigPreview').addEventListener('keydown', (e) => {
-                if (e.key === 'Escape') { if (rp.sel != null) rigPreviewSelect(null); else rigPreviewClose(); return; }
-                if (e.key === ' ' && !e.target.closest('input, button, select, textarea')) { e.preventDefault(); rigPreviewPlayPause(); }
             });
             document.addEventListener('visibilitychange', () => { if (!document.hidden) rigPreviewRefresh(false); });
             document.getElementById('rp2d').addEventListener('click', (e) => { if (!e.target.closest('.rp-hit, .rp-info')) rigPreviewSelect(null); });
