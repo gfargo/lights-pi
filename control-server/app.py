@@ -9312,7 +9312,11 @@ async def _run_cue_list_async(
                     fire(i)
                 nxt += len(due)
             entry["next"] = nxt
-            if nxt >= len(ordered) and not clock["paused"] and not entry.get("external"):
+            # Done once every cue has fired and the song (if any) has ended:
+            # a timeline whose last cue comes early keeps running to the end
+            # of its song, like the cursor and the cue stack's follow do.
+            if (nxt >= len(ordered) and not clock["paused"] and not entry.get("external")
+                    and pos >= entry.get("end_ms", 0)):
                 break
             if clock["paused"]:
                 await sleep(CUE_LIST_TICK_S)
@@ -9340,6 +9344,17 @@ def _fire_cue(cue_list_id, idx, action, action_data, groups) -> None:
         print(f"[cue-list {cue_list_id}] cue #{idx} ({action}) failed: {e}")
 
 
+def _cue_list_end_ms(cue_list: dict) -> int:
+    """Where a run ends: the timeline's length (its last cue or its song,
+    whichever is later). 0 if the song's length can't be read, so the run
+    ends at its last cue as before."""
+    try:
+        return int(_cue_list_length_ms(cue_list))
+    except Exception as exc:
+        print(f"[cue-list {cue_list.get('id')}] couldn't read its length: {type(exc).__name__}: {exc}")
+        return 0
+
+
 def _go_cue_list(cue_list: dict, at_ms: float = 0, *, external: bool = False, paused: bool = False) -> bool:
     """Start playback at *at_ms* (the look for that moment is applied first).
     If already running, cancel the old run and start fresh (matches "press
@@ -9361,6 +9376,7 @@ def _go_cue_list(cue_list: dict, at_ms: float = 0, *, external: bool = False, pa
         "started_at": now,
         "cues_fired": [],
         "next": 0,
+        "end_ms": _cue_list_end_ms(cue_list),
     }
     with _active_cue_lists_lock:
         _active_cue_lists[cl_id] = entry
