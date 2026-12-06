@@ -1270,6 +1270,10 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.33.2 — Live colours in the Test DMX group picker.** Check's Test DMX
+group picker shows each group's lights in their live colours, so you can see
+which lights a sweep will hit and check the look came back afterwards.
+
 **v2.33.1 — Live colours in the Kelvin and strobe pickers.** The Tools
 tab's white balance and strobe group pickers show each group's lights in
 their live colours, one chip per fixture, so you can see which lights a
