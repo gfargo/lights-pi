@@ -2987,7 +2987,7 @@
                             <option value="two_color">Two-colour fade</option>
                             <option value="color_cycle">Colour cycle</option>
                         </select></label>
-                        <label class="field-label">Fixtures<select id="fxGroup" class="field-input"><option value="">All fixtures</option></select></label>
+                        <label class="field-label">Fixtures<select id="fxGroup" class="field-input" data-swatch aria-label="Fixtures the effect runs on"><option value="">All fixtures</option></select></label>
                         <label class="field-label">Speed<select id="fxSpeedMode" class="field-input" onchange="fxTypeChanged()">
                             <option value="time" class="fx-cycle-opt" hidden>Time per colour</option>
                             <option value="bpm">Set BPM</option>
@@ -4127,12 +4127,9 @@
             if (!box) return;
             if (!fxGroupsFilled) {
                 fxGroupsFilled = true;
+                // The Fixtures list is one of TOOLS_GROUP_PICKERS: loadGroups fills it.
                 if (!allGroupsData.length) { try { await loadGroups(); } catch (e) { /* all fixtures still works */ } }
-                const sel = document.getElementById('fxGroup');
-                for (const g of allGroupsData) {
-                    const name = g.name || g;
-                    sel.insertAdjacentHTML('beforeend', `<option value="${escHtml(name)}">${escHtml(name)}</option>`);
-                }
+                else populateToolsGroupSelects();
             }
             try { fxPalettes = (await fetch('/api/palettes').then(r => r.json())).palettes || []; } catch (e) { /* colour lists still work */ }
             try {
@@ -4294,6 +4291,7 @@
             fxEditing = id;
             const set = (elId, v) => { document.getElementById(elId).value = v; };
             set('fxName', e.name); set('fxType', e.type); set('fxGroup', e.groups[0] || '');
+            swatchPickerRefresh(document.getElementById('fxGroup'));
             set('fxSpeedMode', e.speed.mode); set('fxBpm', e.speed.bpm); set('fxBeats', e.beats);
             set('fxSize', Math.round(e.size * 100)); set('fxSpread', Math.round(e.spread * 100)); set('fxOrder', e.order);
             if (e.type === 'two_color' && e.colors && e.colors.length === 2) { set('fxColorA', e.colors[0]); set('fxColorB', e.colors[1]); }
@@ -10212,13 +10210,13 @@
             } catch (e) { console.error(e); }
         }
 
-        // The group pickers for Kelvin, strobe (Tools) and Test DMX (Check)
-        // show each group's fixtures in their live colours (/api/stage/colors,
+        // The group pickers for Kelvin, strobe, the effect editor's Fixtures
+        // (Tools) and Test DMX (Check) show each group's fixtures in their live colours (/api/stage/colors,
         // as the Stage tab draws them), so you see which lights a change hits
         // and what they show now. Refreshed when Tools or Check opens, after
         // Apply / strobe Stop and after a DMX sweep restores the look (not
         // after Strobe: mid-flash colours mean nothing).
-        const TOOLS_GROUP_PICKERS = ['kelvinGroup', 'strobeGroup', 'testDmxGroup'];
+        const TOOLS_GROUP_PICKERS = ['kelvinGroup', 'strobeGroup', 'fxGroup', 'testDmxGroup'];
         let toolsLiveColors = null;
         let toolsLiveOrder = [];
         function toolsGroupOptions() {
