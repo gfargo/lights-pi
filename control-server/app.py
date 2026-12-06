@@ -81,6 +81,7 @@ import probes
 import qlc_watchdog
 import show_snapshot
 import show_state
+import stage_names
 import system_checks
 import waveform
 from audio_engine import _engine as _audio_engine
@@ -4966,10 +4967,14 @@ def list_fixtures():
     """
     try:
         fixtures = get_workspace_fixtures()
+        # Every fixture carries its stage label ("" when none). With
+        # ?order=stage they come left to right as placed on the Stage plan,
+        # unplaced ones after; otherwise by QLC+ id.
+        layout = _load_stage_layout()
         if request.args.get("order") == "stage":
-            # Left to right as placed on the Stage plan; unplaced ones after.
-            positions = (_load_stage_layout() or {}).get("positions") or {}
-            fixtures = effects.order_fixtures(fixtures, positions, "stage", False)
+            fixtures = stage_names.stage_ordered(fixtures, layout)
+        else:
+            fixtures = stage_names.with_labels(fixtures, layout)
         for fixture in fixtures:
             fixture["channel_info"] = _fixture_channels_info(fixture)
         return jsonify({"fixtures": fixtures})
@@ -5603,7 +5608,8 @@ def import_workspace():
 # Storage: ~/.qlcplus/stage_layout.json, same tolerant load/save pattern as
 #     GROUPS_FILE / CUE_LISTS_FILE. Shape:
 #     {"room": {"width": <num>, "height": <num>},
-#      "positions": {"<fixture_id>": {"x": <num>, "y": <num>, "rotation": <deg, optional>}}}
+#      "positions": {"<fixture_id>": {"x": <num>, "y": <num>, "rotation": <deg, optional>}},
+#      "labels": {"<fixture_id>": "L1"}}   (optional stage names, see stage_names.py)
 # Fixture IDs are stored as string keys in the "positions" dict (unlike
 # groups, which store fixture IDs as an int list) since JSON object keys are
 # always strings.
@@ -5654,10 +5660,13 @@ def save_stage_layout():
     Body:
         {
           "room": {"width": 20, "height": 12},
-          "positions": {"0": {"x": 1.2, "y": 3.4}, "3": {"x": 5.0, "y": 2.0}}
+          "positions": {"0": {"x": 1.2, "y": 3.4}, "3": {"x": 5.0, "y": 2.0}},
+          "labels": {"0": "L1", "3": "Stage left wash"}
         }
 
-    Both fields are optional and default to {}. Entries in "positions" whose
+    "room" and "positions" are optional and default to {}. "labels" (a short
+    stage name per fixture, shown before its QLC+ name across the UI) keeps
+    the stored labels when left out; blank labels are dropped. Entries in "positions" whose
     value isn't a dict with numeric "x"/"y" are dropped rather than failing
     the whole request. Fixture IDs are not validated against the current
     workspace — a position may be saved for a fixture that doesn't exist
@@ -5683,7 +5692,12 @@ def save_stage_layout():
             entry["rotation"] = aim
         positions[str(fid)] = entry
 
-    layout = {"room": room, "positions": positions}
+    # Labels are optional in the body: leave them out to keep the stored ones.
+    if "labels" in data:
+        labels = stage_names.clean_labels(data.get("labels"))
+    else:
+        labels = stage_names.clean_labels(_load_stage_layout().get("labels"))
+    layout = {"room": room, "positions": positions, "labels": labels}
     _save_stage_layout(layout)
     return jsonify({"success": True, **layout, "background": _stage_background_version()})
 
@@ -5818,15 +5832,19 @@ def _live_fixture_colors(fixtures: list, values: dict, channel_info_fn) -> list:
 def stage_colors():
     """Current display colour of every fixture, for the Stage tab.
 
-    Returns ``{"fixtures": [{"id", "name", "rgb": [r, g, b] | null, "level"}]}``.
+    Returns ``{"fixtures": [{"id", "name", "stage_label", "rgb": [r, g, b] | null,
+    "level"}]}``, left to right on the Stage plan (unplaced fixtures after).
     Uses the same colour maths as the scene swatches, applied to live output.
     """
     try:
-        fixtures = get_workspace_fixtures()
+        fixtures = stage_names.stage_ordered(get_workspace_fixtures(), _load_stage_layout())
     except Exception as e:
         return jsonify({"fixtures": [], "error": str(e)}), 500
     values = get_current_channel_values()
-    return jsonify({"fixtures": _live_fixture_colors(fixtures, values, _fixture_channels_info)})
+    colours = _live_fixture_colors(fixtures, values, _fixture_channels_info)
+    for out, f in zip(colours, fixtures, strict=True):
+        out["stage_label"] = f["stage_label"]
+    return jsonify({"fixtures": colours})
 
 
 # ----------------------------------------------------------------------------
@@ -9957,11 +9975,13 @@ def _preview_fixture_layout(fixtures: list, layout: dict) -> tuple[dict, list]:
 
     width, depth = dim(room.get("width"), 10.0), dim(room.get("height"), 6.0)
     positions = layout.get("positions") or {}
+    labels = stage_names.clean_labels(layout.get("labels"))
     unplaced = [f for f in fixtures if str(f["id"]) not in positions]
     out = []
     for f in fixtures:
         pos = positions.get(str(f["id"]))
-        entry = {"id": f["id"], "name": f.get("name") or f"Fixture {f['id']}"}
+        entry = {"id": f["id"], "name": f.get("name") or f"Fixture {f['id']}",
+                 "stage_label": labels.get(str(f["id"]), "")}
         if isinstance(pos, dict) and isinstance(pos.get("x"), (int, float)) and isinstance(pos.get("y"), (int, float)):
             entry.update(x=float(pos["x"]), y=float(pos["y"]), placed=True)
             if isinstance(pos.get("rotation"), (int, float)):
@@ -10166,7 +10186,8 @@ def _preview_run(body: dict, cues: list, cue_errors: list, default_end: float, s
         return jsonify({"success": False, "error": 'initial must be "dark" or "live"'}), 400
 
     try:
-        fixtures = get_workspace_fixtures()
+        # Left to right on the Stage plan, so the drawer lists them that way too.
+        fixtures = stage_names.stage_ordered(get_workspace_fixtures(), _load_stage_layout())
     except Exception as e:
         return jsonify({"success": False, "error": f"Could not read the fixtures: {e}"}), 500
     initial, initial_note, levels = "dark", None, None
@@ -12588,7 +12609,8 @@ def _preshow_system_facts() -> dict:
 
 def _preshow_report() -> dict:
     health, _ok = _healthz_status()
-    fixtures = [{"id": f["id"], "name": f["name"]} for f in get_workspace_fixtures()]
+    fixtures = [{"id": f["id"], "name": f["name"], "stage_label": f["stage_label"]}
+                for f in stage_names.stage_ordered(get_workspace_fixtures(), _load_stage_layout())]
     facts = {
         "health": health,
         "fixtures": fixtures,

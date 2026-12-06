@@ -373,7 +373,9 @@ class TestEndpoint:
         app._save_stage_layout({"room": {"width": 8, "height": 5},
                                 "positions": {"1": {"x": 2.0, "y": 3.0, "rotation": 90}}})
         _, data = post(client, {"cues": []})
-        pro = data["fixtures"][1]
+        # Stage order: the placed fixture comes first, the unplaced after.
+        pro = data["fixtures"][0]
+        assert pro["id"] == 1 and pro["stage_label"] == ""
         assert (pro["x"], pro["y"], pro["rotation"], pro["placed"]) == (2.0, 3.0, 90, True)
         assert data["room"] == {"width": 8.0, "height": 5.0}
 
