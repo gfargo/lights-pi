@@ -267,3 +267,33 @@ def test_random_mode_frame_fixtures_drift_apart():
     # Each fixture's own loop: it comes back to its start after pace cycles.
     p0 = pre[0]
     assert fx.cycle_phase(e, p0, p0["pace"] * 3, 0, 3) == pytest.approx(p0["offset"])
+
+
+class TestBeatLockedCycles:
+    """Effects on tap or audio speed count cycles from a beat clock."""
+
+    def _effect(self, **kw):
+        from effects import normalize
+        base = {"name": "P", "type": "dimmer_pulse", "fixtures": [1], "beats": 2, "speed": {"mode": "audio", "bpm": 120}}
+        base.update(kw)
+        effect, err = normalize(base)
+        assert err is None, err
+        return effect
+
+    def test_beats_per_cycle(self):
+        import effects
+        assert effects.beats_per_cycle(self._effect()) == 2
+        cc = self._effect(type="color_cycle", colors=["#ff0000", "#0000ff"], beats=1)
+        assert effects.beats_per_cycle(cc, steps=2) == 2
+
+    def test_starts_on_the_beat_before(self):
+        import effects
+        anchor = effects.beat_anchor(10.6, 0.0, 2.0)
+        assert anchor == 10
+        assert effects.beat_cycles(10.6, anchor, 2.0) == pytest.approx(0.3)
+        assert effects.beat_cycles(12.0, anchor, 2.0) == pytest.approx(1.0)   # a cycle starts on a beat
+
+    def test_keeps_whole_cycles_already_run(self):
+        import effects
+        anchor = effects.beat_anchor(50.2, 3.7, 2.0)
+        assert effects.beat_cycles(50.2, anchor, 2.0) == pytest.approx(3.1)

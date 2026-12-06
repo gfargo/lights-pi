@@ -286,6 +286,24 @@ def cycle_seconds(effect: dict, bpm: float, steps: int = 1) -> float:
     return max(step, 0.01) * max(1, int(steps))
 
 
+def beats_per_cycle(effect: dict, steps: int = 1) -> float:
+    """Beats one whole cycle spans when the speed follows a tempo (a colour
+    cycle's cycle is every step, each "beats" long)."""
+    return cycle_seconds(effect, 60.0, steps)
+
+
+def beat_anchor(position: float, cycles_so_far: float, per_cycle: float) -> float:
+    """Where cycles count from when an effect starts following a beat clock
+    at beat *position*: whole beats, keeping the whole cycles it has run, so
+    a cycle starts on a beat and the effect doesn't jump back."""
+    return math.floor(position) - math.floor(max(0.0, cycles_so_far)) * per_cycle
+
+
+def beat_cycles(position: float, anchor: float, per_cycle: float) -> float:
+    """Cycles run at beat *position* when following a beat clock."""
+    return max(0.0, position - anchor) / max(per_cycle, 1e-6)
+
+
 def advance_seconds(cycles: float, dt: float, cycle_s: float) -> float:
     """Cycles run so far after *dt* more seconds, one cycle every *cycle_s*."""
     return cycles + max(0.0, dt) / max(cycle_s, 0.01)

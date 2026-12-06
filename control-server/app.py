@@ -60,6 +60,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 # Local QLC+ fixture definition parser (.qxf)
 sys.path.insert(0, str(Path(__file__).parent))
 import audio_react
+import beat_clock
 import chat_store
 import chat_tools
 import cue_stack
@@ -10990,6 +10991,35 @@ def _fx_audio_bpm() -> float | None:
         return None
 
 
+# How far ahead of the beat clock the lights render, to make up for the
+# time between the music and the lights: the mic and capture buffer on the
+# way in, then the frame, QLC+ and the wireless DMX on the way out. An
+# estimate (not yet measured on the rig, #226); set AUDIO_BEAT_LEAD_MS to tune.
+try:
+    FX_BEAT_LEAD_S = max(-0.5, min(0.5, float(os.environ.get("AUDIO_BEAT_LEAD_MS", "50")) / 1000.0))
+except ValueError:
+    FX_BEAT_LEAD_S = 0.05
+
+# Tap tempo's beat clock: the taps give the phase as well as the tempo.
+_fx_tap_clock = beat_clock.BeatClock(min_bpm=effects.MIN_BPM, max_bpm=effects.MAX_BPM)
+
+
+def _fx_beat(effect: dict, now: float) -> float | None:
+    """The beat position an effect follows now, or None to run free at its
+    tempo: the mic's beat clock for "audio" speed (once it has a tempo, and
+    it coasts through quiet passages), the taps' for "tap"."""
+    mode = effect["speed"]["mode"]
+    if mode == "audio":
+        try:
+            snap, _conf = _audio_engine.beat_snapshot()
+        except Exception:
+            return None
+        return beat_clock.position_at(snap, now + FX_BEAT_LEAD_S)
+    if mode == "tap" and _fx_tap_bpm:
+        return beat_clock.position_at(_fx_tap_clock.snapshot(), now)
+    return None
+
+
 EFFECTS_IDLE_S = 0.25             # how often an idle runner looks for new effects
 
 
@@ -10999,6 +11029,7 @@ async def _run_effects_async() -> None:
     on its way out."""
     last_sent: dict = {}
     cycles: dict = {}
+    anchors: dict = {}   # eid → where its cycles count from on a beat clock
     last_t = time.time()
     try:
         while True:
@@ -11006,6 +11037,7 @@ async def _run_effects_async() -> None:
             if not _fx_running:
                 last_sent.clear()
                 cycles.clear()
+                anchors.clear()
                 last_t = now
                 await asyncio.sleep(EFFECTS_IDLE_S)
                 continue
@@ -11013,12 +11045,23 @@ async def _run_effects_async() -> None:
             merged: dict = {}
             for eid, run in list(_fx_running.items()):
                 effect = run["effect"]
-                bpm = effects.bpm_for(effect, _fx_tap_bpm, _fx_audio_bpm())
-                cycle_s = effects.cycle_seconds(effect, bpm, run.get("steps", 1))
-                cycles[eid] = effects.advance_seconds(cycles.get(eid, 0.0), dt, cycle_s)
+                beat = _fx_beat(effect, now)
+                if beat is not None:
+                    # Locked to the beat: cycles count whole beats from the
+                    # beat it started on, so pulses land on the music's beats.
+                    per = effects.beats_per_cycle(effect, run.get("steps", 1))
+                    if eid not in anchors:
+                        anchors[eid] = effects.beat_anchor(beat, cycles.get(eid, 0.0), per)
+                    cycles[eid] = effects.beat_cycles(beat, anchors[eid], per)
+                else:
+                    anchors.pop(eid, None)
+                    bpm = effects.bpm_for(effect, _fx_tap_bpm, _fx_audio_bpm())
+                    cycle_s = effects.cycle_seconds(effect, bpm, run.get("steps", 1))
+                    cycles[eid] = effects.advance_seconds(cycles.get(eid, 0.0), dt, cycle_s)
                 merged.update(effects.frame(effect, run["plan"], _fx_base, cycles[eid]))
             for gone in [k for k in cycles if k not in _fx_running]:
                 cycles.pop(gone)
+                anchors.pop(gone, None)
             changed = [(ch, v) for ch, v in sorted(merged.items()) if last_sent.get(ch) != v]
             if changed:
                 try:
@@ -11254,9 +11297,12 @@ def stop_all_effects():
 def tap_effect_tempo():
     """Tap tempo: call on every beat. Effects set to "tap" follow it."""
     global _fx_taps, _fx_tap_bpm
-    _fx_taps, bpm = effects.tap_tempo(_fx_taps, time.time())
+    now = time.time()
+    _fx_taps, bpm = effects.tap_tempo(_fx_taps, now)
     if bpm:
         _fx_tap_bpm = bpm
+        # The tap is a beat: effects on tap tempo pulse on the taps.
+        _fx_tap_clock.align(now, bpm, now)
     return jsonify({"success": True, "taps": len(_fx_taps), **_fx_state()})
 
 
@@ -12659,6 +12705,7 @@ async def _run_audio_chase_async(chase_key: str, step_channel_values: list) -> N
         return
 
     current_step = 0
+    last_beat = None
     # Runs on the QLC+ loop thread: no green locks (see _run_cue_list_async),
     # no set_channel_values() (it would wait on this same loop), and no
     # AudioEngine.get_bpm() (it takes the engine's green lock).
@@ -12675,10 +12722,23 @@ async def _run_audio_chase_async(chase_key: str, step_channel_values: list) -> N
                     _emit("channel_change", _channel_change_payload(commands))
                 except Exception as exc:
                     print(f"[audio-chase {chase_key}] write failed: {type(exc).__name__}: {exc}")
-            bpm = _audio_engine.bpm_snapshot()
-            interval_ms = bpm_to_interval_ms(bpm) if bpm > 0 else 500.0
             current_step += 1
-            await asyncio.sleep(interval_ms / 1000.0)
+            # Step on the next beat of the mic's beat clock; without one,
+            # every beat of the detected tempo from here.
+            snap, _conf = _audio_engine.beat_snapshot()
+            at = time.time() + FX_BEAT_LEAD_S
+            pos = beat_clock.position_at(snap, at)
+            if pos is not None:
+                target = math.floor(pos) + 1
+                if last_beat is not None:
+                    target = max(target, last_beat + 1)
+                last_beat = target
+                wait_s = min(2.0, beat_clock.seconds_to_beat(snap, at, target))
+            else:
+                last_beat = None
+                bpm = _audio_engine.bpm_snapshot()
+                wait_s = (bpm_to_interval_ms(bpm) if bpm > 0 else 500.0) / 1000.0
+            await asyncio.sleep(wait_s)
     except asyncio.CancelledError:
         raise
     except Exception as exc:

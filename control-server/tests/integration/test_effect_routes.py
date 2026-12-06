@@ -216,3 +216,50 @@ def test_color_cycle_random_mode_keeps_its_seed_until_reshuffled(rig):
     assert (again["cycle"], again["pace"]) == before
     new = _ok(client.patch("/api/effects/drift", json={"reshuffle": True}))["effect"]
     assert new["seed"] != seed and new["running"]
+
+
+def test_audio_speed_follows_the_mic_beat_clock(rig, monkeypatch):
+    """With the mic's beat clock running, an audio-speed effect counts its
+    cycles from the beat it started on, so its pulses land on the beats."""
+    import time
+
+    import beat_clock
+    client, _, submitted, app_module = rig
+    _ok(client.post("/api/effects", json={"name": "Pulse", "type": "dimmer_pulse", "fixtures": [1], "beats": 2,
+                                           "speed": {"mode": "audio", "bpm": 60}}))
+    snap = (time.time() - 3.3, 0.0, 0.5, 0.0)        # 120 BPM, beat 0 was 3.3 s ago
+    monkeypatch.setattr(app_module._audio_engine, "beat_snapshot", lambda: (snap, 0.5))
+    monkeypatch.setattr(app_module, "FX_BEAT_LEAD_S", 0.0)
+    seen = []
+    real_frame = app_module.effects.frame
+
+    def frame(effect, plan, base, cycles):
+        seen.append((time.time(), cycles))
+        return real_frame(effect, plan, base, cycles)
+    monkeypatch.setattr(app_module.effects, "frame", frame)
+    _ok(client.post("/api/effects/pulse/start"))
+    _run_frames(submitted[0], seconds=0.1)
+    assert len(seen) >= 3
+    anchor = int(beat_clock.position_at(snap, seen[0][0]))
+    for t, cycles in seen:
+        assert cycles * 2 == pytest.approx(beat_clock.position_at(snap, t) - anchor, abs=0.01)
+    _ok(client.post("/api/effects/stop"))
+
+
+def test_tap_sets_the_phase(rig, monkeypatch):
+    """Taps give the phase too: the last tap is a beat."""
+    import time
+
+    import beat_clock
+    client, _, _, app_module = rig
+    monkeypatch.setattr(app_module, "_fx_taps", [])
+    monkeypatch.setattr(app_module, "_fx_tap_clock", beat_clock.BeatClock(min_bpm=10, max_bpm=300))
+    t0 = time.time()
+    for k in range(4):
+        with monkeypatch.context() as m:
+            m.setattr(time, "time", lambda k=k: t0 + 0.6 * k + (0.02 if k == 2 else 0.0))
+            last = _ok(client.post("/api/effects/tap"))
+    assert last["tap_bpm"] == 100
+    snap = app_module._fx_tap_clock.snapshot()
+    pos = beat_clock.position_at(snap, t0 + 1.8 + 0.6 * 3)
+    assert abs(pos - round(pos)) < 1e-6

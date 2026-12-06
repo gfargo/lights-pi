@@ -111,3 +111,20 @@ class TestSmoothBpm:
 
     def test_returns_float(self):
         assert isinstance(smooth_bpm([120, 121, 119]), float)
+
+
+class TestBeatSnapshot:
+    def test_nothing_while_the_mic_is_off(self):
+        from audio_engine import AudioEngine
+        eng = AudioEngine()
+        eng._beat = (0.0, 0.0, 0.5, 0.0)
+        eng._beat_confidence = 0.4
+        assert eng.beat_snapshot() == (None, 0.0)
+        eng._running = True
+        assert eng.beat_snapshot() == ((0.0, 0.0, 0.5, 0.0), 0.4)
+        eng._running = False
+
+    def test_state_reports_the_beat(self):
+        from audio_engine import AudioEngine
+        state = AudioEngine().get_state()
+        assert state["beat"] == {"locked": False, "confidence": 0.0}

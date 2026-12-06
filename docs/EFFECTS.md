@@ -26,6 +26,11 @@ Strobe stays where it is, on the Tools tab.
   **BPM**, **tap tempo** (press **Tap** on the beat), or the **audio BPM**
   from the Audio tab; tap and audio fall back to the set BPM until they
   have a tempo. Changing tempo doesn't make the movement jump.
+  Tap and audio follow the beat itself, not just its speed: a cycle starts
+  on a beat (the last tap, or a beat the mic heard), and the effect keeps
+  to the beats as the music drifts. A correction is spread over the next
+  beat, so the movement speeds up or slows down a little rather than
+  jumping.
 - **Size:** how deep it goes. A dimmer wave at 100% dips to dark; at 50% it
   dips to half the look.
 - **Spread:** 0 moves every fixture together; 1 spreads one whole cycle
