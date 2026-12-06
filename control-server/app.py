@@ -9487,6 +9487,32 @@ def _preview_live_levels() -> tuple[dict | None, str | None]:
     return {int(ch): max(0, min(255, int(v))) for ch, v in values.items()}, None
 
 
+PREVIEW_MAX_TEMPO_SECTIONS = 64
+
+
+def _parse_tempo_map(raw) -> tuple[list | None, str | None]:
+    """[{"at_ms", "bpm"}] → ([(at_ms, bpm)] in time order, None), or
+    (None, error). None or [] is no map."""
+    if raw in (None, []):
+        return None, None
+    if not isinstance(raw, list):
+        return None, "tempo_map must be an array of {at_ms, bpm}"
+    if len(raw) > PREVIEW_MAX_TEMPO_SECTIONS:
+        return None, f"tempo_map holds at most {PREVIEW_MAX_TEMPO_SECTIONS} sections"
+    out = []
+    for item in raw:
+        try:
+            at, bpm = float(item["at_ms"]), float(item["bpm"])
+        except (TypeError, KeyError, ValueError):
+            return None, "tempo_map entries need at_ms and bpm numbers"
+        if not (math.isfinite(at) and at >= 0):
+            return None, "tempo_map at_ms must be 0 or more"
+        if not (effects.MIN_BPM <= bpm <= effects.MAX_BPM):
+            return None, f"tempo_map bpm must be {effects.MIN_BPM:g}-{effects.MAX_BPM:g}"
+        out.append((at, bpm))
+    return sorted(out), None
+
+
 @app.route("/api/preview/frames", methods=["POST"])
 def preview_frames():
     """Simulate cues on a virtual rig. Read-only: never writes to QLC+.
@@ -9498,6 +9524,9 @@ def preview_frames():
          "start_ms": 0, "end_ms": 60000,   # default: 0 to the last cue + 5 s
          "step_ms": 100,            # sample spacing; grows to fit 3000 frames
          "bpm": 124,                # optional tempo for tap/audio-speed effects
+         "tempo_map": [{"at_ms": 0, "bpm": 132}, {"at_ms": 208500, "bpm": 111}],
+                                    # optional, wins over bpm: the song's tempo
+                                    # by section (from Suggest cues' analysis)
          "initial": "live"}         # optional: start from the rig's current
                                     # levels instead of dark ("dark", default)
 
@@ -9575,6 +9604,10 @@ def _preview_run(body: dict, cues: list, cue_errors: list, default_end: float, s
             return jsonify({"success": False,
                             "error": f"bpm must be {effects.MIN_BPM:g}-{effects.MAX_BPM:g}"}), 400
 
+    tempo_map, err = _parse_tempo_map(body.get("tempo_map"))
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+
     initial_req = body.get("initial") or "dark"
     if initial_req not in ("dark", "live"):
         return jsonify({"success": False, "error": 'initial must be "dark" or "live"'}), 400
@@ -9596,7 +9629,7 @@ def _preview_run(body: dict, cues: list, cue_errors: list, default_end: float, s
     room, placed = _preview_fixture_layout(fixtures, _load_stage_layout())
 
     resolve = _preview_resolver(fixtures)
-    sim = preview_sim.Sim(resolve, initial=levels, bpm=bpm)
+    sim = preview_sim.Sim(resolve, initial=levels, bpm=bpm, tempo_map=tempo_map)
     if stack is not None:
         sim.set_stack([_preview_stack_cue(c, resolve) for c in stack])
     frames = []

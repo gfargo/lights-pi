@@ -130,6 +130,24 @@ class TestEffects:
         out = run([cue(0, ("effect", effect, self.plan()))], 1000, step_ms=1000, bpm=120)
         assert (out[1000][1], out[1000][2], out[1000][3]) == (0, 255, 255)
 
+    def test_tempo_map_drives_tap_and_audio_speed(self):
+        # 4 beats a cycle; 60 BPM for the first second, then 120 BPM: after
+        # 2 s, 1 + 2 = 3 beats, three quarters of the way round.
+        effect = {"id": 3, "type": "rainbow", "size": 1.0, "spread": 0.0, "beats": 4,
+                  "speed": {"mode": "audio", "bpm": 60}}
+        mapped = run([cue(0, ("effect", effect, self.plan()))], 2000, step_ms=1000,
+                     bpm=60, tempo_map=[(1000, 120), (0, 60)])
+        flat = run([cue(0, ("effect", {**effect, "speed": {"mode": "audio", "bpm": 60}}, self.plan()))],
+                   3000, step_ms=1000, bpm=60)
+        assert mapped[2000] == flat[3000]
+
+    def test_tempo_map_leaves_fixed_bpm_effects_alone(self):
+        effect = {"id": 3, "type": "rainbow", "size": 1.0, "spread": 0.0, "beats": 4,
+                  "speed": {"mode": "bpm", "bpm": 60}}
+        a = run([cue(0, ("effect", effect, self.plan()))], 2000, step_ms=1000, tempo_map=[(0, 200)])
+        b = run([cue(0, ("effect", effect, self.plan()))], 2000, step_ms=1000)
+        assert a == b
+
     def test_stop_returns_to_the_look(self):
         effect = {"id": 3, "type": "rainbow", "size": 1.0, "spread": 0.0, "beats": 4,
                   "speed": {"mode": "bpm", "bpm": 60}}
@@ -306,6 +324,11 @@ class TestEndpoint:
         ({}, "cues or a cue_list"),
         ({"cues": "x"}, "array"),
         ({"cues": [], "bpm": 999}, "bpm"),
+        ({"cues": [], "tempo_map": "fast"}, "tempo_map"),
+        ({"cues": [], "tempo_map": [{"at_ms": 0}]}, "at_ms and bpm"),
+        ({"cues": [], "tempo_map": [{"at_ms": -5, "bpm": 120}]}, "0 or more"),
+        ({"cues": [], "tempo_map": [{"at_ms": 0, "bpm": 999}]}, "tempo_map bpm"),
+        ({"cues": [], "tempo_map": [{"at_ms": i, "bpm": 120} for i in range(65)]}, "at most"),
         ({"cues": [], "start_ms": 5000, "end_ms": 1000}, "before"),
         ({"cues": [], "end_ms": "3:00:00"}, "two hours"),
     ])
@@ -317,6 +340,21 @@ class TestEndpoint:
         monkeypatch.setattr(app, "_find_cue_list", lambda ref: (None, None))
         code, _ = post(client, {"cue_list": 99})
         assert code == 404
+
+
+def test_beats_between():
+    tm = [(0.0, 60.0), (10000.0, 120.0)]
+    assert preview_sim.beats_between(tm, 0, 10000) == pytest.approx(10)
+    assert preview_sim.beats_between(tm, 5000, 15000) == pytest.approx(5 + 10)
+    assert preview_sim.beats_between([(5000.0, 90.0)], 0, 2000) == pytest.approx(3)  # first tempo holds before it
+    assert preview_sim.beats_between([], 0, 1000) == 0
+    assert preview_sim.beats_between(tm, 2000, 1000) == 0
+
+
+def test_parse_tempo_map_sorts_and_accepts_empty():
+    assert app._parse_tempo_map(None) == (None, None)
+    assert app._parse_tempo_map([]) == (None, None)
+    assert app._parse_tempo_map([{"at_ms": 9000, "bpm": 100}, {"at_ms": 0, "bpm": 132.5}]) == ([(0.0, 132.5), (9000.0, 100.0)], None)
 
 
 def test_min_step_constant_matches_mock_chase():

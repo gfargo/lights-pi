@@ -41,6 +41,7 @@ in progress stops where it got to, the look fades in after delay_ms, and
 follow_ms after the fade ends the next cue GOes by itself.
 """
 import heapq
+import math
 
 import effects
 from cue_stack import fade_frame, fade_length_ms
@@ -55,10 +56,31 @@ def _clamp(v) -> int:
     return max(0, min(255, int(round(v))))
 
 
+def beats_between(tempo_map: list, t0: float, t1: float) -> float:
+    """Beats from *t0* to *t1* (ms) under *tempo_map*, [(at_ms, bpm)] in
+    time order: each tempo holds from its time until the next, and the first
+    one also before it. 0 when the map is empty or t1 <= t0."""
+    if not tempo_map or t1 <= t0:
+        return 0.0
+    beats = 0.0
+    for k, (at, bpm) in enumerate(tempo_map):
+        start = -math.inf if k == 0 else at
+        end = tempo_map[k + 1][0] if k + 1 < len(tempo_map) else math.inf
+        a, b = max(t0, start), min(t1, end)
+        if b > a:
+            beats += (b - a) / 60000.0 * bpm
+    return beats
+
+
 class Sim:
-    def __init__(self, resolve, *, initial: dict | None = None, bpm: float | None = None):
+    def __init__(self, resolve, *, initial: dict | None = None, bpm: float | None = None,
+                 tempo_map: list | None = None):
         self.resolve = resolve
         self.bpm = bpm
+        # [(at_ms, bpm)]: the song's tempo section by section (from the
+        # browser's audio analysis). Tap- and audio-speed effects follow it,
+        # as they would follow the live tempo; it wins over ``bpm``.
+        self.tempo_map = sorted((float(a), float(b)) for a, b in (tempo_map or []))
         self.levels: dict = {int(k): _clamp(v) for k, v in (initial or {}).items()}
         self.look: dict | None = None         # {"start", "target", "t0", "ms"}
         self.fades: list = []                 # brightness fades, same shape
@@ -96,8 +118,11 @@ class Sim:
         out = dict(base)
         for run in self.effects.values():
             effect = run["effect"]
-            bpm = effects.bpm_for(effect, self.bpm, self.bpm)
-            cycles = effects.advance(0.0, (t - run["t0"]) / 1000.0, bpm, effect["beats"])
+            if self.tempo_map and effect["speed"]["mode"] in ("tap", "audio"):
+                cycles = beats_between(self.tempo_map, run["t0"], t) / max(effect["beats"], 1e-6)
+            else:
+                bpm = effects.bpm_for(effect, self.bpm, self.bpm)
+                cycles = effects.advance(0.0, (t - run["t0"]) / 1000.0, bpm, effect["beats"])
             out.update(effects.frame(effect, run["plan"], base, cycles))
         return out
 
