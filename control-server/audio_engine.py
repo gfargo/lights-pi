@@ -67,6 +67,53 @@ def pick_samplerate(accepts, rates=CAPTURE_RATES):
     return None
 
 
+# Saved mic settings (enabled, sensitivity, device) survive a restart or a
+# deploy; app.py keeps them in ~/.qlcplus/audio.json.
+DEFAULT_SENSITIVITY = 0.02
+
+
+def parse_audio_settings(raw) -> dict:
+    """Saved settings, checked: ``{"enabled", "sensitivity", "device"}``.
+
+    Anything missing or malformed falls back to the default (mic off,
+    sensitivity 0.02, the system default input)."""
+    raw = raw if isinstance(raw, dict) else {}
+    try:
+        sens = float(raw.get("sensitivity", DEFAULT_SENSITIVITY))
+    except (TypeError, ValueError):
+        sens = DEFAULT_SENSITIVITY
+    if not 0 <= sens <= 1 or sens != sens:   # also rejects NaN
+        sens = DEFAULT_SENSITIVITY
+    device = raw.get("device")
+    if isinstance(device, bool) or not isinstance(device, (int, str)):
+        device = None
+    elif isinstance(device, str):
+        device = device.strip() or None
+    return {"enabled": raw.get("enabled") is True, "sensitivity": sens, "device": device}
+
+
+def device_label(device) -> str:
+    """How the UI names a device setting."""
+    return "the default input" if device is None else f"input {device!r}"
+
+
+def input_device_present(device, devices) -> bool:
+    """Whether *device* (None, an index or a name) is among *devices*, the
+    list ``sounddevice.query_devices()`` returns, as an input.
+
+    None means the system default, so any input will do. A name matches
+    the way sounddevice matches it: case-insensitive substring of the
+    device name (e.g. ``"hw:1,0"`` or ``"USB"``)."""
+    inputs = [(i, d) for i, d in enumerate(devices or [])
+              if isinstance(d, dict) and (d.get("max_input_channels") or 0) > 0]
+    if device is None:
+        return bool(inputs)
+    if isinstance(device, int):
+        return any(i == device for i, _ in inputs)
+    needle = str(device).lower()
+    return any(needle in str(d.get("name", "")).lower() for _, d in inputs)
+
+
 # ---------------------------------------------------------------------------
 # AudioEngine
 # ---------------------------------------------------------------------------
@@ -120,9 +167,11 @@ class AudioEngine:
         self._last_onset_strength: float = 0.0  # 0–1 loudness at the last hit
         self._level: float = 0.0          # 0–1 loudness, auto-gained
         self._bands: tuple = (0.0, 0.0, 0.0)  # 0–1 low/mid/high, each auto-gained
-        self._sensitivity: float = 0.02   # RMS noise-gate threshold
+        self._sensitivity: float = DEFAULT_SENSITIVITY  # RMS noise-gate threshold
         self._device: str | int | None = None  # None = system default
         self._error: str | None = None  # last capture failure, shown in the UI
+        # The mic was on before a restart but its device wasn't there.
+        self._device_missing: bool = False
         # Beat clock (beat_clock.py): a snapshot tuple replaced whole, and
         # how sure the tracker is of the beat (0–1).
         self._beat: tuple | None = None
@@ -180,6 +229,7 @@ class AudioEngine:
         with self._lock:
             self._running = True
             self._error = None
+            self._device_missing = False
             self._bpm = 0.0
             self._bpm_history = []
             self._recent_rms = []
@@ -220,7 +270,40 @@ class AudioEngine:
                 "sensitivity": self._sensitivity,
                 "device": self._device,
                 "error": self._error,
+                "device_missing": self._device_missing,
             }
+
+    def configure(self, device=None, sensitivity: float | None = None) -> None:
+        """Set the device and noise gate without starting capture (used to
+        restore saved settings at startup)."""
+        with self._lock:
+            self._device = device
+            if sensitivity is not None:
+                self._sensitivity = float(sensitivity)
+
+    def mark_device_missing(self, message: str) -> None:
+        """The saved device isn't plugged in: the UI shows *message*."""
+        with self._lock:
+            self._device_missing = True
+            self._error = message
+
+    def list_devices(self):
+        """sounddevice's device list after a re-scan, or None when it can't
+        be read (no sounddevice, PortAudio failure)."""
+        if not self.available:
+            return None
+        try:
+            import sounddevice as sd
+            if not self._running:   # a re-scan would cut a running stream
+                try:
+                    sd._terminate()
+                    sd._initialize()
+                except Exception:
+                    pass
+            return [dict(d) for d in sd.query_devices()]
+        except Exception as exc:
+            print(f"[audio-engine] device list failed: {exc}")
+            return None
 
     def get_bpm(self) -> float:
         """Return the current smoothed BPM (0.0 if no signal)."""

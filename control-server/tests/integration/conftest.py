@@ -30,6 +30,7 @@ if str(_MCP_SERVER_DIR) not in sys.path:
 _DATA_FILES = (
     "AI_MODELS_FILE",
     "AUDIO_CHASES_FILE",
+    "AUDIO_SETTINGS_FILE",
     "CHAT_TOOLS_FILE",
     "CUE_AUDIO_DIR",
     "CUE_LISTS_FILE",

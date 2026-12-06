@@ -6,6 +6,16 @@ import it from tests/, the parent directory needs to be on sys.path.
 import sys
 from pathlib import Path
 
+import pytest
+
 # Add the control-server directory to sys.path so `import app` works
 _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE.parent))
+
+
+@pytest.fixture(autouse=True)
+def _audio_settings_in_tmp(monkeypatch, tmp_path):
+    """Audio routes save the mic settings; keep that out of ~/.qlcplus."""
+    app = sys.modules.get("app")
+    if app is not None and hasattr(app, "AUDIO_SETTINGS_FILE"):
+        monkeypatch.setattr(app, "AUDIO_SETTINGS_FILE", tmp_path / "audio.json")

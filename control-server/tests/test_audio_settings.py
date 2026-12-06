@@ -1,0 +1,196 @@
+"""Mic settings survive a restart: saved by the /api/audio routes, put back
+by _restore_audio_settings at startup."""
+import json
+import types
+
+import app
+import pytest
+from audio_engine import (
+    DEFAULT_SENSITIVITY,
+    AudioEngine,
+    device_label,
+    input_device_present,
+    parse_audio_settings,
+)
+
+USB_MIC = {"name": "USB Composite Device: Audio (hw:1,0)", "max_input_channels": 1}
+HDMI = {"name": "vc4-hdmi-0: MAI PCM i2s-hifi-0 (hw:0,0)", "max_input_channels": 0}
+
+
+class TestParseAudioSettings:
+    def test_defaults_for_nothing(self):
+        assert parse_audio_settings(None) == {"enabled": False, "sensitivity": DEFAULT_SENSITIVITY, "device": None}
+
+    def test_keeps_good_values(self):
+        raw = {"enabled": True, "sensitivity": 0.01, "device": "hw:1,0"}
+        assert parse_audio_settings(raw) == raw
+
+    def test_int_device(self):
+        assert parse_audio_settings({"device": 2})["device"] == 2
+
+    @pytest.mark.parametrize("sens", ["loud", -0.1, 1.5, float("nan"), None])
+    def test_bad_sensitivity_falls_back(self, sens):
+        assert parse_audio_settings({"sensitivity": sens})["sensitivity"] == DEFAULT_SENSITIVITY
+
+    @pytest.mark.parametrize("device", [True, [1], {"a": 1}, "  "])
+    def test_bad_device_is_default(self, device):
+        assert parse_audio_settings({"device": device})["device"] is None
+
+    def test_enabled_must_be_true(self):
+        assert parse_audio_settings({"enabled": "yes"})["enabled"] is False
+
+
+class TestInputDevicePresent:
+    def test_default_needs_any_input(self):
+        assert input_device_present(None, [HDMI, USB_MIC])
+        assert not input_device_present(None, [HDMI])
+        assert not input_device_present(None, [])
+
+    def test_by_index(self):
+        assert input_device_present(1, [HDMI, USB_MIC])
+        assert not input_device_present(0, [HDMI, USB_MIC])   # output only
+        assert not input_device_present(5, [HDMI, USB_MIC])
+
+    def test_by_name_substring(self):
+        assert input_device_present("hw:1,0", [HDMI, USB_MIC])
+        assert input_device_present("usb composite", [HDMI, USB_MIC])
+        assert not input_device_present("hw:2,0", [HDMI, USB_MIC])
+
+    def test_label(self):
+        assert device_label(None) == "the default input"
+        assert device_label("hw:1,0") == "input 'hw:1,0'"
+
+
+class TestEngineState:
+    def test_configure_does_not_start(self):
+        eng = AudioEngine()
+        eng.configure(device="hw:1,0", sensitivity=0.01)
+        state = eng.get_state()
+        assert (state["enabled"], state["device"], state["sensitivity"]) == (False, "hw:1,0", 0.01)
+        assert state["device_missing"] is False
+
+    def test_mark_device_missing(self):
+        eng = AudioEngine()
+        eng.mark_device_missing("not plugged in")
+        state = eng.get_state()
+        assert state["device_missing"] is True
+        assert state["error"] == "not plugged in"
+
+
+def _fake_engine(devices=(USB_MIC,), available=True):
+    calls = {"start": 0}
+    eng = types.SimpleNamespace(
+        available=available,
+        state={"available": available, "enabled": False, "bpm": 0.0,
+               "sensitivity": DEFAULT_SENSITIVITY, "device": None,
+               "error": None, "device_missing": False},
+    )
+    eng.calls = calls
+    eng.get_state = lambda: dict(eng.state)
+
+    def start(device=None, sensitivity=None):
+        calls["start"] += 1
+        if device is not None:
+            eng.state["device"] = device
+        if sensitivity is not None:
+            eng.state["sensitivity"] = sensitivity
+        eng.state.update(enabled=True, error=None, device_missing=False)
+        return True
+    eng.start = start
+    eng.stop = lambda: eng.state.update(enabled=False)
+    eng.subscribe = eng.unsubscribe = lambda cb: None
+    eng.set_sensitivity = lambda v: eng.state.update(sensitivity=v)
+    eng.configure = lambda device=None, sensitivity=None: eng.state.update(device=device, sensitivity=sensitivity)
+    eng.mark_device_missing = lambda msg: eng.state.update(device_missing=True, error=msg)
+    eng.list_devices = lambda: list(devices) if devices is not None else None
+    return eng
+
+
+@pytest.fixture
+def engine(monkeypatch, tmp_path):
+    eng = _fake_engine()
+    monkeypatch.setattr(app, "_audio_engine", eng)
+    monkeypatch.setattr(app, "AUDIO_SETTINGS_FILE", tmp_path / "audio.json")
+    monkeypatch.setattr(app, "_stop_audio_react", lambda restore=True: None)
+    return eng
+
+
+def _saved():
+    return json.loads(app.AUDIO_SETTINGS_FILE.read_text())
+
+
+class TestRoutesSave:
+    def test_enable_saves_on_with_sensitivity_and_device(self, engine):
+        client = app.app.test_client()
+        assert client.post("/api/audio/enable", json={"sensitivity": 0.01, "device": "hw:1,0"}).status_code == 200
+        assert _saved() == {"enabled": True, "sensitivity": 0.01, "device": "hw:1,0"}
+
+    def test_disable_saves_off_but_keeps_sensitivity(self, engine):
+        client = app.app.test_client()
+        client.post("/api/audio/enable", json={"sensitivity": 0.01})
+        client.post("/api/audio/disable")
+        assert _saved() == {"enabled": False, "sensitivity": 0.01, "device": None}
+
+    def test_sensitivity_saved_while_running(self, engine):
+        client = app.app.test_client()
+        client.post("/api/audio/enable", json={})
+        client.post("/api/audio/sensitivity", json={"sensitivity": 0.05})
+        assert _saved() == {"enabled": True, "sensitivity": 0.05, "device": None}
+
+    def test_sensitivity_saved_with_mic_off(self, engine):
+        app.app.test_client().post("/api/audio/sensitivity", json={"sensitivity": 0.03})
+        assert _saved() == {"enabled": False, "sensitivity": 0.03, "device": None}
+
+    def test_failed_start_saves_nothing(self, engine):
+        engine.start = lambda device=None, sensitivity=None: False
+        resp = app.app.test_client().post("/api/audio/enable", json={})
+        assert resp.status_code == 503
+        assert not app.AUDIO_SETTINGS_FILE.exists()
+
+
+class TestRestore:
+    def _write(self, **data):
+        app.AUDIO_SETTINGS_FILE.write_text(json.dumps(data))
+
+    def test_nothing_saved_leaves_mic_off(self, engine):
+        assert app._restore_audio_settings() == "off"
+        assert engine.calls["start"] == 0
+        assert engine.state["sensitivity"] == DEFAULT_SENSITIVITY
+
+    def test_off_restores_sensitivity_only(self, engine):
+        self._write(enabled=False, sensitivity=0.01, device="hw:1,0")
+        assert app._restore_audio_settings() == "off"
+        assert engine.calls["start"] == 0
+        assert (engine.state["sensitivity"], engine.state["device"]) == (0.01, "hw:1,0")
+
+    def test_on_with_device_present_starts(self, engine):
+        self._write(enabled=True, sensitivity=0.01, device="hw:1,0")
+        assert app._restore_audio_settings() == "on"
+        assert engine.calls["start"] == 1
+        assert engine.state["enabled"] and engine.state["sensitivity"] == 0.01
+
+    def test_on_with_device_missing_does_not_start(self, engine, monkeypatch):
+        monkeypatch.setattr(engine, "list_devices", lambda: [HDMI])
+        self._write(enabled=True, sensitivity=0.01, device="hw:1,0")
+        assert app._restore_audio_settings() == "device missing"
+        assert engine.calls["start"] == 0
+        state = app.app.test_client().get("/api/audio").get_json()
+        assert state["device_missing"] is True
+        assert "hw:1,0" in state["error"]
+        # Still saved as on, so the next restart with the mic in brings it back.
+        assert _saved()["enabled"] is True
+
+    def test_device_list_unreadable_still_tries(self, engine, monkeypatch):
+        monkeypatch.setattr(engine, "list_devices", lambda: None)
+        self._write(enabled=True)
+        assert app._restore_audio_settings() == "on"
+
+    def test_unavailable_engine(self, engine):
+        engine.available = False
+        self._write(enabled=True)
+        assert app._restore_audio_settings() == "unavailable"
+        assert engine.calls["start"] == 0
+
+    def test_corrupt_file_is_ignored(self, engine):
+        app.AUDIO_SETTINGS_FILE.write_text("{not json")
+        assert app._restore_audio_settings() == "off"

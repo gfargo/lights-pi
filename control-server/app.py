@@ -84,7 +84,7 @@ import show_state
 import system_checks
 import waveform
 from audio_engine import _engine as _audio_engine
-from audio_engine import bpm_to_interval_ms
+from audio_engine import bpm_to_interval_ms, device_label, input_device_present, parse_audio_settings
 from event_bus import EventBus, format_sse, parse_filter
 from osc_backend import (
     FEEDBACK_MODES,
@@ -533,6 +533,7 @@ _WORKSPACE_POINTER = WORKSPACE_DIR / "current_workspace"  # stores active worksp
 GROUPS_FILE = WORKSPACE_DIR / "fixture_groups.json"
 CUE_LISTS_FILE = WORKSPACE_DIR / "cue_lists.json"
 AUDIO_CHASES_FILE = Path.home() / ".qlcplus" / "audio_chases.json"
+AUDIO_SETTINGS_FILE = Path.home() / ".qlcplus" / "audio.json"
 CUE_AUDIO_DIR = Path.home() / ".qlcplus" / "audio"
 STAGE_LAYOUT_FILE = Path.home() / ".qlcplus" / "stage_layout.json"
 GRAND_MASTER_FILE = Path.home() / ".qlcplus" / "grand_master.json"
@@ -13501,15 +13502,64 @@ AUDIO_UNAVAILABLE = ("Audio engine unavailable — install aubio, sounddevice, a
                      "See scripts/provisioning/setup.sh for the apt packages.")
 
 
+def _load_audio_settings() -> dict:
+    """The mic settings saved by the last enable/disable/sensitivity change."""
+    try:
+        raw = json.loads(AUDIO_SETTINGS_FILE.read_text())
+    except (OSError, ValueError):
+        raw = {}
+    return parse_audio_settings(raw)
+
+
+def _save_audio_settings(enabled: bool | None = None) -> None:
+    """Save the engine's sensitivity and device, and *enabled* when given
+    (else the saved value), so a restart or deploy brings the mic back."""
+    state = _audio_engine.get_state()
+    if enabled is None:
+        enabled = _load_audio_settings()["enabled"]
+    data = parse_audio_settings({"enabled": bool(enabled),
+                                 "sensitivity": state.get("sensitivity"),
+                                 "device": state.get("device")})
+    try:
+        AUDIO_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_text(AUDIO_SETTINGS_FILE, json.dumps(data))
+    except OSError as e:
+        log.warning("audio_settings_save_failed", error=str(e))
+
+
+def _restore_audio_settings() -> str:
+    """Put back the saved mic settings at startup. Capture starts only when
+    the mic was on and its device is plugged in; a missing device is shown
+    on the Audio tab. Returns what happened (for the startup log)."""
+    saved = _load_audio_settings()
+    _audio_engine.configure(device=saved["device"], sensitivity=saved["sensitivity"])
+    if not saved["enabled"]:
+        return "off"
+    if not _audio_engine.available:
+        return "unavailable"
+    devices = _audio_engine.list_devices()
+    if devices is not None and not input_device_present(saved["device"], devices):
+        _audio_engine.mark_device_missing(
+            f"The mic was on before the restart, but {device_label(saved['device'])} "
+            "isn't plugged in. Plug it in and press Enable.")
+        return "device missing"
+    _audio_engine.subscribe(_audio_socketio_subscriber)
+    return "on" if _audio_engine.start() else "failed"
+
+
 def _audio_capture_on(device=None, sensitivity=None) -> bool:
     """Start capture unless it is already running. Capture restarts only when
-    *device* or *sensitivity* is given. False when the engine can't run."""
+    *device* or *sensitivity* is given. False when the engine can't run.
+    The settings are saved so the mic comes back on after a restart."""
     # Wire SocketIO subscriber (idempotent)
     _audio_engine.unsubscribe(_audio_socketio_subscriber)
     _audio_engine.subscribe(_audio_socketio_subscriber)
     if _audio_engine.get_state()["enabled"] and device is None and sensitivity is None:
         return True
-    return bool(_audio_engine.start(device=device, sensitivity=sensitivity))
+    if not _audio_engine.start(device=device, sensitivity=sensitivity):
+        return False
+    _save_audio_settings(enabled=True)
+    return True
 
 
 def _cue_audio_react(settings: dict) -> str | None:
@@ -13572,12 +13622,14 @@ def disable_audio():
     _stop_audio_react()
     _audio_engine.stop()
     _audio_engine.unsubscribe(_audio_socketio_subscriber)
+    _save_audio_settings(enabled=False)
     return jsonify({"success": True, **_audio_engine.get_state(), "react": None})
 
 
 @app.route("/api/audio/sensitivity", methods=["POST"])
 def set_audio_sensitivity():
-    """Set the noise gate without restarting capture. Body: {"sensitivity": 0.02}."""
+    """Set the noise gate without restarting capture (it is saved, and used
+    the next time the mic is enabled). Body: {"sensitivity": 0.02}."""
     body = request.get_json(silent=True) or {}
     try:
         value = float(body.get("sensitivity"))
@@ -13586,6 +13638,7 @@ def set_audio_sensitivity():
     if not 0 <= value <= 1:
         return jsonify({"success": False, "error": "sensitivity must be between 0 and 1"}), 400
     _audio_engine.set_sensitivity(value)
+    _save_audio_settings()
     return jsonify({"success": True, **_audio_engine.get_state()})
 
 
@@ -13599,6 +13652,7 @@ def calibrate_audio():
     result = _audio_engine.calibrate()
     if not result["success"]:
         return jsonify(result), 400
+    _save_audio_settings()
     return jsonify(result)
 
 
@@ -15290,7 +15344,7 @@ def init_runtime() -> None:
                          name="rf-history").start()
 
     # Wire audio SocketIO subscriber so BPM/onset events stream to the browser.
-    # The engine only starts capture when /api/audio/enable is called.
+    # Capture starts on /api/audio/enable, or below when it was on before.
     # Capture runs on a real OS thread and hands each event to the hub (see
     # AudioEngine's docstring) — never a green thread under eventlet.
     _audio_engine.use_threading(_native_threading_module())
@@ -15300,6 +15354,11 @@ def init_runtime() -> None:
         print("✓ Audio engine ready (aubio + sounddevice found)")
     else:
         print("⚠ Audio engine unavailable — aubio/sounddevice not installed")
+    # Mic settings from before the restart (see _restore_audio_settings).
+    try:
+        print(f"  Audio: saved mic settings restored (mic {_restore_audio_settings()})")
+    except Exception as e:
+        print(f"⚠ Audio: could not restore saved mic settings: {e}")
 
     # Start the MIDI listener thread — device auto-discovery + reconnect on
     # hot-plug. No-op (never opens a port) when python-rtmidi isn't installed.
