@@ -1270,6 +1270,13 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.35.0 — Running a show.** A cue stack can run whole timelines, so one
+stack holds the show's running order, and **♪ Music** in Show mode plays each
+song in step with the lights. The Show tab gets toasts and URLs that reopen the
+open timeline, cue stack or level editor. Pickers refresh their colours and
+lists when opened. The look now comes back after a QLC+ restart with an effect
+running, and effect stops behave in preview and jumps.
+
 **v2.34.0 — Rehearsal tools.** Show mode lists every upcoming cue with
 times, countdown and notes, and only that list scrolls. During a run, **M**
 drops a rehearsal mark with an optional note, and the marks become a to-do
