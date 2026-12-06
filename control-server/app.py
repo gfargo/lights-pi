@@ -4382,6 +4382,8 @@ def sse_events():
         qlc_disconnect  — {url}
         qlc_reconnect   — {url}
         service_status  — {uptime_s, qlc_connected}  (heartbeat, ≤15 s)
+        audio_state / audio_level / audio_bpm / audio_onset — the mic, with
+            ?filter=audio (audio_state is sent once on connect)
     """
     allowed = parse_filter(request.args.get("filter"))
 
@@ -4392,6 +4394,8 @@ def sse_events():
             # An SSE comment straight away, so the headers go out and the
             # client knows it's connected before the first event or heartbeat.
             yield ": connected\n\n"
+            if allowed is not None and "audio_state" in allowed:
+                yield format_sse("audio_state", _audio_engine.get_state())
             while True:
                 try:
                     envelope = q.get(timeout=15)
@@ -10699,17 +10703,23 @@ def _cue_list_audio_info(cl: dict) -> dict:
 
 
 def _audio_socketio_subscriber(event: dict) -> None:
-    """Forward audio engine events to connected browser clients."""
-    if event.get("type") == "bpm":
-        socketio.emit("audio_bpm", {"bpm": event["bpm"]})
-    elif event.get("type") == "onset":
-        socketio.emit("audio_onset", {
+    """Forward audio engine events to browsers: the Audio tab listens on
+    /api/events?filter=audio (SSE); Socket.IO clients get the same events."""
+    kind = event.get("type")
+    if kind == "bpm":
+        name, data = "audio_bpm", {"bpm": event["bpm"]}
+    elif kind == "onset":
+        name, data = "audio_onset", {
             "onset_ms": event["onset_ms"],
             "rms": event.get("rms", 0),
             "kind": event.get("kind"),
-        })
-    elif event.get("type") == "level":
-        socketio.emit("audio_level", {"level": event["level"], "bands": event.get("bands")})
+        }
+    elif kind == "level":
+        name, data = "audio_level", {"level": event["level"], "bands": event.get("bands")}
+    else:
+        return
+    socketio.emit(name, data)
+    EVENT_BUS.publish(name, dict(data))
 
 
 # ---------------------------------------------------------------------------

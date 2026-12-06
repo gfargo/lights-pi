@@ -63,6 +63,9 @@ class TestParseFilter:
     def test_status_token(self):
         assert parse_filter("status") == {"service_status"}
 
+    def test_audio_token(self):
+        assert parse_filter("audio") == {"audio_state", "audio_level", "audio_bpm", "audio_onset"}
+
     def test_multiple_tokens(self):
         result = parse_filter("scenes,channels")
         assert result == {"scene_activated", "channel_change"}
