@@ -10,6 +10,7 @@ import threading
 import time
 
 from audio_react import BANDS, LevelTracker, band_bins, band_energies, classify_hit
+from beat_clock import BeatTracker
 
 # ---------------------------------------------------------------------------
 # Pure helpers — no hardware, fully unit-testable
@@ -30,6 +31,11 @@ def clamp_bpm(bpm: float, lo: float = 60.0, hi: float = 200.0) -> float:
 def noise_gate_passes(rms: float, threshold: float) -> bool:
     """Return True when RMS energy exceeds the noise-gate threshold."""
     return threshold >= 0 and rms >= threshold
+
+
+# Beat confidence (the tracker's autocorrelation peak) from which the beat
+# counts as heard: effects follow the beat clock from there.
+BEAT_LOCK_CONFIDENCE = 0.05
 
 
 def smooth_bpm(history: list, window: int = 8) -> float:
@@ -63,6 +69,11 @@ class AudioEngine:
         {"type": "onset",  "onset_ms": 1700000000000, "rms": 0.042, "kind": "kick"}
         {"type": "level",  "level": 0.63}            (about 10 per second)
 
+    Beat phase: a ``BeatTracker`` (beat_clock.py) follows where the beats
+    fall, not just the tempo. Readers take ``beat_snapshot()`` and turn it
+    into a beat position with ``beat_clock.position_at``, so effects pulse
+    on the music's beats instead of from whenever they started.
+
     Threading. Capture is a blocking PortAudio read every ~12 ms, so it must
     run on a real OS thread: as a green thread under gunicorn's eventlet
     worker it would never yield and would starve every HTTP request (the
@@ -92,6 +103,10 @@ class AudioEngine:
         self._bands: tuple = (0.0, 0.0, 0.0)  # 0–1 low/mid/high, each auto-gained
         self._sensitivity: float = 0.02   # RMS noise-gate threshold
         self._device: str | int | None = None  # None = system default
+        # Beat clock (beat_clock.py): a snapshot tuple replaced whole, and
+        # how sure the tracker is of the beat (0–1).
+        self._beat: tuple | None = None
+        self._beat_confidence: float = 0.0
 
         # Availability is determined by lazy import at init time
         self.available: bool = self._check_deps()
@@ -149,6 +164,8 @@ class AudioEngine:
             self._recent_rms = []
             self._level = 0.0
             self._bands = (0.0, 0.0, 0.0)
+            self._beat = None
+            self._beat_confidence = 0.0
             self._thread = self._threading.Thread(
                 target=self._capture_loop,
                 daemon=True,
@@ -175,6 +192,10 @@ class AudioEngine:
                 "last_onset_kind": self._last_onset_kind,
                 "level": round(self._level, 3),
                 "bands": dict(zip(BANDS, (round(b, 3) for b in self._bands), strict=True)),
+                "beat": {
+                    "locked": self._beat is not None and self._beat_confidence >= BEAT_LOCK_CONFIDENCE,
+                    "confidence": round(self._beat_confidence, 3),
+                },
                 "sensitivity": self._sensitivity,
                 "device": self._device,
             }
@@ -201,6 +222,14 @@ class AudioEngine:
         """Lock-free 0–1 strength of the last hit: the auto-gained loudness
         when it fired, so a big hit reads near 1 and a soft one lower."""
         return self._last_onset_strength
+
+    def beat_snapshot(self) -> tuple:
+        """Lock-free (clock snapshot or None, confidence 0–1) for the QLC+
+        loop thread. Pass the snapshot to ``beat_clock.position_at``.
+        (None, 0.0) while the mic is off."""
+        if not self._running:
+            return None, 0.0
+        return self._beat, self._beat_confidence
 
     def level_snapshot(self) -> float:
         """Lock-free 0–1 loudness for the QLC+ loop thread."""
@@ -290,6 +319,12 @@ class AudioEngine:
             bins = band_bins(sr, fft_size)
             band_trackers = [LevelTracker(attack=0.6, release=0.15) for _ in BANDS]
             band_scale = fft_size / 4   # Hann-windowed rfft magnitude → ~signal amplitude
+            # Beat phase from the onset curve (aubio's descriptor plus the
+            # low band's flux, computed with the band levels every other hop).
+            beat_tracker = BeatTracker(hop / sr)
+            low_a, low_b = bins["low"]
+            prev_low = None
+            low_flux = 0.0
             hop_count = 0
             last_level_emit = 0.0
             last_bpm_emitted = -1.0
@@ -304,6 +339,7 @@ class AudioEngine:
             ) as stream:
                 while self._running:
                     data, _ = stream.read(hop)
+                    read_at = time.time()
                     samples = data[:, 0]
                     rms = float(np.sqrt(np.mean(samples ** 2)))
                     ring = np.concatenate((ring[hop:], samples))
@@ -321,8 +357,13 @@ class AudioEngine:
                             spectrum = np.abs(np.fft.rfft(ring * window))
                             amps = [float(np.sqrt(np.sum(spectrum[a:b] ** 2))) / band_scale
                                     for a, b in bins.values()]
+                            cur_low = np.log1p(100.0 * spectrum[low_a:low_b] / band_scale)
+                            low_flux = (float(np.mean(np.maximum(0.0, cur_low - prev_low)))
+                                        if prev_low is not None else 0.0)
+                            prev_low = cur_low
                         else:
                             amps = [0.0, 0.0, 0.0]
+                            prev_low, low_flux = None, 0.0
                         self._bands = tuple(t.update(a) for t, a in zip(band_trackers, amps, strict=True))
 
                     now = time.time()
@@ -345,14 +386,25 @@ class AudioEngine:
                     onset_out = onset_det(samples)
                     raw_bpm = float(tempo_det.get_bpm())
 
-                    # Update BPM estimate when gate is open and tempo has a reading
+                    # Beat phase: feed the tracker every hop (silence too, so
+                    # its confidence falls and the clock coasts).
+                    odf = float(onset_det.get_descriptor()) if gate_open else 0.0
+                    beat_tracker.feed(odf, low_flux if gate_open else 0.0, read_at)
+                    self._beat = beat_tracker.clock.snapshot()
+                    self._beat_confidence = beat_tracker.confidence
+                    beat_locked = beat_tracker.locked
+
+                    # Update BPM estimate when gate is open and tempo has a
+                    # reading. With the beat heard, the readout is the beat
+                    # clock's tempo, the one effects follow.
                     if gate_open and raw_bpm > 0:
                         clamped = clamp_bpm(raw_bpm)
                         with self._lock:
                             self._bpm_history.append(clamped)
                             if len(self._bpm_history) > 32:
                                 self._bpm_history = self._bpm_history[-32:]
-                            self._bpm = smooth_bpm(self._bpm_history)
+                            self._bpm = (clamp_bpm(beat_tracker.clock.bpm) if beat_locked
+                                         else smooth_bpm(self._bpm_history))
                         # Only tell the UI when the readout would change, at
                         # most twice a second (this branch runs ~86 times/s).
                         if abs(self._bpm - last_bpm_emitted) >= 0.5 and now - last_bpm_emit >= 0.5:

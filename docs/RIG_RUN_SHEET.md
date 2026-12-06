@@ -76,7 +76,8 @@ On the **Tools** tab, under **Effects**:
 
 **Pass:**
 - The wave travels from one end of the line to the other.
-- Tap tempo changes the speed without a jump.
+- Tap tempo changes the speed without a jump, and the wave's cycles then
+  start on your taps.
 - A scene recalled under the wave changes the look while the wave keeps moving.
 - Blackout stops the effect.
 - **Stop** puts the channels back to the look underneath.
