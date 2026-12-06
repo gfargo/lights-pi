@@ -446,6 +446,8 @@
         .btn-ghost { background: transparent; color: var(--paper-80); border: 1px solid transparent; font-weight: 500; }
         .btn-ghost:hover { color: var(--paper); border-color: var(--rule-strong); }
         .btn-tiny { min-height: 36px; padding: 0 0.75rem; font-size: var(--fs-small); }
+        /* Small line icon before a button's label (BTN_ICON). Takes the button's colour. */
+        .btn-ico { width: 14px; height: 14px; flex-shrink: 0; }
         .btn-danger { background: transparent; color: var(--paper-80); border: 1px solid var(--rule-strong); font-weight: 500; }
         .btn-danger:hover { color: var(--signal-red); border-color: var(--signal-red-deep); }
         .btn-go { background: var(--amber-tungsten); color: var(--on-accent); border: 1px solid var(--amber-tungsten); }
@@ -1737,7 +1739,9 @@
             /* Palette rows: Apply, Edit, Update and Rename on one line; ✕ in the corner. */
             #palettesList .resource-row { position: relative; }
             #palettesList .resource-name { padding-right: var(--hit); }
-            #palettesList .resource-actions { gap: 0.25rem; }
+            /* Tighter ghost buttons keep the four labels and their icons on one line. */
+            #palettesList .resource-actions { gap: 0; }
+            #palettesList .resource-actions .btn-ghost.btn-tiny { padding: 0 0.5rem; gap: 0.3rem; }
             #palettesList .pal-del { position: absolute; top: 0.35rem; right: 0.35rem; min-width: var(--hit); }
 
             .tool-panel { padding: 0.9rem 1rem 1rem; }
@@ -1817,6 +1821,14 @@
             .active-row { flex-wrap: wrap; gap: 0.4rem; }
 
             footer { margin-top: 2rem; }
+        }
+        /* Narrower phones (360 px Android and down): squeeze the palette row buttons further, then drop their icons. */
+        @media (max-width: 400px) {
+            #palettesList .resource-actions .btn-ghost.btn-tiny { padding: 0 0.3rem; }
+            #palettesList .resource-actions .btn-primary.btn-tiny { padding: 0 0.6rem; }
+        }
+        @media (max-width: 340px) {
+            #palettesList .resource-actions .btn-ico { display: none; }
         }
 
         /* Touch screens get 44px everywhere, including the compact buttons. */
@@ -6856,6 +6868,19 @@
         // ── Palettes (#145) ──
         let allPalettes = [];
 
+        // Line icons for row actions, drawn in the button's own colour.
+        const BTN_ICON = (() => {
+            const svg = d => `<svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+            return {
+                // Pencil: opens the look editor.
+                edit: svg('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>'),
+                // Arrow down into a tray: take the rig's levels in.
+                update: svg('<path d="M12 4v11"/><path d="M7.5 10.5L12 15l4.5-4.5"/><path d="M4 15v5h16v-5"/>'),
+                // Text field with a cursor.
+                rename: svg('<rect x="3" y="7" width="18" height="10" rx="1"/><path d="M8 10v4"/>'),
+            };
+        })();
+
         async function loadPalettes() {
             try {
                 const d = await fetch('/api/palettes').then(r => r.json());
@@ -6885,9 +6910,9 @@
                     </div>
                     <div class="resource-actions">
                         <button class="btn-primary btn-tiny" onclick="palAct(${p.id}, 'apply')">Apply</button>
-                        <button class="btn-ghost btn-tiny" onclick="lookEdOpen('palette', '${escJsAttr(p.name)}')" title="Change its levels fixture by fixture">Edit</button>
-                        <button class="btn-ghost btn-tiny" onclick="palAct(${p.id}, 'record')" title="Replace its levels with what the rig shows now">Update</button>
-                        <button class="btn-ghost btn-tiny" onclick="palRename(${p.id}, '${escJsAttr(p.name)}')">Rename</button>
+                        <button class="btn-ghost btn-tiny" onclick="lookEdOpen('palette', '${escJsAttr(p.name)}')" title="Change its levels fixture by fixture">${BTN_ICON.edit}Edit</button>
+                        <button class="btn-ghost btn-tiny" onclick="palAct(${p.id}, 'record')" title="Replace its levels with what the rig shows now">${BTN_ICON.update}Update</button>
+                        <button class="btn-ghost btn-tiny" onclick="palRename(${p.id}, '${escJsAttr(p.name)}')">${BTN_ICON.rename}Rename</button>
                         <button class="btn-ghost btn-tiny pal-del" onclick="palDelete(${p.id}, '${escJsAttr(p.name)}', ${users.length})" aria-label="Delete ${escHtml(p.name)}">✕</button>
                     </div>
                 </div>`;
