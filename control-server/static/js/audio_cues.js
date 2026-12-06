@@ -15,18 +15,27 @@
  *   - autocorrelation of the onset curve for the tempo;
  *   - dynamic-programming beat tracking (Ellis 2007, librosa's beat_track),
  *     so beats follow small drifts instead of sitting on a fixed grid;
- *   - loudness sections (drops, pull-backs, builds) from 100 ms blocks.
+ *   - loudness sections (drops, pull-backs, builds) from 100 ms blocks;
+ *   - section changes from a novelty curve over loudness and timbre
+ *     (octave-band shape, brightness, how busy it is), a linear-time
+ *     stand-in for Foote's checkerboard kernel;
+ *   - tempo per section, with a half/double-time check.
  * Bands match the Pi's live audio engine (audio_react.py): low 30–150 Hz,
  * mid 150–2000 Hz, high 2–8 kHz.
  *
  * Pipeline:
- *   envelopeFromChannels / envelopeFromPeaks  → env (loudness, bands, flux)
+ *   envelopeFromChannels / envelopeFromPeaks  → env (loudness, bands, flux, timbre)
  *   onsetNovelty(env, band?)                   → onset-strength curve
  *   pickOnsets(novelty, hopMs)                 → [{ ms, strength }]
  *   estimateTempo(novelty, hopMs)              → { bpm, periodMs, phaseMs, confidence }
  *   trackBeats(novelty, hopMs, periodMs)       → beat times that follow the music
  *   findSections(env)                          → builds, drops, pull-backs
- *   analyse(env)                               → all of the above
+ *   findChanges(env)                           → section changes, each saying what changed
+ *   tempoSections(curve, hopMs, cuts)          → [{ startMs, endMs, bpm, confidence, … }]
+ *   analyse(env)                               → all of the above, bursts merged, ending split off
+ *   pickChanges(analysis, sensitivity)         → the changes kept at a sensitivity
+ *   snapToHint(analysis, ms)                   → the strongest moment near a rough time
+ *   tempoAt / tempoMap(analysis)               → the tempo at a time / where it changes
  *   proposeCues(analysis, mapping)             → suggestions to preview
  */
 (function (root, factory) {
@@ -37,10 +46,16 @@
     'use strict';
 
     // Order is priority: when two moments land together the earlier kind wins.
-    const KINDS = ['drop', 'pullback', 'build', 'hit', 'low', 'mid', 'high', 'beat'];
+    const KINDS = ['drop', 'pullback', 'build', 'change', 'hit', 'low', 'mid', 'high', 'beat'];
+    // Kinds that mark a section: nothing smaller lands right on them.
+    const SECTION_KINDS = ['drop', 'pullback', 'change'];
     const POINT_KINDS = ['hit', 'low', 'mid', 'high'];
     const BANDS = { low: [30, 150], mid: [150, 2000], high: [2000, 8000] };
     const FFT_N = 1024;
+    // Octave-wide bands for the timbre profile behind section changes
+    // (a coarse, MFCC-like picture of the spectrum's shape).
+    const TIMBRE_EDGES = [30, 60, 120, 250, 500, 1000, 2000, 4000, 8000, 11000];
+    const TIMBRE_BLOCK_MS = 100;
 
     /* ── FFT (radix-2, in place) ── */
 
@@ -90,7 +105,7 @@
     // ~22 kHz first (an FFT of 1024 then gives ~21 Hz bins, enough for the
     // kick band).
     function envelopeFromChannels(channels, sampleRate, hopMs = 10) {
-        const empty = { hopMs, rms: new Float32Array(0), bands: null, flux: null, centroid: null };
+        const empty = { hopMs, rms: new Float32Array(0), bands: null, flux: null, centroid: null, timbre: null };
         if (!channels || !channels.length || !(sampleRate > 0)) return empty;
         const len = channels[0].length, nc = channels.length;
         const dec = Math.max(1, Math.floor(sampleRate / 20000));
@@ -119,6 +134,17 @@
         let prev2 = new Float32Array(nb), prev1 = new Float32Array(nb), cur = new Float32Array(nb);
         const mags = new Float32Array(nb);
         const scale = FFT_N / 4;   // Hann-windowed magnitude → ~amplitude
+        // Timbre: mean power in each octave band per 100 ms block.
+        const K = TIMBRE_EDGES.length - 1;
+        const tBand = new Int8Array(nb).fill(-1);
+        for (let k = 1; k < nb; k++) {
+            const hz = k * binHz;
+            for (let b = 0; b < K; b++) if (hz >= TIMBRE_EDGES[b] && hz < TIMBRE_EDGES[b + 1]) { tBand[k] = b; break; }
+        }
+        const blockHops = Math.max(1, Math.round(TIMBRE_BLOCK_MS / ((hop * 1000) / sr)));
+        const nBlocks = Math.ceil(n / blockHops);
+        const tPow = new Float32Array(nBlocks * K);
+        const tAcc = new Float64Array(K);
         for (let f = 0; f < n; f++) {
             const h0 = f * hop, h1 = Math.min(m, h0 + hop);
             let s = 0;
@@ -137,6 +163,11 @@
                 mags[k] = mag;
                 cur[k] = Math.log1p(100 * mag);
                 num += k * binHz * mag; den += mag;
+                if (tBand[k] >= 0) tAcc[tBand[k]] += mag * mag;
+            }
+            if ((f + 1) % blockHops === 0 || f === n - 1) {
+                const blk = Math.floor(f / blockHops), cnt = f - blk * blockHops + 1;
+                for (let b = 0; b < K; b++) { tPow[blk * K + b] = tAcc[b] / cnt; tAcc[b] = 0; }
             }
             centroid[f] = den > 0 ? num / den : 0;
             for (const name of ['low', 'mid', 'high']) {
@@ -157,7 +188,8 @@
             }
             const t = prev2; prev2 = prev1; prev1 = cur; cur = t;
         }
-        return { hopMs: (hop * 1000) / sr, rms, bands, flux, centroid };
+        const timbre = { blockMs: blockHops * (hop * 1000) / sr, k: K, edges: TIMBRE_EDGES.slice(), power: tPow };
+        return { hopMs: (hop * 1000) / sr, rms, bands, flux, centroid, timbre };
     }
 
     // From the waveform the Pi stores ([{peak, rms}] or [[peak, rms]]):
@@ -169,7 +201,7 @@
             const p = peaks[i];
             rms[i] = Array.isArray(p) ? (p[1] || 0) : ((p && p.rms) || 0);
         }
-        return { hopMs: resolutionMs || 50, rms, bands: null, flux: null, centroid: null };
+        return { hopMs: resolutionMs || 50, rms, bands: null, flux: null, centroid: null, timbre: null };
     }
 
     /* ── small helpers ── */
@@ -415,10 +447,17 @@
             let end = peakAt;
             const cut = dropIdx.find(x => x > start && x <= end + sec);
             if (cut != null) end = cut - 1;
+            // A slow climb that levels off keeps setting tiny new peaks:
+            // the build ends where it got within 0.25 dB of the top.
+            else for (let q = start; q < end; q++) if (L2[q] >= L2[end] - 0.25) { end = q; break; }
             if ((end - start) * B >= minBuildMs) {
-                const rise = meanRange(L05, end - sec, end) - meanRange(L05, start, start + sec);
+                const base = meanRange(L05, start, start + sec);
+                const rise = meanRange(L05, end - sec, end) - base;
                 const lastJump = L05[end] - L05[Math.max(start, end - sec)];
-                if (rise >= buildDb && lastJump <= rise * 0.5) out.push({ start, end, rise });
+                // A climb, not a step: halfway through it has not done most of it.
+                const mid = (start + end) >> 1;
+                const halfway = meanRange(L05, mid - (sec >> 1), mid + (sec >> 1)) - base;
+                if (rise >= buildDb && lastJump <= rise * 0.5 && halfway <= rise * 0.8) out.push({ start, end, rise });
             }
             i = Math.max(peakAt + 1, i + 1);
         }
@@ -527,6 +566,378 @@
         return out;
     }
 
+    /* ── section changes: a novelty curve over loudness and timbre ── */
+
+    // Mean of arr over blocks of `ratio` samples (plain mean, for flux).
+    function blockMean(arr, ratio) {
+        const n = Math.ceil(arr.length / ratio), out = new Float32Array(n);
+        for (let b = 0; b < n; b++) {
+            let s = 0, c = 0;
+            for (let i = b * ratio; i < Math.min(arr.length, (b + 1) * ratio); i++) { s += arr[i]; c++; }
+            out[b] = c ? s / c : 0;
+        }
+        return out;
+    }
+
+    // Per 100 ms block, the features a section change is measured on:
+    // loudness (dB), the spectrum's shape (each octave band's level against
+    // the mean of all bands, so it ignores loudness), brightness (the
+    // power-weighted mean octave) and how busy it is (onset flux). From the
+    // stored waveform only loudness is there.
+    function changeFeatures(env) {
+        const blk = reblock(env.rms, env.hopMs, TIMBRE_BLOCK_MS);
+        const B = blk.blockMs;
+        let n = blk.rms.length;
+        const raw = { level: Float32Array.from(blk.rms, toDb), energy: blk.rms };
+        const dims = [{ name: 'level', x: raw.level, w: 1 }];
+        const t = env.timbre;
+        if (t && t.power && t.power.length >= t.k) {
+            n = Math.min(n, Math.floor(t.power.length / t.k));
+            const K = t.k;
+            const shape = [];
+            for (let b = 0; b < K; b++) shape.push(new Float32Array(n));
+            const octave = new Float32Array(n);
+            const logs = new Float64Array(K);
+            for (let j = 0; j < n; j++) {
+                let mean = 0, sp = 0, so = 0;
+                for (let b = 0; b < K; b++) {
+                    const p = t.power[j * K + b];
+                    logs[b] = 10 * Math.log10(p + 1e-10);
+                    mean += logs[b];
+                    sp += p; so += p * (b + 0.5);
+                }
+                mean /= K;
+                for (let b = 0; b < K; b++) shape[b][j] = Math.max(-40, logs[b] - mean);
+                octave[j] = sp > 0 ? so / sp : (j ? octave[j - 1] : K / 2);
+            }
+            shape.forEach((x, b) => dims.push({ name: 'band' + b, x, w: 1 / K }));
+            dims.push({ name: 'octave', x: octave, w: 0.5 });
+            raw.octave = octave;
+        }
+        if (env.flux) {
+            const ratio = Math.max(1, Math.round(B / env.hopMs));
+            const busy = blockMean(onsetNovelty(env), ratio).subarray(0, n).map(v => Math.log1p(20 * v));
+            dims.push({ name: 'busy', x: busy, w: 0.5 });
+            raw.busy = busy;
+            raw.bands = Object.fromEntries(Object.keys(BANDS).map(name => [name, reblock(env.bands[name], env.hopMs, TIMBRE_BLOCK_MS).rms]));
+        }
+        // Each feature in units of its typical spread over the track
+        // (10th–90th percentile), so no one feature's scale dominates.
+        for (const d of dims) {
+            d.x = d.x.subarray(0, n);
+            const spread = (percentile(d.x, 90) - percentile(d.x, 10)) / 2.56;
+            const med = median(d.x);
+            const s = spread > 1e-6 ? spread : 1;
+            d.z = Float32Array.from(d.x, v => (v - med) / s);
+        }
+        return { blockMs: B, n, dims, raw };
+    }
+
+    // Novelty at each block: how different the `W` blocks after are from
+    // the `W` blocks before, per feature the squared change in mean over
+    // the pooled variance (so a choppy passage, which varies a lot on both
+    // sides, scores low), weighted and averaged, then square-rooted. A
+    // cheap stand-in for Foote's checkerboard kernel on a self-similarity
+    // matrix, linear in the track length.
+    function noveltyCurve(feat, W) {
+        const n = feat.n, out = new Float32Array(n);
+        if (n < 2 * W + 1) return out;
+        const FLOOR = 0.1;
+        let wsum = 0;
+        const pre = feat.dims.map(d => {
+            wsum += d.w;
+            const S = new Float64Array(n + 1), S2 = new Float64Array(n + 1);
+            for (let i = 0; i < n; i++) { S[i + 1] = S[i] + d.z[i]; S2[i + 1] = S2[i] + d.z[i] * d.z[i]; }
+            return { S, S2, w: d.w };
+        });
+        for (let i = W; i <= n - W; i++) {
+            let tot = 0;
+            for (const { S, S2, w } of pre) {
+                const mb = (S[i] - S[i - W]) / W, ma = (S[i + W] - S[i]) / W;
+                const vb = Math.max(0, (S2[i] - S2[i - W]) / W - mb * mb), va = Math.max(0, (S2[i + W] - S2[i]) / W - ma * ma);
+                tot += w * (ma - mb) * (ma - mb) / ((vb + va) / 2 + FLOOR);
+            }
+            out[i] = Math.sqrt(tot / wsum);
+        }
+        return out;
+    }
+
+    const BAND_WORDS = { low: 'bass', mid: 'mids', high: 'highs' };
+
+    // What changed at block i: the 5 s after against the 5 s before.
+    function describeChange(feat, i, opts = {}) {
+        const W = Math.max(2, Math.round((opts.windowMs || 5000) / feat.blockMs));
+        const r = feat.raw, n = feat.n;
+        const a0 = Math.max(0, i - W), b1 = Math.min(n, i + W);
+        if (i - a0 < 2 || b1 - i < 2) return { label: 'the sound changes', changes: [] };
+        const energyDb = (arr, a, b) => { let s = 0; for (let j = a; j < b; j++) s += arr[j] * arr[j]; return toDb(Math.sqrt(s / (b - a))); };
+        const dDb = energyDb(r.energy, i, b1) - energyDb(r.energy, a0, i);
+        const parts = [];
+        const round1 = (v) => Math.round(v * 10) / 10;
+        if (Math.abs(dDb) >= 3) parts.push({ what: dDb > 0 ? 'louder' : 'quieter', amount: round1(dDb), unit: 'dB', size: Math.abs(dDb) / 3 });
+        if (r.octave) {
+            const dOct = meanRange(r.octave, i, b1) - meanRange(r.octave, a0, i);
+            if (Math.abs(dOct) >= 0.3) parts.push({ what: dOct > 0 ? 'brighter' : 'darker', amount: round1(dOct), unit: 'octaves', size: Math.abs(dOct) / 0.3 });
+        }
+        if (r.bands) {
+            for (const [band, arr] of Object.entries(r.bands)) {
+                const rel = energyDb(arr, i, b1) - energyDb(arr, a0, i) - dDb;
+                if (Math.abs(rel) >= 5) parts.push({ what: `${BAND_WORDS[band]} ${rel > 0 ? 'in' : 'out'}`, amount: round1(rel), unit: 'dB', size: Math.abs(rel) / 5 });
+            }
+        }
+        if (r.busy) {
+            const d = meanRange(r.busy, i, b1) - meanRange(r.busy, a0, i);
+            const base = Math.max(0.05, meanRange(r.busy, a0, i));
+            const ratio = (base + d) / base;
+            if (ratio >= 1.5 || ratio <= 1 / 1.5) parts.push({ what: ratio > 1 ? 'busier' : 'calmer', amount: round1(ratio), unit: '×', size: Math.abs(Math.log(ratio)) / Math.log(1.5) });
+        }
+        parts.sort((x, y) => y.size - x.size);
+        const label = parts.length ? parts.slice(0, 3).map(p => p.what).join(', ') : 'the sound changes';
+        return { label, changes: parts.map(({ size, ...p }) => p) };
+    }
+
+    // How strong a change must be (novelty score) for each sensitivity,
+    // and at most how many per minute of music.
+    const CHANGE_SENSITIVITY = {
+        low: { min: 1.4, perMin: 0.75 },
+        medium: { min: 1.1, perMin: 1.5 },
+        high: { min: 0.85, perMin: 3 },
+    };
+
+    // Section changes: peaks of the novelty curve (the mean of a 4 s and a
+    // 10 s comparison), at least `minGapMs` apart, each placed on the
+    // sharpest short-scale change near it and described.
+    function findChanges(env, opts = {}) {
+        const feat = changeFeatures(env);
+        const B = feat.blockMs, n = feat.n;
+        const out = { blockMs: B, novelty: new Float32Array(n), changes: [], feat };
+        if (n * B < 20000) return out;
+        const n4 = noveltyCurve(feat, Math.round(4000 / B)), n10 = noveltyCurve(feat, Math.round(10000 / B));
+        const n1 = noveltyCurve(feat, Math.round(1500 / B));
+        const nov = out.novelty;
+        for (let i = 0; i < n; i++) nov[i] = (n4[i] + n10[i]) / 2;
+        const minScore = opts.minScore != null ? opts.minScore : CHANGE_SENSITIVITY.high.min;
+        const gap = Math.round((opts.minGapMs || 8000) / B);
+        for (let i = 1; i < n - 1; i++) {
+            const v = nov[i];
+            if (v < minScore) continue;
+            let isMax = true;
+            for (let j = Math.max(0, i - gap); j <= Math.min(n - 1, i + gap); j++) {
+                if (nov[j] > v || (nov[j] === v && j < i)) { isMax = false; break; }
+            }
+            if (!isMax) continue;
+            // The 4 s and 10 s windows blur the moment; the 1.5 s one finds it.
+            let bi = i, bv = -Infinity;
+            const r = Math.round(2500 / B);
+            for (let j = Math.max(0, i - r); j <= Math.min(n - 1, i + r); j++) if (n1[j] > bv) { bv = n1[j]; bi = j; }
+            const d = describeChange(feat, bi);
+            out.changes.push({ ms: Math.round(bi * B), score: Math.round(v * 100) / 100, what: d.label, changes: d.changes });
+        }
+        return out;
+    }
+
+    // The changes kept at a sensitivity: above its score, and no more than
+    // its count per minute (the strongest win).
+    function pickChanges(analysis, sensitivity) {
+        const sens = CHANGE_SENSITIVITY[sensitivity] || CHANGE_SENSITIVITY.medium;
+        const list = (analysis.changes || []).filter(c => c.score >= sens.min);
+        const cap = Math.max(1, Math.round(sens.perMin * (analysis.durationMs || 0) / 60000));
+        return list.slice().sort((a, b) => b.score - a.score).slice(0, cap).sort((a, b) => a.ms - b.ms);
+    }
+
+    /* ── tempo per section ── */
+
+    // Normalised autocorrelation of x at `lag` frames.
+    function autocorr(x, lag) {
+        const n = x.length;
+        if (lag <= 0 || lag >= n) return 0;
+        let mean = 0;
+        for (let i = 0; i < n; i++) mean += x[i];
+        mean /= n;
+        let a0 = 0, s = 0;
+        for (let i = 0; i < n; i++) {
+            const d = x[i] - mean;
+            a0 += d * d;
+            if (i >= lag) s += d * (x[i - lag] - mean);
+        }
+        return a0 > 0 ? s / a0 : 0;
+    }
+
+    // The tempo of one stretch, with a half/double-time check on the beat
+    // grid it found: off-beats (halfway between beats) nearly as strong as
+    // the beats suggest double time; every other beat much weaker than its
+    // neighbours suggests half time. Each alternative has a `strength`
+    // (0–1) and `likely` when it passes; `octaveUnsure` when either does.
+    function sectionTempo(curve, hopMs, opts = {}) {
+        const t = estimateTempo(curve, hopMs, opts);
+        if (!t.bpm) return { ...t, alternatives: [], octaveUnsure: false };
+        const P = t.periodMs / hopMs, ph = t.phaseMs / hopMs;
+        const on = Math.max(1e-9, combScore(curve, P, ph));
+        const off = combScore(curve, P, ph + P / 2);
+        const a = combScore(curve, 2 * P, ph), b = combScore(curve, 2 * P, ph + P);
+        const round2 = (v) => Math.round(Math.min(1, Math.max(0, v)) * 100) / 100;
+        const alternatives = [];
+        const half = Math.round(t.bpm * 5) / 10, dbl = Math.round(t.bpm * 20) / 10;
+        if (half >= 40) {
+            const strength = round2(1 - Math.min(a, b) / Math.max(1e-9, a, b));
+            alternatives.push({ bpm: half, strength, likely: strength >= 0.6 });
+        }
+        if (dbl <= 240) {
+            const strength = round2(off / on);
+            alternatives.push({ bpm: dbl, strength, likely: strength >= 0.85 });
+        }
+        return { ...t, alternatives, octaveUnsure: alternatives.some(x => x.likely) };
+    }
+
+    // Cut the track into stretches of steady tempo: at the strongest section
+    // moments first (changes, drops, pull-backs), never leaving a stretch
+    // shorter than `minMs`; estimate each; then join neighbours that agree
+    // (within 4%, or both without a steady beat) and estimate those again.
+    function tempoSections(curve, hopMs, cuts, opts = {}) {
+        const minMs = opts.minMs || 30000;
+        const minConfidence = opts.minConfidence != null ? opts.minConfidence : 0.1;
+        const total = curve.length * hopMs;
+        const chosen = [0, total];
+        for (const c of cuts.slice().sort((a, b) => b.strength - a.strength)) {
+            if (chosen.every(x => Math.abs(x - c.ms) >= minMs)) chosen.push(c.ms);
+        }
+        chosen.sort((a, b) => a - b);
+        const estimate = (startMs, endMs) => {
+            const a = Math.max(0, Math.round(startMs / hopMs)), b = Math.min(curve.length, Math.round(endMs / hopMs));
+            const t = sectionTempo(curve.subarray(a, b), hopMs, opts);
+            const steady = t.bpm && t.confidence >= minConfidence;
+            return {
+                startMs: Math.round(startMs), endMs: Math.round(endMs),
+                bpm: steady ? t.bpm : null, confidence: t.confidence,
+                periodMs: steady ? t.periodMs : null,
+                alternatives: steady ? t.alternatives : [], octaveUnsure: steady ? t.octaveUnsure : false,
+            };
+        };
+        let secs = [];
+        for (let i = 0; i + 1 < chosen.length; i++) secs.push(estimate(chosen[i], chosen[i + 1]));
+        const agree = (x, y) => (x.bpm == null && y.bpm == null) || (x.bpm && y.bpm && Math.abs(x.bpm - y.bpm) / y.bpm <= 0.04);
+        for (let changed = true; changed;) {
+            changed = false;
+            for (let i = 0; i + 1 < secs.length; i++) {
+                if (agree(secs[i], secs[i + 1])) {
+                    secs.splice(i, 2, estimate(secs[i].startMs, secs[i + 1].endMs));
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        // Half/double time: when a stretch could as well be at half or double
+        // and that matches a neighbour, take the neighbour's octave.
+        for (let i = 0; i < secs.length; i++) {
+            const s = secs[i];
+            if (!s.bpm || !s.octaveUnsure) continue;
+            for (const nb of [secs[i - 1], secs[i + 1]]) {
+                if (!nb || !nb.bpm || nb.octaveUnsure) continue;
+                const alt = s.alternatives.find(a => a.likely && Math.abs(a.bpm - nb.bpm) / nb.bpm <= 0.04);
+                if (alt) {
+                    s.alternatives = [{ bpm: s.bpm, strength: 1, likely: true }].concat(s.alternatives.filter(a => a !== alt));
+                    s.periodMs = s.periodMs * s.bpm / alt.bpm;
+                    s.bpm = alt.bpm;
+                    s.octaveUnsure = false;
+                    s.matchedNeighbour = true;
+                    break;
+                }
+            }
+        }
+        // Neighbours that now agree become one stretch (the surer estimate's
+        // tempo, weighted by length).
+        const out = [];
+        for (const s of secs) {
+            const last = out[out.length - 1];
+            if (last && last.bpm && s.bpm && agree(last, s)) {
+                const la = last.endMs - last.startMs, lb = s.endMs - s.startMs;
+                const bpm = Math.round(((last.bpm * la + s.bpm * lb) / (la + lb)) * 10) / 10;
+                Object.assign(last, {
+                    endMs: s.endMs, bpm, periodMs: 60000 / bpm,
+                    confidence: Math.max(last.confidence, s.confidence),
+                    octaveUnsure: last.octaveUnsure && s.octaveUnsure,
+                });
+            } else out.push(s);
+        }
+        return out;
+    }
+
+    // The tempo at a moment (null where there is no steady beat).
+    function tempoAt(analysis, ms) {
+        const secs = analysis.tempoSections || [];
+        const s = secs.find(x => ms >= x.startMs && ms < x.endMs) || secs[secs.length - 1];
+        return s && s.bpm ? s.bpm : null;
+    }
+
+    // [{ at_ms, bpm }] where the tempo changes, for a player or the preview.
+    function tempoMap(analysis) {
+        const out = [];
+        for (const s of analysis.tempoSections || []) {
+            if (!s.bpm) continue;
+            if (out.length && Math.abs(out[out.length - 1].bpm - s.bpm) < 0.05) continue;
+            out.push({ at_ms: s.startMs, bpm: s.bpm });
+        }
+        return out;
+    }
+
+    /* ── tidying the loudness events ── */
+
+    // A choppy passage reads as a run of drops and pull-backs a few seconds
+    // apart. Three or more within `windowMs` of each other collapse into the
+    // biggest, which says how many it stands for and over what span.
+    function mergeBursts(sections, opts = {}) {
+        const windowMs = opts.windowMs || 15000;
+        const events = sections.drops.map(e => ({ e, kind: 'drop' })).concat(sections.pullbacks.map(e => ({ e, kind: 'pullback' })))
+            .sort((a, b) => a.e.ms - b.e.ms);
+        const keep = new Set();
+        let run = [];
+        const flush = () => {
+            if (run.length >= 3) {
+                const big = run.reduce((m, x) => (Math.abs(x.e.db) > Math.abs(m.e.db) ? x : m));
+                big.e.burst = { startMs: run[0].e.ms, endMs: run[run.length - 1].e.ms, count: run.length };
+                keep.add(big.e);
+            } else run.forEach(x => keep.add(x.e));
+            run = [];
+        };
+        for (const x of events) {
+            if (run.length && x.e.ms - run[run.length - 1].e.ms > windowMs) flush();
+            run.push(x);
+        }
+        flush();
+        sections.drops = sections.drops.filter(e => keep.has(e));
+        sections.pullbacks = sections.pullbacks.filter(e => keep.has(e));
+        // Overlapping builds: the bigger climb wins. One that picks up again
+        // within 3 s of the last (a short dip, no drop between) continues it.
+        const builds = sections.builds.slice().sort((a, b) => b.db - a.db);
+        const kept = [];
+        for (const b of builds) if (!kept.some(k => b.startMs < k.endMs && k.startMs < b.endMs)) kept.push(b);
+        kept.sort((a, b) => a.startMs - b.startMs);
+        const joined = [];
+        for (const b of kept) {
+            const last = joined[joined.length - 1];
+            if (last && b.startMs - last.endMs <= 3000 && !sections.drops.some(d => d.ms >= last.endMs - 500 && d.ms <= b.startMs + 500)) {
+                last.endMs = b.endMs; last.db = Math.max(last.db, b.db); last.riser = last.riser && b.riser;
+            } else joined.push({ ...b });
+        }
+        sections.builds = joined;
+        return sections;
+    }
+
+    // The fade at the end of a track reads as a pull-back: move it out to
+    // `ending` (not suggested, but shown) when it is in the last 20 s (or
+    // the last tenth) and falls to near silence: 20 dB under the track's
+    // typical level, or below -40 dB.
+    function splitEnding(sections, durationMs, level, typicalDb) {
+        let ending = null;
+        sections.pullbacks = sections.pullbacks.filter(p => {
+            const after = level(Math.min(durationMs - 500, p.ms + 3000));
+            const late = (p.ms >= durationMs - 20000 || p.ms >= durationMs * 0.9) && (after < -40 || after < typicalDb - 20);
+            if (late && (!ending || p.ms < ending.ms)) ending = p;
+            return !late;
+        });
+        return ending;
+    }
+
     /* ── everything ── */
 
     function analyse(env, opts = {}) {
@@ -536,48 +947,154 @@
         // Tempo leans on the kick, which carries the beat in most music.
         let tempoCurve = novelty;
         if (env.flux) { tempoCurve = new Float32Array(novelty.length); for (let i = 0; i < novelty.length; i++) tempoCurve[i] = novelty[i] + env.flux.low[i]; }
+        // The whole track's tempo (kept for older callers); the beats come
+        // from the tempo of each section, below.
         const tempo = estimateTempo(tempoCurve, env.hopMs, opts.tempo);
-        const beatMs = tempo.periodMs ? trackBeats(tempoCurve, env.hopMs, tempo.periodMs) : [];
         const bandOnsets = env.flux ? {
             low: pickOnsets(env.flux.low, env.hopMs, opts.onsets),
             mid: pickOnsets(env.flux.mid, env.hopMs, opts.onsets),
             high: pickOnsets(env.flux.high, env.hopMs, opts.onsets),
         } : null;
-        const sections = findSections(env, opts.sections);
+        // Slow loudness (2 s), for the ending and for keeping beat cues to loud parts.
+        const blk = reblock(env.rms, env.hopMs, 100);
+        const slow = movingAverage(blk.rms, Math.round(2000 / blk.blockMs));
+        const loudAt = (ms) => toDb(slow[Math.min(slow.length - 1, Math.max(0, Math.round(ms / blk.blockMs)))] || 0);
+        const med = median(Array.from(slow).map(toDb));
+        const sections = mergeBursts(findSections(env, opts.sections), opts.bursts);
+        const ending = splitEnding(sections, durationMs, loudAt, med);
+        const strongestOnset = (ms, within) => {
+            let best = null;
+            for (const o of onsets) if (Math.abs(o.ms - ms) <= within && (!best || o.strength > best.strength)) best = o;
+            return best;
+        };
         // Sections work in 100 ms blocks; land each drop on the strongest
         // onset near it, which is where the hit actually is.
         for (const d of sections.drops) {
-            let best = null;
-            for (const o of onsets) {
-                if (Math.abs(o.ms - d.ms) <= 400 && (!best || o.strength > best.strength)) best = o;
-            }
+            const best = strongestOnset(d.ms, 400);
             if (!best) continue;
             // A build that ran up to this drop still does.
             for (const b of sections.builds) if (b.endMs < d.ms && d.ms - b.endMs <= 1000) b.endMs = Math.max(b.startMs, best.ms - 50);
             d.ms = best.ms;
         }
-        // Loudness at each beat (slow), for keeping beat cues to loud parts.
-        const blk = reblock(env.rms, env.hopMs, 100);
-        const slow = movingAverage(blk.rms, Math.round(2000 / blk.blockMs));
-        const loudAt = (ms) => toDb(slow[Math.min(slow.length - 1, Math.max(0, Math.round(ms / blk.blockMs)))] || 0);
-        const med = median(Array.from(slow).map(toDb));
-        // Downbeat guess: which beat of four lines up with the most kick energy.
-        let downbeat = 0;
-        if (beatMs.length >= 8) {
-            const score = [0, 0, 0, 0];
-            beatMs.forEach((ms, k) => { score[k % 4] += tempoCurve[Math.min(tempoCurve.length - 1, Math.round(ms / env.hopMs))] || 0; });
-            downbeat = score.indexOf(Math.max(...score));
+        // Section changes in the sound. One within 3 s of a drop, pull-back or
+        // build is that moment already; the rest are changes at a steadier
+        // level (strings coming in, the music switching).
+        const ch = findChanges(env, opts.changes);
+        const describeAt = (ms) => describeChange(ch.feat, Math.round(ms / ch.blockMs));
+        // Sweeps: the sound brightening by an octave or more over 6 s or
+        // longer at a steady level (a filter opening, a line climbing). A
+        // build in all but loudness, so it is offered as one.
+        if (ch.feat.raw.octave) {
+            const B = ch.blockMs;
+            // In "dB" units for findRises: 6 per octave.
+            const oct = Float32Array.from(ch.feat.raw.octave, v => v * 6);
+            const O2 = movingAverage(oct, Math.round(2000 / B)), O05 = movingAverage(oct, Math.round(500 / B));
+            const dropIdx = sections.drops.map(d => Math.round(d.ms / B));
+            const L = ch.feat.raw.level;
+            for (const r of findRises(O2, O05, B, dropIdx, { buildDb: 6, tolDb: 3, minBuildMs: 6000 })) {
+                const startMs = Math.round(r.start * B), endMs = Math.round(r.end * B);
+                if (Math.abs(meanRange(L, r.end - 20, r.end) - meanRange(L, r.start, r.start + 20)) > 4) continue;
+                if (sections.builds.some(b => startMs < b.endMs && b.startMs < endMs)) continue;
+                sections.builds.push({ startMs, endMs, db: Math.round(r.rise / 6 * 10) / 10, riser: false, sweep: true });
+            }
+            sections.builds.sort((a, b) => a.startMs - b.startMs);
+        }
+        for (const e of sections.drops.concat(sections.pullbacks)) e.what = describeAt(e.ms).label;
+        for (const b of sections.builds) b.what = describeAt(b.endMs).label;
+        const taken = sections.drops.concat(sections.pullbacks).map(e => e.ms)
+            .concat(sections.builds.flatMap(b => [b.startMs, b.endMs]));
+        const fadeFrom = ending ? ending.ms - 3000 : durationMs - 10000;
+        const changes = ch.changes.filter(c => c.ms < fadeFrom && !taken.some(t => Math.abs(t - c.ms) <= 3000));
+        for (const c of changes) {
+            const best = strongestOnset(c.ms, 300);
+            if (best) c.ms = best.ms;
+        }
+        // Tempo per section: cut at the strongest section moments, estimate
+        // each stretch, and track its beats with its own period.
+        const cuts = sections.drops.concat(sections.pullbacks).map(e => ({ ms: e.ms, strength: Math.abs(e.db) / 6 }))
+            .concat(changes.map(c => ({ ms: c.ms, strength: c.score / CHANGE_SENSITIVITY.medium.min })));
+        const tSecs = durationMs >= 4000 ? tempoSections(tempoCurve, env.hopMs, cuts, opts.tempo) : [];
+        const beats = [];
+        for (const sec of tSecs) {
+            if (!sec.periodMs) continue;
+            const a = Math.round(sec.startMs / env.hopMs), b = Math.min(tempoCurve.length, Math.round(sec.endMs / env.hopMs));
+            const seg = tempoCurve.subarray(a, b);
+            const local = trackBeats(seg, env.hopMs, sec.periodMs).map(ms => Math.round(ms + a * env.hopMs))
+                .filter(ms => !beats.length || ms - beats[beats.length - 1].ms >= sec.periodMs * 0.5);
+            // Downbeat guess: which beat of four lines up with the most kick energy.
+            let downbeat = 0;
+            if (local.length >= 8) {
+                const score = [0, 0, 0, 0];
+                local.forEach((ms, k) => { score[k % 4] += tempoCurve[Math.min(tempoCurve.length - 1, Math.round(ms / env.hopMs))] || 0; });
+                downbeat = score.indexOf(Math.max(...score));
+            }
+            local.forEach((ms, k) => beats.push({ ms, index: beats.length, loud: loudAt(ms) >= med, downbeat: (((k - downbeat) % 4) + 4) % 4 === 0 }));
         }
         return {
             durationMs,
             hopMs: env.hopMs,
             fine: !!env.flux,
             tempo,
-            beats: beatMs.map((ms, k) => ({ ms, index: k, loud: loudAt(ms) >= med, downbeat: (((k - downbeat) % 4) + 4) % 4 === 0 })),
+            tempoSections: tSecs,
+            beats,
             onsets,
             bandOnsets,
             ...sections,
+            changes,
+            ending,
+            novelty: { blockMs: ch.blockMs, values: ch.novelty },
         };
+    }
+
+
+    /* ── snap to a hint ── */
+
+    // The strongest section moment near an approximate time ("about
+    // 11:25"): a drop, pull-back, change, or a build's start or peak,
+    // weighed by its size and by how far it is from the hint. Failing those,
+    // the biggest bump in the novelty curve (kind 'novelty'), then the
+    // strongest onset (kind 'hit'). Returns { ms, kind, what, distanceMs }
+    // or null.
+    function snapToHint(analysis, hintMs, opts = {}) {
+        const windowMs = opts.windowMs || 6000;
+        const cands = [];
+        const add = (ms, kind, strength, what) => { if (ms != null && Math.abs(ms - hintMs) <= windowMs) cands.push({ ms, kind, strength, what: what || '' }); };
+        for (const d of analysis.drops || []) add(d.ms, 'drop', Math.abs(d.db) / 6, d.what);
+        for (const p of analysis.pullbacks || []) add(p.ms, 'pullback', Math.abs(p.db) / 6, p.what);
+        for (const c of analysis.changes || []) add(c.ms, 'change', c.score / CHANGE_SENSITIVITY.medium.min, c.what);
+        for (const b of analysis.builds || []) {
+            add(b.startMs, 'build', Math.abs(b.db) / 6 * 0.8, 'a build starts');
+            add(b.endMs, 'build-end', Math.abs(b.db) / 6 * 0.8, 'a build peaks');
+        }
+        if (analysis.ending) add(analysis.ending.ms, 'ending', Math.abs(analysis.ending.db) / 6 * 0.5, 'the ending');
+        const weigh = (c) => c.strength * (1 - 0.5 * Math.pow((c.ms - hintMs) / windowMs, 2));
+        let best = null;
+        for (const c of cands) if (!best || weigh(c) > weigh(best)) best = c;
+        if (!best) {
+            const nov = analysis.novelty;
+            if (nov && nov.values && nov.values.length) {
+                const B = nov.blockMs;
+                const a = Math.max(0, Math.round((hintMs - windowMs) / B)), b = Math.min(nov.values.length - 1, Math.round((hintMs + windowMs) / B));
+                // Only a real bump: the highest point within 1 s either side,
+                // not a slope running out of the window.
+                const r = Math.max(1, Math.round(1000 / B)), v = nov.values;
+                let bi = -1, bv = 0;
+                for (let i = a; i <= b; i++) {
+                    if (v[i] <= bv) continue;
+                    let peak = true;
+                    for (let j = Math.max(0, i - r); j <= Math.min(v.length - 1, i + r); j++) if (v[j] > v[i]) { peak = false; break; }
+                    if (peak) { bv = v[i]; bi = i; }
+                }
+                if (bi >= 0 && bv >= (opts.minNovelty || 0.5)) best = { ms: Math.round(bi * B), kind: 'novelty', strength: bv, what: '' };
+            }
+        }
+        if (!best) {
+            for (const o of analysis.onsets || []) {
+                if (Math.abs(o.ms - hintMs) <= Math.min(windowMs, 1500) && (!best || o.strength > best.strength)) best = { ms: o.ms, kind: 'hit', strength: o.strength, what: 'a hit' };
+            }
+        }
+        if (!best) return null;
+        return { ms: Math.round(best.ms), kind: best.kind, what: best.what, distanceMs: Math.round(best.ms - hintMs) };
     }
 
     /* ── analysis + mapping → proposed cues ── */
@@ -596,6 +1113,7 @@
             drop: { layers: [{ type: 'scene', value: '', fade_ms: 0 }] },
             pullback: { layers: [{ type: 'scene', value: '', fade_ms: 2000 }] },
             build: { layers: [{ type: 'scene', value: '' }] },
+            change: { layers: [{ type: 'scene', value: '', fade_ms: 1000 }], sensitivity: 'medium' },
             hit: { layers: [{ type: 'strobe', rate: 12, length_ms: 150 }], sensitivity: 'medium' },
             low: { layers: [], sensitivity: 'medium' },
             mid: { layers: [], sensitivity: 'medium' },
@@ -694,9 +1212,12 @@
         for (const d of analysis.drops || []) moments.drop.push({ at: d.ms, info: d });
         for (const p of analysis.pullbacks || []) moments.pullback.push({ at: p.ms, info: p });
         for (const b of analysis.builds || []) moments.build.push({ at: b.startMs, end: b.endMs, info: b });
+        for (const c of pickChanges(analysis, m.change && m.change.sensitivity)) moments.change.push({ at: c.ms, info: c });
 
         const beatMs = (analysis.beats || []).map(b => b.ms);
-        const tempoOk = analysis.tempo && analysis.tempo.confidence >= 0.1;
+        // Beats come only from sections with a steady tempo; an analysis
+        // from before tempo sections has one tempo with its confidence.
+        const tempoOk = analysis.tempoSections ? beatMs.length > 0 : (analysis.tempo && analysis.tempo.confidence >= 0.1);
         const snap = (ms) => {
             if (!beatMs.length || !tempoOk) return ms;
             let lo = 0, hi = beatMs.length - 1;
@@ -742,13 +1263,13 @@
             const map = m[kind];
             for (const mo of moments[kind]) {
                 if (out.length >= maxCues) break;
-                if (kind === 'pullback' && sectionTimes.some(t => Math.abs(t - mo.at) < 1000)) continue;
+                if ((kind === 'pullback' || kind === 'change') && sectionTimes.some(t => Math.abs(t - mo.at) < 1000)) continue;
                 if (POINT_KINDS.includes(kind) && sectionTimes.some(t => Math.abs(t - mo.at) < 500)) continue;
                 if (kind === 'beat' && (sectionTimes.concat(hitTimes)).some(t => Math.abs(t - mo.at) < 150)) continue;
                 const span = kind === 'build' ? mo.end - mo.at : null;
                 const cues = cuesFor(map, mo.at, span);
                 if (!cues) continue;
-                if (kind === 'drop' || kind === 'pullback') sectionTimes.push(mo.at);
+                if (SECTION_KINDS.includes(kind)) sectionTimes.push(mo.at);
                 if (POINT_KINDS.includes(kind)) hitTimes.push(mo.at);
                 n += 1;
                 out.push({
@@ -768,6 +1289,7 @@
 
     return {
         KINDS,
+        SECTION_KINDS,
         BANDS,
         SENSITIVITY,
         envelopeFromChannels,
@@ -778,6 +1300,13 @@
         beatGrid,
         trackBeats,
         findSections,
+        findChanges,
+        pickChanges,
+        CHANGE_SENSITIVITY,
+        tempoSections,
+        tempoAt,
+        tempoMap,
+        snapToHint,
         analyse,
         defaultMapping,
         normalizeMapping,
@@ -789,5 +1318,7 @@
         _movingAverage: movingAverage,
         _percentile: percentile,
         _median: median,
+        _mergeBursts: mergeBursts,
+        _sectionTempo: sectionTempo,
     };
 });

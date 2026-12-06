@@ -453,3 +453,183 @@ test('cuesForLayer: a 0 s fade is sent as 0, so the scene snaps instead of using
     const slow = AC.cuesForLayer({ type: 'scene', value: 'Calm', fade_ms: 2000 }, 32000);
     assert.equal(slow[0].parameters.fade_ms, 2000);
 });
+
+/* ── section changes, tempo per section, bursts, endings, snapping (#227) ── */
+
+// A bed of tones at a steady level, with a click every beat. `parts` is
+// [{ until, hz: [..], bpm, amp }]: each part's tones and tempo up to `until` s.
+function partsTrack(parts, { sr = SR, click = 0.3, fadeFrom = null } = {}) {
+    const seconds = parts[parts.length - 1].until;
+    const n = Math.round(seconds * sr), x = new Float32Array(n);
+    const r = rng(5);
+    let start = 0, nextBeat = 0;
+    for (const p of parts) {
+        const amp = (p.amp != null ? p.amp : 0.2) / Math.sqrt(p.hz.length);
+        for (let i = Math.round(start * sr); i < Math.min(n, Math.round(p.until * sr)); i++) {
+            const t = i / sr;
+            let v = 0;
+            for (const hz of p.hz) v += amp * Math.sin(2 * Math.PI * hz * t);
+            x[i] = v + 0.01 * r();
+        }
+        for (nextBeat = Math.max(nextBeat, start); nextBeat < p.until; nextBeat += 60 / p.bpm) {
+            const s0 = Math.round(nextBeat * sr);
+            for (let k = 0; k < 300 && s0 + k < n; k++) x[s0 + k] += click * Math.exp(-k / 40) * r();
+        }
+        start = p.until;
+    }
+    if (fadeFrom != null) for (let i = Math.round(fadeFrom * sr); i < n; i++) x[i] *= Math.max(0, 1 - (i / sr - fadeFrom) / 2);
+    return x;
+}
+const analyseX = (x, sr = SR) => AC.analyse(AC.envelopeFromChannels([x], sr));
+
+test('changes: the sound brightening at a steady level is a change, said as brighter, with no drop or pull-back', () => {
+    const a = analyseX(partsTrack([{ until: 30, hz: [110, 220], bpm: 100 }, { until: 60, hz: [1760, 2640], bpm: 100 }]));
+    const near = a.changes.filter(c => Math.abs(c.ms - 30000) <= 1500);
+    assert.equal(near.length, 1, JSON.stringify(a.changes));
+    assert.match(near[0].what, /brighter/);
+    assert.ok(near[0].changes.some(c => c.what === 'brighter' && c.amount > 1), JSON.stringify(near[0]));
+    assert.equal(a.drops.length + a.pullbacks.length, 0, JSON.stringify({ d: a.drops, p: a.pullbacks }));
+    assert.deepEqual(AC.pickChanges(a, 'medium').map(c => c.ms), [near[0].ms]);
+});
+
+test('changes: a steady track has none', () => {
+    const a = analyseX(partsTrack([{ until: 60, hz: [220, 330], bpm: 100 }]));
+    assert.equal(AC.pickChanges(a, 'high').length, 0, JSON.stringify(a.changes));
+});
+
+test('changes: sensitivity sets the score needed and caps the count per minute', () => {
+    const fakeA = { durationMs: 120000, changes: [{ ms: 10000, score: 2 }, { ms: 30000, score: 1.2 }, { ms: 50000, score: 0.9 }, { ms: 70000, score: 1.5 }] };
+    assert.deepEqual(AC.pickChanges(fakeA, 'low').map(c => c.ms), [10000, 70000]);
+    assert.deepEqual(AC.pickChanges(fakeA, 'medium').map(c => c.ms), [10000, 30000, 70000]);
+    assert.deepEqual(AC.pickChanges(fakeA, 'high').map(c => c.ms), [10000, 30000, 50000, 70000]);
+    // Two minutes at Few allows two; with three strong ones the weakest goes.
+    const many = { ...fakeA, changes: fakeA.changes.concat([{ ms: 90000, score: 1.8 }]) };
+    assert.deepEqual(AC.pickChanges(many, 'low').map(c => c.ms), [10000, 90000]);
+});
+
+test('sweeps: brightening by octaves over 20 s at a steady level is a build', () => {
+    const sr = 16000, n = sr * 50, x = new Float32Array(n), r = rng(3);
+    let ph = 0;
+    for (let i = 0; i < n; i++) {
+        const t = i / sr;
+        const hz = t < 15 ? 150 : t < 35 ? 150 * Math.pow(2, 4 * (t - 15) / 20) : 2400;
+        ph += 2 * Math.PI * hz / sr;
+        x[i] = 0.2 * Math.sin(ph) + 0.01 * r();
+    }
+    const a = analyseX(x, sr);
+    const sweep = a.builds.find(b => b.sweep);
+    assert.ok(sweep, JSON.stringify(a.builds));
+    assert.ok(sweep.startMs >= 12000 && sweep.startMs <= 21000 && sweep.endMs >= 30000 && sweep.endMs <= 37000, JSON.stringify(sweep));
+});
+
+test('tempo per section: 120 BPM then 90 BPM, each section its own tempo and beats', () => {
+    const a = analyseX(partsTrack([{ until: 50, hz: [110, 220], bpm: 120 }, { until: 100, hz: [1760, 2640], bpm: 90 }]));
+    const steady = a.tempoSections.filter(s => s.bpm);
+    assert.equal(steady.length, 2, JSON.stringify(a.tempoSections));
+    assert.ok(Math.abs(steady[0].bpm - 120) <= 2 && Math.abs(steady[1].bpm - 90) <= 2, JSON.stringify(steady));
+    assert.ok(Math.abs(steady[1].startMs - 50000) <= 2000, JSON.stringify(steady));
+    assert.ok(steady.every(s => s.confidence > 0.3));
+    assert.ok(Math.abs(AC.tempoAt(a, 20000) - 120) <= 2 && Math.abs(AC.tempoAt(a, 80000) - 90) <= 2);
+    assert.deepEqual(AC.tempoMap(a).map(m => m.at_ms), [0, steady[1].startMs]);
+    // Beats follow each section's period.
+    const gaps = (from, to) => { const b = a.beats.filter(x => x.ms > from && x.ms < to).map(x => x.ms); return AC._median(b.slice(1).map((v, i) => v - b[i])); };
+    assert.ok(Math.abs(gaps(5000, 45000) - 500) <= 20 && Math.abs(gaps(55000, 95000) - 667) <= 20);
+});
+
+test('tempo per section: the same tempo throughout stays one section', () => {
+    const a = analyseX(partsTrack([{ until: 50, hz: [110, 220], bpm: 120 }, { until: 100, hz: [1760, 2640], bpm: 120 }]));
+    assert.equal(a.tempoSections.length, 1, JSON.stringify(a.tempoSections));
+    assert.equal(AC.tempoMap(a).length, 1);
+});
+
+test('tempo per section: the half/double-time check names the octave alternatives', () => {
+    const x = partsTrack([{ until: 40, hz: [220], bpm: 120 }]);
+    const env = AC.envelopeFromChannels([x], SR);
+    const t = AC._sectionTempo(AC.onsetNovelty(env), env.hopMs);
+    assert.ok(Math.abs(t.bpm - 120) <= 2, JSON.stringify(t));
+    assert.deepEqual(t.alternatives.map(x => Math.round(x.bpm)), [60, 240]);
+    // Equal clicks on every beat: nothing between them, no beat weaker.
+    assert.ok(t.alternatives.every(x => !x.likely) && !t.octaveUnsure, JSON.stringify(t.alternatives));
+    // Clicks with an equal one halfway between: maybe double time.
+    const offBeats = partsTrack([{ until: 40, hz: [220], bpm: 120 }]);
+    for (let k = 0; k < 80; k++) {
+        const s0 = Math.round((k * 0.5 + 0.25) * SR);
+        for (let i = 0; i < 300 && s0 + i < offBeats.length; i++) offBeats[s0 + i] += 0.3 * Math.exp(-i / 40) * (((i * 7919) % 13) / 6.5 - 1);
+    }
+    const env2 = AC.envelopeFromChannels([offBeats], SR);
+    const t2 = AC._sectionTempo(AC.onsetNovelty(env2), env2.hopMs);
+    const other = Math.abs(t2.bpm - 120) <= 2 ? t2.alternatives.find(x => x.bpm > 200) : t2.alternatives.find(x => x.bpm < 150);
+    assert.ok(other && other.likely && t2.octaveUnsure, JSON.stringify(t2));
+});
+
+test('bursts: a choppy passage of drops and pull-backs collapses into its biggest', () => {
+    const parts = [{ until: 20, hz: [220, 330], bpm: 100, amp: 0.3 }];
+    for (let k = 0; k < 6; k++) parts.push({ until: 30 + k * 10, hz: [220, 330], bpm: 100, amp: k % 2 ? 0.45 : 0.06 });
+    parts.push({ until: 100, hz: [220, 330], bpm: 100, amp: 0.3 });
+    const a = analyseX(partsTrack(parts));
+    const inside = a.drops.concat(a.pullbacks).filter(e => e.ms > 15000 && e.ms < 85000);
+    assert.equal(inside.length, 1, JSON.stringify({ d: a.drops, p: a.pullbacks }));
+    assert.ok(inside[0].burst && inside[0].burst.count >= 3, JSON.stringify(inside[0]));
+});
+
+test('bursts: overlapping builds keep the bigger, a build resuming after a short dip continues', () => {
+    const s = AC._mergeBursts({
+        drops: [], pullbacks: [],
+        builds: [{ startMs: 0, endMs: 10000, db: 8 }, { startMs: 9000, endMs: 14000, db: 12 }, { startMs: 16000, endMs: 20000, db: 7 }, { startMs: 40000, endMs: 46000, db: 6 }],
+    });
+    assert.deepEqual(s.builds.map(b => [b.startMs, b.endMs]), [[9000, 20000], [40000, 46000]]);
+    assert.equal(s.builds[0].db, 12);
+    const kept = AC._mergeBursts({ drops: [{ ms: 15000, db: 9 }], pullbacks: [], builds: [{ startMs: 9000, endMs: 14000, db: 12 }, { startMs: 16000, endMs: 20000, db: 7 }] });
+    assert.equal(kept.builds.length, 2, 'a drop between them keeps two builds');
+});
+
+test('ending: the fade at the end is the ending, not a pull-back, and is not suggested', () => {
+    const a = analyseX(partsTrack([{ until: 60, hz: [220, 330], bpm: 100, amp: 0.3 }], { fadeFrom: 52 }));
+    assert.ok(a.ending && Math.abs(a.ending.ms - 53000) <= 2500, JSON.stringify(a.ending));
+    assert.equal(a.pullbacks.length, 0, JSON.stringify(a.pullbacks));
+    assert.ok(!a.changes.some(c => c.ms > 49000), JSON.stringify(a.changes));
+    const { suggestions } = AC.proposeCues(a, { pullback: { layers: [{ type: 'blackout' }] }, change: { layers: [{ type: 'blackout' }] } });
+    assert.ok(!suggestions.some(s => s.at_ms > 49000), JSON.stringify(suggestions));
+});
+
+test('ending: a pull-back late in a short track that does not fall silent stays a pull-back', () => {
+    const a = analyseX(partsTrack([{ until: 30, hz: [220, 330], bpm: 100, amp: 0.3 }, { until: 45, hz: [220, 330], bpm: 100, amp: 0.05 }]));
+    assert.equal(a.ending, null);
+    assert.ok(a.pullbacks.some(p => Math.abs(p.ms - 30000) <= 1500), JSON.stringify(a.pullbacks));
+});
+
+test('snapToHint: the strongest moment near a rough time, else a smaller change or a hit, else nothing', () => {
+    const a = analyseX(partsTrack([{ until: 30, hz: [110, 220], bpm: 100 }, { until: 60, hz: [1760, 2640], bpm: 100 }]));
+    const s = AC.snapToHint(a, 27000);
+    assert.equal(s.kind, 'change');
+    assert.ok(Math.abs(s.ms - 30000) <= 1500 && s.distanceMs === s.ms - 27000, JSON.stringify(s));
+    assert.match(s.what, /brighter/);
+    assert.equal(AC.snapToHint({ drops: [{ ms: 5000, db: 9 }] }, 20000), null, 'nothing within 6 s');
+    const fakeA = {
+        drops: [{ ms: 10000, db: 7, what: 'louder' }], pullbacks: [], builds: [],
+        changes: [{ ms: 13000, score: 3, what: 'bass in' }], onsets: [{ ms: 30200, strength: 0.9 }],
+        novelty: { blockMs: 100, values: Float32Array.from({ length: 300 }, (_, i) => (i === 215 ? 0.8 : 0.1)) },
+    };
+    assert.equal(AC.snapToHint(fakeA, 11000).kind, 'change', 'a much bigger change 2 s away beats a drop 1 s away');
+    assert.equal(AC.snapToHint(fakeA, 10000, { windowMs: 2000 }).kind, 'drop');
+    assert.deepEqual(AC.snapToHint(fakeA, 23000), { ms: 21500, kind: 'novelty', what: '', distanceMs: -1500 });
+    // A slope running out of the window is no bump.
+    const slope = { ...fakeA, novelty: { blockMs: 100, values: Float32Array.from({ length: 400 }, (_, i) => i / 300) } };
+    assert.equal(AC.snapToHint(slope, 23000), null);
+    assert.equal(AC.snapToHint({ ...fakeA, novelty: null }, 30000).kind, 'hit');
+});
+
+test('proposeCues: changes get their own kind; one on top of a drop gives way', () => {
+    const fakeA = {
+        durationMs: 120000, tempo: { bpm: null, confidence: 0 }, tempoSections: [], beats: [], onsets: [],
+        drops: [{ ms: 20000, db: 9 }], pullbacks: [], builds: [],
+        changes: [{ ms: 20500, score: 2, what: 'brighter' }, { ms: 60000, score: 1.5, what: 'bass in' }, { ms: 90000, score: 0.9, what: 'darker' }],
+    };
+    const mapping = { drop: { layers: [{ type: 'blackout' }] }, change: { layers: [{ type: 'scene', value: 'Strings', fade_ms: 500 }] } };
+    const { suggestions, counts } = AC.proposeCues(fakeA, mapping);
+    assert.equal(counts.change, 2, 'medium: score 1.1 and up');
+    assert.deepEqual(suggestions.map(s => [s.kind, s.at_ms]), [['drop', 20000], ['change', 60000]]);
+    assert.deepEqual(suggestions[1].cues, [{ at_ms: 60000, action: 'activate_scene', parameters: { scene: 'Strings', fade_ms: 500 } }]);
+    assert.equal(AC.proposeCues(fakeA, { ...mapping, change: { ...mapping.change, sensitivity: 'high' } }).counts.change, 3);
+    assert.deepEqual(AC.defaultMapping().change, { layers: [{ type: 'scene', value: '', fade_ms: 1000 }], sensitivity: 'medium' });
+});

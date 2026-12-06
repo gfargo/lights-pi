@@ -2364,6 +2364,8 @@
                     </div>
                     <div class="tl-group">
                         <button class="btn-secondary btn-tiny" onclick="timelineAddCue()">+ Cue at cursor</button>
+                        <button id="tlMusicSnapBtn" class="btn-ghost btn-tiny" onclick="timelineSnapCursor()" hidden
+                                title="Move the cursor to the strongest moment in the music within 6 s of it: a drop, pull-back, build or change in the sound">Find the change near the cursor</button>
                     </div>
                     <div class="tl-group">
                         <span class="tl-label">Audio</span>
@@ -6797,6 +6799,8 @@
                 </div>${groups}
                 <div class="tl-inspector-actions">
                     <button class="btn-secondary btn-tiny" onclick="timelinePreviewCue()">Preview this cue</button>
+                    ${tl.wave || tl.audioEnv ? `<button class="btn-secondary btn-tiny" onclick="timelineSnapCue()"
+                        title="Move this cue to the strongest moment in the music within 6 s: a drop, pull-back, build or change in the sound. Type a rough time first (about 11:25), then snap.">Snap to the music</button>` : ''}
                     <button class="btn-secondary btn-tiny" onclick="timelineDuplicate()">Duplicate</button>
                     <button class="btn-danger btn-tiny" onclick="timelineDelete()">Delete</button>
                 </div>`;
@@ -6806,6 +6810,42 @@
         function tlSelectedOne() {
             const sel = tl ? tl.cues.filter(c => tl.selected.has(c.key)) : [];
             return sel.length === 1 ? sel[0] : null;
+        }
+
+        /* ── snap to the music ──
+           A rough time ("about 11:25") → the strongest drop, pull-back, build
+           or change in the sound within 6 s, from the same analysis as
+           Suggest cues (AudioCues.snapToHint). */
+        const MUSIC_SNAP_WORDS = {
+            drop: 'a drop', pullback: 'a pull-back', change: 'a change in the sound', build: 'a build starting',
+            'build-end': 'a build peaking', ending: 'the ending', hit: 'a hit', novelty: 'a smaller change in the sound',
+        };
+
+        function tlMusicSnap(ms) {
+            if (!tl || !window.AudioCues || !tlSugSource()) return { error: 'Attach the audio first: snapping needs its analysis.' };
+            const a = tlSugAnalyse();
+            const hit = a && AudioCues.snapToHint(a.result, ms);
+            if (!hit) return { error: `Nothing stands out in the music within 6 s of ${tlFormat(ms)}.` };
+            const detail = ['drop', 'pullback', 'change'].includes(hit.kind) && hit.what ? ` (${hit.what})` : '';
+            return { hit, text: `${MUSIC_SNAP_WORDS[hit.kind] || hit.kind}${detail}` };
+        }
+
+        function timelineSnapCue() {
+            const cue = tlSelectedOne(); if (!cue) return;
+            const from = cue.at_ms;
+            const r = tlMusicSnap(from);
+            if (r.error) { tlSetStatus(r.error, true); return; }
+            cue.at_ms = r.hit.ms; tlChanged(); tlRenderInspector();
+            tlSetStatus(r.hit.ms === from ? `Already on ${r.text} at ${tlFormat(from)}.` : `Moved from ${tlFormat(from)} to ${tlFormat(r.hit.ms)}: ${r.text}.`);
+        }
+
+        function timelineSnapCursor() {
+            if (!tl) return;
+            if (tl.cursorMs == null || tl.cursorMs < 0) { tlSetStatus('Click the ruler near the moment first, then find the change.', true); return; }
+            const r = tlMusicSnap(tl.cursorMs);
+            if (r.error) { tlSetStatus(r.error, true); return; }
+            tl.cursorMs = r.hit.ms; tlRender();
+            tlSetStatus(`Cursor on ${r.text} at ${tlFormat(r.hit.ms)}. + Cue at cursor adds one there.`);
         }
 
         function timelineEditTime(input) {
@@ -7114,6 +7154,7 @@
             document.getElementById('tlAudioPick').textContent = name ? 'Replace…' : 'Attach…';
             document.getElementById('tlAudioRemove').hidden = !name;
             document.getElementById('tlSuggestBtn').hidden = !(tl && (tl.wave || tl.audioEnv));
+            document.getElementById('tlMusicSnapBtn').hidden = !(tl && (tl.wave || tl.audioEnv));
         }
 
         // Peaks per bucket from decoded audio: max |sample| and RMS, across channels.
@@ -7261,7 +7302,8 @@
         const SUG_KINDS = {
             drop:     { label: 'Drops',          glyph: 'D', hint: 'Sudden jumps in loudness, like a chorus or drop landing. The hover says which band jumped most (a bass drop, say).' },
             pullback: { label: 'Pull-backs',     glyph: 'P', hint: 'Where it falls quiet: a breakdown, a verse, the end.' },
-            build:    { label: 'Builds',         glyph: 'B', hint: 'Loudness climbing for 4 s or more, or a riser in the highs. Fades, intensity, strobes and effects last the whole build.' },
+            build:    { label: 'Builds',         glyph: 'B', hint: 'Loudness climbing for 4 s or more, a riser in the highs, or the sound brightening at a steady level (a sweep). Fades, intensity, strobes and effects last the whole build.' },
+            change:   { label: 'Changes',        glyph: '§', hint: 'Where the sound changes at a steadier level: strings coming in, the music switching, a new section. The hover says what changed (brighter, bass in, busier…).' },
             hit:      { label: 'Hits',           glyph: 'H', hint: 'The strongest single hits across the whole spectrum, nudged onto the beat.' },
             low:      { label: 'Kick / bass',    glyph: 'K', hint: 'Hits in the lows (30–150 Hz): kick drums and bass notes, nudged onto the beat.', band: true },
             mid:      { label: 'Snare / mids',   glyph: 'S', hint: 'Hits in the mids (150 Hz–2 kHz): snares, claps, stabs, vocal entries.', band: true },
@@ -7406,11 +7448,15 @@
             document.getElementById('sugSource').textContent = a.text;
             document.getElementById('sugPickLabel').textContent = a.fine ? 'Analyse another file…' : 'Analyse the audio file…';
             const { counts, suggestions } = AudioCues.proposeCues(r, tl.sugMapping);
-            const tempo = r.tempo && r.tempo.bpm ? `≈ ${Math.round(r.tempo.bpm)} BPM${r.tempo.confidence < 0.15 ? ' (unsure)' : ''}` : 'no steady beat found';
+            const tempo = tlSugTempoText(r);
             const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
             let summary = `${tlFormat(r.durationMs)} · ${tempo} · ${plural(counts.drop, 'drop')} · ${plural(counts.build, 'build')} · ${plural(counts.pullback, 'pull-back')}`;
+            if (counts.change != null && r.changes) summary += ` · ${plural(counts.change, 'change')}`;
             if (r.bandOnsets) summary += ` · onsets: ${r.bandOnsets.low.length} low, ${r.bandOnsets.mid.length} mid, ${r.bandOnsets.high.length} high`;
-            document.getElementById('sugSummary').textContent = summary;
+            if (r.ending) summary += ` · ends with a fade at ${tlFormat(r.ending.ms)} (not suggested)`;
+            const sumEl = document.getElementById('sugSummary');
+            sumEl.textContent = summary;
+            sumEl.title = (r.tempoSections || []).map(x => `${tlFormat(x.startMs)}–${tlFormat(x.endMs)}: ${x.bpm ? `${x.bpm} BPM (confidence ${x.confidence}${x.octaveUnsure ? ', could be half or double' : ''})` : 'no steady beat'}`).join('\n');
             const rows = Object.keys(SUG_KINDS).map(kind => {
                 const info = SUG_KINDS[kind];
                 const m = tl.sugMapping[kind];
@@ -7423,6 +7469,11 @@
                     else if (used !== counts[kind]) countText += ` · ${used} used`;
                 }
                 const opts = [];
+                if (kind === 'change') {
+                    const sens = m.sensitivity || 'medium';
+                    opts.push(`<label>How many <select class="field-input" onchange="tlSugKindSet('change','sensitivity',this.value)">
+                        ${[['low', 'Few (biggest only)'], ['medium', 'Some'], ['high', 'Many']].map(([v, l]) => `<option value="${v}" ${v === sens ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`);
+                }
                 if (['hit', 'low', 'mid', 'high'].includes(kind)) {
                     const sens = m.sensitivity || 'medium';
                     opts.push(`<label>How many <select class="field-input" onchange="tlSugKindSet('${kind}','sensitivity',this.value)">
@@ -7450,6 +7501,17 @@
             const btn = document.getElementById('sugShow');
             btn.disabled = !total;
             btn.textContent = total ? `Show ${total} on the timeline` : 'Show on timeline';
+        }
+
+        // "≈ 132 → 111 → 103 BPM": the tempo of each section, in order.
+        function tlSugTempoText(r) {
+            if (!r.tempoSections) return r.tempo && r.tempo.bpm ? `≈ ${Math.round(r.tempo.bpm)} BPM${r.tempo.confidence < 0.15 ? ' (unsure)' : ''}` : 'no steady beat found';
+            const steady = r.tempoSections.filter(x => x.bpm);
+            if (!steady.length) return 'no steady beat found';
+            const list = [];
+            for (const x of AudioCues.tempoMap(r)) { const b = Math.round(x.bpm); if (list[list.length - 1] !== b) list.push(b); }
+            const unsure = steady.every(x => x.confidence < 0.15 || x.octaveUnsure);
+            return `≈ ${list.join(' → ')} BPM${unsure ? ' (unsure)' : ''}${steady.length < r.tempoSections.length ? ', no steady beat in places' : ''}`;
         }
 
         function tlSugChanged() { tlSugSaveMapping(); tlRenderSuggestDialog(); }
@@ -7515,6 +7577,10 @@
                 name += ` (mostly the ${band === 'low' ? 'bass' : band === 'mid' ? 'mids' : 'highs'}, ${db > 0 ? '+' : ''}${db} dB)`;
             }
             if (s.kind === 'build' && s.info && s.info.riser) name += ' (a riser in the highs)';
+            if (s.kind === 'build' && s.info && s.info.sweep) name += ' (the sound brightens at a steady level)';
+            if (s.kind === 'change' && s.info && s.info.what) name += ` (${s.info.what})`;
+            if ((s.kind === 'drop' || s.kind === 'pullback') && s.info && s.info.what) name += `, ${s.info.what}`;
+            if (s.info && s.info.burst) name += `, the biggest of ${s.info.burst.count} in a choppy passage ${tlFormat(s.info.burst.startMs)}–${tlFormat(s.info.burst.endMs)}`;
             return `${name} at ${tlFormat(s.at_ms)}${s.end_ms ? ' to ' + tlFormat(s.end_ms) : ''}: ${what}`;
         }
 
@@ -7824,7 +7890,8 @@
 
            A source is what the drawer previews:
              { label(), cues() → [api cues], suggested() → [api cues] | null,
-               bpm() → number | null, cursor() → ms | null, onTime(ms) }
+               bpm() → number | null, tempoMap?() → [{at_ms, bpm}] | null,
+               cursor() → ms | null, onTime(ms) }
            The timeline editor is the first source; suggestions from the
            audio (tl.suggest, #200) join it when they exist.
            ══════════════════════════════════════ */
@@ -7863,6 +7930,16 @@
                     const a = tl && tl.sugAnalysis ? (tl.sugAnalysis.result || tl.sugAnalysis) : null;
                     const bpm = a && (a.bpm || (a.tempo && a.tempo.bpm));
                     return bpm >= 10 && bpm <= 300 ? bpm : null;
+                },
+                // The song's tempo section by section, when the analysis has it:
+                // tap- and audio-speed effects follow it as they would follow
+                // the live tempo.
+                tempoMap: () => {
+                    const a = tl && tl.sugAnalysis && tl.sugAnalysis.result;
+                    if (!a || !a.tempoSections || !window.AudioCues) return null;
+                    const map = AudioCues.tempoMap(a).filter(x => x.bpm >= 10 && x.bpm <= 300).slice(0, 64)
+                        .map(x => ({ at_ms: x.at_ms, bpm: Math.round(x.bpm * 10) / 10 }));
+                    return map.length ? map : null;
                 },
                 cursor: () => (tl && tl.cursorMs >= 0 ? tl.cursorMs : null),
                 audio: () => (tl && tl.audioFile ? { id: tl.id, name: tl.audioFile, version: tl.audioVersion || null } : null),
@@ -8063,6 +8140,8 @@
             if (end) body.end_ms = Math.round(end);
             const bpm = src.bpm();
             if (bpm) body.bpm = Math.round(bpm * 10) / 10;
+            const tempoMap = src.tempoMap ? src.tempoMap() : null;
+            if (tempoMap) body.tempo_map = tempoMap;
             if (document.getElementById('rpLiveLook').checked) body.initial = 'live';
             return { body, ownCount: cues.length, sugCount: withSug ? sug.length : 0 };
         }
