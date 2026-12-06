@@ -16,6 +16,9 @@ and every check behind it:
 | QLC+ link | Not connected to QLC+ (including QLC+ no longer taking connections, see below), or connected but not answering | |
 | Workspace | The workspace file is unreadable or has no fixtures | |
 | DMX output | | Nothing sent since the server started |
+| DMX read-back | A test level written to an unused channel doesn't come back from QLC+ | It came back slowly (2 s or more), or the channel couldn't be put back |
+| Response times | QLC+'s 95th percentile is 2 s or more, the server paused 2 s or more, or 3+ QLC+ checks failed (last 10 min) | 500 ms / 250 ms, or a failed QLC+ check |
+| Show data | A cue points at a scene, chase, palette or effect that's gone; a file doesn't parse; fixtures share DMX channels | A group, fixture, palette or effect that's gone where the rest still works; a song that's only a waveform on the Pi |
 | Power | Under-voltage or throttling right now | Brown-outs in the last day (with counts for the hour and the day, and the longest), or under-voltage since boot |
 | Temperature | 80 °C or more | 70 °C or more |
 | Disk space | 97% full | 90% full |
@@ -43,6 +46,30 @@ and three reconnects in a row fail, it restarts QLC+ itself, at most once
 every ten minutes; the lights blink while the look is put back. The pre-show
 check says so while it's happening. `QLC_AUTO_RESTART=0` turns the restart
 off, `QLC_WATCHDOG=0` the whole check.
+
+**DMX read-back, response times and show data** also have their own rows in
+the **Self-test** panel further down the Diagnostics tab, with more detail:
+
+- **DMX read-back** writes two levels to the highest channel of universe 1
+  that no fixture uses (512 on this rig), reads QLC+'s output back after
+  each, then puts the channel back. Nothing on stage moves. It proves the
+  control server → QLC+ → universe path, but can't see past QLC+: the DMX
+  interface line (USB) and the fixture walk cover the ENTTEC, the cable and
+  the fixtures. A wrong value means something else is driving that channel
+  or QLC+ isn't taking commands.
+- **Response times:** every 15 s the server times one QLC+ round trip, and
+  every second it notes how late a 1 s timer fired. A late timer means the
+  web server was blocked, which is how the 2026-11-20 freeze (every QLC+ call
+  timing out while the link still looked connected) would show before it
+  takes the show down. The panel shows the median and 95th percentile for
+  QLC+, the longest pause, and failures over the last 10 minutes; **Test
+  now** adds five QLC+ round trips.
+- **Show data** reads every saved file as text (it never moves an unreadable
+  one aside the way loading does) and checks each reference: timeline cues,
+  cue stack looks and effects, palette and effect scopes, groups, and the
+  workspace's DMX addresses. It also lists files that were found unreadable
+  earlier and moved aside (`*.corrupt-*` in `~/.qlcplus`), and, as
+  information only, fixtures not placed on the Stage plan.
 
 **Fixture walk:** press **Flash** on a fixture (it pulses, then goes back to
 its level), look at the stage, and mark **Works** or **Doesn't**. Results

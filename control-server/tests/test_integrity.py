@@ -1,0 +1,135 @@
+"""integrity.py: broken references between the show's stores."""
+import json
+
+import integrity
+
+FIXTURES = [
+    {"id": 1, "name": "Dimmer", "universe": 0, "address": 0, "channels": 1},
+    {"id": 2, "name": "RGB", "universe": 0, "address": 1, "channels": 3},
+]
+FUNCTIONS = [
+    {"id": "0", "name": "Warm", "type": "Scene"},
+    {"id": "5", "name": "Pulse", "type": "Chaser"},
+]
+
+
+def _scan(stores=None, fixtures=FIXTURES, functions=FUNCTIONS, **kw):
+    texts = {name: json.dumps(data) for name, data in (stores or {}).items()}
+    return integrity.scan(texts, fixtures, functions, **kw)
+
+
+def _msgs(report, severity=None):
+    return [f["message"] for f in report["findings"] if severity is None or f["severity"] == severity]
+
+
+def test_clean_show_is_ok():
+    report = _scan({
+        "cue_lists.json": {"cue_lists": [{"id": 1, "name": "Song", "cues": [
+            {"at_ms": 0, "action": "activate_scene", "parameters": {"scene": "warm"}},
+            {"at_ms": 500, "action": "start_chase", "parameters": {"chase": "5"}},
+            {"at_ms": 900, "action": "apply_palette", "parameters": {"palette": "Blue"}},
+            {"at_ms": 1200, "action": "start_effect", "parameters": {"effect": "front-wave"}},
+            {"at_ms": 1500, "action": "stop_effect", "parameters": {}},
+            {"at_ms": 2000, "action": "blackout", "parameters": {}, "groups": ["front"]}]}]},
+        "cue_stacks.json": {"stacks": [{"id": 1, "name": "Act 1", "cues": [
+            {"number": 1, "look": {"scene_id": "0"}},
+            {"number": 2, "look": {"palettes": ["3"]}, "effects_start": ["Front wave"], "effects_stop": "all"},
+            {"number": 3, "look": {"values": {"2": 255}}}]}]},
+        "palettes.json": {"palettes": [{"id": 3, "name": "Blue", "values": {"4": 255},
+                                        "scope": {"groups": ["front"], "fixtures": [2]}}]},
+        "effects.json": {"effects": [{"id": 1, "name": "Front wave", "groups": ["front"], "fixtures": []}]},
+        "fixture_groups.json": {"groups": {"front": {"fixtures": [1, 2]}}},
+        "stage_layout.json": {"room": {}, "positions": {"1": {}, "2": {}}},
+    })
+    assert report["status"] == "ok", report["findings"]
+    assert report["counts"]["timelines"] == 1 and report["counts"]["cue_stacks"] == 1
+    assert report["summary"].startswith("Everything resolves")
+
+
+def test_missing_references_fail():
+    report = _scan({
+        "cue_lists.json": {"cue_lists": [{"id": 1, "name": "Song", "cues": [
+            {"at_ms": 61500, "action": "activate_scene", "parameters": {"scene": "Gone"}},
+            {"at_ms": 0, "action": "start_effect", "parameters": {"effect": "Nope"}}]}]},
+        "cue_stacks.json": {"stacks": [{"id": 1, "name": "Act 1", "cues": [
+            {"number": 1, "label": "Open", "look": {"scene_id": "99"}},
+            {"number": 2, "look": {"palettes": ["x", "y"]}}]}]},
+    })
+    fails = _msgs(report, "fail")
+    assert report["status"] == "fail" and report["fails"] == 4
+    assert any("1:01.5 uses scene 'Gone'" in m for m in fails)
+    assert any("effect 'Nope'" in m for m in fails)
+    assert any("Cue 1 (Open): scene '99'" in m for m in fails)
+    assert any("none of its palettes exist" in m for m in fails)
+
+
+def test_partial_and_soft_problems_warn():
+    report = _scan({
+        "cue_stacks.json": {"stacks": [{"id": 1, "name": "S", "cues": [
+            {"number": 1, "look": {"palettes": ["Blue", "Gone"]}, "effects_start": ["Missing fx"]},
+            {"number": 2, "look": {"values": {"2": 1, "300": 4}}}]}]},
+        "palettes.json": {"palettes": [{"id": 3, "name": "Blue", "values": {"4": 255, "200": 1},
+                                        "scope": {"groups": ["nope"], "fixtures": [9]}}]},
+        "effects.json": {"effects": [{"id": 1, "name": "E", "groups": [], "fixtures": [7], "palettes": [42]}]},
+        "fixture_groups.json": {"front": {"fixtures": [1, 8]}},
+    })
+    assert report["status"] == "warn" and report["fails"] == 0
+    warns = " | ".join(_msgs(report, "warn"))
+    for text in ("palette 'Gone'", "effect 'Missing fx'", "1 channel no fixture uses", "group 'nope'",
+                 "fixture 9", "1 of its channels", "fixture 7", "palette '42'", "Lists fixture 8"):
+        assert text in warns, text
+
+
+def test_duplicate_cue_numbers_fail():
+    report = _scan({"cue_stacks.json": {"stacks": [{"id": 1, "name": "S", "cues": [
+        {"number": 1, "look": {"scene_id": "0"}}, {"number": 1, "look": {"scene_id": "0"}}]}]}})
+    assert any("used more than once" in m for m in _msgs(report, "fail"))
+
+
+def test_palette_with_no_patched_channel_fails():
+    report = _scan({"palettes.json": {"palettes": [{"id": 1, "name": "Old", "values": {"400": 9}}]}})
+    assert any("does nothing" in m for m in _msgs(report, "fail"))
+
+
+def test_unreadable_and_quarantined_files():
+    report = integrity.scan({"cue_stacks.json": "{not json", "palettes.json": None}, FIXTURES, FUNCTIONS,
+                            quarantined=["effects.json.corrupt-20261120-193045"])
+    fails, warns = _msgs(report, "fail"), _msgs(report, "warn")
+    assert any("Can't be read" in m for m in fails)
+    assert any("on 2026-11-20 19:30" in m and "moved aside" in m for m in warns)
+
+
+def test_workspace_overlap_and_overrun():
+    fixtures = FIXTURES + [{"id": 3, "name": "Late", "universe": 0, "address": 2, "channels": 2},
+                           {"id": 4, "name": "Edge", "universe": 0, "address": 510, "channels": 7}]
+    report = _scan(fixtures=fixtures)
+    fails = _msgs(report, "fail")
+    assert any("Share DMX channels 3-4" in m for m in fails)
+    assert any("Runs past channel 512" in m for m in fails)
+    # Fixtures in different universes never overlap.
+    other = [dict(FIXTURES[1], id=5, universe=1)]
+    assert _scan(fixtures=FIXTURES + other)["status"] == "ok"
+
+
+def test_song_only_waveform_warns():
+    stores = {"cue_lists.json": {"cue_lists": [{"id": 4, "name": "Song", "audio_file": "a.mp3", "cues": []}]}}
+    assert _scan(stores, audio_saved={4: False})["status"] == "warn"
+    assert _scan(stores, audio_saved={4: True})["status"] == "ok"
+
+
+def test_stage_plan_is_info_only():
+    report = _scan({"stage_layout.json": {"positions": {"1": {}, "77": {}}}})
+    assert report["status"] == "ok"
+    infos = _msgs(report, "info")
+    assert any("Not placed" in m and "'RGB'" in m for m in infos)
+    assert any("no longer in the workspace" in m for m in infos)
+
+
+def test_workspace_error_fails():
+    report = integrity.scan({}, [], [], workspace_error="The workspace file is missing.")
+    assert report["status"] == "fail"
+
+
+def test_patched_channels():
+    assert integrity.patched_channels(FIXTURES) == {1, 2, 3, 4}
+    assert 513 in integrity.patched_channels([{"universe": 1, "address": 0, "channels": 1}])

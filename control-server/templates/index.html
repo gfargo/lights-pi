@@ -1027,6 +1027,13 @@
         .result-bar:empty { display: none; }
         .result-bar.ok { color: var(--signal-green); border-left-color: var(--signal-green-deep); }
         .result-bar.err { color: var(--signal-red); border-left-color: var(--signal-red-deep); }
+        .result-bar.warn { color: var(--signal-amber); border-left-color: var(--signal-amber); }
+        .st-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.25rem 0.75rem; align-items: start; padding: 0.75rem 0; border-top: 1px solid var(--rule); }
+        .st-row:first-of-type { border-top: 0; padding-top: 0.25rem; }
+        .st-row .result-bar { grid-column: 1 / -1; margin-top: 0.35rem; }
+        .st-findings { grid-column: 1 / -1; display: grid; gap: 0.4rem; margin-top: 0.5rem; }
+        .st-findings .pre-check.info .pc-mark { color: var(--paper-40); }
+        .st-times { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 0.5rem; margin-top: 0.5rem; }
 
         /* ── Pre-show check and snapshots (#143) ── */
         .pre-verdict {
@@ -2976,6 +2983,38 @@
                 </div>
             </div>
 
+            <div class="tool-panel span-2" data-eyebrow="Health, integrity, function">
+                <div class="tool-header">
+                    <span class="tool-title">Self-test</span>
+                </div>
+                <div class="st-row">
+                    <div>
+                        <div class="tool-title" style="font-size:var(--fs-base)">DMX read-back</div>
+                        <div class="field-hint">Writes two test levels to a channel no fixture uses, reads QLC+'s output back and puts the channel back. Nothing on stage moves. It can't see past QLC+: the fixture walk checks the cable and the fixtures.</div>
+                    </div>
+                    <button class="btn-secondary btn-tiny" id="readbackBtn" onclick="runReadback()">Run</button>
+                    <div id="readbackResult" class="result-bar"></div>
+                </div>
+                <div class="st-row">
+                    <div>
+                        <div class="tool-title" style="font-size:var(--fs-base)">Response times</div>
+                        <div class="field-hint">Over the last 10 minutes: how fast QLC+ answers (checked every 15 s), and the longest the server paused. A long pause is the early sign of the kind of freeze where every QLC+ call times out.</div>
+                    </div>
+                    <button class="btn-secondary btn-tiny" id="respTimesBtn" onclick="loadResponseTimes(5)">Test now</button>
+                    <div id="respTimes" class="st-times"></div>
+                    <div id="respTimesResult" class="result-bar"></div>
+                </div>
+                <div class="st-row">
+                    <div>
+                        <div class="tool-title" style="font-size:var(--fs-base)">Show data</div>
+                        <div class="field-hint">Checks every saved file still reads, and that every cue's scene, palette, effect and group still exists. Read-only.</div>
+                    </div>
+                    <button class="btn-secondary btn-tiny" onclick="loadIntegrity()">Scan</button>
+                    <div id="integrityResult" class="result-bar"></div>
+                    <div id="integrityFindings" class="st-findings"></div>
+                </div>
+            </div>
+
             <div class="tool-panel span-2" data-eyebrow="2.4 GHz, wireless DMX">
                 <div class="tool-header">
                     <span class="tool-title">RF environment</span>
@@ -3356,7 +3395,7 @@
             else if (tabName === 'audio')  initAudio();
             else if (tabName === 'midi')   initMidi();
             else if (tabName === 'tools') { populateToolsGroupSelects(); loadEffects(); }
-            else if (tabName === 'diag')  { loadPreshow(); loadSnapshots(); loadSystemInfo(); loadRfSettings(); loadWorkspaces(); loadOscStatus(); loadChatToolSettings(); }
+            else if (tabName === 'diag')  { loadPreshow(); loadSnapshots(); loadSystemInfo(); loadResponseTimes(0); loadIntegrity(); loadRfSettings(); loadWorkspaces(); loadOscStatus(); loadChatToolSettings(); }
             else if (tabName === 'chat')  { renderChatHistory(); loadConversations(); loadChatToolsBadge(); }
             if (tabName === 'diag') startOscPolling(); else stopOscPolling();
 
@@ -9963,6 +10002,74 @@
                 resultEl.textContent = `✗ ${e.message}`;
             } finally {
                 btn.disabled = false;
+            }
+        }
+
+        // ── Self-test: DMX read-back, response times, show data ──
+        const ST_CLASS = { ok: 'ok', warn: 'warn', fail: 'err', skip: '' };
+
+        function stBar(el, status, text) {
+            el.className = 'result-bar ' + (ST_CLASS[status] || '');
+            el.textContent = text;
+        }
+
+        async function runReadback() {
+            const el = document.getElementById('readbackResult');
+            const btn = document.getElementById('readbackBtn');
+            btn.disabled = true;
+            stBar(el, 'skip', 'Testing…');
+            try {
+                const r = await fetch('/api/diagnostics/dmx_readback', { method: 'POST' });
+                const d = await r.json();
+                const where = d.channel ? `Channel ${d.channel}: ` : '';
+                stBar(el, d.status, `${PRE_MARK[d.status] || ''} ${where}${d.detail || d.error || ''}`.trim());
+            } catch (e) {
+                stBar(el, 'fail', '✕ ' + e.message);
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        function stMs(v) { return v == null ? '–' : (v >= 1000 ? (v / 1000).toFixed(1) + ' s' : Math.round(v) + ' ms'); }
+
+        async function loadResponseTimes(probe) {
+            const btn = document.getElementById('respTimesBtn');
+            const el = document.getElementById('respTimesResult');
+            if (probe) { btn.disabled = true; stBar(el, 'skip', 'Asking QLC+ ' + probe + ' times…'); }
+            try {
+                const d = await (await fetch('/api/diagnostics/response_times' + (probe ? '?probe=' + probe : ''))).json();
+                const q = d.qlc || {}, h = d.hub || {};
+                const tile = (label, value, sub) => `<div class="system-card"><div class="sc-label">${escHtml(label)}</div>` +
+                    `<div class="sc-value">${escHtml(value)}</div>${sub ? `<div class="sc-detail">${escHtml(sub)}</div>` : ''}</div>`;
+                document.getElementById('respTimes').innerHTML =
+                    tile('QLC+ median', stMs(q.p50_ms), q.count ? `${q.count} check${q.count === 1 ? "" : "s"}` : 'no checks yet') +
+                    tile('QLC+ 95%', stMs(q.p95_ms), q.max_ms != null ? 'worst ' + stMs(q.max_ms) : '') +
+                    tile('Longest server pause', stMs(h.max_ms), h.count ? `${h.count} sample${h.count === 1 ? "" : "s"}` : 'sampling starts with the server') +
+                    tile('QLC+ failures', String(d.qlc_failures || 0), d.loop_restarts ? `${d.loop_restarts} link restarts since start` : 'no link restarts');
+                const v = d.verdict || { status: 'skip', detail: '' };
+                stBar(el, v.status, `${PRE_MARK[v.status] || ''} ${v.detail}`.trim());
+            } catch (e) {
+                stBar(el, 'fail', '✕ ' + e.message);
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        async function loadIntegrity() {
+            const el = document.getElementById('integrityResult');
+            const list = document.getElementById('integrityFindings');
+            stBar(el, 'skip', 'Scanning…');
+            try {
+                const d = await (await fetch('/api/diagnostics/integrity')).json();
+                stBar(el, d.status, `${PRE_MARK[d.status] || ''} ${d.summary}`);
+                const order = { fail: 0, warn: 1, info: 2 };
+                const mark = { fail: '✕', warn: '!', info: 'i' };
+                list.innerHTML = (d.findings || []).slice().sort((a, b) => order[a.severity] - order[b.severity]).map(f =>
+                    `<div class="pre-check ${f.severity}"><span class="pc-mark" aria-label="${f.severity}">${mark[f.severity]}</span>` +
+                    `<span class="pc-label">${escHtml(f.area)} · ${escHtml(f.item)}</span><span class="pc-detail">${escHtml(f.message)}</span></div>`).join('');
+            } catch (e) {
+                stBar(el, 'fail', '✕ ' + e.message);
+                list.innerHTML = '';
             }
         }
 

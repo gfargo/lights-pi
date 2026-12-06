@@ -40,6 +40,11 @@ each fixture, look at the stage, and mark **Works** or **Doesn't**.
   before anything has been sent.
 - Every fixture pulses once and goes back to its level.
 - The QLC+ card in Pi health says "Connection fix included".
+- **DMX read-back** is ✓ (first run against the real QLC+: it writes to
+  channel 512, which nothing uses, and nothing on stage should move). If it
+  fails with "QLC+ output 0", note it: QLC+ may not report unpatched
+  channels, and the test needs another channel.
+- **Show data** has no problems (✕). Note any warnings.
 
 Write down the Power line's brown-out counts; step 4 compares against them.
 

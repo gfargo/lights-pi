@@ -65,11 +65,13 @@ import cue_stack
 import cue_transport
 import effects
 import fixture_definitions
+import integrity
 import mcp_tools
 import midi_engine
 import palettes
 import preshow
 import preview_sim
+import probes
 import qlc_watchdog
 import show_snapshot
 import show_state
@@ -11396,6 +11398,12 @@ def _preshow_report() -> dict:
         "addresses": _local_ipv4_addresses(),
         **_preshow_system_facts(),
     }
+    link_ok = _qlc_link_ok() or MOCK_DMX
+    facts["readback"] = _dmx_readback() if link_ok else None
+    if link_ok:
+        _qlc_probe_once()  # a fresh QLC+ timing, so the line isn't empty right after a restart
+    facts["integrity"] = _integrity_report()
+    facts["response_times"] = _response_times()
     report = preshow.evaluate(facts)
     return {
         **report,
@@ -11404,6 +11412,206 @@ def _preshow_report() -> dict:
         "addresses": facts["addresses"],
         "power_events": facts.get("power_events"),
     }
+
+
+# ----------------------------------------------------------------------------
+# DMX read-back, response times and show data integrity — see probes.py and
+# integrity.py. The read-back writes only to a channel no fixture uses.
+# ----------------------------------------------------------------------------
+
+_qlc_latency: "collections.deque" = collections.deque(maxlen=200)     # (ts, ms) per probe
+_qlc_probe_failures: "collections.deque" = collections.deque(maxlen=200)  # ts
+_hub_lag: "collections.deque" = collections.deque(maxlen=700)        # (ts, ms) per second
+QLC_PROBE_EVERY_S = 15
+
+
+async def _qlc_probe_async() -> float:
+    """One getChannelsValues round trip for channel 1, in ms. Raises on timeout."""
+    t0 = time.perf_counter()
+    await _qlc_request_reply("QLC+API|getChannelsValues|1|1|1", response_marker="getChannelsValues",
+                             timeout=2.0)
+    return (time.perf_counter() - t0) * 1000
+
+
+def _qlc_probe_once() -> float | None:
+    """Time one QLC+ round trip and record it. None when it failed."""
+    if not MOCK_DMX and not _qlc_link_ok():
+        return None
+    try:
+        ms = _qlc_run(_qlc_probe_async(), timeout=4)
+    except Exception:
+        _qlc_probe_failures.append(time.time())
+        return None
+    _qlc_latency.append((time.time(), ms))
+    return ms
+
+
+def _response_time_loop() -> None:
+    """Every second, how late a 1 s sleep wakes up (a stalled server wakes
+    late); every QLC_PROBE_EVERY_S, one QLC+ round trip. Under eventlet this
+    is a green thread, so it measures the hub every request runs on."""
+    tick = 0
+    while True:
+        t0 = time.monotonic()
+        time.sleep(1.0)
+        _hub_lag.append((time.time(), max(0.0, (time.monotonic() - t0 - 1.0) * 1000)))
+        tick += 1
+        if tick % QLC_PROBE_EVERY_S == 0:
+            try:
+                _qlc_probe_once()
+            except Exception as e:
+                print(f"response-time probe error: {e}")
+
+
+def _response_times(now: float | None = None) -> dict:
+    now = time.time() if now is None else now
+    qlc = probes.summarize_samples(list(_qlc_latency), now)
+    hub = probes.summarize_samples(list(_hub_lag), now)
+    timeouts = sum(1 for t in list(_qlc_probe_failures) if now - t <= probes.WINDOW_S)
+    return {"qlc": qlc, "hub": hub, "qlc_failures": timeouts,
+            "window_s": probes.WINDOW_S, "loop_restarts": _qlc_loop_restarts,
+            "verdict": probes.latency_verdict(qlc, hub, timeouts)}
+
+
+@app.route("/api/diagnostics/response_times", methods=["GET"])
+def diagnostics_response_times():
+    """QLC+ round trips and server pauses over the last 10 minutes.
+    ?probe=N (1-10) runs N QLC+ round trips now first."""
+    try:
+        n = max(0, min(10, int(request.args.get("probe", 0))))
+    except (TypeError, ValueError):
+        n = 0
+    fresh = [_qlc_probe_once() for _ in range(n)]
+    return jsonify({"success": True, "probed_ms": [None if v is None else round(v, 1) for v in fresh],
+                    **_response_times()})
+
+
+async def _dmx_readback_async(channel: int) -> dict:
+    """Write two test levels to *channel*, read each back, then restore it.
+    QLC+ applies a write on its next tick (~20 ms), so each read retries
+    briefly before giving up."""
+    async def read() -> int | None:
+        try:
+            msg = await _qlc_request_reply(f"QLC+API|getChannelsValues|1|1|{channel}",
+                                           response_marker="getChannelsValues", timeout=2.0)
+        except Exception:
+            return None
+        return _parse_channels_values(msg).get(channel)
+
+    async def write_and_read(value: int) -> dict:
+        t0 = time.perf_counter()
+        await _qlc_send_commands([f"CH|{channel}|{value}"])
+        got = None
+        for _ in range(8):
+            await asyncio.sleep(0.04)
+            got = await read()
+            if got is None or got == value:
+                break
+        return {"wrote": value, "read": got, "ms": round((time.perf_counter() - t0) * 1000, 1)}
+
+    before = await read()
+    if before is None:
+        return {"before": None, "steps": [], "restored": None, "error": "QLC+ didn't answer"}
+    steps = []
+    for value in probes.test_values(before):
+        step = await write_and_read(value)
+        steps.append(step)
+        if step["read"] is None:
+            break
+    back = await write_and_read(before)
+    return {"before": before, "steps": steps, "restored": back["read"] == before}
+
+
+def _dmx_readback() -> dict:
+    fixtures = get_workspace_fixtures()
+    channel = probes.pick_test_channel(integrity.patched_channels(fixtures))
+    if channel is None:
+        return {"status": "skip", "detail": "Every channel of universe 1 is patched, so there's none free to test.",
+                "channel": None}
+    try:
+        result = _qlc_run(_dmx_readback_async(channel), timeout=12)
+    except Exception as e:
+        return {"status": "fail", "detail": f"QLC+ didn't answer ({type(e).__name__}).", "channel": channel}
+    if result.get("error"):
+        return {"status": "fail", "detail": "QLC+ didn't answer the read-back. Check the QLC+ link.",
+                "channel": channel, **result}
+    verdict = probes.readback_verdict(result["steps"], result["restored"])
+    return {**verdict, "channel": channel, **result, "checked_at": time.time()}
+
+
+@app.route("/api/diagnostics/dmx_readback", methods=["POST"])
+def diagnostics_dmx_readback():
+    """Write test levels to an unused channel, read QLC+'s output back, restore."""
+    result = _dmx_readback()
+    return jsonify({"success": result["status"] in ("ok", "warn", "skip"), **result})
+
+
+_INTEGRITY_FILES = {
+    "cue_lists.json": lambda: CUE_LISTS_FILE,
+    "cue_stacks.json": lambda: CUE_STACKS_FILE,
+    "palettes.json": lambda: PALETTES_FILE,
+    "effects.json": lambda: EFFECTS_FILE,
+    "fixture_groups.json": lambda: _groups_file(),
+    "stage_layout.json": lambda: STAGE_LAYOUT_FILE,
+    "midi_mappings.json": lambda: MIDI_MAPPINGS_FILE,
+    "osc.json": lambda: OSC_SETTINGS_FILE,
+    "audio_chases.json": lambda: AUDIO_CHASES_FILE,
+    "chat_tools.json": lambda: CHAT_TOOLS_FILE,
+}
+
+
+def _integrity_report() -> dict:
+    """Read every store as raw text (never through its loader, which would
+    move an unreadable file aside) and scan the references between them."""
+    texts = {}
+    for name, where in _INTEGRITY_FILES.items():
+        try:
+            texts[name] = where().read_text()
+        except FileNotFoundError:
+            texts[name] = None
+        except (OSError, UnicodeDecodeError) as e:
+            texts[name] = f"\x00unreadable: {e}"
+    quarantined = set()
+    for d in {where().parent for where in _INTEGRITY_FILES.values()}:
+        try:
+            quarantined.update(p.name for p in d.glob("*.corrupt-*"))
+        except OSError:
+            pass
+    fixtures, functions, ws_error = [], [], None
+    try:
+        root = _workspace_root()
+        fixtures = get_workspace_fixtures(root)
+        functions = [{"id": f.get("ID"), "name": f.get("Name", ""), "type": f.get("Type")}
+                     for f in _engine_functions(_engine_element(root))]
+    except FileNotFoundError:
+        ws_error = "The workspace file is missing."
+    except ET.ParseError as e:
+        ws_error = f"The workspace file can't be read ({e})."
+    audio_saved = {}
+    try:
+        for cl in json.loads(texts.get("cue_lists.json") or "{}").get("cue_lists", []):
+            if isinstance(cl, dict) and cl.get("audio_file") and _is_int_like(cl.get("id")):
+                audio_saved[cl["id"]] = _cue_list_audio_source(cl) is not None
+    except (ValueError, AttributeError):
+        pass
+    report = integrity.scan(texts, fixtures, functions, quarantined=sorted(quarantined),
+                            audio_saved=audio_saved, workspace_error=ws_error)
+    return {**report, "checked_at": time.time()}
+
+
+def _is_int_like(v) -> bool:
+    try:
+        int(v)
+        return not isinstance(v, bool)
+    except (TypeError, ValueError):
+        return False
+
+
+@app.route("/api/diagnostics/integrity", methods=["GET"])
+def diagnostics_integrity():
+    """Every reference between timelines, cue stacks, palettes, effects,
+    groups and the workspace, plus files that don't parse. Read-only."""
+    return jsonify({"success": True, **_integrity_report()})
 
 
 @app.route("/api/preshow", methods=["GET"])
@@ -13564,6 +13772,9 @@ def init_runtime() -> None:
 
     # Periodic background RF survey (see _rf_history_loop). Pi-only: it
     # needs the wlan0 radio. RF_HISTORY_INTERVAL_S=0 turns it off.
+    # Server pauses and QLC+ round trips for Diagnostics (see _response_time_loop).
+    threading.Thread(target=_response_time_loop, daemon=True, name="response-times").start()
+
     if IS_LOCAL and RF_HISTORY_INTERVAL_S > 0:
         threading.Thread(target=_rf_history_loop, daemon=True,
                          name="rf-history").start()
