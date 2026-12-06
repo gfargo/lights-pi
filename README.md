@@ -1270,6 +1270,14 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.34.0 — Rehearsal tools.** Show mode lists every upcoming cue with
+times, countdown and notes, and only that list scrolls. During a run, **M**
+drops a rehearsal mark with an optional note, and the marks become a to-do
+list on the timeline. Timeline cues take notes. **♪ With music** plays the
+song in the browser while the cues run on the rig. Also new: a grand master
+and live colour tints on the Console, edge-drag re-timing, fixture-by-fixture
+look editing, and stage order and names in every fixture list.
+
 **v2.33.2 — Live colours in the Test DMX group picker.** Check's Test DMX
 group picker shows each group's lights in their live colours, so you can see
 which lights a sweep will hit and check the look came back afterwards.
