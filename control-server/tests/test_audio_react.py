@@ -141,8 +141,8 @@ class TestFrames:
     WWA = {"dimmer": 0, "warm": 1, "cool": 2, "brightness": [0]}
 
     def test_plan(self):
-        assert ar.plan_fixture(self.RGB_PAR, _abs(7)) == {"brightness": [8, 9, 10], "dimmer": None, "rgb": (8, 9, 10)}
-        assert ar.plan_fixture(self.WWA, _abs(0)) == {"brightness": [1], "dimmer": 1, "rgb": None}
+        assert ar.plan_fixture(self.RGB_PAR, _abs(7)) == {"brightness": [8, 9, 10], "dimmer": None, "rgb": (8, 9, 10), "strobe": None}
+        assert ar.plan_fixture(self.WWA, _abs(0)) == {"brightness": [1], "dimmer": 1, "rgb": None, "strobe": None}
 
     def test_flash_frame_rises_from_base(self):
         plan = [ar.plan_fixture(self.RGBA_DIM, _abs(0))]

@@ -292,6 +292,14 @@ class TestEndpoint:
         assert data["success"]
         assert "nothing to show" in data["events"][0]["notes"][0]
 
+    def test_vibrating_audio_react_says_so(self, client):
+        _, data = post(client, {"cues": [
+            {"at": 0, "action": "audio_react", "parameters": {"effect": "flash", "decay_style": "vibrate"}},
+            {"at": 500, "action": "audio_react", "parameters": {"effect": "flash"}}]})
+        notes = [e["notes"][0] for e in data["events"]]
+        assert "vibrates as it fades" in notes[0] and "microphone" in notes[0]
+        assert "vibrates" not in notes[1]
+
     def test_missing_scene_noted(self, client):
         _, data = post(client, {"cues": [{"at": 0, "scene": "Nope"}]})
         assert data["events"][0]["notes"] == ["scene not found: Nope"]

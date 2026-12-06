@@ -236,7 +236,9 @@ def create_cue_list(
         "action": "apply_palette", "parameters": {"palette": "Warm wash", "fade": "2s"}
         "action": "audio_react", "parameters": {"effect": "flash", "react_to": "kick",
                                                 "decay_ms": 150, "groups": ["Pars"]}
-                                                # same settings as enable_audio_react
+                                                # same settings as enable_audio_react;
+                                                # add "decay_style": "vibrate" (optional
+                                                # "vibrate_hz", "strobe") so hits shimmer
         "action": "audio_react_stop"            # stop it and put the look underneath back
 
       Optional:
@@ -423,8 +425,9 @@ def create_cue_stack(name: str, cues: list[dict] | None = None, description: str
                                "groups": ["Pars"]},  # optional: start audio react on GO
                "audio_react_stop": true}         # optional: stop audio react on GO
     "audio_react" takes the same settings as enable_audio_react (effect
-    "flash", "amplitude" or "spectrum"; react_to, decay_ms, groups, bands) and
-    turns the microphone on if it's off. The cue's look becomes the look the
+    "flash", "amplitude" or "spectrum"; react_to, decay_ms, groups, bands;
+    for flash also decay_style "smooth" or "vibrate", vibrate_hz and strobe)
+    and turns the microphone on if it's off. The cue's look becomes the look the
     flash falls back to.
     Instead of "scene"/"look", "palette": "Warm wash" or "palettes": [...]
     layers saved palettes (read at GO time, so editing one updates the cue).
@@ -1237,6 +1240,9 @@ def enable_audio_react(
     groups: list[str] | None = None,
     sensitivity: float | None = None,
     bands: dict[str, list[str | int]] | None = None,
+    decay_style: str = "smooth",
+    vibrate_hz: float | None = None,
+    strobe: bool = False,
 ) -> dict:
     """Start listening to the mic and make the lights react.
 
@@ -1258,6 +1264,16 @@ def enable_audio_react(
             {"low": ["back"], "mid": ["front"], "high": [3, 4]} (group names
             or fixture IDs). Omit to split the fixtures into thirds, left to
             right across the Stage plan.
+        decay_style: Flash only. "smooth" (default) fades back evenly.
+            "vibrate" flickers fast as it fades, so hits shimmer out; the
+            jitter shrinks with the fade and lands on the look underneath.
+            A harder hit vibrates longer and deeper. Use a longer decay_ms
+            (~600) so the shimmer shows.
+        vibrate_hz: Vibrate only. Jitter rate, 4-15 Hz (default 12). Capped at
+            15 because effects render ~33 times a second.
+        strobe: Vibrate only. Fixtures with a strobe channel (e.g. SlimPAR
+            Pro W) strobe through the first part of the fade; the rest
+            flicker with their dimmer.
 
     Calling it again changes the effect without restarting the mic.
     Fails with "unavailable" when the Pi has no audio libraries or mic.
@@ -1269,6 +1285,11 @@ def enable_audio_react(
         payload["sensitivity"] = float(sensitivity)
     if bands:
         payload["bands"] = bands
+    if decay_style and decay_style != "smooth":
+        payload["decay_style"] = decay_style
+        if vibrate_hz is not None:
+            payload["vibrate_hz"] = float(vibrate_hz)
+        payload["strobe"] = bool(strobe)
     return _post("/api/audio/enable", payload)
 
 

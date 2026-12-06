@@ -87,6 +87,7 @@ class AudioEngine:
         self._recent_rms: list[float] = []
         self._last_onset_ms: int = 0
         self._last_onset_kind: str = ""
+        self._last_onset_strength: float = 0.0  # 0–1 loudness at the last hit
         self._level: float = 0.0          # 0–1 loudness, auto-gained
         self._bands: tuple = (0.0, 0.0, 0.0)  # 0–1 low/mid/high, each auto-gained
         self._sensitivity: float = 0.02   # RMS noise-gate threshold
@@ -195,6 +196,11 @@ class AudioEngine:
     def onset_snapshot(self) -> tuple:
         """Lock-free (last_onset_ms, kind) for the QLC+ loop thread."""
         return self._last_onset_ms, self._last_onset_kind
+
+    def hit_strength_snapshot(self) -> float:
+        """Lock-free 0–1 strength of the last hit: the auto-gained loudness
+        when it fired, so a big hit reads near 1 and a soft one lower."""
+        return self._last_onset_strength
 
     def level_snapshot(self) -> float:
         """Lock-free 0–1 loudness for the QLC+ loop thread."""
@@ -358,7 +364,9 @@ class AudioEngine:
                         onset_ms = int(time.time() * 1000)
                         spectrum = np.abs(np.fft.rfft(ring * window))
                         kind = classify_hit(*band_energies(spectrum, sr, fft_size))
-                        # Kind first, then the timestamp readers key on.
+                        # Kind and strength first, then the timestamp
+                        # readers key on.
+                        self._last_onset_strength = round(max(0.0, min(1.0, self._level)), 3)
                         self._last_onset_kind = kind
                         self._last_onset_ms = onset_ms
                         self._notify({
@@ -366,6 +374,7 @@ class AudioEngine:
                             "onset_ms": onset_ms,
                             "rms": round(rms, 4),
                             "kind": kind,
+                            "strength": self._last_onset_strength,
                         })
 
         except Exception as exc:

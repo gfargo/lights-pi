@@ -360,6 +360,40 @@ class TestAudioReactCues:
         _ok(client.post(f"/api/cue_stacks/{stack['id']}/go"))
         assert react._audio_react is None
 
+    def test_a_cue_can_vibrate(self, rig, react):
+        client, *_ = rig
+        stack = _make(client, [
+            {"number": 1, "look": {"values": {"1": 100}},
+             "audio_react": {"effect": "flash", "react_to": "kick", "decay_ms": 600,
+                             "decay_style": "vibrate", "vibrate_hz": 40, "strobe": True}},
+        ])
+        saved = stack["cues"][0]["audio_react"]
+        assert saved["decay_style"] == "vibrate" and saved["vibrate_hz"] == 15 and saved["strobe"] is True
+        _ok(client.post(f"/api/cue_stacks/{stack['id']}/go"))
+        state = react._audio_react_state()
+        assert state["decay_style"] == "vibrate" and state["vibrate_hz"] == 15 and state["strobe"] is True
+        bad = client.post("/api/cue_stacks", json={"name": "Bad vibrate", "cues": [
+            {"number": 1, "look": {"values": {"1": 100}},
+             "audio_react": {"effect": "flash", "decay_style": "wobble"}}]})
+        assert bad.status_code == 400 and "decay_style" in bad.get_data(as_text=True)
+
+    def test_a_timeline_action_can_vibrate(self, rig, react):
+        client, *_ = rig
+        cl = _ok(client.post("/api/cue_lists", json={"name": "Angels", "cues": [
+            {"at_ms": 0, "action": "audio_react",
+             "parameters": {"effect": "flash", "react_to": "kick", "decay_ms": 600, "decay_style": "vibrate"}},
+        ]}))["cue_list"]
+        params = cl["cues"][0]["parameters"]
+        assert params["decay_style"] == "vibrate"
+        result = react.execute_lighting_action({"action": "audio_react", "parameters": params},
+                                               from_cue_list=True)
+        assert result["success"], result
+        assert "vibrate" in result["output"]
+        assert react._audio_react_state()["decay_style"] == "vibrate"
+        bad = client.post("/api/cue_lists", json={"name": "Bad", "cues": [
+            {"at_ms": 0, "action": "audio_react", "parameters": {"effect": "flash", "decay_style": "wobble"}}]})
+        assert bad.status_code == 400 and "decay_style" in bad.get_data(as_text=True)
+
     def test_the_fade_goes_under_audio_react(self, rig, react):
         client, recorded, handles, live = rig
         stack = _make(client, [{"number": 1, "look": {"values": {"1": 200, "2": 50}}, "fade_ms": 0,

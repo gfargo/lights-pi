@@ -8,7 +8,10 @@ so it is tested without a microphone, numpy or QLC+.
 Effects
 -------
 flash      On each matching hit the brightness channels jump to full and
-           fade back to the look underneath over ``decay_ms``.
+           fade back to the look underneath over ``decay_ms``. With
+           ``decay_style`` "vibrate" the fade jitters fast on the way down
+           (``vibrate_envelope``), and with ``strobe`` fixtures that have a
+           strobe channel strobe through the first part of it.
 amplitude  Colour follows loudness: quiet is deep blue, then violet, red and
            amber as it gets louder, with brightness rising alongside.
 spectrum   Bands to fixtures: each fixture follows the loudness of one
@@ -30,6 +33,7 @@ import math
 EFFECTS = ("flash", "amplitude", "spectrum")
 BANDS = ("low", "mid", "high")
 REACT_TO = ("any", "kick", "snare")
+DECAY_STYLES = ("smooth", "vibrate")
 
 # Frequency bands (Hz) used to class a hit.
 LOW_BAND = (30.0, 150.0)
@@ -105,6 +109,14 @@ def hit_matches(react_to: str | None, kind: str | None) -> bool:
 
 DEFAULT_DECAY_MS = 250
 
+# Vibrate decay. Effects render at ~33 frames a second (AUDIO_REACT_FRAME_S in
+# app.py), so a jitter faster than ~16.5 Hz would alias into a slower wobble;
+# the rate is capped just under that.
+RENDER_FPS = 1000.0 / 30.0
+MIN_VIBRATE_HZ = 4.0
+MAX_VIBRATE_HZ = 15.0
+DEFAULT_VIBRATE_HZ = 12.0
+
 
 def parse_settings(body: dict, require_effect: bool = False):
     """Validate effect settings. Returns (settings, error).
@@ -143,8 +155,49 @@ def parse_settings(body: dict, require_effect: bool = False):
     bands, err = parse_bands(body.get("bands"))
     if err:
         return None, err
-    return {"effect": effect, "react_to": react_to, "decay_ms": decay_ms,
-            "groups": groups, "bands": bands}, None
+    settings = {"effect": effect, "react_to": react_to, "decay_ms": decay_ms,
+                "groups": groups, "bands": bands}
+    vibrate, err = parse_vibrate(body)
+    if err:
+        return None, err
+    if effect == "flash" and vibrate:
+        settings.update(vibrate)
+    return settings, None
+
+
+def parse_vibrate(body: dict):
+    """Validate the flash effect's decay style. Returns (extra settings, error).
+
+    ``decay_style`` is "smooth" (the default: no extra settings, so existing
+    cues are unchanged) or "vibrate", which adds ``vibrate_hz`` (clamped to
+    MIN..MAX_VIBRATE_HZ) and ``strobe`` (bool).
+    """
+    style = body.get("decay_style")
+    if style in (None, ""):
+        style = "smooth"
+    if style not in DECAY_STYLES:
+        return None, f"decay_style must be one of: {', '.join(DECAY_STYLES)}"
+    hz_raw = body.get("vibrate_hz")
+    if hz_raw in (None, ""):
+        hz = DEFAULT_VIBRATE_HZ
+    else:
+        if isinstance(hz_raw, bool):
+            return None, "vibrate_hz must be a number"
+        try:
+            hz = float(hz_raw)
+        except (TypeError, ValueError):
+            return None, "vibrate_hz must be a number"
+        if not math.isfinite(hz):
+            return None, "vibrate_hz must be a number"
+    strobe = body.get("strobe", False)
+    if strobe in (None, ""):
+        strobe = False
+    if not isinstance(strobe, bool):
+        return None, "strobe must be true or false"
+    if style == "smooth":
+        return {}, None
+    hz = max(MIN_VIBRATE_HZ, min(MAX_VIBRATE_HZ, hz))
+    return {"decay_style": "vibrate", "vibrate_hz": round(hz, 2), "strobe": strobe}, None
 
 
 def parse_bands(raw):
@@ -176,6 +229,8 @@ def describe(settings: dict | None) -> str:
     if effect == "flash":
         react_to = settings.get("react_to") or "any"
         words += " on every hit" if react_to == "any" else f" on {react_to}"
+        if settings.get("decay_style") == "vibrate":
+            words += ", vibrate" + (" + strobe" if settings.get("strobe") else "")
     if settings.get("groups"):
         words += f" ({', '.join(settings['groups'])})"
     return words
@@ -232,6 +287,64 @@ def flash_envelope(elapsed_ms: float, decay_ms: float) -> float:
     return (1.0 - t) ** 2
 
 
+def vibrate_shape(strength: float) -> tuple[float, float]:
+    """(length, depth) of a vibrate decay for a hit of *strength* (0–1).
+
+    *length* scales ``decay_ms``: a soft hit vibrates for half of it, a full
+    one for all of it. *depth* is how far a jitter dips below the envelope:
+    35% for a soft hit, 85% for a full one.
+    """
+    s = max(0.0, min(1.0, float(strength)))
+    return 0.5 + 0.5 * s, 0.35 + 0.5 * s
+
+
+def _frame_noise(seed: int, frame: int) -> float:
+    """Deterministic 0–1 noise for *frame* of hit *seed* (an integer hash)."""
+    x = (int(seed) * 0x9E3779B1 + int(frame) * 0x85EBCA77) & 0xFFFFFFFF
+    x ^= x >> 15
+    x = (x * 0x2C1B3C6D) & 0xFFFFFFFF
+    x ^= x >> 12
+    x = (x * 0x297A2D39) & 0xFFFFFFFF
+    x ^= x >> 15
+    return x / 0xFFFFFFFF
+
+
+def vibrate_envelope(elapsed_ms: float, decay_ms: float, strength: float = 1.0,
+                     hz: float = DEFAULT_VIBRATE_HZ, seed: int = 0) -> float:
+    """Flash strength (0–1) for the "vibrate" decay style.
+
+    The smooth ``flash_envelope`` over a length that grows with *strength*
+    (see ``vibrate_shape``), with a fast jitter cut into it: at *hz* (capped
+    at MAX_VIBRATE_HZ, below the ~16.5 Hz the ~33 fps render can show) the
+    brightness dips by up to *depth* of the envelope. Each dip's depth is
+    varied per frame by noise keyed on *seed*, so it reads as a shimmer
+    rather than a clean wave. The dips are a share of the envelope, so the
+    jitter shrinks as it fades and lands on the look underneath without a
+    step. Never above ``flash_envelope(elapsed_ms, decay_ms)``; 0 from
+    ``decay_ms`` on.
+    """
+    length, depth = vibrate_shape(strength)
+    env = flash_envelope(elapsed_ms, decay_ms * length)
+    if env <= 0.0:
+        return 0.0
+    hz = max(MIN_VIBRATE_HZ, min(MAX_VIBRATE_HZ, float(hz)))
+    # 0 at the hit (so it lands on full), 1 at the bottom of each dip.
+    dip = 0.5 - 0.5 * math.cos(2.0 * math.pi * hz * elapsed_ms / 1000.0)
+    frame = int(elapsed_ms * RENDER_FPS / 1000.0)
+    wobble = 0.6 + 0.4 * _frame_noise(seed, frame)
+    return env * (1.0 - depth * dip * wobble)
+
+
+def vibrate_strobe_on(elapsed_ms: float, decay_ms: float, strength: float = 1.0) -> bool:
+    """Whether a strobe-channel fixture strobes at *elapsed_ms* into a vibrate.
+
+    It strobes through the first 40% of the decay (longer for a harder hit),
+    then hands over to the dimmer jitter for the tail.
+    """
+    length, _ = vibrate_shape(strength)
+    return 0.0 <= elapsed_ms < 0.4 * decay_ms * length
+
+
 def mix(base: int, peak: int, amount: float) -> int:
     """Blend from *base* toward *peak* by *amount* (0–1)."""
     amount = max(0.0, min(1.0, amount))
@@ -284,6 +397,7 @@ def plan_fixture(roles: dict, absolute) -> dict:
         "brightness": [absolute(o) for o in roles.get("brightness", []) if isinstance(o, int)],
         "dimmer": one("dimmer"),
         "rgb": rgb if all(c is not None for c in rgb) else None,
+        "strobe": one("strobe"),
     }
 
 
@@ -297,6 +411,30 @@ def flash_frame(plan: list, base: dict, strength: float) -> list:
     for fx in plan:
         for ch in fx["brightness"]:
             out[ch] = mix(int(base.get(ch, 0)), 255, strength)
+    return sorted(out.items())
+
+
+def vibrate_frame(plan: list, base: dict, strength: float, smooth: float,
+                  strobe_value: int | None = None) -> list:
+    """Channel values for the vibrate decay.
+
+    *strength* is ``vibrate_envelope`` (the jittered level), *smooth* the
+    plain envelope under it. With *strobe_value* (a strobe-channel DMX
+    level, during the strobe part of the decay), fixtures that have a
+    strobe channel strobe at it and hold their brightness on the smooth
+    envelope, leaving the flicker to the fixture; the rest jitter. Strobe
+    channels outside that part go back to their *base* value. Plans only
+    carry a strobe channel when the setting asked for one.
+    """
+    out = {}
+    for fx in plan:
+        strobe_ch = fx.get("strobe")
+        strobing = strobe_ch is not None and strobe_value is not None
+        level = smooth if strobing else strength
+        for ch in fx["brightness"]:
+            out[ch] = mix(int(base.get(ch, 0)), 255, level)
+        if strobe_ch is not None:
+            out[strobe_ch] = strobe_value if strobing else int(base.get(strobe_ch, 0))
     return sorted(out.items())
 
 

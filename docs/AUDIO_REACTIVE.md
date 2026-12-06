@@ -62,7 +62,16 @@ Open **Audio** in the control UI (under More on a phone).
      any, kick drum only, or snare (which also catches claps and hats).
      **Fade back** sets how long the fade takes; short suits fast music,
      long suits slow. If you change scene while it runs, the flash fades
-     back to the new scene.
+     back to the new scene. **Fade style** *Vibrate* makes each hit shimmer
+     out instead of fading evenly: the brightness flickers fast on the way
+     down, starting deep and shrinking with the fade, so the light settles
+     onto the look underneath without a step. A harder hit vibrates longer
+     and deeper (the hit's loudness, relative to the room, sets both). Use a
+     longer fade (~600 ms) so the shimmer has time to show. **Vibrate rate**
+     sets the flicker, 4–15 Hz. With **Use the strobe channel**, fixtures
+     that have one (such as the SlimPAR Pro W, channel 6) strobe through the
+     first 40% of the fade and then flicker with their dimmer; the others
+     flicker with their dimmer all the way.
    - **Colour follows loudness** sets the colour fixtures from deep blue
      when quiet, through violet and red, to amber when loud, getting
      brighter as it goes. Warm/cool white fixtures follow the loudness with
@@ -105,6 +114,17 @@ from cues" in [CUE_STACKS.md](CUE_STACKS.md).
 - **Latency.** Effects render about 33 times a second on the same thread
   that talks to QLC+, so a hit reaches the lights within one frame (~30 ms)
   plus QLC+'s own output time.
+- **Vibrate rate.** At ~33 frames a second the lights can only show a
+  flicker up to about 16 Hz; anything faster would fold back into a slow
+  wobble. So the rate is capped at 15 Hz, and each dip's depth is varied a
+  little per frame so it reads as a shimmer rather than a clean wave. The
+  strobe channel isn't bound by that: the fixture strobes on its own.
+- **Hit strength.** Each hit carries the auto-gained loudness at the moment
+  it fired (0–1). Only the vibrate style uses it: a full-strength hit
+  vibrates for the whole fade and dips by up to 85%, a soft one for half
+  the fade and by up to 35%.
+- **Not yet heard on a real mic.** The vibrate style is tested against its
+  maths and the frames it writes, not yet by ear (see #226).
 - **Bands.** Low is 30–150 Hz (kick, bass), mid 150 Hz–2 kHz (vocals,
   guitars, keys), high 2–8 kHz (snare crack, hats, cymbals): the same split
   that tells kicks from snares, measured about 43 times a second.
@@ -118,7 +138,7 @@ For agents, the MCP server has `get_audio_state`, `enable_audio_react`,
 | Method | Path | Body |
 |---|---|---|
 | `GET` | `/api/audio` | Current state: `available`, `enabled`, `bpm`, `level` (0–1), `bands` (low/mid/high, 0–1), `last_onset_kind`, `sensitivity`, `device`, and `react` (the running effect, or null; for spectrum it includes `fixtures_per_band`) |
-| `POST` | `/api/audio/enable` | All optional: `effect` (`"flash"`, `"amplitude"`, `"spectrum"` or null), `react_to` (`"any"`, `"kick"`, `"snare"`), `decay_ms` (50–2000, default 250), `groups`, `bands` (spectrum: `{"low": ["back"], "mid": ["front"], "high": [3, 4]}`, group names or fixture IDs; fixtures not named sit out; omit to split automatically), `device`, `sensitivity`. Calling it again changes the effect without restarting the mic. `react_to` alone means `flash` |
+| `POST` | `/api/audio/enable` | All optional: `effect` (`"flash"`, `"amplitude"`, `"spectrum"` or null), `react_to` (`"any"`, `"kick"`, `"snare"`), `decay_ms` (50–2000, default 250), `groups`, `bands` (spectrum: `{"low": ["back"], "mid": ["front"], "high": [3, 4]}`, group names or fixture IDs; fixtures not named sit out; omit to split automatically), `decay_style` (flash: `"smooth"`, the default, or `"vibrate"`), `vibrate_hz` (vibrate: 4–15, default 12), `strobe` (vibrate: `true` drives strobe channels for the first part of the fade), `device`, `sensitivity`. Calling it again changes the effect without restarting the mic. `react_to` alone means `flash` |
 | `POST` | `/api/audio/disable` | Stops the effect (restoring the look underneath) and capture |
 | `POST` | `/api/audio/sensitivity` | `{"sensitivity": 0.02}`; changes the gate without restarting |
 | `POST` | `/api/audio/calibrate` | Needs the engine enabled; returns the measured noise floor and new threshold |
