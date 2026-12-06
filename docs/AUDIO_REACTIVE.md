@@ -89,6 +89,12 @@ Open **Audio** in the control UI (under More on a phone).
 Detected tempo is kept between 60 and 200 BPM and smoothed over the last few
 seconds, so it takes a few bars to settle after the music changes.
 
+### From cues
+
+Cue stack cues and timeline cues can start and stop audio react, so a song
+section can flash on the kick and the next one go still. See "Audio react
+from cues" in [CUE_STACKS.md](CUE_STACKS.md).
+
 ## How it decides
 
 - **Kick or snare.** At each hit the Pi looks at the last ~46 ms of sound.

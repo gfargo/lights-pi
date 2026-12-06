@@ -90,6 +90,8 @@ the effect still shows.
   `"effects_stop": "all"` (API/MCP).
 - **Cue lists:** the `start_effect` and `stop_effect` actions, with
   `{"effect": "Front wave"}` (no effect stops them all).
+- Audio-reactive lighting isn't an effect, but cues can start and stop it
+  too: see "Audio react from cues" in [CUE_STACKS.md](CUE_STACKS.md).
 - **OSC:** `/effect/<name>` starts it (a 0 stops it, so a TouchOSC toggle
   works) and `/effects/stop` stops them all. The Tools tab shows each
   effect's address.

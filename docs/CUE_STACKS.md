@@ -76,6 +76,28 @@ fired, through the API or MCP: `"effects_start": ["Front wave"]`,
 `"effects_stop": ["Rainbow"]`, or `"effects_stop": "all"`. Stops happen
 first, so one cue can swap one effect for another.
 
+## Audio react from cues
+
+A cue can also start or stop audio-reactive lighting
+([AUDIO_REACTIVE.md](AUDIO_REACTIVE.md)). In the cue editor, pick it under
+**Audio react**: flash on every hit, on the kick or on the snare, colour
+following loudness, or the spectrum. Through the API or MCP the cue takes
+the same settings as `enable_audio_react`:
+
+```json
+"audio_react": {"effect": "flash", "react_to": "kick", "decay_ms": 150, "groups": ["Pars"]}
+```
+
+and `"audio_react_stop": true` stops it. A cue that sets groups, bands or
+its own decay shows as one entry in the editor and keeps them.
+
+- The microphone turns on if it's off, with the last device and sensitivity.
+- The cue's look fades in underneath: the flash falls back to it, and
+  amplitude and spectrum draw over it.
+- Stopping puts back the look from before audio react started; the cue's
+  own look then fades in over it.
+- Starting audio react while another audio react effect runs replaces it.
+
 ## Palettes
 
 A palette is a named preset for one part of a look: **colour**, **intensity**

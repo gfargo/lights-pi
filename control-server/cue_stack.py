@@ -19,9 +19,14 @@ A cue:
       "follow_ms": None,           # auto-GO the next cue this long after the fade ends
       "effects_start": ["Front wave"],   # optional (#146): effects to start on GO
       "effects_stop": "all",             # optional: effects to stop on GO ("all" or names)
+      "audio_react": {"effect": "flash", "react_to": "kick",   # optional: start audio-
+                      "decay_ms": 150, "groups": ["Pars"]},    # reactive lighting on GO
+      "audio_react_stop": True,          # optional: stop audio react on GO
     }
 """
 import uuid
+
+import audio_react
 
 MAX_TIME_MS = 60 * 60 * 1000       # an hour: longer is almost certainly a typo
 MAX_CUES = 999
@@ -141,6 +146,17 @@ def normalize_cue(raw, parse_time_ms) -> tuple[dict | None, str | None]:
                 if r not in (None, "") and not isinstance(r, (bool, dict, list))]
         if refs:
             fx[key] = refs[:8]
+
+    react = raw.get("audio_react")
+    if react not in (None, "", {}, False):
+        settings, err = audio_react.parse_settings(react, require_effect=True)
+        if err:
+            return None, f"audio_react: {err}"
+        fx["audio_react"] = {k: v for k, v in settings.items() if v is not None}
+    if raw.get("audio_react_stop") not in (None, False, "", 0):
+        if raw["audio_react_stop"] is not True:
+            return None, "audio_react_stop must be true or false"
+        fx["audio_react_stop"] = True
 
     cue_id = str(raw.get("id") or "").strip()[:32] or new_cue_id()
     return {
@@ -274,7 +290,7 @@ def from_cue_list(cues: list, format_time, scene_fade=None) -> tuple[list, list]
     Returns (raw stack cues numbered 1, 2, 3…, notes on anything left out).
     The cues still go through normalize_cues. A scene or palette cue becomes
     a cue; its time becomes the note ("was at 0:16"). Effect starts and stops
-    at the same moment as a look cue ride along on that cue; anything else
+    and audio react at the same moment as a look cue ride along on that cue; anything else
     (chases, effects on their own, other actions) has no place in a stack and
     is listed in the notes. *scene_fade(ref)* gives a scene's own fade-in for
     scene cues that had no fade of their own, as a cue list would use.
@@ -313,6 +329,17 @@ def from_cue_list(cues: list, format_time, scene_fade=None) -> tuple[list, list]
             })
             last_at = at_ms
             continue
+        if action in ("audio_react", "audio_react_stop") and out and last_at == at_ms:
+            target = out[-1]
+            if action == "audio_react_stop":
+                target["audio_react_stop"] = True
+                continue
+            settings, err = audio_react.parse_settings(params, require_effect=True)
+            if not err:
+                if not settings["groups"] and cue.get("groups"):
+                    settings["groups"] = [g for g in cue["groups"] if isinstance(g, str)] or None
+                target["audio_react"] = {k: v for k, v in settings.items() if v is not None}
+                continue
         if action in ("start_effect", "stop_effect") and out and last_at == at_ms:
             ref = _action_ref(params, "effect", "name", "id")
             target = out[-1]

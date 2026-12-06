@@ -209,6 +209,8 @@ def check_cue_lists(store, refs: _Refs, audio_saved: dict | None = None) -> list
             if missing:
                 out.append(_finding("fail", "Timelines", name,
                                     f"{where} uses {missing}, which doesn't exist: it will fire nothing."))
+            if action == "audio_react":
+                out += _audio_react_findings("Timelines", name, where, params, refs)
             for g in cue.get("groups") or []:
                 if not refs.group(g):
                     out.append(_finding("warn", "Timelines", name,
@@ -270,11 +272,27 @@ def check_cue_stacks(store, refs: _Refs, patched: set | None = None) -> list:
                     if not refs.effect(ref):
                         out.append(_finding("warn", "Cue stacks", name,
                                             f"{where} {verb} effect {ref!r}, which doesn't exist."))
+            if isinstance(cue.get("audio_react"), dict):
+                out += _audio_react_findings("Cue stacks", name, where, cue["audio_react"], refs)
         dupes = sorted({n for n in numbers if numbers.count(n) > 1})
         if dupes:
             out.append(_finding("fail", "Cue stacks", name,
                                 f"Cue number {', '.join(dupes)} is used more than once, so GO order is unclear."))
     return out
+
+
+def _audio_react_findings(area, name, where, settings, refs: _Refs) -> list:
+    """Groups an audio react cue aims at (its groups, and its spectrum
+    bands' group names) must exist, or those fixtures sit it out."""
+    named = [g for g in settings.get("groups") or [] if isinstance(g, str)]
+    bands = settings.get("bands") if isinstance(settings.get("bands"), dict) else {}
+    for targets in bands.values():
+        named += [g for g in targets or [] if isinstance(g, str) and not g.strip().isdigit()]
+    gone = sorted({g for g in named if not refs.group(g)})
+    if not gone:
+        return []
+    return [_finding("warn", area, name,
+                     f"{where} starts audio react on group {_names(gone)}, which doesn't exist.")]
 
 
 def _scope_findings(area, name, scope, refs: _Refs):
