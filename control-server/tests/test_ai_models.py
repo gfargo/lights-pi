@@ -1,5 +1,6 @@
 """ai_models: which model Chat and Ask AI on a cue use."""
 import ai_models
+import pytest
 
 
 def test_resolve_order_saved_then_env_then_base():
@@ -41,3 +42,26 @@ def test_describe_lists_chain_providers_only():
                                 "env": "ANTHROPIC_EDIT_MODEL"}
     assert uses["chat"]["env"] is None
     assert view["providers"][0]["suggestions"]
+
+
+class TestOpenAIExtraParams:
+    @pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-6.1-terra", "gpt-5.6-luna", "GPT-6-Sol", "o3", "o4-mini"])
+    def test_reasoning_models_switch_reasoning_off_to_use_tools(self, model):
+        assert ai_models.openai_extra_params(model) == {"reasoning_effort": "none"}
+
+    @pytest.mark.parametrize("model", ["gpt-4.1", "gpt-4o", "gpt-4o-mini", "", None, "my-proxy-model"])
+    def test_older_models_get_nothing(self, model):
+        assert ai_models.openai_extra_params(model) == {}
+
+
+class TestApiErrorMessage:
+    def test_openai_shape(self):
+        body = {"error": {"message": "Unsupported value: 'temperature'", "type": "invalid_request_error"}}
+        assert ai_models.api_error_message(body) == "Unsupported value: 'temperature'"
+
+    def test_string_error(self):
+        assert ai_models.api_error_message({"error": "nope"}) == "nope"
+
+    @pytest.mark.parametrize("body", [None, [], {}, {"error": None}, "text"])
+    def test_nothing_useful(self, body):
+        assert ai_models.api_error_message(body) == ""

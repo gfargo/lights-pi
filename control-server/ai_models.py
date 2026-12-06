@@ -101,6 +101,32 @@ def env_model(provider: str, purpose: str, env: dict, base: str) -> str:
     return value if valid_model(value) else base
 
 
+# OpenAI's reasoning models (the GPT-5 and GPT-6 lines, o-series) refuse
+# function tools on /v1/chat/completions unless reasoning is switched off
+# ("Function tools with reasoning_effort are not supported ... set
+# reasoning_effort to 'none'"), while gpt-4.1 / gpt-4o refuse the parameter
+# altogether. Checked against the API on 2026-12-06.
+_OPENAI_REASONING_RE = re.compile(r"^(gpt-[5-9]|gpt-\d{2,}|o\d)", re.IGNORECASE)
+
+
+def openai_extra_params(model: str) -> dict:
+    """Extra Chat Completions parameters a model needs to call tools."""
+    if _OPENAI_REASONING_RE.match((model or "").strip()):
+        return {"reasoning_effort": "none"}
+    return {}
+
+
+def api_error_message(body) -> str:
+    """The provider's own error text from a JSON error body, or ''."""
+    if isinstance(body, dict):
+        err = body.get("error")
+        if isinstance(err, dict):
+            return str(err.get("message") or "")[:300]
+        if isinstance(err, str):
+            return err[:300]
+    return ""
+
+
 def resolve(provider: str, purpose: str, saved: dict, env: dict, base: str) -> str:
     saved_model = (saved.get(provider) or {}).get(purpose)
     return saved_model or env_model(provider, purpose, env, base)
