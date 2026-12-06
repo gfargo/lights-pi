@@ -7496,12 +7496,18 @@
                     ? `<p>Made ${r.created.map(c => `${escHtml(c.kind)} <strong>${escHtml(c.name)}</strong>`).join(', ')}. ${r.created.length === 1 ? 'It stays' : 'They stay'} even if you discard this.</p>`
                     : '';
                 const secs = (r.elapsed_ms / 1000).toFixed(1);
+                const swap = tlAskSwap(ask);
+                const replaceBtn = swap
+                    ? `<button class="btn-secondary btn-tiny" onclick="timelineAskReplace()"
+                        title="Give ${escHtml(swap.from.name)} the levels of ${escHtml(swap.to.name)} and keep this cue on ${escHtml(swap.from.name)}. Every cue that uses ${escHtml(swap.from.name)} changes.">Replace ${escHtml(swap.from.name)}</button>`
+                    : '';
                 out = `<div class="tl-ask-proposal" aria-live="polite">
                         ${r.summary ? `<p>${escHtml(r.summary)}</p>` : ''}
                         ${rows ? `<dl class="tl-ask-diff">${rows}</dl>` : '<p>The AI kept the cue as it is.</p>'}
                         ${made}
                         <div class="tl-inspector-actions">
                             <button class="btn-primary btn-tiny" onclick="timelineAskApply()" ${rows ? '' : 'disabled'}>Apply</button>
+                            ${replaceBtn}
                             <button class="btn-secondary btn-tiny" onclick="timelineAskPreview()" aria-pressed="${ask.preview ? 'true' : 'false'}"
                                 title="Show the proposal on the virtual rig. The real lights don't change.">${ask.preview ? 'Previewing on the virtual rig' : 'Preview on the virtual rig'}</button>
                             <button class="btn-ghost btn-tiny" onclick="timelineAskDiscard()">Discard</button>
@@ -7608,6 +7614,61 @@
             tlRenderInspector();
             if (rp.open) rigPreviewRefresh(true);
             tlSetStatus(`Applied${changedSince ? ' (over the edits you made while it was asking)' : ''}. ⌘/Ctrl Z undoes it; Save keeps it.`);
+        }
+
+        // The scene or palette a cue plays, as {kind, name}, or null.
+        function tlCueLook(cue) {
+            if (!cue) return null;
+            const p = cue.parameters || {};
+            if (cue.action === 'activate_scene' && p.scene) return { kind: 'scene', key: 'scene', name: String(p.scene) };
+            if (cue.action === 'apply_palette' && p.palette) return { kind: 'palette', key: 'palette', name: String(p.palette) };
+            return null;
+        }
+
+        // When the proposal swaps one scene/palette for another: {from, to}.
+        function tlAskSwap(ask) {
+            if (!ask || !ask.result || !ask.base) return null;
+            let before; try { before = JSON.parse(ask.base); } catch (e) { return null; }
+            const from = tlCueLook(before), to = tlCueLook(ask.result.cue);
+            if (!from || !to) return null;
+            if (from.kind === to.kind && from.name.toLowerCase() === to.name.toLowerCase()) return null;
+            return { from, to, before };
+        }
+
+        // Replace: the cue's own scene/palette takes the proposal's levels
+        // (POST /api/looks/replace), and the cue keeps pointing at it with
+        // the proposal's other changes (time, fade, groups).
+        async function timelineAskReplace() {
+            const cue = tlAskCue();
+            const swap = cue && tlAskSwap(tl.ask);
+            if (!swap) return;
+            const { from, to, before } = swap;
+            if (!confirm(`Give the ${from.kind} “${from.name}” the levels of “${to.name}”?\n\n` +
+                `Every cue that uses ${from.name}, in every timeline and cue stack, plays the new levels. ` +
+                `This cue stays on ${from.name}. ⌘/Ctrl Z won't bring the old levels back; a show snapshot can.`)) return;
+            const ed = tl;
+            let d;
+            try {
+                const r = await fetch('/api/looks/replace', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ target: { kind: from.kind, name: from.name }, source: { kind: to.kind, name: to.name } }),
+                });
+                d = await r.json().catch(() => ({ success: false, error: `HTTP ${r.status}` }));
+            } catch (e) { d = { success: false, error: e.message }; }
+            if (!d.success) { tlSetStatus(`Couldn't replace ${from.name}: ${d.error || 'unknown error'}`, true); return; }
+            loadScenes(); loadPalettes();
+            if (tl !== ed || tlAskCue() !== cue) { tlSetStatus(`${from.name} now has the levels of ${to.name}.`); return; }
+            const p = tl.ask.result.cue;
+            const params = { ...(p.parameters || {}) };
+            delete params.scene; delete params.palette;
+            params[from.key] = from.name;
+            cue.at_ms = p.at_ms; cue.action = before.action; cue.parameters = params; cue.groups = p.groups || null;
+            tl.errorKeys.delete(cue.key);
+            tl.ask = null;
+            tlChanged();
+            tlRenderInspector();
+            if (rp.open) rigPreviewRefresh(true);
+            tlSetStatus(`${from.name} now has the levels of ${to.name}, everywhere it's used. This cue stays on ${from.name}; Save keeps its other changes.`);
         }
 
         function timelineAskPreview() {
