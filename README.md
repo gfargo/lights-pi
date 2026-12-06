@@ -1270,6 +1270,14 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.28.0 — System checks.** The Self-test panel and the pre-show check
+now also cover the SD card (card errors since boot, a read-only root, a
+test save), the clock (set from the network or not), and whether the show
+has changed since its last snapshot. The panel adds the deployed version
+against the latest release and a check of the device you're using. Fixed:
+the group list and group-aimed looks read an old groups file after the
+first group save.
+
 **v2.27.0 — Self-test.** A new **Self-test** panel on the Diagnostics tab
 and three new lines in the pre-show check. A **DMX read-back** writes test
 levels to an unused channel and reads QLC+'s output back. **Response times**

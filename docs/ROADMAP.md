@@ -52,6 +52,8 @@ details are on the [releases page](https://github.com/gfargo/lights-pi/releases)
 | Chat uses the MCP tool catalog, with a Chat tools setting (#201, #214) | v2.26.0 |
 | Lighter Show tab polling; suggest-cues count, Song button, cue re-sort (#212, #213) | v2.26.0 |
 | Self-test: DMX read-back, response times, show data integrity (#217) | v2.27.0 |
+| Self-test: SD card, clock, snapshot, version and this-device checks (#219) | v2.28.0 |
+| Group list and group targeting read the active workspace's groups (#220) | v2.28.0 |
 
 ## Open
 
