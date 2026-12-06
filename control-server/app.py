@@ -2289,13 +2289,10 @@ def _group_fixture_ids(target_groups):
         return None
     names, ids = _split_targets(target_groups)
     fixture_ids = set(ids)
-    if not names or not GROUPS_FILE.exists():
+    if not names:
         return fixture_ids
-    try:
-        groups_data = json.loads(GROUPS_FILE.read_text())
-    except Exception:
-        return fixture_ids
-    groups_dict = groups_data.get("groups", groups_data)
+    # The active workspace's groups (_groups_file), as everything else reads them.
+    groups_dict = _load_groups()
     for group_name in names:
         group = groups_dict.get(group_name)
         if group:
@@ -4610,18 +4607,8 @@ def _inject_scene_into_workspace(scene_xml: str, scene_id: int) -> bool:
 def list_groups():
     """List fixture groups"""
     try:
-        if not GROUPS_FILE.exists():
-            return jsonify({"groups": []})
-
-        with open(GROUPS_FILE) as f:
-            groups_data = json.load(f)
-
-        # Handle both formats: {"groups": {...}} and direct {...}
-        if "groups" in groups_data:
-            groups_dict = groups_data["groups"]
-        else:
-            groups_dict = groups_data
-
+        # The active workspace's groups, the same file every save writes to.
+        groups_dict = _load_groups()
         groups = []
         for group_name, group_info in groups_dict.items():
             groups.append({
