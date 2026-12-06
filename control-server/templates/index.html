@@ -906,6 +906,26 @@
         .tl-inspector .field-label { margin-top: 0; }
         .tl-inspector .field-input { min-height: 40px; }
         .tl-inspector-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.75rem; }
+        /* Ask AI to change a cue: the request, then the proposal as a diff */
+        .tl-ask { margin-top: 0.85rem; padding-top: 0.85rem; border-top: 1px solid var(--rule); }
+        .tl-ask-row { display: flex; gap: 0.5rem; align-items: stretch; }
+        .tl-ask-row .field-input { flex: 1; min-width: 0; }
+        .tl-ask-proposal { margin-top: 0.75rem; border: 1px solid var(--suggest-soft); background: var(--suggest-faint); padding: 0.65rem 0.75rem; }
+        .tl-ask-proposal p { margin: 0 0 0.5rem; font-size: var(--fs-small); }
+        .tl-ask-diff { display: grid; grid-template-columns: max-content auto max-content 1fr; gap: 0.25rem 0.6rem; align-items: baseline; font-size: var(--fs-small); }
+        .tl-ask-diff dt { color: var(--paper-60); }
+        .tl-ask-diff .was { color: var(--paper-60); text-decoration: line-through; overflow-wrap: anywhere; }
+        .tl-ask-diff .now { color: var(--suggest); overflow-wrap: anywhere; }
+        .tl-ask-diff .arrow { color: var(--paper-60); }
+        .tl-ask-meta { margin: 0.5rem 0 0; font-size: var(--fs-meta); color: var(--paper-60); }
+        .tl-ask-source { margin: 0.5rem 0 0; }
+        .tl-ask-source button { min-height: 32px; }
+        .ct-presets.tl-ask-source button[aria-pressed="true"] { background: var(--suggest-faint); color: var(--suggest); border-color: var(--suggest-soft); position: relative; z-index: 1; }
+        .am-grid { display: grid; grid-template-columns: max-content 1fr 1fr; gap: 0.5rem 0.75rem; align-items: center; }
+        .am-grid .field-label { margin: 0; }
+        .am-grid .am-provider { color: var(--paper); text-transform: capitalize; }
+        .am-default { font-size: var(--fs-meta); color: var(--paper-60); margin-top: 0.2rem; }
+        .tl-ask-error { margin: 0.5rem 0 0; font-size: var(--fs-small); color: var(--signal-red); }
         .tl-menu {
             position: fixed; z-index: 300; min-width: 10rem; background: var(--ink-2); border: 1px solid var(--rule-strong);
             display: flex; flex-direction: column; padding: 0.25rem 0; box-shadow: 0 8px 24px rgba(0,0,0,0.5);
@@ -3237,6 +3257,19 @@
                 <div id="chatToolsResult" class="result-bar"></div>
             </div>
 
+            <div class="tool-panel span-2" data-eyebrow="In-app agent" id="aiModelsPanel">
+                <div class="tool-header">
+                    <span class="tool-title">AI models</span>
+                </div>
+                <div class="field-hint" style="margin:0 0 0.6rem;">
+                    Which model the Chat tab and <strong>Ask AI</strong> on a timeline cue use. A faster model answers sooner;
+                    a more capable one picks and makes better looks. Leave a box empty to use the one from <code>.env</code>.
+                    Any model ID your provider accepts works; the list only suggests some.
+                </div>
+                <div id="aiModelsBody"><p class="empty-state">Loading…</p></div>
+                <div id="aiModelsResult" class="result-bar"></div>
+            </div>
+
             <div class="tool-panel span-2" data-eyebrow="journalctl">
                 <div class="tool-header">
                     <span class="tool-title">Service logs</span>
@@ -3505,7 +3538,7 @@
             else if (tabName === 'audio')  initAudio();
             else if (tabName === 'midi')   initMidi();
             else if (tabName === 'tools') { populateToolsGroupSelects(); loadEffects(); }
-            else if (tabName === 'diag')  { loadPreshow(); loadSnapshots(); loadSystemInfo(); loadResponseTimes(0); loadIntegrity(); loadSystemChecks(); loadVersion(); loadRfSettings(); loadWorkspaces(); loadOscStatus(); loadChatToolSettings(); }
+            else if (tabName === 'diag')  { loadPreshow(); loadSnapshots(); loadSystemInfo(); loadResponseTimes(0); loadIntegrity(); loadSystemChecks(); loadVersion(); loadRfSettings(); loadWorkspaces(); loadOscStatus(); loadChatToolSettings(); loadAiModels(); }
             else if (tabName === 'chat')  { renderChatHistory(); loadConversations(); loadChatToolsBadge(); }
             if (tabName === 'diag') startOscPolling(); else stopOscPolling();
 
@@ -7167,7 +7200,8 @@
                         title="Move this cue to the strongest moment in the music within 6 s: a drop, pull-back, build or change in the sound. Type a rough time first (about 11:25), then snap.">Snap to the music</button>` : ''}
                     <button class="btn-secondary btn-tiny" onclick="timelineDuplicate()" title="Duplicate (⌘/Ctrl D)">Duplicate</button>
                     <button class="btn-danger btn-tiny" onclick="timelineDelete()" title="Delete (Delete or Backspace)">Delete</button>
-                </div>`;
+                </div>
+                ${tlAskHtml(cue)}`;
             if (kind === 'chase') populateChaseDropdown('tlInsValue', cue.parameters.chase || '');
             swatchPickersUpgrade(box);
         }
@@ -7213,6 +7247,166 @@
             if (r.error) { tlSetStatus(r.error, true); return; }
             tl.cursorMs = r.hit.ms; tlRender();
             tlSetStatus(`Cursor on ${r.text} at ${tlFormat(r.hit.ms)}. + Cue at cursor adds one there.`);
+        }
+
+        /* ── Ask AI to change this cue ──
+           The request goes to /api/cue_lists/<id>/cues/<n>/suggest_edit with
+           the unsaved cues and what the music does there (AudioCues
+           .songContextAt). The answer is a proposal: shown as a diff, it
+           changes nothing until Apply, which is one ordinary edit (one undo
+           step). Preview shows it on the virtual rig only. */
+        function tlAskHtml(cue) {
+            const ask = tl.ask && tl.ask.key === cue.key ? tl.ask : null;
+            const busy = ask && ask.busy;
+            const prompt = ask ? ask.prompt : '';
+            let out = '';
+            if (ask && ask.error) out = `<p class="tl-ask-error" role="alert">${escHtml(ask.error)}</p>`;
+            if (ask && ask.result) {
+                const r = ask.result;
+                const rows = r.changes.length
+                    ? r.changes.map(c => `<dt>${escHtml(c.label)}</dt><dd class="was">${escHtml(c.before || '—')}</dd><dd class="arrow" aria-label="becomes">→</dd><dd class="now">${escHtml(c.after || '—')}</dd>`).join('')
+                    : '';
+                const made = (r.created || []).length
+                    ? `<p>Made ${r.created.map(c => `${escHtml(c.kind)} <strong>${escHtml(c.name)}</strong>`).join(', ')}. ${r.created.length === 1 ? 'It stays' : 'They stay'} even if you discard this.</p>`
+                    : '';
+                const secs = (r.elapsed_ms / 1000).toFixed(1);
+                out = `<div class="tl-ask-proposal" aria-live="polite">
+                        ${r.summary ? `<p>${escHtml(r.summary)}</p>` : ''}
+                        ${rows ? `<dl class="tl-ask-diff">${rows}</dl>` : '<p>The AI kept the cue as it is.</p>'}
+                        ${made}
+                        <div class="tl-inspector-actions">
+                            <button class="btn-primary btn-tiny" onclick="timelineAskApply()" ${rows ? '' : 'disabled'}>Apply</button>
+                            <button class="btn-secondary btn-tiny" onclick="timelineAskPreview()" aria-pressed="${ask.preview ? 'true' : 'false'}"
+                                title="Show the proposal on the virtual rig. The real lights don't change.">${ask.preview ? 'Previewing on the virtual rig' : 'Preview on the virtual rig'}</button>
+                            <button class="btn-ghost btn-tiny" onclick="timelineAskDiscard()">Discard</button>
+                        </div>
+                        <p class="tl-ask-meta">${escHtml(r.provider || '')} ${escHtml(r.model || '')} · ${r.rounds} round${r.rounds === 1 ? '' : 's'} · ${secs} s</p>
+                    </div>`;
+            }
+            return `<div class="tl-ask">
+                    <label class="field-label" for="tlAskPrompt">Ask AI to change this cue</label>
+                    <div class="tl-ask-row">
+                        <input id="tlAskPrompt" class="field-input" maxlength="1000" value="${escHtml(prompt)}" ${busy ? 'disabled' : ''}
+                            placeholder="colder and sudden on the strings · a slow red pulse · fade in over the build"
+                            oninput="tlAskDraft(this.value)" onkeydown="if (event.key === 'Enter') { event.preventDefault(); timelineAskAI(); }">
+                        <button class="btn-secondary btn-tiny" onclick="timelineAskAI()" ${busy ? 'disabled' : ''}>${busy ? 'Asking…' : 'Ask AI'}</button>
+                    </div>
+                    <div class="ct-presets tl-ask-source" role="group" aria-label="Where the change can come from">
+                        ${TL_ASK_SOURCES.map(([key, label, tip]) => `<button class="btn-secondary btn-tiny" aria-pressed="${tlAskSource() === key}"
+                            title="${escHtml(tip)}" onclick="timelineAskSource('${key}')" ${busy ? 'disabled' : ''}>${escHtml(label)}</button>`).join('')}
+                    </div>
+                    ${out}
+                </div>`;
+        }
+
+        const TL_ASK_SOURCES = [
+            ['existing', 'Use what we have', 'Pick from the scenes, palettes, effects and chases you already have. Makes nothing new.'],
+            ['new', 'Make something new', 'Make a new palette or effect for this cue, even if something close exists.'],
+            ['any', 'Either', 'Let the AI decide: what you have when it fits, something new when nothing does.'],
+        ];
+        function tlAskSource() {
+            const v = localStorage.getItem('tlAskSource');
+            return TL_ASK_SOURCES.some(s => s[0] === v) ? v : 'any';
+        }
+        function timelineAskSource(key) { localStorage.setItem('tlAskSource', key); tlRenderInspector(); }
+
+        // The typed request survives the inspector redrawing.
+        function tlAskDraft(text) {
+            const cue = tlSelectedOne(); if (!cue) return;
+            if (!tl.ask || tl.ask.key !== cue.key) tl.ask = { key: cue.key };
+            tl.ask.prompt = text;
+        }
+
+        function tlAskSong(cue) {
+            if (!window.AudioCues || !AudioCues.songContextAt || !tlSugSource()) return null;
+            try { const a = tlSugAnalyse(); return a ? AudioCues.songContextAt(a.result, cue.at_ms) : null; }
+            catch (e) { return null; }
+        }
+
+        async function timelineAskAI() {
+            const cue = tlSelectedOne(); if (!cue) return;
+            const input = document.getElementById('tlAskPrompt');
+            const prompt = (input ? input.value : '').trim();
+            if (!prompt) { tlSetStatus('Say what you want the cue to do, e.g. "colder and sudden".', true); if (input) input.focus(); return; }
+            const sorted = tlSorted();
+            const index = sorted.indexOf(cue);
+            const ed = tl;
+            tl.ask = { key: cue.key, prompt, busy: true, base: JSON.stringify(tlToApi(cue)) };
+            tlRenderInspector();
+            tlSetStatus('Asking the AI… nothing changes until you apply it.');
+            let data;
+            try {
+                const r = await fetch(`/api/cue_lists/${tl.id}/cues/${index}/suggest_edit`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ prompt, source: tlAskSource(), cues: sorted.map(tlToApi), song: tlAskSong(cue) }),
+                });
+                data = await r.json().catch(() => ({ success: false, error: `HTTP ${r.status}` }));
+            } catch (e) { data = { success: false, error: e.message }; }
+            if (tl !== ed || !tl.ask || tl.ask.key !== cue.key) return;
+            tl.ask.busy = false;
+            if (!data.success) {
+                tl.ask.error = data.error || 'The AI request failed.';
+                tlSetStatus('');
+            } else {
+                tl.ask.result = data;
+                tlSetStatus(data.changes.length ? 'Proposal ready: Apply keeps it as one undo step.' : 'The AI kept the cue as it is.');
+                if ((data.created || []).length) { loadPalettes(); fetch('/api/effects').then(x => x.json()).then(d => { tlEffects = d.effects || []; }).catch(() => {}); }
+            }
+            tlRenderInspector();
+        }
+
+        function tlAskCue() {
+            if (!tl || !tl.ask || !tl.ask.result) return null;
+            const cue = tl.cues.find(c => c.key === tl.ask.key);
+            return cue || null;
+        }
+
+        // The timeline with the proposal in place of its cue, for the virtual rig.
+        function tlAskPreviewCues() {
+            const cue = tlAskCue();
+            if (!cue || !tl.ask.preview || !tl.selected.has(cue.key)) return tlSorted();
+            const p = tl.ask.result.cue;
+            return tlSorted().map(c => c === cue ? { ...c, at_ms: p.at_ms, action: p.action, parameters: { ...(p.parameters || {}) }, groups: p.groups || null } : c)
+                .sort((a, b) => a.at_ms - b.at_ms);
+        }
+
+        function timelineAskApply() {
+            const cue = tlAskCue();
+            if (!cue) { tlSetStatus('That cue is gone; ask again.', true); return; }
+            const p = tl.ask.result.cue;
+            const changedSince = JSON.stringify(tlToApi(cue)) !== tl.ask.base;
+            cue.at_ms = p.at_ms; cue.action = p.action; cue.parameters = { ...(p.parameters || {}) }; cue.groups = p.groups || null;
+            tl.errorKeys.delete(cue.key);
+            tl.ask = null;
+            tlChanged();
+            tlRenderInspector();
+            if (rp.open) rigPreviewRefresh(true);
+            tlSetStatus(`Applied${changedSince ? ' (over the edits you made while it was asking)' : ''}. ⌘/Ctrl Z undoes it; Save keeps it.`);
+        }
+
+        function timelineAskPreview() {
+            const cue = tlAskCue(); if (!cue) return;
+            tl.ask.preview = !tl.ask.preview;
+            if (tl.ask.preview) {
+                if (!rp.open) rigPreviewOpen(tlPreviewSource());
+                tl.cursorMs = tl.ask.result.cue.at_ms; tlRender();
+                rigPreviewRefresh(true);
+                rigPreviewFollow(tl.ask.result.cue.at_ms);
+                tlSetStatus('Showing the proposal on the virtual rig. The real lights stay as they are.');
+            } else {
+                if (rp.open) rigPreviewRefresh(true);
+                tlSetStatus('');
+            }
+            tlRenderInspector();
+        }
+
+        function timelineAskDiscard() {
+            if (!tl || !tl.ask) return;
+            const wasPreview = tl.ask.preview;
+            tl.ask = { key: tl.ask.key, prompt: tl.ask.prompt };
+            if (wasPreview && rp.open) rigPreviewRefresh(true);
+            tlRenderInspector();
+            tlSetStatus('Discarded. The cue is unchanged.');
         }
 
         function timelineEditTime(input) {
@@ -8466,7 +8660,7 @@
             return {
                 kind: 'timeline', button: 'tlVirtual',
                 label: () => (tl ? tl.name : ''),
-                cues: () => (tl ? tlSorted().map(tlToApi) : []),
+                cues: () => (tl ? tlAskPreviewCues().map(tlToApi) : []),
                 // #200 suggestions: [{ cues, accepted }]; skipped ones stay out.
                 suggested: () => {
                     if (!tl || !Array.isArray(tl.suggest) || !tl.suggest.length) return null;
@@ -10382,6 +10576,51 @@
         function scrollToChatTools() {
             const panel = document.getElementById('chatToolsPanel');
             if (panel) panel.scrollIntoView({ block: 'start' });
+        }
+
+        /* ── AI models setting: per provider, Chat and Ask AI on a cue ── */
+        async function loadAiModels() {
+            const box = document.getElementById('aiModelsBody');
+            try {
+                const view = await fetch('/api/ai/models').then(r => r.json());
+                if (!view.success) throw new Error(view.error || 'failed');
+                renderAiModels(view);
+            } catch (e) { box.innerHTML = `<p class="empty-state">Could not load the AI models: ${escHtml(e.message)}</p>`; }
+        }
+
+        function renderAiModels(view) {
+            const box = document.getElementById('aiModelsBody');
+            if (!view.providers.length) {
+                box.innerHTML = `<p class="empty-state">The AI provider is ${escHtml(view.provider)}. Chat tools and Ask AI need Anthropic or OpenAI (AI_PROVIDER in .env).</p>`;
+                return;
+            }
+            box.innerHTML = view.providers.map(p => {
+                const list = `amList-${p.provider}`;
+                const opts = p.suggestions.map(s => `<option value="${escHtml(s.id)}">${escHtml(s.note)}</option>`).join('');
+                const fields = p.uses.map(u => `<div>
+                        <label class="field-label" for="am-${p.provider}-${u.purpose}">${escHtml(u.label)}</label>
+                        <input id="am-${p.provider}-${u.purpose}" class="field-input" list="${list}" value="${escHtml(u.saved)}"
+                            placeholder="${escHtml(u.default)}" data-provider="${p.provider}" data-purpose="${u.purpose}" spellcheck="false" autocomplete="off">
+                        <div class="am-default">Now: <strong>${escHtml(u.model)}</strong>${u.saved ? '' : ` (from .env${u.env ? `; ${escHtml(u.env)} there sets this one alone` : ''})`}</div>
+                    </div>`).join('');
+                return `<datalist id="${list}">${opts}</datalist>
+                    <div class="am-grid"><span class="am-provider">${escHtml(p.provider)}</span>${fields}</div>`;
+            }).join('') + `<div class="tl-inspector-actions"><button class="btn-secondary btn-tiny" onclick="saveAiModels()">Save models</button></div>`;
+        }
+
+        async function saveAiModels() {
+            const body = {};
+            document.querySelectorAll('#aiModelsBody input[data-provider]').forEach(i => {
+                (body[i.dataset.provider] = body[i.dataset.provider] || {})[i.dataset.purpose] = i.value.trim();
+            });
+            const out = document.getElementById('aiModelsResult');
+            try {
+                const r = await fetch('/api/ai/models', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+                const view = await r.json();
+                if (!view.success) { out.textContent = view.error || 'Save failed'; out.className = 'result-bar err'; return; }
+                renderAiModels(view);
+                out.textContent = 'Saved. The next Chat message and Ask AI request use these.'; out.className = 'result-bar ok';
+            } catch (e) { out.textContent = 'Save failed: ' + e.message; out.className = 'result-bar err'; }
         }
 
         async function loadChatToolSettings() {
