@@ -34,6 +34,8 @@
             --signal-red-deep: #5c1818;
             --signal-red-text: var(--signal-red-text);        /* text on --signal-red-deep */
             --signal-red-text-dim: rgba(255, 214, 214, 0.5);
+            --mark:     #facc15;           /* rehearsal notes, as on the timeline */
+            --mark-faint: rgba(250, 204, 21, 0.12);
             --signal-green-text: var(--signal-green-text);      /* text on --signal-green-deep */
             --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
             --font-mono: "Geist Mono", ui-monospace, "SF Mono", monospace;
@@ -201,6 +203,35 @@
         .pick span { color: var(--text-60); font-size: 0.9375rem; }
         .pick:active { background: var(--ink-3); }
 
+        /* ── Rehearsal notes: drop one at the playback time, see them on the bar ── */
+        .note-btn {
+            min-height: 44px; padding: 0 14px; border: 1px solid var(--mark); color: var(--mark);
+            font-size: 0.9375rem; white-space: nowrap; flex: none;
+        }
+        .note-btn:disabled { border-color: var(--rule); color: var(--text-40); cursor: not-allowed; }
+        .note-btn:active:not(:disabled) { background: var(--mark-faint); }
+        .cues { position: relative; }
+        .note-sheet {
+            position: absolute; top: 0; left: 0; right: 0; z-index: 5; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+            display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 8px;
+            padding: 8px 10px; background: var(--ink-2); border: 1px solid var(--mark);
+        }
+        .note-sheet b { color: var(--mark); font-family: var(--font-mono); font-weight: 600; }
+        .note-sheet input {
+            width: 100%; min-width: 0; min-height: 44px; padding: 0 12px; font: inherit; font-size: 1rem;
+            color: var(--text); background: var(--ink); border: 1px solid var(--rule);
+            -webkit-user-select: text; user-select: text;
+        }
+        .note-sheet input:focus { outline: 2px solid var(--mark); outline-offset: 0; }
+        .note-sheet button { min-height: 44px; min-width: 44px; padding: 0 12px; border: 1px solid var(--rule); color: var(--text-60); }
+        .fade-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; }
+        .fade-row .fade-label { margin-top: 0; }
+        .note-sheet .note-save { border-color: var(--mark); color: var(--mark); }
+        .fade-track { position: relative; }
+        .mark-ticks { position: absolute; inset: -5px 0; pointer-events: none; }
+        .mark-tick { position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -1px; background: var(--mark); }
+        .mark-here { margin-top: 6px; font-size: 1rem; color: var(--mark); min-height: 1.4em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .mark-here:empty { display: none; }
         .keepawake { position: fixed; width: 1px; height: 1px; opacity: 0.01; pointer-events: none; left: 0; bottom: 0; }
 
         /* Portrait / phone: stack the columns. */
@@ -237,6 +268,8 @@
             .go { min-height: 112px; font-size: 3.5rem; }
             .back, .black { min-height: 60px; }
             .banner { padding: 10px 14px; font-size: 1.0625rem; }
+            .mark-here { display: none; }
+            .fade-row { margin-top: 6px; }
         }
     </style>
 </head>
@@ -254,12 +287,24 @@
 
     <div class="main" id="main" hidden>
         <div class="cues">
+            <!-- Floats over the top of the Now card: it never pushes GO or Blackout off a phone screen. -->
+            <form class="note-sheet" id="noteSheet" hidden autocomplete="off">
+                <b id="noteAt" title="Where the note landed"></b>
+                <input id="noteText" type="text" maxlength="280" placeholder="What needs fixing? (optional)" aria-label="Rehearsal note" enterkeyhint="done">
+                <button type="submit" class="note-save">Save</button>
+                <button type="button" id="noteSkip" aria-label="Close; add the text later on the timeline" title="Close; add the text later on the timeline">✕</button>
+            </form>
             <section class="cue now" aria-live="polite">
                 <div class="cue-kicker"><span>Now</span><span id="nowPos"></span></div>
                 <div id="nowBody"></div>
                 <div class="fade">
-                    <div class="fade-track"><div class="fade-fill" id="fadeFill"></div></div>
-                    <div class="fade-label" id="fadeLabel"></div>
+                    <div class="fade-track"><div class="fade-fill" id="fadeFill"></div><div class="mark-ticks" id="markTicks" aria-hidden="true"></div></div>
+                    <div class="fade-row">
+                        <div class="fade-label" id="fadeLabel"></div>
+                        <button class="note-btn" id="noteBtn" hidden aria-keyshortcuts="M"
+                                title="Drop a rehearsal note at this moment of the run (M). It shows on the timeline to fix later; it never changes a cue.">⚑ Mark</button>
+                    </div>
+                    <div class="mark-here" id="markHere" aria-live="polite"></div>
                 </div>
             </section>
             <section class="cue next">
@@ -288,6 +333,7 @@
 <video class="keepawake" id="keepAwake" src="/static/show/keepawake.mp4" muted playsinline loop preload="auto" aria-hidden="true"></video>
 
 <script src="/static/js/show_upcoming.js"></script>
+<script src="/static/js/rehearsal_marks.js"></script>
 <script>
 (() => {
     const SU = window.ShowUpcoming;
@@ -445,8 +491,9 @@
         chosen.name = cl.name;
         const before = listSig();
         listState = { cues: [...cl.cues].sort((a, b) => a.at_ms - b.at_ms), runtime: cl.runtime || { running: false },
-                      duration_ms: cl.duration_ms || 0, at: performance.now() };
+                      duration_ms: cl.duration_ms || 0, at: performance.now(), marks: cl.marks || [] };
         if (listSig() !== before) render();
+        renderMarks();
     }
 
     const listSig = () => listState ? JSON.stringify([listState.runtime.running, listState.runtime.paused,
@@ -550,6 +597,7 @@
             const status = !ls.runtime.running ? 'Stopped' : ls.runtime.paused ? 'Paused' : (nxt ? `next in ${clock(nxt.at_ms - ms)}` : 'Last cue');
             $('fadeLabel').textContent = `${clock(ms)} / ${clock(dur)} · ${status}${ls.runtime.external ? ' · following OSC time' : ''}`;
             setCountdown(nxt ? SU.countdown(nxt.at_ms - ms) : '');
+            renderMarkHere(ms);
             if (listSig() !== lastListTick) { lastListTick = listSig(); renderList(); return; }
             if (ls.runtime.running && !ls.runtime.paused) raf = requestAnimationFrame(tick);
         };
@@ -693,6 +741,9 @@
     }
 
     function renderControls() {
+        const nb = $('noteBtn');
+        nb.hidden = !isList();
+        nb.disabled = !isList() || connected !== true || !listState || !listState.runtime.running;
         if (isList()) {
             const rt = listState ? listState.runtime : { running: false };
             const go = $('goBtn');
@@ -764,6 +815,10 @@
 
     // Bluetooth page-turner pedals and keyboards: they send these keys.
     document.addEventListener('keydown', (e) => {
+        if (e.target && e.target.id === 'noteText') return;   // typing a rehearsal note
+        if ((e.key === 'm' || e.key === 'M') && !e.metaKey && !e.ctrlKey && !e.altKey) {
+            e.preventDefault(); if (!e.repeat) dropNote(true); return;
+        }
         const goKeys = [' ', 'Enter', 'PageDown', 'ArrowRight', 'ArrowDown'];
         const backKeys = ['PageUp', 'ArrowLeft', 'ArrowUp'];
         // Enter/Space on another focused button (a picker card, Dismiss)
@@ -774,6 +829,82 @@
         else if (backKeys.includes(e.key)) { e.preventDefault(); if (!e.repeat) back(); }
     });
 
+    // ── Rehearsal notes (rehearsal_marks.js, /api/cue_lists/<id>/marks) ──
+    // One tap marks this moment of the run; the note is optional, now or
+    // later in the timeline editor. Nothing here changes a cue.
+    let lastMarksSig = '';
+    let noteFor = null;              // {id, list} of the marker the sheet is editing
+    let noteTimer = null;
+    function renderMarks() {
+        const ls = listState;
+        const marks = isList() && ls ? ls.marks : [];
+        const dur = ls ? (ls.duration_ms || (ls.cues.length ? ls.cues[ls.cues.length - 1].at_ms : 0)) : 0;
+        const sig = JSON.stringify([marks, dur]);
+        if (sig === lastMarksSig) return;
+        lastMarksSig = sig;
+        $('markTicks').innerHTML = RehearsalMarks.positions(marks, dur)
+            .map(p => `<span class="mark-tick" style="left:${p.pct}%" title="${esc(p.note)}"></span>`).join('');
+        const c = RehearsalMarks.counts(marks);
+        $('noteBtn').textContent = c.open ? `⚑ Mark · ${c.open}` : '⚑ Mark';
+        renderMarkHere(listElapsed());
+    }
+    let lastHere = '';
+    function renderMarkHere(ms) {
+        const ls = listState;
+        const m = isList() && ls && ls.runtime.running ? RehearsalMarks.justPassed(ls.marks || [], ms) : null;
+        const text = m ? `⚑ Noted at ${RehearsalMarks.clock(m.at_ms, true)}${m.note ? ': ' + m.note : ''}` : '';
+        if (text === lastHere) return;
+        lastHere = text;
+        $('markHere').textContent = text;
+    }
+    async function dropNote(fromKey) {
+        if ($('noteBtn').hidden || $('noteBtn').disabled) return;
+        const list = chosen.id;
+        const at = Math.round(listElapsed());
+        try {
+            const r = await api(`/api/cue_lists/${encodeURIComponent(list)}/marks`, { method: 'POST', body: JSON.stringify({ at_ms: at }) }, 3000);
+            if (!r.ok) { say(r.body.error || 'Couldn’t drop the note'); return; }
+            const mark = r.body.mark;
+            if (listState && isList() && chosen.id === list) { listState.marks = [...(listState.marks || []), mark]; renderMarks(); }
+            openNoteSheet(list, mark, fromKey);
+        } catch { say('No answer from the lights. No note was dropped.'); }
+    }
+    function openNoteSheet(list, mark, focus) {
+        noteFor = { id: mark.id, list };
+        $('noteAt').textContent = RehearsalMarks.clock(mark.at_ms);
+        $('noteText').value = '';
+        $('noteSheet').hidden = false;
+        // A tap doesn't pop the keyboard over GO; the sheet waits, then goes.
+        if (focus) $('noteText').focus();
+        armNoteTimer();
+    }
+    function armNoteTimer() {
+        clearTimeout(noteTimer);
+        noteTimer = setTimeout(() => { if (document.activeElement !== $('noteText') && !$('noteText').value) closeNoteSheet(); }, 15000);
+    }
+    function closeNoteSheet() {
+        clearTimeout(noteTimer);
+        noteFor = null;
+        $('noteSheet').hidden = true;
+        if (document.activeElement === $('noteText')) $('noteText').blur();
+    }
+    async function saveNote() {
+        const target = noteFor;
+        const text = $('noteText').value.trim();
+        closeNoteSheet();
+        if (!target || !text) return;
+        try {
+            const r = await api(`/api/cue_lists/${encodeURIComponent(target.list)}/marks/${target.id}`,
+                { method: 'PATCH', body: JSON.stringify({ note: text }) }, 3000);
+            if (!r.ok) { say(r.body.error || 'Couldn’t save the note'); return; }
+            if (listState && listState.marks) { listState.marks = listState.marks.map(m => m.id === target.id ? r.body.mark : m); renderMarks(); }
+        } catch { say('No answer from the lights. The note has no text yet; add it on the timeline.'); }
+    }
+    $('noteBtn').onclick = (e) => { e.currentTarget.blur(); dropNote(false); };
+    $('noteSheet').onsubmit = (e) => { e.preventDefault(); saveNote(); };
+    $('noteSkip').onclick = () => closeNoteSheet();
+    $('noteText').addEventListener('input', armNoteTimer);
+    $('noteText').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); closeNoteSheet(); } });
     // ── Hold to act ──
     function holdable(el, ms, done) {
         let start = 0, frame = 0;
@@ -812,7 +943,7 @@
         ['pointerup', 'pointerleave', 'pointercancel'].forEach(t => el.addEventListener(t, () => { if (start) stop(); }));
     }
     holdable($('exitBtn'), 1500, () => { location.href = '/'; });
-    holdable($('changeBtn'), 1500, () => { pickedHere = true; chosen = null; listState = null; store.set(null); lastSig = ''; showPicker(); });
+    holdable($('changeBtn'), 1500, () => { pickedHere = true; chosen = null; listState = null; store.set(null); lastSig = ''; closeNoteSheet(); renderMarks(); renderControls(); showPicker(); });
 
     // ── Keep the screen on ──
     let wakeLock = null;

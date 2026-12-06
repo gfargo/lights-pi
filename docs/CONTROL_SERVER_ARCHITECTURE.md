@@ -319,6 +319,10 @@ on the SlimPAR Pro W when asked for "soft warm light".
 | GET | `/api/cue_lists/<id>/waveform` | Waveform peaks for the timeline (stored browser-decoded peaks, else a WAV in `~/.qlcplus/audio`) |
 | PUT | `/api/cue_lists/<id>/waveform` | Store peaks the browser decoded from the show's audio, and the file name |
 | DELETE | `/api/cue_lists/<id>/waveform` | Detach the audio (drops the stored peaks) |
+| GET | `/api/cue_lists/<id>/marks` | Rehearsal notes on the list: markers at a time with an optional note, `resolved` flag, in time order, plus open/done counts. Also returned as `marks` by `GET /api/cue_lists/<id>` (Show mode reads them there) |
+| POST | `/api/cue_lists/<id>/marks` | Drop a note: `at_ms` and optional `note` (one line, 280 chars). Without `at_ms` it lands at the running list's playback position; 400 when the list isn't running |
+| PATCH/DELETE | `/api/cue_lists/<id>/marks/<mark_id>` | Change a note's text, `resolved` or `at_ms` / delete it |
+| DELETE | `/api/cue_lists/<id>/marks/resolved` | Delete every resolved note on the list. Notes live in `~/.qlcplus/rehearsal_marks.json` (`rehearsal_marks.py`), apart from the cues: they never change a cue, saving the cues never drops them, deleting the list does |
 | GET | `/api/cue_stacks` | Cue stacks (#140) and the active stack's state |
 | GET | `/api/cue_stacks/active` | Active stack: current and next cue, running fade, follow, blackout flag |
 | GET | `/show` | Show mode (#141): locked full-screen page for running a cue stack (`templates/show.html`) |

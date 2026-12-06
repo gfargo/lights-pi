@@ -117,6 +117,7 @@
         switch (lower(k)) {
             case 'f': return { action: 'zoom-fit' };
             case 'n': return { action: 'add-cue' };
+            case 'm': return { action: 'add-marker' };
             case 'v': return { action: 'toggle-rig' };
             case 'p': return ctx.selection === 1 ? { action: 'preview-cue' } : null;
         }
@@ -173,6 +174,7 @@
         ['[ ]', 'Previous / next cue'],
         ['Home End', 'Cursor to the start / end'],
         ['N', 'New cue at the cursor'],
+        ['M', 'Drop a rehearsal marker: at the playhead while the list runs, else at the cursor'],
         ['P', 'Preview the selected cue'],
         ['Delete', 'Delete the selected cues'],
         ['⌘/Ctrl D', 'Duplicate the selected cues'],

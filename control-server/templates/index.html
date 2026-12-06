@@ -65,6 +65,10 @@
             --suggest:       var(--arc-cyan);
             --suggest-soft:  color-mix(in srgb, var(--arc-cyan) 45%, transparent);
             --suggest-faint: color-mix(in srgb, var(--arc-cyan) 12%, transparent);
+            /* Rehearsal markers: notes dropped during a run (flags on the timeline, dots in Show mode) */
+            --mark:          var(--signal-amber);
+            --mark-soft:     color-mix(in srgb, var(--signal-amber) 45%, transparent);
+            --mark-faint:    color-mix(in srgb, var(--signal-amber) 12%, transparent);
 
             /* ── Signal colours (semantic, status only) ── */
             --signal-green:  #4ade80;
@@ -1000,7 +1004,7 @@
         .tl-keys dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 0.75rem; margin: 0.5rem 0 0; }
         .tl-keys dt { white-space: nowrap; }
         .tl-keys dd { margin: 0; }
-        .tl-keys kbd, .tl-inspector kbd, .tl-menu kbd { font: inherit; font-size: 0.85em; padding: 0 0.35em; border: 1px solid var(--rule-strong); border-radius: 3px; color: var(--paper); }
+        .tl-keys kbd, .tl-inspector kbd, .tl-menu kbd, .tl-markpanel kbd { font: inherit; font-size: 0.85em; padding: 0 0.35em; border: 1px solid var(--rule-strong); border-radius: 3px; color: var(--paper); }
         .tl-menu button:has(kbd) { display: flex; align-items: center; justify-content: space-between; gap: 1.5rem; }
         .tl-menu kbd { color: var(--paper-60); }
         .tl-inspector {
@@ -1038,6 +1042,48 @@
         .tl-menu button { background: none; border: none; color: var(--paper); text-align: left; min-height: var(--hit); padding: 0 1rem; font-size: var(--fs-body); }
         .tl-menu button:hover, .tl-menu button:focus-visible { background: var(--ink-3); }
         .tl-menu button.danger:hover { color: var(--signal-red); }
+
+        /* Rehearsal markers: flags in the ruler band, above the waveform; a line down to the cues */
+        .tl-marks { position: absolute; left: 0; right: 0; top: 0; height: 0; z-index: 6; }
+        .tl-flag {
+            position: absolute; top: 1px; height: 22px; min-width: 18px; min-height: 0; margin-left: -1px;
+            padding: 0 0.3rem 0 0.35rem; display: flex; align-items: center; gap: 0.25rem; max-width: 12rem;
+            background: var(--mark-faint); border: 0; border-left: 2px solid var(--mark); color: var(--mark);
+            font-size: var(--fs-meta); line-height: 1; white-space: nowrap; cursor: pointer;
+        }
+        .tl-flag > span { overflow: hidden; text-overflow: ellipsis; }
+        .tl-flag::after {
+            content: ""; position: absolute; left: -2px; top: 100%; height: 152px;
+            border-left: 1px dashed var(--mark-soft); pointer-events: none;
+        }
+        .tl-flag.resolved { color: var(--paper-50); border-left-color: var(--paper-30); background: transparent; }
+        .tl-flag.resolved::after { border-left-color: var(--rule-strong); }
+        .tl-flag.active, .tl-flag:hover, .tl-flag:focus-visible { background: var(--mark); color: var(--ink); z-index: 1; }
+        .tl-flag:focus-visible { outline: 2px solid var(--mark); outline-offset: 1px; }
+        .tl-markpanel { margin: 0.25rem 0 0.75rem; border: 1px solid var(--rule-strong); background: var(--ink-1); }
+        .tl-markpanel > summary {
+            display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; padding: 0.5rem 0.75rem;
+            cursor: pointer; font-size: var(--fs-small); color: var(--paper-80); list-style: none;
+        }
+        .tl-markpanel > summary::-webkit-details-marker { display: none; }
+        .tl-markpanel > summary::before { content: "▸"; color: var(--paper-50); }
+        .tl-markpanel[open] > summary::before { content: "▾"; }
+        .tl-markpanel .tl-mark-title { color: var(--mark); font-weight: 600; }
+        .tl-markpanel .tl-mark-tools { margin-left: auto; display: flex; gap: 0.5rem; align-items: center; }
+        .tl-markpanel .tl-mark-tools label { font-size: var(--fs-meta); color: var(--paper-60); display: inline-flex; gap: 0.3rem; align-items: center; }
+        .tl-marklist { list-style: none; margin: 0; padding: 0 0.5rem 0.5rem; display: grid; gap: 0.35rem; max-height: 18rem; overflow-y: auto; }
+        .tl-marklist .empty-state { padding: 0.25rem 0.25rem 0.5rem; font-size: var(--fs-small); color: var(--paper-60); }
+        .tl-markrow { display: grid; grid-template-columns: auto 1fr auto auto; gap: 0.4rem; align-items: center; }
+        .tl-markrow .tl-mark-at { font-family: var(--font-mono); color: var(--mark); min-width: 6.5ch; justify-content: flex-start; }
+        .tl-markrow .field-input { min-height: 36px; padding-top: 0.25rem; padding-bottom: 0.25rem; }
+        .tl-markrow.resolved .tl-mark-at { color: var(--paper-50); }
+        .tl-markrow.resolved .field-input { color: var(--paper-50); text-decoration: line-through; }
+        .tl-markrow.active { outline: 1px solid var(--mark-soft); outline-offset: 2px; }
+        @media (max-width: 560px) {
+            .tl-markrow { grid-template-columns: auto 1fr auto; }
+            .tl-markrow .field-input { grid-column: 1 / -1; grid-row: 2; }
+            .tl-markpanel .tl-mark-tools { margin-left: 0; width: 100%; }
+        }
 
         /* Suggested cues (from the audio), shown but not yet added */
         .tl-content.has-suggest { height: 228px; }
@@ -2636,6 +2682,8 @@
                     </div>
                     <div class="tl-group">
                         <button class="btn-secondary btn-tiny" onclick="timelineAddCue()" title="Add a cue at the cursor (N)" aria-keyshortcuts="N">+ Cue at cursor</button>
+                        <button id="tlMarkBtn" class="btn-secondary btn-tiny tl-markbtn" onclick="timelineDropMark()" aria-keyshortcuts="M"
+                                title="Drop a rehearsal note here (M): at the playhead while the list runs on the rig or the virtual rig plays, otherwise at the cursor. It never changes a cue.">⚑ Mark</button>
                         <button id="tlMusicSnapBtn" class="btn-ghost btn-tiny" onclick="timelineSnapCursor()" hidden
                                 title="Move the cursor to the strongest moment in the music within 6 s of it: a drop, pull-back, build or change in the sound">Find the change near the cursor</button>
                     </div>
@@ -2661,6 +2709,7 @@
                             <div id="tlLane" class="tl-lane"></div>
                             <div id="tlSuggest" class="tl-suggest" hidden aria-label="Suggested cues"></div>
                             <div id="tlEdge" class="tl-edge" hidden aria-hidden="true"><span class="tl-edge-tip"></span></div>
+                            <div id="tlMarks" class="tl-marks" role="group" aria-label="Rehearsal notes"></div>
                             <div id="tlCursor" class="tl-cursor" hidden></div>
                             <div id="tlPlayhead" class="tl-playhead" hidden></div>
                         </div>
@@ -2668,6 +2717,15 @@
                 </div>
                 <div id="tlSuggestBar" class="tl-suggest-bar" hidden></div>
                 <p id="tlStatus" class="tl-status" role="status"></p>
+                <details id="tlMarkPanel" class="tl-markpanel">
+                    <summary><span class="tl-mark-title">⚑ Rehearsal notes</span><span id="tlMarkSummary" class="hint"></span>
+                        <span class="tl-mark-tools">
+                            <label><input type="checkbox" id="tlMarkShowDone" onchange="tlRenderMarks()"> Show done</label>
+                            <button id="tlMarkClear" class="btn-ghost btn-tiny" onclick="event.preventDefault(); timelineClearResolvedMarks()" hidden>Delete done</button>
+                        </span>
+                    </summary>
+                    <ul id="tlMarkList" class="tl-marklist"></ul>
+                </details>
                 <p class="hint">Click or drag along the ruler or waveform to move the cursor. Tick <b>Preview on the rig</b> to see that moment on the lights too, and <b>♪ With music</b> to hear the song in this browser while the cues run on the rig. Drag a cue to re-time it; Shift-click to select several and move them together. Drag the edge between two cues to move just that change (on a touch screen, use the strip at either end of a cue); Alt/Option-drag it to set how long the scene or palette starting there fades in. Right-click or long-press a cue for more. Zoom with Ctrl/⌘ + scroll or a pinch.</p>
                 <details id="tlKeys" class="tl-keys">
                     <summary><kbd>Space</kbd> plays or pauses · <kbd>[</kbd> <kbd>]</kbd> step through cues · <kbd>?</kbd> all keyboard shortcuts</summary>
@@ -3567,6 +3625,7 @@
     <!-- Socket.IO client — served by flask-socketio at this path -->
     <script src="/static/js/audio_cues.js"></script>
     <script src="/static/js/timeline_keys.js"></script>
+    <script src="/static/js/rehearsal_marks.js"></script>
     <script src="/static/js/timeline_edges.js"></script>
     <script src="/static/js/music_sync.js"></script>
     <script src="/static/js/undo_history.js"></script>
@@ -7510,6 +7569,8 @@
                     dirty: false,
                     runtime: null,
                     errorKeys: new Set(),
+                    marks: data.cue_list.marks || [],
+                    markActive: null,
                 };
                 tl.cues = tl.saved.map(c => ({ ...c, parameters: { ...c.parameters } }));
                 tl.hist = UndoHistory.createHistory({ limit: 100 });
@@ -7527,6 +7588,8 @@
                 requestAnimationFrame(() => { if (tl && !tl.userZoomed) timelineFit(); });
                 tlRenderInspector();
                 tlPollRuntime();
+                tlMarksPollStart();
+                document.getElementById('tlMarkPanel').open = tl.marks.some(m => !m.resolved);
                 document.getElementById('tlScroller').focus({ preventScroll: true });
             } catch (e) { alert('Could not open the timeline: ' + e.message); }
         }
@@ -7560,6 +7623,7 @@
             rigPreviewClose();
             timelineCloseSuggest();
             tlMusicRelease();
+            tlMarksPollStop();
             tl = null;
             document.getElementById('cuelistEditor').hidden = true;
             document.getElementById('cuelistsList').hidden = false;
@@ -7714,6 +7778,7 @@
             document.getElementById('tlMeta').textContent = `${sorted.length} cue${sorted.length === 1 ? '' : 's'} · ${tlFormat(last)}`;
             tlPlaceTransport();
             tlRenderSuggest();
+            tlRenderMarks();
             tlDraw();
         }
 
@@ -8698,6 +8763,184 @@
 
         // The open timeline's playhead, from the Show tab's shared status
         // poll (it used to fetch the whole cue list every second).
+        /* ── Rehearsal notes (#marks) ──
+           Flags dropped during a run, with an optional note, to work through
+           afterwards. Stored per cue list on the server (/api/cue_lists/<id>/marks),
+           separate from the cues: dropping, editing or deleting one never
+           changes a cue or makes the timeline dirty. Show mode drops them too,
+           so an open timeline re-reads them every few seconds. */
+        let tlMarksTimer = null;
+        function tlMarksPollStart() { tlMarksPollStop(); tlMarksTimer = setInterval(tlMarksRefresh, 4000); }
+        function tlMarksPollStop() { clearInterval(tlMarksTimer); tlMarksTimer = null; }
+        function tlMarkTyping() {
+            const a = document.activeElement;
+            return !!(a && a.matches && a.matches('#tlMarkList input'));
+        }
+        async function tlMarksRefresh() {
+            if (!tl || document.hidden) return;
+            const id = tl.id;
+            try {
+                const d = await fetch(`/api/cue_lists/${id}/marks`, { cache: 'no-store' }).then(r => r.json());
+                if (!tl || tl.id !== id || !d.success) return;
+                if (JSON.stringify(d.marks) === JSON.stringify(tl.marks)) return;
+                const added = d.marks.filter(m => !tl.marks.some(x => x.id === m.id)).length;
+                tl.marks = d.marks;
+                tlRenderMarks();
+                if (added) tlSetStatus(`${added} new rehearsal note${added === 1 ? '' : 's'} from another screen.`);
+            } catch (e) { /* next round */ }
+        }
+        function tlMarkById(id) { return tl ? tl.marks.find(m => m.id === id) : null; }
+
+        function tlRenderMarks() {
+            if (!tl) return;
+            const showDone = document.getElementById('tlMarkShowDone').checked;
+            const list = RehearsalMarks.visible(tl.marks, showDone);
+            // Flags: a note's text runs up to the next flag, no further.
+            const xs = list.map(m => tlX(m.at_ms));
+            document.getElementById('tlMarks').innerHTML = list.map((m, i) => {
+                const t = RehearsalMarks.clock(m.at_ms);
+                const what = `${t}${m.note ? ': ' + m.note : ''}${m.resolved ? ' (done)' : ''}`;
+                const room = i + 1 < xs.length ? Math.max(18, xs[i + 1] - xs[i] - 3) : 192;
+                const cls = ['tl-flag'];
+                if (m.resolved) cls.push('resolved');
+                if (tl.markActive === m.id) cls.push('active');
+                return `<button type="button" class="${cls.join(' ')}" style="left:${xs[i]}px;max-width:${room}px" data-mark="${m.id}"
+                            onclick="timelineMarkJump(${m.id})" title="${escHtml(what)}" aria-label="Rehearsal note at ${escHtml(what)}">
+                        <span aria-hidden="true">⚑</span><span>${escHtml(m.note || '')}</span></button>`;
+            }).join('');
+            const c = RehearsalMarks.counts(tl.marks);
+            document.getElementById('tlMarkSummary').textContent = RehearsalMarks.summaryText(tl.marks);
+            document.getElementById('tlMarkClear').hidden = !c.resolved;
+            if (tlMarkTyping()) return;   // don't redraw the list under someone typing a note
+            document.getElementById('tlMarkList').innerHTML = list.length ? list.map(m => {
+                const t = RehearsalMarks.clock(m.at_ms);
+                const cls = ['tl-markrow'];
+                if (m.resolved) cls.push('resolved');
+                if (tl.markActive === m.id) cls.push('active');
+                return `<li class="${cls.join(' ')}" data-mark="${m.id}">
+                        <button type="button" class="btn-ghost btn-tiny tl-mark-at" onclick="timelineMarkJump(${m.id})" title="Move the cursor to ${t}">${t}</button>
+                        <input class="field-input" type="text" maxlength="280" value="${escHtml(m.note || '')}" placeholder="What needs fixing here?"
+                               aria-label="Note at ${t}" onchange="timelineMarkNote(${m.id}, this.value)" onkeydown="tlMarkNoteKey(event, ${m.id})">
+                        <button type="button" class="btn-ghost btn-tiny" onclick="timelineMarkResolve(${m.id})" aria-pressed="${!!m.resolved}"
+                                title="${m.resolved ? 'Open it again' : 'Mark it done: it greys out and drops off the timeline'}">${m.resolved ? '↺ Reopen' : '✓ Done'}</button>
+                        <button type="button" class="btn-ghost btn-tiny" onclick="timelineMarkDelete(${m.id})" aria-label="Delete the note at ${t}" title="Delete">✕</button>
+                    </li>`;
+            }).join('') : `<li class="empty-state">${tl.marks.length
+                ? 'Every note is done. Tick Show done to see them again.'
+                : 'None yet. During a run, press <kbd>M</kbd> or ⚑ Mark (here or in Show mode) to drop one at that moment.'}</li>`;
+        }
+
+        async function timelineDropMark(fromKey = false) {
+            if (!tl) return;
+            const at = RehearsalMarks.markTime({
+                liveMs: tl.runtime ? tlElapsed() : null,
+                virtualMs: rp.t, virtualPlaying: rp.open && rp.playing,
+                cursorMs: tl.cursorMs,
+            });
+            const id = tl.id;
+            try {
+                const r = await fetch(`/api/cue_lists/${id}/marks`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ at_ms: at.ms }),
+                });
+                const d = await r.json().catch(() => ({}));
+                if (!tl || tl.id !== id) return;
+                if (!d.success) { tlSetStatus(d.error || 'Could not drop the note.', true); return; }
+                tl.marks = [...tl.marks.filter(m => m.id !== d.mark.id), d.mark];
+                tl.markActive = d.mark.id;
+                document.getElementById('tlMarkPanel').open = true;
+                tlRenderMarks();
+                const where = { rig: 'at the playhead', virtual: 'on the virtual rig', cursor: 'at the cursor' }[at.source];
+                tlSetStatus(`Note dropped ${where}, ${RehearsalMarks.clock(at.ms)}. ${fromKey ? 'Type what needs fixing and press Enter, or Esc to leave it blank.' : 'Add what needs fixing below, now or later.'}`);
+                // From the keyboard the note field takes the keys until Enter or Esc; a tap leaves focus alone.
+                const input = document.querySelector(`#tlMarkList [data-mark="${d.mark.id}"] input`);
+                if (input && fromKey) { input.focus({ preventScroll: true }); input.scrollIntoView({ block: 'nearest' }); }
+            } catch (e) { tlSetStatus('No answer from the server. No note was dropped.', true); }
+        }
+
+        function tlMarkNoteKey(e, id) {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                timelineMarkNote(id, e.target.value);
+                document.getElementById('tlScroller').focus({ preventScroll: true });
+            } else if (e.key === 'Escape') {
+                e.preventDefault(); e.stopPropagation();
+                const m = tlMarkById(id);
+                e.target.value = m ? m.note || '' : '';
+                document.getElementById('tlScroller').focus({ preventScroll: true });
+            }
+        }
+
+        async function tlMarkPatch(id, changes, okText) {
+            if (!tl) return;
+            const clId = tl.id;
+            try {
+                const r = await fetch(`/api/cue_lists/${clId}/marks/${id}`, {
+                    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(changes),
+                });
+                const d = await r.json().catch(() => ({}));
+                if (!tl || tl.id !== clId) return;
+                if (!d.success) { tlSetStatus(d.error || 'Could not change the note.', true); return; }
+                tl.marks = tl.marks.map(m => (m.id === id ? d.mark : m));
+                tlRenderMarks();
+                if (okText) tlSetStatus(okText);
+            } catch (e) { tlSetStatus('No answer from the server. The note is unchanged.', true); }
+        }
+
+        function timelineMarkNote(id, value) {
+            const m = tlMarkById(id);
+            if (!m || (m.note || '') === value.trim()) return;
+            tlMarkPatch(id, { note: value }, `Note at ${RehearsalMarks.clock(m.at_ms)} saved.`);
+        }
+
+        function timelineMarkResolve(id) {
+            const m = tlMarkById(id);
+            if (!m) return;
+            tlMarkPatch(id, { resolved: !m.resolved },
+                m.resolved ? `Note at ${RehearsalMarks.clock(m.at_ms)} is open again.` : `Note at ${RehearsalMarks.clock(m.at_ms)} done.`);
+        }
+
+        async function timelineMarkDelete(id) {
+            const m = tlMarkById(id);
+            if (!m) return;
+            if (m.note && !confirm(`Delete the note at ${RehearsalMarks.clock(m.at_ms)}, “${m.note}”?`)) return;
+            const clId = tl.id;
+            try {
+                const r = await fetch(`/api/cue_lists/${clId}/marks/${id}`, { method: 'DELETE' });
+                const d = await r.json().catch(() => ({}));
+                if (!tl || tl.id !== clId) return;
+                if (!d.success && r.status !== 404) { tlSetStatus(d.error || 'Could not delete the note.', true); return; }
+                tl.marks = tl.marks.filter(x => x.id !== id);
+                if (tl.markActive === id) tl.markActive = null;
+                tlRenderMarks();
+                tlSetStatus(`Note at ${RehearsalMarks.clock(m.at_ms)} deleted.`);
+            } catch (e) { tlSetStatus('No answer from the server. The note is still there.', true); }
+        }
+
+        async function timelineClearResolvedMarks() {
+            if (!tl) return;
+            const n = RehearsalMarks.counts(tl.marks).resolved;
+            if (!n || !confirm(`Delete ${n} done note${n === 1 ? '' : 's'}?`)) return;
+            const clId = tl.id;
+            try {
+                const r = await fetch(`/api/cue_lists/${clId}/marks/resolved`, { method: 'DELETE' });
+                const d = await r.json().catch(() => ({}));
+                if (!tl || tl.id !== clId) return;
+                if (!d.success) { tlSetStatus(d.error || 'Could not delete the done notes.', true); return; }
+                tl.marks = tl.marks.filter(m => !m.resolved);
+                tlRenderMarks();
+                tlSetStatus(`${d.deleted} done note${d.deleted === 1 ? '' : 's'} deleted.`);
+            } catch (e) { tlSetStatus('No answer from the server. Nothing was deleted.', true); }
+        }
+
+        function timelineMarkJump(id) {
+            const m = tlMarkById(id);
+            if (!m) return;
+            tl.markActive = id;
+            tlSetCursor(m.at_ms);
+            tlRenderMarks();
+            tlSetStatus(`Note at ${RehearsalMarks.clock(m.at_ms)}${m.note ? ': ' + m.note : ' (no text yet)'}.`);
+        }
+
         function tlPollRuntime() { kickCueListPoll(0); }
         function tlApplyActive(active) {
             if (!tl) return;
@@ -9670,7 +9913,7 @@
         }
 
         const TL_KEY_TOGGLES = new Set(['rig-play-pause', 'live-pause-resume', 'rig-open-play', 'toggle-rig', 'help',
-            'close-timeline', 'rig-close', 'add-cue', 'duplicate', 'save']);
+            'close-timeline', 'rig-close', 'add-cue', 'add-marker', 'duplicate', 'save']);
 
         document.addEventListener('keydown', (e) => {
             if (e.defaultPrevented || e.isComposing || typeof TimelineKeys === 'undefined') return;
@@ -9724,6 +9967,7 @@
                 case 'zoom-out': timelineZoomBy(1 / 1.6); break;
                 case 'zoom-fit': timelineFit(); break;
                 case 'add-cue': timelineAddCue(); break;
+                case 'add-marker': timelineDropMark(true); break;
                 case 'preview-cue': timelinePreviewCue(); break;
                 case 'help': {
                     const d = document.getElementById('tlKeys');

@@ -79,6 +79,7 @@ import preshow
 import preview_sim
 import probes
 import qlc_watchdog
+import rehearsal_marks
 import show_snapshot
 import show_state
 import stage_names
@@ -533,6 +534,7 @@ WORKSPACE_DIR = WORKSPACE_PATH.parent  # ~/.qlcplus/
 _WORKSPACE_POINTER = WORKSPACE_DIR / "current_workspace"  # stores active workspace stem
 GROUPS_FILE = WORKSPACE_DIR / "fixture_groups.json"
 CUE_LISTS_FILE = WORKSPACE_DIR / "cue_lists.json"
+REHEARSAL_MARKS_FILE = WORKSPACE_DIR / "rehearsal_marks.json"
 AUDIO_CHASES_FILE = Path.home() / ".qlcplus" / "audio_chases.json"
 CUE_AUDIO_DIR = Path.home() / ".qlcplus" / "audio"
 STAGE_LAYOUT_FILE = Path.home() / ".qlcplus" / "stage_layout.json"
@@ -9431,6 +9433,8 @@ def describe_cue_list(cl_id_or_name):
         return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
     out = _serialize_cue_list(cl, include_runtime=True)
     out["audio"] = _cue_list_audio_info(cl)
+    # Rehearsal markers ride along so Show mode's poll sees new ones; they are not cues.
+    out["marks"] = _rehearsal_marks_payload(cl["id"])["marks"]
     return jsonify({"success": True, "cue_list": out})
 
 
@@ -9576,7 +9580,140 @@ def delete_cue_list(cl_id_or_name):
     _drop_stored_audio(cl)
     data["cue_lists"] = [c for c in data["cue_lists"] if c["id"] != cl["id"]]
     _save_cue_lists(data)
+    with _rehearsal_marks_lock:
+        marks_store = _load_rehearsal_marks()
+        if rehearsal_marks.drop_list(marks_store, cl["id"]):
+            _save_rehearsal_marks(marks_store)
     return jsonify({"success": True, "deleted": {"id": cl["id"], "name": cl["name"]}})
+
+
+# ----------------------------------------------------------------------------
+# Rehearsal markers: notes dropped at a time during a run (rehearsal_marks.py)
+# ----------------------------------------------------------------------------
+# Their own file, so saving the cues can never lose them and they can never
+# change a cue. Show mode reads them with every cue list poll, so the parsed
+# store is kept in memory and re-read only when the file changes.
+
+_rehearsal_marks_lock = threading.Lock()
+_rehearsal_marks_cache: dict = {"key": None, "data": None}
+
+
+def _load_rehearsal_marks() -> dict:
+    path = REHEARSAL_MARKS_FILE
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return rehearsal_marks.empty_store()
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    if _rehearsal_marks_cache["key"] != key:
+        try:
+            raw = json.loads(path.read_text())
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            _quarantine_corrupt(path)
+            return rehearsal_marks.empty_store()
+        _rehearsal_marks_cache["data"] = rehearsal_marks.coerce_store(raw)
+        _rehearsal_marks_cache["key"] = key
+    # Callers mutate what they get; hand out a copy so a failed save can't leave the cache wrong.
+    return json.loads(json.dumps(_rehearsal_marks_cache["data"]))
+
+
+def _save_rehearsal_marks(data: dict) -> None:
+    REHEARSAL_MARKS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write_text(REHEARSAL_MARKS_FILE, json.dumps(data, indent=2))
+    _rehearsal_marks_cache["key"] = None
+
+
+def _rehearsal_marks_payload(cl_id) -> dict:
+    marks = rehearsal_marks.marks_for(_load_rehearsal_marks(), cl_id)
+    return {
+        "marks": [rehearsal_marks.serialize(m, _format_time_ms) for m in marks],
+        "summary": rehearsal_marks.summary(marks),
+    }
+
+
+def _mark_not_found(cl_id_or_name):
+    return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
+
+
+@app.route("/api/cue_lists/<cl_id_or_name>/marks", methods=["GET"])
+def list_rehearsal_marks(cl_id_or_name):
+    """Every rehearsal marker on a cue list, in time order."""
+    _, cl = _find_cue_list(cl_id_or_name)
+    if cl is None:
+        return _mark_not_found(cl_id_or_name)
+    return jsonify({"success": True, "cue_list_id": cl["id"], **_rehearsal_marks_payload(cl["id"])})
+
+
+@app.route("/api/cue_lists/<cl_id_or_name>/marks", methods=["POST"])
+def add_rehearsal_mark(cl_id_or_name):
+    """Drop a marker. Body: {"at_ms"?: int, "note"?: str}.
+
+    Without at_ms the marker lands at the list's playback position on the
+    Pi, so a tap from any device marks the same moment; that needs the list
+    to be running."""
+    body = request.get_json(silent=True) or {}
+    _, cl = _find_cue_list(cl_id_or_name)
+    if cl is None:
+        return _mark_not_found(cl_id_or_name)
+    at_ms = body.get("at_ms")
+    if at_ms is None:
+        rt = _cue_list_runtime(_active_cue_lists.get(cl["id"]))
+        if not rt["running"]:
+            return jsonify({"success": False, "error": "The cue list isn't running; give at_ms"}), 400
+        at_ms = rt["elapsed_ms"]
+    with _rehearsal_marks_lock:
+        store = _load_rehearsal_marks()
+        mark, err = rehearsal_marks.add_mark(store, cl["id"], at_ms, body.get("note"), now=time.time())
+        if err:
+            return jsonify({"success": False, "error": err}), 400
+        _save_rehearsal_marks(store)
+    return jsonify({"success": True, "mark": rehearsal_marks.serialize(mark, _format_time_ms)}), 201
+
+
+@app.route("/api/cue_lists/<cl_id_or_name>/marks/<int:mark_id>", methods=["PATCH"])
+def update_rehearsal_mark(cl_id_or_name, mark_id):
+    """Change a marker. Body: any of {"note": str, "resolved": bool, "at_ms": int}."""
+    body = request.get_json(silent=True)
+    _, cl = _find_cue_list(cl_id_or_name)
+    if cl is None:
+        return _mark_not_found(cl_id_or_name)
+    with _rehearsal_marks_lock:
+        store = _load_rehearsal_marks()
+        mark, err = rehearsal_marks.update_mark(store, cl["id"], mark_id, body if body is not None else {})
+        if err == "not found":
+            return jsonify({"success": False, "error": f"Marker not found: {mark_id}"}), 404
+        if err:
+            return jsonify({"success": False, "error": err}), 400
+        _save_rehearsal_marks(store)
+    return jsonify({"success": True, "mark": rehearsal_marks.serialize(mark, _format_time_ms)})
+
+
+@app.route("/api/cue_lists/<cl_id_or_name>/marks/<int:mark_id>", methods=["DELETE"])
+def delete_rehearsal_mark(cl_id_or_name, mark_id):
+    _, cl = _find_cue_list(cl_id_or_name)
+    if cl is None:
+        return _mark_not_found(cl_id_or_name)
+    with _rehearsal_marks_lock:
+        store = _load_rehearsal_marks()
+        mark = rehearsal_marks.delete_mark(store, cl["id"], mark_id)
+        if mark is None:
+            return jsonify({"success": False, "error": f"Marker not found: {mark_id}"}), 404
+        _save_rehearsal_marks(store)
+    return jsonify({"success": True, "deleted": mark["id"]})
+
+
+@app.route("/api/cue_lists/<cl_id_or_name>/marks/resolved", methods=["DELETE"])
+def clear_resolved_rehearsal_marks(cl_id_or_name):
+    """Delete every resolved marker on the list."""
+    _, cl = _find_cue_list(cl_id_or_name)
+    if cl is None:
+        return _mark_not_found(cl_id_or_name)
+    with _rehearsal_marks_lock:
+        store = _load_rehearsal_marks()
+        gone = rehearsal_marks.clear_resolved(store, cl["id"])
+        if gone:
+            _save_rehearsal_marks(store)
+    return jsonify({"success": True, "deleted": gone})
 
 
 @app.route("/api/cue_lists/<cl_id_or_name>/to_cue_stack", methods=["POST"])
