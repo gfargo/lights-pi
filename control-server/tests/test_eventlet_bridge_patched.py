@@ -37,7 +37,7 @@ def _result_line(proc: subprocess.CompletedProcess) -> str:
     return lines[-1] if lines else f"(no RESULT line)\n{proc.stderr[-2000:]}"
 
 
-@pytest.mark.parametrize("scenario", ["log", "emit", "calls", "stack", "fx", "osc"])
+@pytest.mark.parametrize("scenario", ["log", "emit", "calls", "stack", "fx", "osc", "decode"])
 def test_loop_thread_never_wedges(scenario):
     proc = _run(scenario)
     assert proc.returncode == 0, _result_line(proc)
