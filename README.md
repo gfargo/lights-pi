@@ -1270,6 +1270,11 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.33.1 — Live colours in the Kelvin and strobe pickers.** The Tools
+tab's white balance and strobe group pickers show each group's lights in
+their live colours, one chip per fixture, so you can see which lights a
+change hits before you apply it.
+
 **v2.33.0 — Jump links, and the transmitter setting moves to Settings.**
 Check and Settings have a row of jump links at the top, one per panel, that
 stays in view while you scroll. The RF transmitter channel is now set under
