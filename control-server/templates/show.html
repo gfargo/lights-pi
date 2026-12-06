@@ -607,21 +607,53 @@
     setInterval(() => { if (lastOk && Date.now() - lastOk > DOWN_AFTER_MS) setConnected(false); }, 250);
     setTimeout(() => { if (!lastOk) setConnected(false); }, DOWN_AFTER_MS + 500);
 
+    // ── A stack cue that runs a timeline ──
+    // The server says which timeline the current cue started and how far in
+    // it is; its cues are fetched once per timeline for the Next list.
+    let tlRun = null;                // {id, cues (sorted) | null}
+    let tlAt = 0;                    // performance.now() of the last state
+    let tlLastIdx = null;
+
+    function curTimeline() {
+        const t = activeHere() && state.timeline;
+        return t && state.current && t.cue_id === state.current.id ? t : null;
+    }
+
+    function tlElapsed(t) {
+        if (!t.running || t.paused) return t.elapsed_ms;
+        const ms = t.elapsed_ms + (performance.now() - tlAt);
+        return t.duration_ms ? Math.min(t.duration_ms, ms) : ms;
+    }
+
+    async function loadTimelineCues(id) {
+        if (tlRun && String(tlRun.id) === String(id)) return;
+        tlRun = { id, cues: null };
+        try {
+            const r = await api(`/api/cue_lists/${encodeURIComponent(id)}`, {}, 3000);
+            if (r.ok && tlRun && String(tlRun.id) === String(id)) {
+                tlRun.cues = [...r.body.cue_list.cues].sort((a, b) => a.at_ms - b.at_ms);
+                render();
+            }
+        } catch { if (tlRun && String(tlRun.id) === String(id)) tlRun = null; }   // the next render retries
+    }
+
     // ── State ──
     const sig = (s) => JSON.stringify([s.active, s.stack && s.stack.id, s.current && s.current.id,
         s.current && s.current.label, s.current && s.current.note, s.next && s.next.id, s.next && s.next.label,
-        s.next && s.next.note, s.fade && [s.fade.cue_id, s.fade.waiting, s.fade.duration_ms], s.following, s.blackout]);
+        s.next && s.next.note, s.fade && [s.fade.cue_id, s.fade.waiting, s.fade.duration_ms], s.following, s.blackout,
+        s.timeline && [s.timeline.cue_id, s.timeline.paused, s.timeline.ended, s.timeline.stopped, s.timeline.running]]);
     let lastSig = '';
 
     function apply(s) {
         const changed = sig(s) !== lastSig;
         const blackoutChanged = !state || state.blackout !== s.blackout;
         state = s;
-        if (chosen && s.stack && chosen.id === s.stack.id) pickedHere = false;   // GO caught up with the pick
+        tlAt = performance.now();
+        if (chosen && !isList() && s.stack && sameId(chosen.id, s.stack.id)) pickedHere = false;   // GO caught up with the pick
         if (s.active && s.stack && !isList() && !pickedHere) {
             // Follow the running stack, unless someone here picked another
             // one (or is choosing): that one takes over on its first GO (#165).
-            if (!chosen || chosen.id !== s.stack.id) chosen = { kind: 'stack', id: s.stack.id, name: s.stack.name, cues: null };
+            if (!chosen || !sameId(chosen.id, s.stack.id)) chosen = { kind: 'stack', id: s.stack.id, name: s.stack.name, cues: null };
             store.set(s.stack.id);
         } else if (!chosen) {
             const saved = store.get();
@@ -672,7 +704,9 @@
         }
     }
 
-    const activeHere = () => !!(state && state.active && chosen && state.stack && state.stack.id === chosen.id);
+    // A stack picked here has its id from the page (a string); the server's is a number.
+    const sameId = (a, b) => a != null && b != null && String(a) === String(b);
+    const activeHere = () => !!(state && state.active && chosen && !isList() && state.stack && sameId(state.stack.id, chosen.id));
 
     function cueHtml(cue, empty) {
         if (!cue) return `<div class="cue-empty">${esc(empty)}</div>`;
@@ -694,9 +728,17 @@
         const cur = here ? state.current : null;
         let next = here ? state.next : (chosen.cues && chosen.cues[0]) || null;
         if (next && next.number_text == null) next = { ...next, number_text: String(next.number) };
-        $('nowBody').innerHTML = cueHtml(cur, 'Not started');
-        const rows = here ? SU.stackUpcoming(chosen.cues, state.next && state.next.id, true, next)
-                          : SU.stackUpcoming(chosen.cues, null, false);
+        const tl = curTimeline();
+        if (tl) loadTimelineCues(tl.cue_list_id);
+        $('nowBody').innerHTML = cueHtml(cur, 'Not started') +
+            (tl ? `<div class="cue-note tl-now">Timeline · ${esc(tl.name)}<span id="tlNow"></span></div>` : '');
+        let rows = here ? SU.stackUpcoming(chosen.cues, state.next && state.next.id, true, next)
+                        : SU.stackUpcoming(chosen.cues, null, false);
+        if (tl && tl.running && tlRun && tlRun.cues) {
+            const up = SU.timelineStackUpcoming(tlRun.cues, tlElapsed(tl), tl.running, rows);
+            rows = up.rows;
+            tlLastIdx = up.current;
+        }
         renderUpcoming(rows, here ? 'End of the stack' : (chosen.cues ? 'No cues in this stack' : '…'));
         const curIndex = cur && chosen.cues ? chosen.cues.findIndex(c => c.id === cur.id) : -1;
         $('nowPos').textContent = cur && count ? (curIndex >= 0 ? `${curIndex + 1} of ${count}` : `${count} cues`) : (count != null ? `${count} cues` : '');
@@ -721,6 +763,32 @@
         const fill = $('fadeFill'), label = $('fadeLabel');
         const here = activeHere();
         const fade = here ? state.fade : null;
+        const tl = curTimeline();
+        if (tl) {
+            const tick = () => {
+                const t = curTimeline();
+                if (!t) return;
+                const ms = tlElapsed(t);
+                const dur = t.duration_ms;
+                fill.style.width = dur ? Math.min(100, ms / dur * 100) + '%' : '0%';
+                const cues = tlRun && tlRun.cues;
+                const idx = cues ? SU.listIndexAt(cues, ms) : -1;
+                const nxt = cues && t.running ? cues[idx + 1] : null;
+                const status = t.ended ? (state.following ? 'Ended · following on by itself…' : 'Ended · GO for the next cue')
+                    : t.stopped ? 'Stopped' : t.paused ? 'Paused · GO carries on'
+                    : nxt ? `next ${SU.countdown(nxt.at_ms - ms)}` : 'Last cue';
+                label.textContent = `${clock(ms)} / ${clock(dur)} · ${status}`;
+                const now = $('tlNow');
+                const cur = cues && idx >= 0 ? cues[idx] : null;
+                const nowText = cur ? ` · now ${SU.listCueLabel(cur)}` : '';
+                if (now && now.textContent !== nowText) now.textContent = nowText;
+                if (cues && t.running && idx !== tlLastIdx) { render(); return; }   // a timeline cue fired: new rows
+                setCountdown(nxt ? SU.countdown(nxt.at_ms - ms) : '');
+                if (t.running && !t.paused) raf = requestAnimationFrame(tick);
+            };
+            tick();
+            return;
+        }
         if (fade && fade.waiting) {
             fill.style.width = '0%';
             label.textContent = `Waiting ${sec(fade.delay_ms)} s`;
@@ -757,12 +825,14 @@
             $('blackBtn').disabled = connected !== true;
             return;
         }
-        $('goBtn').firstChild.textContent = 'GO';
-        $('goBtn').style.fontSize = '';
+        const tlPaused = (() => { const t = curTimeline(); return !!(t && t.running && t.paused); })();
+        $('goBtn').firstChild.textContent = tlPaused ? 'RESUME' : 'GO';
+        $('goBtn').style.fontSize = tlPaused ? 'clamp(2.75rem, 7vw, 5.5rem)' : '';
         if ($('backBtn').textContent !== 'Back') $('backBtn').textContent = 'Back';
         const here = activeHere();
         const next = here ? state.next : (chosen && chosen.cues && chosen.cues[0]);
-        $('goBtn').disabled = connected !== true || busy || !next;
+        if (tlPaused) $('goHint').textContent = 'carry on with the timeline';
+        $('goBtn').disabled = connected !== true || busy || !(next || tlPaused);
         $('backBtn').disabled = connected !== true || busy || !(here && state.current && chosen.cues && chosen.cues[0] && chosen.cues[0].id !== state.current.id);
         $('blackBtn').disabled = connected !== true;
     }
@@ -803,6 +873,8 @@
             send(!rt.running ? 'go' : rt.paused ? 'resume' : 'pause');
             return;
         }
+        const t = curTimeline();
+        if (t && t.running && t.paused) { send('go', { cue: state.current.id }); return; }   // carries the timeline on
         send('go');
     }
     function back() { if (!isList() && !$('backBtn').disabled) send('back'); }

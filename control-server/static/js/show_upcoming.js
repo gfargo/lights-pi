@@ -100,9 +100,19 @@
         return { current: cur, rows };
     }
 
-    /** "fade 3 s · wait 1 s · follows after 2 s": how a stack cue plays. */
+    /** "fade 3 s · wait 1 s · follows after 2 s": how a stack cue plays.
+        A cue that runs a timeline: "timeline 3:12 · follows on at the end". */
     function stackCueTiming(c) {
         const parts = [];
+        if (c && c.look && c.look.cue_list != null) {
+            const len = c.timeline && c.timeline.duration_ms;
+            parts.push(len ? `timeline ${clock(len)}` : 'runs a timeline');
+            if (c.follow_ms != null && c.follow_ms !== '') {
+                const follow = seconds(c.follow_ms);
+                parts.push(follow ? `follows ${follow} after the end` : 'follows on at the end');
+            }
+            return parts.join(' · ');
+        }
         const delay = seconds(c.delay_ms);
         if (delay) parts.push(`wait ${delay}`);
         const fade = seconds(c.fade_ms);
@@ -138,6 +148,19 @@
     }
 
     /**
+     * Rows while a stack cue's timeline runs: the timeline's cues still to
+     * come (first one with the countdown), then the stack's own next cues.
+     * Timeline rows are keyed apart so a stack cue can't collide with them,
+     * and marked "·" rather than numbered, so the timeline's own positions
+     * aren't read as stack cue numbers.
+     */
+    function timelineStackUpcoming(timelineCues, elapsedMs, running, stackRows) {
+        const up = listUpcoming(timelineCues, elapsedMs, running);
+        const rows = up.rows.map(r => ({ ...r, key: `tl:${r.key}`, number: '·', inTimeline: true }));
+        return { current: up.current, rows: rows.concat(Array.isArray(stackRows) ? stackRows : []) };
+    }
+
+    /**
      * Should the list jump back to the top? Yes when the next cue changed
      * (a cue fired, the operator went back), or when nobody has touched it
      * for *holdMs*. A hand scroll in the last *holdMs* is left alone.
@@ -150,5 +173,5 @@
     }
 
     return { clock, countdown, seconds, listCueLabel, listCueDetail, listIndexAt, listUpcoming,
-             stackCueTiming, stackUpcoming, shouldSnap };
+             stackCueTiming, stackUpcoming, timelineStackUpcoming, shouldSnap };
 });

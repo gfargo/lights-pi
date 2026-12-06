@@ -126,3 +126,26 @@ test('shouldSnap: a fired cue always snaps; a hand scroll gets its time', () => 
     assert.equal(SU.shouldSnap({ nextChanged: false, lastTouchMs: 0, nowMs: 6000, scrollTop: 40 }), true);
     assert.equal(SU.shouldSnap({ nextChanged: false, lastTouchMs: 1000, nowMs: 2500, holdMs: 1000, scrollTop: 40 }), true);
 });
+
+test('stackCueTiming for a cue that runs a timeline', () => {
+    const tl = { id: 't', number: 2, look: { cue_list: '4' }, timeline: { duration_ms: 192000 }, fade_ms: 0, follow_ms: null };
+    assert.equal(SU.stackCueTiming(tl), 'timeline 3:12');
+    assert.equal(SU.stackCueTiming({ ...tl, follow_ms: 0 }), 'timeline 3:12 · follows on at the end');
+    assert.equal(SU.stackCueTiming({ ...tl, follow_ms: 2000 }), 'timeline 3:12 · follows 2 s after the end');
+    assert.equal(SU.stackCueTiming({ ...tl, timeline: null }), 'runs a timeline');
+});
+
+test('timelineStackUpcoming: the timeline still to come, then the stack', () => {
+    const cues = [{ at_ms: 0, action: 'blackout', parameters: {} }, { at_ms: 5000, action: 'blackout', parameters: {} },
+                  { at_ms: 9000, action: 'blackout', parameters: {} }];
+    const stackRows = SU.stackUpcoming(STACK, STACK[1].id, true);
+    const up = SU.timelineStackUpcoming(cues, 6000, true, stackRows);
+    assert.equal(up.current, 1);
+    assert.deepEqual(up.rows.slice(0, 1).map(r => [r.key, r.number, r.inTimeline]), [['tl:2:9000', '·', true]]);
+    assert.equal(up.rows[0].countdown, 'in 0:03');
+    assert.equal(up.rows.length, 1 + stackRows.length);
+    assert.equal(up.rows[1].key, String(STACK[1].id));
+    // At the end of the timeline only the stack is left.
+    assert.equal(SU.timelineStackUpcoming(cues, 9500, true, stackRows).rows.length, stackRows.length);
+    assert.equal(SU.timelineStackUpcoming(cues, 0, false, null).rows.length, 3);
+});
