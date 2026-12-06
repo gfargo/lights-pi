@@ -234,3 +234,63 @@ class TestAudioReact:
         assert len(notes) == 1 and "audio react" in notes[0]
         stack, errors = cs.normalize_cues(out, _ms)
         assert not errors and stack[0]["audio_react"]["react_to"] == "kick"
+
+
+class TestTimelineCues:
+    def test_shorthand_and_look_forms(self):
+        for raw in ({"number": 1, "cue_list": "SW Review 1"}, {"number": 1, "timeline": "SW Review 1"},
+                    {"number": 1, "look": {"cue_list": "SW Review 1"}}, {"number": 1, "look": {"timeline": "SW Review 1"}}):
+            cue, err = cs.normalize_cue(raw, _ms)
+            assert err is None and cue["look"] == {"cue_list": "SW Review 1"}
+        cue, _ = cs.normalize_cue({"number": 1, "cue_list": 12}, _ms)
+        assert cue["look"] == {"cue_list": "12"}
+
+    def test_timeline_wins_over_scene_shorthand(self):
+        cue, _ = cs.normalize_cue({"number": 1, "cue_list": "Song", "scene": "Warm"}, _ms)
+        assert cue["look"] == {"cue_list": "Song"}
+
+    def test_the_timeline_brings_its_own_fades(self):
+        cue, err = cs.normalize_cue({"number": 1, "cue_list": "Song", "fade": "3s", "fade_out": "2s",
+                                     "delay": "1s", "follow": "4s"}, _ms)
+        assert err is None
+        assert (cue["fade_ms"], cue["fade_out_ms"], cue["delay_ms"], cue["follow_ms"]) == (0, None, 0, 4000)
+
+    @pytest.mark.parametrize("ref", [True, {}, [], ""])
+    def test_a_bad_reference(self, ref):
+        _, err = cs.normalize_cue({"number": 1, "look": {"cue_list": ref}}, _ms)
+        assert err
+
+    def test_timeline_ref(self):
+        assert cs.timeline_ref({"look": {"cue_list": "4"}}) == "4"
+        assert cs.timeline_ref({"look": {"scene_id": "4"}}) is None
+        assert cs.timeline_ref(None) is None
+
+    @pytest.mark.parametrize("duration,song,expected", [
+        (180000, None, 180000), (180000, 200500, 200500), (200000, 150000, 200000),
+        (0, None, 0), (None, 90000, 90000), (True, -5, 0),
+    ])
+    def test_length(self, duration, song, expected):
+        assert cs.timeline_length_ms(duration, song) == expected
+
+    def test_effects_it_starts(self):
+        cues = [
+            {"action": "start_effect", "parameters": {"effect": "Wave"}},
+            {"action": "stop_effect", "parameters": {"effect": "Wave"}},
+            {"action": "start_effect", "parameters": {"name": "wave"}},
+            {"action": "start_effect", "parameters": {"id": 7}},
+            {"action": "activate_scene", "parameters": {"scene": "Warm"}},
+        ]
+        assert cs.timeline_effects(cues) == ["wave", "7"]
+        assert cs.timeline_uses_audio_react(cues) is False
+        assert cs.timeline_uses_audio_react([{"action": "audio_react"}]) is True
+
+    def test_progress(self):
+        p = cs.timeline_progress(1500, 3000, paused=False, stopped=False)
+        assert p == {"elapsed_ms": 1500, "duration_ms": 3000, "paused": False, "ended": False,
+                     "stopped": False, "running": True}
+        p = cs.timeline_progress(4000, 3000, paused=True, stopped=True)
+        assert p["ended"] and p["elapsed_ms"] == 3000 and not p["paused"] and not p["stopped"] and not p["running"]
+        p = cs.timeline_progress(1000, 3000, paused=True, stopped=False)
+        assert p["paused"] and p["running"]
+        p = cs.timeline_progress(1000, 3000, paused=False, stopped=True)
+        assert p["stopped"] and not p["running"]
