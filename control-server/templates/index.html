@@ -6356,7 +6356,9 @@
                 });
                 const data = await r.json();
                 if (data.success) {
-                    toast(`Renamed “${scene.name}” to “${newName.trim()}”`);
+                    const now = (data.scene && data.scene.name) || newName.trim();
+                    toast(`Renamed “${scene.name}” to “${now}”`);
+                    lookEdRenamed('scene', scene.name, now);
                     await loadScenes();
                 } else {
                     toast('Rename failed: ' + (data.error || 'unknown'), 'err');
@@ -6992,7 +6994,9 @@
             const r = await fetch(`/api/palettes/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.trim() }) });
             const d = await r.json().catch(() => ({}));
             if (!r.ok) { toast(d.error || 'Couldn’t rename it', 'err'); return; }
-            toast(`Renamed “${current}” to “${name.trim()}”`);
+            const now = (d.palette && d.palette.name) || name.trim();
+            toast(`Renamed “${current}” to “${now}”`);
+            lookEdRenamed('palette', current, now);
             loadPalettes();
         }
 
@@ -8980,6 +8984,22 @@
             lookEdTarget = null;
             if (wasOpen) viewUrlClosed(url, 'look');
             return true;
+        }
+
+        // A palette or scene renamed while the drawer is open on it: the drawer
+        // (title, what Save writes to) and the URL's &look= follow the new name.
+        function lookEdRenamed(kind, from, to) {
+            if (!lookEdTarget || lookEdTarget.kind !== kind || lookEdTarget.name !== from || !to) return;
+            lookEdTarget = { kind, name: to };
+            if (lookEd && lookEd.kind === kind && lookEd.name === from) lookEd.name = to;
+            document.getElementById('lookEdTitle').textContent = to;
+            if (lookEd) {
+                // Re-render for the name in the hint; unsaved levels and the scroll stay.
+                const body = document.getElementById('lookEdBody'), top = body.scrollTop;
+                lookEdRender();
+                body.scrollTop = top;
+            }
+            viewUrlSync('replace');
         }
 
         function lookEdLive() { try { return localStorage.getItem('lookEdLive') === '1'; } catch (e) { return false; } }
