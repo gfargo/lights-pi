@@ -738,7 +738,7 @@
         .fixture-control::before, .fixture-control::after {
             content: ''; position: absolute; z-index: -1; pointer-events: none;
             background-color: rgb(var(--live, 0, 0, 0)); opacity: 0;
-            transition: background-color 0.6s ease, opacity 0.6s ease;
+            transition: background-color 0.4s ease, opacity 0.4s ease;
         }
         .fixture-control::before {
             inset: 0;
@@ -4973,7 +4973,7 @@
                             <div class="channel-label"${titleAttr}>${escHtml(ch.name)}</div>
                             <input type="range" class="channel-slider" min="0" max="255" value="0"
                                    id="ch-${f.id}-${i}" data-fixture="${f.id}" data-channel="${i}"
-                                   oninput="updateChannel(${f.id},${i},this.value);document.getElementById('cv-${f.id}-${i}').textContent=this.value;queueConsoleSwatches()"
+                                   oninput="this.dataset.at=Date.now();updateChannel(${f.id},${i},this.value);document.getElementById('cv-${f.id}-${i}').textContent=this.value;queueConsoleSwatches()"
                                    aria-label="${escHtml(ch.name)} for ${escHtml(fxName(f))}">
                             <div class="channel-value" id="cv-${f.id}-${i}">0</div>
                         </div>`;
@@ -5126,7 +5126,9 @@
                 const vr = await fetch('/api/channel_values');
                 const vdata = await vr.json();
                 if (vdata.values) {
-                    consoleLive = Object.fromEntries(Object.entries(vdata.values).map(([k, v]) => [k, +v]));
+                    const next = Object.fromEntries(Object.entries(vdata.values).map(([k, v]) => [k, +v]));
+                    consoleQuiet = ConsoleView.valuesChanged(consoleLive, next) ? 0 : consoleQuiet + 1;
+                    consoleLive = next;
                     // Blind: the sliders show the copy, not the rig; only the tints follow the rig.
                     if (consoleBlind && !seedBlind) { queueConsoleSwatches(); return; }
                     if (consoleBlind && seedBlind) Object.assign(consoleBlind, consoleLive);
@@ -5135,11 +5137,22 @@
             } catch (e) {}
         }
 
+        // Poll for changes made by effects, chases, cues or other clients
+        // (QLC+ doesn't push SimpleDesk changes to other WS clients): every 2s
+        // while the rig is still, every 400ms while it moves, so the card
+        // tints keep up with effects (ConsoleView.nextPollMs). The grand
+        // master is read at most every 2s either way.
+        let consoleQuiet = ConsoleView.POLL_SETTLE;
+        let consoleGmAt = 0;
         function startConsolePolling() {
             stopConsolePolling();
-            // Poll every 2s to catch changes made in SimpleDesk or other clients.
-            // QLC+ doesn't broadcast CH| pushes for SimpleDesk changes to other WS clients.
-            consolePollInterval = makePoller(() => consoleActive ? Promise.all([refreshChannelValues(), refreshGrandMaster()]) : null, 2000);
+            consoleQuiet = ConsoleView.POLL_SETTLE;
+            consolePollInterval = makePoller(() => {
+                if (!consoleActive) return null;
+                const jobs = [refreshChannelValues()];
+                if (Date.now() - consoleGmAt >= ConsoleView.POLL_SLOW_MS - 100) { consoleGmAt = Date.now(); jobs.push(refreshGrandMaster()); }
+                return Promise.all(jobs);
+            }, () => ConsoleView.nextPollMs(consoleQuiet));
         }
 
         function stopConsolePolling() {
@@ -5155,6 +5168,9 @@
                     if (val != null) {
                         const s = document.getElementById(`ch-${f.id}-${ch}`);
                         const v = document.getElementById(`cv-${f.id}-${ch}`);
+                        // A fader moved in the last 1.5s keeps its value: a
+                        // poll mid-drag would snap it back.
+                        if (s && Date.now() - (+s.dataset.at || 0) < 1500) continue;
                         if (s) s.value = val;
                         if (v) v.textContent = val;
                     }

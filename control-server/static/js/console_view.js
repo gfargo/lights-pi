@@ -116,6 +116,22 @@
         };
     }
 
+    /* Console poll pacing. /api/channel_values is read every POLL_SLOW_MS
+       while the rig is still, and every POLL_FAST_MS while it is moving (an
+       effect, chase, fade, audio react), so the tints keep up. *quiet* is
+       how many reads in a row came back unchanged; the pace drops back to
+       slow after POLL_SETTLE of them. */
+    const POLL_FAST_MS = 400, POLL_SLOW_MS = 2000, POLL_SETTLE = 5;
+    function nextPollMs(quiet) { return quiet < POLL_SETTLE ? POLL_FAST_MS : POLL_SLOW_MS; }
+
+    // Do two { channel: value } reads differ? Missing counts as 0.
+    function valuesChanged(a, b) {
+        a = a || {}; b = b || {};
+        for (const k in a) if ((+a[k] || 0) !== (+b[k] || 0)) return true;
+        for (const k in b) if (!(k in a) && (+b[k] || 0) !== 0) return true;
+        return false;
+    }
+
     // WCAG contrast between two [r, g, b] colours; *over* lays *rgb* at
     // *alpha* over *bg*. Used by the tests to prove the tint stays readable.
     function over(rgb, alpha, bg) { return rgb.map((v, i) => v * alpha + bg[i] * (1 - alpha)); }
@@ -158,5 +174,5 @@
         return out;
     }
 
-    return { roleValues, liveRgb, cctToRgb, swatchRgb, cardTint, over, contrast, masterScope, masterHint, COLOUR_ROLES, TINT_MAX };
+    return { roleValues, liveRgb, cctToRgb, swatchRgb, cardTint, over, contrast, masterScope, masterHint, nextPollMs, valuesChanged, COLOUR_ROLES, TINT_MAX, POLL_FAST_MS, POLL_SLOW_MS, POLL_SETTLE };
 });

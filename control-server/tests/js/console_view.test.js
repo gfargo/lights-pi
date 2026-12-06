@@ -94,3 +94,18 @@ test('masterScope and hint say how the master reaches each fixture', () => {
         'Dims every light by the same amount: 1 fixture through colour (no dimmer). 1 fixture with no dimmer or colour isn’t affected.');
     assert.equal(CV.masterHint([]), 'No fixtures yet.');
 });
+
+test('poll pace: fast while values move, slow once they settle', () => {
+    assert.equal(CV.nextPollMs(0), CV.POLL_FAST_MS);
+    assert.equal(CV.nextPollMs(CV.POLL_SETTLE - 1), CV.POLL_FAST_MS);
+    assert.equal(CV.nextPollMs(CV.POLL_SETTLE), CV.POLL_SLOW_MS);
+    assert.ok(CV.POLL_FAST_MS < CV.POLL_SLOW_MS);
+});
+
+test('valuesChanged compares reads, missing counts as 0', () => {
+    assert.equal(CV.valuesChanged({ 1: 10, 2: 0 }, { 1: 10 }), false);
+    assert.equal(CV.valuesChanged({ 1: 10 }, { 1: 11 }), true);
+    assert.equal(CV.valuesChanged({}, { 3: 5 }), true);
+    assert.equal(CV.valuesChanged({ 1: '7' }, { 1: 7 }), false);
+    assert.equal(CV.valuesChanged(null, {}), false);
+});
