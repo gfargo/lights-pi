@@ -24,6 +24,8 @@
             --text-60:  rgba(207, 205, 198, 0.62);
             --text-40:  rgba(207, 205, 198, 0.42);
             --rule:     rgba(207, 205, 198, 0.10);
+            --rule-strong: rgba(207, 205, 198, 0.18);
+            --scroll-thumb: rgba(207, 205, 198, 0.22);
             --amber-tungsten: #ff6a1f;
             --on-accent: #0a0a0a;
             --signal-green: #4ade80;
@@ -70,7 +72,7 @@
         }
 
         /* ── Top bar ── */
-        .bar { display: flex; align-items: center; gap: 12px; min-height: 44px; }
+        .bar { display: flex; align-items: center; gap: 12px; min-height: 44px; flex: none; }
         .bar-title { font-size: 1.125rem; color: var(--text-60); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; }
         .bar-title b { color: var(--text); font-weight: 600; }
         .chip {
@@ -109,13 +111,13 @@
         .banner.resume .plain-btn { background: transparent; color: inherit; border: 1px solid currentColor; border-radius: 10px; padding: 0 18px; opacity: .8; }
         .banner.info { background: var(--ink-2); color: var(--text); }
         .banner .banner-note { font-weight: 400; font-size: 1rem; }
-        .banners { display: grid; gap: 8px; }
+        .banners { display: grid; gap: 8px; flex: none; }
         .banners:empty { display: none; }
 
         /* ── Main: cues on the left, GO on the right ── */
         .main, .picker { flex: 1 1 auto; min-height: 0; }
         .main { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(280px, 1fr); gap: 16px; min-height: 0; }
-        .cues { display: grid; grid-template-rows: auto 1fr; gap: 16px; min-height: 0; }
+        .cues { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 16px; min-height: 0; }
         .cue { background: var(--ink-1); border: 1px solid var(--rule); padding: 20px 22px; min-height: 0; overflow: hidden; }
         .cue-kicker { font-size: 0.875rem; color: var(--text-40); letter-spacing: 0.02em; margin-bottom: 8px; display: flex; justify-content: space-between; gap: 12px; }
         .cue-head { display: flex; align-items: baseline; gap: 18px; min-width: 0; }
@@ -125,10 +127,41 @@
         .now .cue-num { font-size: clamp(3rem, 8vw, 6rem); line-height: 1; }
         .now .cue-label { font-size: clamp(1.5rem, 3.4vw, 2.5rem); line-height: 1.15; }
         .now .cue-note { font-size: clamp(1.125rem, 2.2vw, 1.5rem); }
-        .next .cue-num { font-size: clamp(2rem, 4.5vw, 3.25rem); line-height: 1; color: var(--text-60); }
-        .next .cue-label { font-size: clamp(1.25rem, 2.6vw, 1.875rem); color: var(--text-60); line-height: 1.2; }
-        .next .cue-note { font-size: clamp(1rem, 1.9vw, 1.25rem); opacity: 0.8; }
         .cue-empty { font-size: clamp(1.25rem, 2.6vw, 1.875rem); color: var(--text-40); }
+
+        /* ── Coming up: every cue still to come. The page never scrolls;
+           this list does, inside its card. ── */
+        .next { display: flex; flex-direction: column; padding-bottom: 0; }
+        .next .cue-kicker { flex: none; }
+        .up-list {
+            flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden;
+            overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y;
+            margin: 0 -22px; padding: 0 22px 16px;
+            scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent;
+        }
+        .up-list::-webkit-scrollbar { width: 6px; }
+        .up-list::-webkit-scrollbar-thumb { background: var(--scroll-thumb); }
+        .up {
+            display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 16px;
+            align-items: baseline; padding: 12px 0; border-top: 1px solid var(--rule);
+        }
+        .up:first-child { border-top: 0; padding-top: 0; }
+        .up-num { font-family: var(--font-mono); font-weight: 600; color: var(--text-40); font-size: 1.25rem; min-width: 1.5ch; }
+        .up-label { color: var(--text-60); font-size: 1.25rem; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .up-note { margin-top: 4px; color: var(--amber-tungsten); font-size: 1rem; opacity: 0.85; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+        .up-detail { margin-top: 2px; color: var(--text-40); font-size: 0.875rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .up-time { text-align: right; color: var(--text-60); font-size: 1rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+        .up-count { display: block; font-family: var(--font-mono); color: var(--text-40); font-size: 0.9375rem; margin-top: 2px; }
+        .up-count:empty { display: none; }
+        /* The next cue stays loud. */
+        .up.first { padding-bottom: 16px; border-bottom: 1px solid var(--rule-strong); }
+        .up.first + .up { border-top: 0; }
+        .up.first .up-num { font-size: clamp(2rem, 4.5vw, 3.25rem); line-height: 1; color: var(--text-60); }
+        .up.first .up-label { font-size: clamp(1.25rem, 2.6vw, 1.875rem); white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.2; }
+        .up.first .up-note { font-size: clamp(1rem, 1.9vw, 1.25rem); }
+        .up.first .up-time { color: var(--amber-tungsten); font-size: clamp(1.125rem, 2vw, 1.5rem); }
+        .up.first .up-count { color: var(--text-60); font-size: clamp(1rem, 1.6vw, 1.25rem); }
+        .up-more { color: var(--text-40); font-size: 0.875rem; }
 
         .fade { margin-top: 18px; }
         .fade-track { height: 8px; background: var(--ink-3); }
@@ -171,9 +204,8 @@
 
         /* Portrait / phone: stack the columns. */
         @media (max-width: 820px), (orientation: portrait) {
-            .main { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
-            .cues { grid-template-rows: auto auto; }
-            .go { min-height: 160px; }
+            .main { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; }
+            .go { min-height: clamp(160px, 24vh, 280px); }
         }
         @media (max-width: 520px) {
             .chip.wake { display: none; }
@@ -183,6 +215,7 @@
             .hold-word { display: inline-block; }
             .hold-word::first-letter { text-transform: uppercase; }
             .back, .black { min-height: 72px; font-size: 1.25rem; }
+            .go { min-height: clamp(128px, 18vh, 200px); }
         }
         /* Short phones (iPhone SE and the like): keep GO and Blackout on
            screen even with a banner showing (#170). */
@@ -193,9 +226,12 @@
             .cue { padding: 12px 14px; }
             .now .cue-num { font-size: 2.5rem; }
             .now .cue-label { font-size: 1.25rem; -webkit-line-clamp: 1; }
-            .next .cue-num { font-size: 1.5rem; }
-            .next .cue-label { font-size: 1.0625rem; -webkit-line-clamp: 1; }
-            .next .cue-note, .cue-kicker { display: none; }
+            .up-list { margin: 0 -14px; padding: 0 14px 10px; }
+            .up { padding: 8px 0; }
+            .up-label, .up.first .up-label { font-size: 1.0625rem; -webkit-line-clamp: 1; }
+            .up.first .up-num { font-size: 1.5rem; }
+            .up.first { padding-bottom: 10px; }
+            .up-detail, .cue-kicker { display: none; }
             .fade { margin-top: 8px; }
             .go { min-height: 112px; font-size: 3.5rem; }
             .back, .black { min-height: 60px; }
@@ -226,8 +262,8 @@
                 </div>
             </section>
             <section class="cue next">
-                <div class="cue-kicker"><span>Next</span></div>
-                <div id="nextBody"></div>
+                <div class="cue-kicker"><span>Next</span><span id="upCount"></span></div>
+                <div class="up-list" id="upList" aria-label="Upcoming cues"></div>
             </section>
         </div>
         <div class="controls">
@@ -250,8 +286,10 @@
 </div>
 <video class="keepawake" id="keepAwake" src="/static/show/keepawake.mp4" muted playsinline loop preload="auto" aria-hidden="true"></video>
 
+<script src="/static/js/show_upcoming.js"></script>
 <script>
 (() => {
+    const SU = window.ShowUpcoming;
     const POLL_MS = 500;
     const DOWN_AFTER_MS = 2000;      // banner within 3 s of the Pi going quiet
     const GO_LOCKOUT_MS = 500;       // one press, one cue
@@ -419,46 +457,80 @@
         return rt.paused ? rt.elapsed_ms : rt.elapsed_ms + (performance.now() - listState.at);
     }
 
-    function listIndex(ms) {
-        if (!listState) return -1;
-        let idx = -1;
-        listState.cues.forEach((c, i) => { if (c.at_ms <= ms) idx = i; });
-        return idx;
-    }
-
-    function listCueLabel(c) {
-        const p = c.parameters || {};
-        if (c.action === 'activate_scene') return p.scene || 'Scene';
-        if (c.action === 'start_chase') return `Chase: ${p.chase || ''}`;
-        if (c.action === 'apply_palette') return `Palette: ${p.palette || ''}`;
-        if (c.action === 'start_effect') return `Start ${p.effect || 'effect'}`;
-        if (c.action === 'stop_effect') return p.effect ? `Stop ${p.effect}` : 'Stop effects';
-        if (c.action === 'blackout') return 'Blackout';
-        return c.action;
-    }
-
-    const clock = (ms) => {
-        const t = Math.max(0, Math.floor(ms / 1000));
-        return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
-    };
+    const listIndex = (ms) => listState ? SU.listIndexAt(listState.cues, ms) : -1;
+    const clock = SU.clock;
 
     function listCueHtml(c, i, extra) {
         if (!c) return null;
-        return `<div class="cue-head"><span class="cue-num">${i + 1}</span><span class="cue-label">${esc(listCueLabel(c))}</span></div>` +
+        return `<div class="cue-head"><span class="cue-num">${i + 1}</span><span class="cue-label">${esc(SU.listCueLabel(c))}</span></div>` +
             `<div class="cue-note">${esc(extra)}</div>`;
+    }
+
+    // ── Coming up ──
+    // Every cue still to come, the next one first and loudest. The list
+    // scrolls inside its card; a hand scroll is left alone for SNAP_MS,
+    // then (or as soon as the next cue changes) it goes back to the top.
+    const SNAP_MS = 5000;
+    let upSig = '';
+    let upFirst = null;
+    let upTouch = 0;                 // Date.now() of the last hand on the list
+
+    function renderUpcoming(rows, empty) {
+        const list = $('upList');
+        const first = rows.length ? rows[0].key : null;
+        const nextChanged = first !== upFirst;
+        upFirst = first;
+        $('upCount').textContent = rows.length > 1 ? `${rows.length} to go` : '';
+        const sigNow = JSON.stringify([empty, rows.map(r => [r.key, r.number, r.label, r.time, r.note, r.detail])]);
+        if (sigNow !== upSig) {
+            upSig = sigNow;
+            list.innerHTML = rows.length ? rows.map((r, i) =>
+                `<div class="up${i ? '' : ' first'}">` +
+                    `<span class="up-num">${esc(r.number)}</span>` +
+                    `<div class="up-main"><div class="up-label">${esc(r.label)}</div>` +
+                        (r.note ? `<div class="up-note">${esc(r.note)}</div>` : '') +
+                        (r.detail ? `<div class="up-detail">${esc(r.detail)}</div>` : '') + '</div>' +
+                    `<div class="up-time">${esc(r.time)}<span class="up-count">${esc(r.countdown)}</span></div>` +
+                '</div>').join('')
+                : `<div class="cue-empty">${esc(empty)}</div>`;
+        } else if (rows.length) {
+            setCountdown(rows[0].countdown);
+        }
+        snapUpcoming(nextChanged);
+    }
+
+    function setCountdown(text) {
+        const el = $('upList').querySelector('.up.first .up-count');
+        if (el && el.textContent !== text) el.textContent = text;
+    }
+
+    function snapUpcoming(nextChanged = false) {
+        const list = $('upList');
+        if (!SU.shouldSnap({ nextChanged, lastTouchMs: upTouch, nowMs: Date.now(), holdMs: SNAP_MS, scrollTop: list.scrollTop })) return;
+        upTouch = 0;
+        const smooth = !nextChanged && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+        list.scrollTo({ top: 0, behavior: smooth ? 'smooth' : 'auto' });
+    }
+
+    {
+        const list = $('upList');
+        const touched = () => { upTouch = Date.now(); };
+        ['pointerdown', 'touchstart', 'touchmove', 'wheel'].forEach(t => list.addEventListener(t, touched, { passive: true }));
+        // Momentum and scrollbar drags keep it "in hand" while they last.
+        list.addEventListener('scroll', () => { if (upTouch && Date.now() - upTouch < 1000) touched(); }, { passive: true });
+        setInterval(() => snapUpcoming(false), 1000);
     }
 
     function renderList() {
         const ls = listState;
         $('title').innerHTML = `<b>${esc(chosen.name || '…')}</b> <span style="color:var(--text-40)">· timed cue list</span>`;
-        if (!ls) { $('nowBody').innerHTML = cueHtml(null, '…'); $('nextBody').innerHTML = cueHtml(null, '…'); renderControls(); return; }
+        if (!ls) { $('nowBody').innerHTML = cueHtml(null, '…'); renderUpcoming([], '…'); renderControls(); return; }
         const ms = listElapsed();
-        const i = ls.runtime.running ? listIndex(ms) : -1;
+        const up = SU.listUpcoming(ls.cues, ms, ls.runtime.running);
+        const i = up.current;
         const cur = i >= 0 ? ls.cues[i] : null;
-        const nxt = ls.runtime.running ? ls.cues[i + 1] : ls.cues[0];
         $('nowBody').innerHTML = listCueHtml(cur, i, cur ? `at ${clock(cur.at_ms)}` : '') || cueHtml(null, ls.runtime.running ? 'Starting…' : 'Not started');
-        $('nextBody').innerHTML = (nxt && listCueHtml(nxt, ls.cues.indexOf(nxt), `at ${clock(nxt.at_ms)}`)) ||
-            cueHtml(null, ls.runtime.running ? 'End of the list' : 'No cues');
+        renderUpcoming(up.rows, ls.runtime.running ? 'End of the list' : 'No cues');
         $('nowPos').textContent = `${ls.cues.length} cues`;
         renderListClock();
         renderControls();
@@ -476,6 +548,7 @@
             const nxt = ls.runtime.running ? ls.cues[listIndex(ms) + 1] : null;
             const status = !ls.runtime.running ? 'Stopped' : ls.runtime.paused ? 'Paused' : (nxt ? `next in ${clock(nxt.at_ms - ms)}` : 'Last cue');
             $('fadeLabel').textContent = `${clock(ms)} / ${clock(dur)} · ${status}${ls.runtime.external ? ' · following OSC time' : ''}`;
+            setCountdown(nxt ? SU.countdown(nxt.at_ms - ms) : '');
             if (listSig() !== lastListTick) { lastListTick = listSig(); renderList(); return; }
             if (ls.runtime.running && !ls.runtime.paused) raf = requestAnimationFrame(tick);
         };
@@ -573,7 +646,9 @@
         let next = here ? state.next : (chosen.cues && chosen.cues[0]) || null;
         if (next && next.number_text == null) next = { ...next, number_text: String(next.number) };
         $('nowBody').innerHTML = cueHtml(cur, 'Not started');
-        $('nextBody').innerHTML = cueHtml(next, here ? 'End of the stack' : (chosen.cues ? 'No cues in this stack' : '…'));
+        const rows = here ? SU.stackUpcoming(chosen.cues, state.next && state.next.id, true, next)
+                          : SU.stackUpcoming(chosen.cues, null, false);
+        renderUpcoming(rows, here ? 'End of the stack' : (chosen.cues ? 'No cues in this stack' : '…'));
         const curIndex = cur && chosen.cues ? chosen.cues.findIndex(c => c.id === cur.id) : -1;
         $('nowPos').textContent = cur && count ? (curIndex >= 0 ? `${curIndex + 1} of ${count}` : `${count} cues`) : (count != null ? `${count} cues` : '');
         $('goHint').textContent = next ? `cue ${next.number_text}` : '';
