@@ -57,7 +57,8 @@ Nothing goes to the rig and nothing is saved until you add the cues and press
    dashed line up to where it lands. Hover one to see what it adds. Click one
    to skip it (or keep it again); the chips in the bar below skip or keep a
    whole kind at once.
-5. **Add N cues** puts the kept ones on the timeline, selected, so you can
+5. **Add N cues** (or **Add N moments (M cues)** when a moment adds more
+   than one cue) puts the kept ones on the timeline, selected, so you can
    move or delete them like any other cue. **Discard** drops them all.
    **Change…** goes back to the mapping.
 6. **Save.**
