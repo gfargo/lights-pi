@@ -94,6 +94,7 @@ TOOLS: dict[str, tuple[str, bool]] = {
     "stop_cue_list": ("cue_lists", True),
     "create_cue_list": ("cue_lists", False),
     "update_cue_list": ("cue_lists", False),
+    "suggest_cue_edit": ("cue_lists", False),
     "delete_cue_list": ("cue_lists", False),
     "attach_cue_list_audio": ("cue_lists", False),
     "detach_cue_list_audio": ("cue_lists", False),

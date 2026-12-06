@@ -428,6 +428,30 @@ def update_cue_list(
 
 
 @mcp.tool()
+def suggest_cue_edit(cue_list: str, cue: int, prompt: str, source: str = "any",
+                     song: dict | None = None) -> dict:
+    """Ask the AI to change one cue of a cue list: "colder and sudden",
+    "a slow red pulse", "fade in over the build". It picks an existing
+    scene, palette, effect or chase, or makes a palette or effect, and
+    returns the proposed cue with what changed. Nothing is saved to the
+    cue list and nothing reaches the rig: apply it with update_cue_list.
+
+    Args:
+        cue_list: Name or numeric ID.
+        cue:      The cue's number in time order, from 1.
+        prompt:   What the cue should do instead.
+        source:   "existing" (only what's in the library), "new" (make a
+                  palette or effect for it) or "any" (the AI decides).
+        song:     Optional {"tempo_bpm", "section", "moments": [{"kind",
+                  "at_ms", "what"}]} describing the music around the cue.
+    """
+    payload: dict[str, Any] = {"prompt": prompt, "source": source}
+    if song:
+        payload["song"] = song
+    return _post(f"/api/cue_lists/{_q(cue_list)}/cues/{int(cue) - 1}/suggest_edit", payload, timeout=300)
+
+
+@mcp.tool()
 def delete_cue_list(cue_list: str) -> dict:
     """Delete a cue list permanently. Stops playback first if it's running."""
     return _delete(f"/api/cue_lists/{_q(cue_list)}")
@@ -1057,9 +1081,11 @@ def strobe(
 ) -> dict:
     """Strobe the targeted fixtures at the given rate.
 
-    First-class abstraction over each fixture's dedicated strobe channel —
-    no need to know per-fixture channel offsets or DMX value ranges. The
-    server maps rate → DMX value via the .qxf role parser.
+    Uses each fixture's strobe channel where it has one — no need to know
+    per-fixture channel offsets or DMX value ranges (the server maps rate →
+    DMX value via the .qxf role parser). Fixtures with no strobe channel
+    flash their dimmer (or colour channels) at the rate instead, capped at
+    15 Hz, until rate "off" brings the look back.
 
     Args:
         rate:      Frequency in Hz (0-20). Use "off" / 0 / "0Hz" to stop.
@@ -1071,7 +1097,7 @@ def strobe(
                    strobe happens at whatever level the fixture is
                    currently at.
         groups:    Optional list of group names to limit the strobe.
-                   Omit to strobe every fixture with a strobe channel.
+                   Omit to strobe every fixture.
 
     Common rates:
         1-3 Hz   — slow heartbeat / breathing
@@ -1079,9 +1105,10 @@ def strobe(
         12-15 Hz — aggressive accent
         18-20 Hz — pulse-machine territory
 
-    Fixtures without a dedicated strobe channel are listed in the
-    response under skipped — use blackout() and adjust_color() via
-    batch_action for brightness-cycled "strobe" effects on those.
+    In the response, fixtures strobing by dimmer flash have status
+    "flash"; only fixtures with no strobe, dimmer or colour channel are
+    skipped. One dimmer flash runs at a time: a new strobe takes it over,
+    and "off" (any groups), a full blackout or stopping a cue list ends it.
     """
     return _post("/api/action", {
         "action": "strobe",

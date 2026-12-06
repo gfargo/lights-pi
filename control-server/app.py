@@ -59,9 +59,12 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 # Local QLC+ fixture definition parser (.qxf)
 sys.path.insert(0, str(Path(__file__).parent))
+import ai_models
 import audio_react
+import beat_clock
 import chat_store
 import chat_tools
+import cue_edit
 import cue_stack
 import cue_transport
 import effects
@@ -618,13 +621,28 @@ def _parse_failover_chain(raw: str, default_provider: str) -> list:
     return seen if seen else ([default_provider] if default_provider in _VALID else [])
 
 
-def _provider_config(provider: str) -> tuple:
-    """Return (model, api_key) for the given provider."""
+AI_MODELS_FILE = Path.home() / ".qlcplus" / "ai_models.json"
+
+
+def _load_ai_models() -> dict:
+    """The saved per-feature models (Tools → AI models); {} when unset."""
+    try:
+        return ai_models.normalize(json.loads(AI_MODELS_FILE.read_text()))
+    except (OSError, ValueError):
+        return ai_models.normalize(None)
+
+
+def _provider_config(provider: str, purpose: str = "chat") -> tuple:
+    """Return (model, api_key) for the given provider and use ("chat" or
+    "cue_edit"): the saved setting, then OPENAI_EDIT_MODEL /
+    ANTHROPIC_EDIT_MODEL for cue edits, then the provider's model."""
     if provider == "anthropic":
-        return _ANTHROPIC_MODEL, _ANTHROPIC_API_KEY
-    if provider == "openai":
-        return _OPENAI_MODEL, _OPENAI_API_KEY
-    return "", ""
+        base, key = _ANTHROPIC_MODEL, _ANTHROPIC_API_KEY
+    elif provider == "openai":
+        base, key = _OPENAI_MODEL, _OPENAI_API_KEY
+    else:
+        return "", ""
+    return ai_models.resolve(provider, purpose, _load_ai_models(), os.environ, base), key
 
 
 # Ordered failover chain resolved once at startup.
@@ -1397,6 +1415,7 @@ def set_channel_values(channel_values):
         return True
     _note_audio_react_base(channel_values)
     _note_effect_base(channel_values)
+    _note_flash_strobe_base(channel_values)
     _note_cue_stack_external_write(channel_values)
     _note_look_fade_external_write(channel_values)
     try:
@@ -3006,15 +3025,23 @@ def _strobe_updates(rate, intensity, fixtures) -> tuple[int, list, list]:
         strobe_offset = roles.get("strobe")
 
         if not isinstance(strobe_offset, int):
-            per_fixture.append({
-                "id": fixture["id"],
-                "name": fixture.get("name", ""),
-                "status": "skipped",
-                "reason": (
-                    "no dedicated strobe channel — use batch_action with "
-                    "blackout/adjust_color for brightness-cycled effects"
-                ),
-            })
+            # No strobe channel: flash its brightness channels instead
+            # (_strobe_flash_levels / the flash runner), so a strobe hits
+            # every light, not only the ones with a strobe channel.
+            if _strobe_flash_offsets(roles):
+                per_fixture.append({
+                    "id": fixture["id"],
+                    "name": fixture.get("name", ""),
+                    "status": "flash",
+                    "applied": {"flash": "off" if rest else "dimmer"},
+                })
+            else:
+                per_fixture.append({
+                    "id": fixture["id"],
+                    "name": fixture.get("name", ""),
+                    "status": "skipped",
+                    "reason": "no strobe channel and no dimmer or colour channels to flash",
+                })
             continue
 
         strobe_abs = _absolute_channel(fixture, strobe_offset)
@@ -3045,6 +3072,158 @@ def _strobe_updates(rate, intensity, fixtures) -> tuple[int, list, list]:
     return dmx_value, updates, per_fixture
 
 
+# Fixtures with no strobe channel strobe by flashing their brightness
+# channels (the dimmer, else the colour channels of a plain RGB par) between
+# the look and 0 at the rate, on the QLC+ loop, until a strobe "off". One
+# flash strobe runs at a time: a new one takes over (channels it no longer
+# targets go back to the look) and "off" stops it whatever it targets.
+_FLASH_STROBE_MAX_HZ = 15.0   # half-periods ≥ 33 ms: about what DMX over the WebSocket keeps up with
+# {"gen", "hz", "levels": {abs channel: level when "on"}}. Swapped whole,
+# never resized in place: the QLC+ loop thread reads it (#169).
+_flash_strobe = {"gen": 0, "hz": 0.0, "levels": {}}
+
+
+def _strobe_flash_offsets(roles) -> list:
+    """The channels a flash strobe toggles: the dimmer, else the
+    brightness-tracking channels (R, G, B of a 3-channel par)."""
+    if isinstance(roles.get("dimmer"), int):
+        return [roles["dimmer"]]
+    return [o for o in roles.get("brightness") or [] if isinstance(o, int)]
+
+
+def _strobe_flash_hz(rate) -> float:
+    """Flash rate for *rate* (the strobe action's), clamped to what a
+    brightness flash can show; 0 means off."""
+    dmx = _strobe_dmx_value(rate)
+    return 0.0 if dmx == 0 else min(_FLASH_STROBE_MAX_HZ, max(0.5, _strobe_hz(dmx)))
+
+
+def _strobe_flash_levels(fixtures, current, intensity=None, keep=None) -> dict:
+    """{abs channel: "on" level} for the fixtures with no strobe channel.
+    "On" is the look now (*current*), or *intensity* when given; channels
+    already flashing keep their level from *keep* (they may be dark mid-flash)."""
+    level = _parse_level(intensity, default=255) if intensity is not None else None
+    keep = keep or {}
+    out = {}
+    for fixture in fixtures:
+        roles = _fixture_roles(fixture)
+        if isinstance(roles.get("strobe"), int):
+            continue
+        for offset in _strobe_flash_offsets(roles):
+            ch = _absolute_channel(fixture, offset)
+            if level is not None:
+                out[ch] = level
+            elif ch in keep:
+                out[ch] = keep[ch]
+            else:
+                out[ch] = max(0, min(255, int(current.get(ch, 0) or 0)))
+    return out
+
+
+def _strobe_flash_lit(elapsed_s: float, hz: float) -> bool:
+    """Whether a flash strobe at *hz* is lit *elapsed_s* after it started:
+    dark for the first half-period (so a hit shows at once), then lit."""
+    if hz <= 0:
+        return True
+    return int(max(0.0, elapsed_s) * hz * 2) % 2 == 1
+
+
+def _strobe_flash_next_s(elapsed_s: float, hz: float) -> float:
+    """Seconds from *elapsed_s* to the flash's next on/off edge."""
+    half = 1.0 / (2 * hz)
+    return half - (max(0.0, elapsed_s) % half) or half
+
+
+async def _send_if_flash_current(commands, gen) -> bool:
+    """Send a flash frame unless the strobe was stopped or replaced. The
+    check sits inside the WebSocket lock, so a stop's restore (queued on the
+    loop after it bumps gen) always lands after the last frame."""
+    if MOCK_DMX:
+        if _flash_strobe["gen"] != gen:
+            return False
+        _mock_dmx.apply_commands(commands)
+        return True
+    ws = await _ensure_qlc_ws()
+    async with _qlc_ws_lock:
+        if _flash_strobe["gen"] != gen:
+            return False
+        for command in commands:
+            await ws.send(command)
+    return True
+
+
+async def _run_flash_strobe_async(gen) -> None:
+    """Flash the strobe's channels until its gen changes. Loop-thread code:
+    plain reads of _flash_strobe, no locks or logging (eventlet)."""
+    t0 = time.monotonic()
+    lit = None
+    try:
+        while _flash_strobe["gen"] == gen:
+            hz = _flash_strobe["hz"]
+            elapsed = time.monotonic() - t0
+            now_lit = _strobe_flash_lit(elapsed, hz)
+            if now_lit != lit:
+                levels = _flash_strobe["levels"]
+                frame = [(ch, v if now_lit else 0) for ch, v in sorted(levels.items())]
+                if not await _send_if_flash_current(_channel_commands(frame), gen):
+                    return
+                lit = now_lit
+            await asyncio.sleep(_strobe_flash_next_s(time.monotonic() - t0, hz))
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        return
+
+
+def _flash_strobe_start(fixtures, rate, intensity=None) -> dict:
+    """Start (or take over) the flash strobe on *fixtures*' brightness
+    channels. Returns the new levels."""
+    global _flash_strobe
+    hz = _strobe_flash_hz(rate)
+    old = _flash_strobe
+    needed = [_absolute_channel(f, o) for f in fixtures
+              if not isinstance(_fixture_roles(f).get("strobe"), int)
+              for o in _strobe_flash_offsets(_fixture_roles(f))]
+    if hz <= 0 or not needed:
+        _flash_strobe_stop()
+        return {}
+    current = get_current_channel_values(max(needed)) if intensity is None else {}
+    levels = _strobe_flash_levels(fixtures, current, intensity, keep=old["levels"])
+    gen = old["gen"] + 1
+    _flash_strobe = {"gen": gen, "hz": hz, "levels": levels}
+    dropped = [(ch, v) for ch, v in old["levels"].items() if ch not in levels]
+    if dropped:
+        set_channel_values(dropped)
+    _qlc_submit(_run_flash_strobe_async(gen))
+    return levels
+
+
+def _flash_strobe_stop(*, restore: bool = True) -> int:
+    """Stop the flash strobe; its channels go back to the look unless
+    *restore* is False (a blackout). Returns how many channels it had."""
+    global _flash_strobe
+    old = _flash_strobe
+    _flash_strobe = {"gen": old["gen"] + 1, "hz": 0.0, "levels": {}}
+    if restore and old["levels"]:
+        set_channel_values(sorted(old["levels"].items()))
+    return len(old["levels"])
+
+
+def _note_flash_strobe_base(channel_values) -> None:
+    """Hub-side writes to a flashing channel (a scene, a colour) change the
+    level it flashes back to. Values only: the dict never changes size."""
+    levels = _flash_strobe["levels"]
+    if not levels:
+        return
+    for ch, val in channel_values:
+        try:
+            ch = int(ch)
+        except (TypeError, ValueError):
+            continue
+        if ch in levels:
+            levels[ch] = max(0, min(255, int(val)))
+
+
 def apply_strobe_live(rate, intensity=None, target_groups=None):
     """Strobe targeted fixtures at the given rate.
 
@@ -3057,9 +3236,10 @@ def apply_strobe_live(rate, intensity=None, target_groups=None):
         target_groups: Optional group names to limit the strobe. Omit to
                        target every fixture in the workspace.
 
-    Fixtures without a dedicated strobe channel are skipped and listed in
-    the response. Use blackout() and adjust_color() / batch_action for
-    fixtures that need brightness-cycled "strobe" effects instead.
+    Fixtures without a dedicated strobe channel flash their dimmer (or
+    colour channels) between the look and 0 at the rate instead, until a
+    strobe "off" (status "flash" in the response). Only fixtures with
+    neither are skipped.
     """
     fixtures = _target_fixtures(target_groups)
     if not fixtures:
@@ -3074,12 +3254,15 @@ def apply_strobe_live(rate, intensity=None, target_groups=None):
 
     skipped = sum(1 for f in per_fixture if f["status"] == "skipped")
     applied_count = sum(1 for f in per_fixture if f["status"] == "applied")
+    flash_count = sum(1 for f in per_fixture if f["status"] == "flash")
 
-    if applied_count == 0:
+    if applied_count == 0 and flash_count == 0:
+        if rest:
+            _flash_strobe_stop()
         return {
             "success": False,
             "output": "",
-            "error": "No fixtures with a strobe channel were targeted",
+            "error": "None of the targeted fixtures has a strobe, dimmer or colour channel",
             "fixtures": per_fixture,
         }
 
@@ -3093,12 +3276,18 @@ def apply_strobe_live(rate, intensity=None, target_groups=None):
         approx_hz = ((dmx_value - _STROBE_DMX_REST_FLOOR) / span) * _STROBE_MAX_HZ
         rate_label = f"~{approx_hz:.1f}Hz"
 
-    success = set_channel_values(updates)
+    success = set_channel_values(updates) if updates else True
+    if rest:
+        _flash_strobe_stop()
+    elif flash_count:
+        _flash_strobe_start(fixtures, rate, intensity)
+        _clear_blackout_flag()
+    flashed = f" ({flash_count} by flashing the dimmer)" if flash_count and not rest else ""
     return {
         "success": success,
         "output": (
             f"Strobe {'stopped' if rest else 'at ' + rate_label} "
-            f"on {applied_count} fixture(s), {skipped} skipped"
+            f"on {applied_count + flash_count} fixture(s){flashed}, {skipped} skipped"
         ),
         "error": "" if success else "Failed to apply strobe via WebSocket",
         "rate": rate_label,
@@ -4376,8 +4565,10 @@ def list_scenes():
             try:
                 elem = elems_by_id.get(s["id"])
                 s["swatch"] = _get_scene_swatch(s["id"], elem, mtime, fixtures=fixtures) if elem is not None else None
+                s["colors"] = _get_scene_colors(s["id"], elem, mtime, fixtures=fixtures) if elem is not None else []
             except Exception:
                 s["swatch"] = None
+                s["colors"] = []
             s["fade_ms"] = _scene_fade_in_ms(elem) if elem is not None else 0
         return jsonify({"scenes": scenes})
     except Exception as e:
@@ -5658,19 +5849,66 @@ def _scene_value_breakdown(scene_root, fixtures=None) -> list:
     return out
 
 
+def _rgb_hex(rgb) -> str | None:
+    """(r, g, b) as "#rrggbb", or None for no colour."""
+    if not rgb:
+        return None
+    return "#" + "".join(f"{max(0, min(255, int(v))):02x}" for v in rgb[:3])
+
+
+def _scene_colors(scene_root, fixtures=None) -> list:
+    """The colour a scene gives each fixture it sets, in workspace order:
+    "#rrggbb", or None for a fixture whose levels carry no colour."""
+    breakdown = _scene_value_breakdown(scene_root, fixtures=fixtures)
+    return [_rgb_hex(_fixture_values_to_rgb(fix["channels"])) for fix in breakdown]
+
+
+def _palette_colors(values: dict, fixtures: list, channel_info_fn) -> list:
+    """The colour a palette gives each fixture it covers: "#rrggbb", or None
+    when the levels it sets on that fixture carry no colour.
+
+    *values* is the palette's {"absolute channel": level}. Only the channels
+    the palette sets count, so a colour palette without a dimmer shows its
+    colour at full, and an intensity palette shows as grey at its level.
+    Fixtures it doesn't touch are left out."""
+    lookup = {}
+    for k, v in (values or {}).items():
+        try:
+            lookup[int(k)] = int(v)
+        except (TypeError, ValueError):
+            continue
+    out = []
+    for fixture in fixtures:
+        try:
+            base = int(fixture.get("universe", 0)) * 512 + int(fixture.get("address", 0))
+        except (TypeError, ValueError):
+            continue
+        channels = []
+        for ci in channel_info_fn(fixture):
+            ch = base + int(ci.get("offset", 0)) + 1
+            if ch in lookup:
+                channels.append({"offset": ci.get("offset", 0), "role": ci.get("role"), "value": lookup[ch]})
+        if channels:
+            out.append(_rgb_hex(_fixture_values_to_rgb(channels)))
+    return out
+
+
 def _scene_swatch_svg(scene_root, fixtures=None) -> str:
     """Return a data:image/svg+xml URI with one color band per fixture.
 
     Falls back to a dark neutral strip when no color roles are resolvable.
     """
-    breakdown = _scene_value_breakdown(scene_root, fixtures=fixtures)
-    if not breakdown:
+    colors = _scene_colors(scene_root, fixtures=fixtures)
+    if not colors:
         return _neutral_swatch_svg()
 
     bands = []
-    for fix in breakdown:
-        rgb = _fixture_values_to_rgb(fix["channels"])
-        bands.append(f"rgb({rgb[0]},{rgb[1]},{rgb[2]})" if rgb else "rgb(34,34,34)")
+    for hexcol in colors:
+        if hexcol:
+            r, g, b = (int(hexcol[i:i + 2], 16) for i in (1, 3, 5))
+            bands.append(f"rgb({r},{g},{b})")
+        else:
+            bands.append("rgb(34,34,34)")
 
     n = len(bands)
     bw = 100.0 / n
@@ -5709,6 +5947,19 @@ def _get_scene_swatch(scene_id: int, scene_elem, workspace_mtime: float, fixture
         except Exception:
             _scene_swatch_cache[scene_id] = None
     return _scene_swatch_cache[scene_id]
+
+
+def _get_scene_colors(scene_id: int, scene_elem, workspace_mtime: float, fixtures=None) -> list:
+    """Cached _scene_colors for a scene; shares the swatch cache and its
+    invalidation (the workspace changing, or a scene being saved)."""
+    _get_scene_swatch(scene_id, scene_elem, workspace_mtime, fixtures=fixtures)
+    key = ("colors", scene_id)
+    if key not in _scene_swatch_cache:
+        try:
+            _scene_swatch_cache[key] = _scene_colors(scene_elem, fixtures=fixtures)
+        except Exception:
+            _scene_swatch_cache[key] = []
+    return _scene_swatch_cache[key]
 
 
 @app.route("/api/scenes/<scene_id>", methods=["GET"])
@@ -6043,6 +6294,7 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
         _fx_stop(None, restore=False)
         _look_cancel()
         _fade_gen += 1
+        _flash_strobe_stop(restore=False)
         _stop_audio_react(restore=False)
         for chase_id in list(_tap_runners):
             _stop_tap_runner(chase_id, teardown=False)
@@ -7973,11 +8225,67 @@ async def _mock_chase_run(function_id: int, chase_info: dict, gen: int) -> None:
 # ------------------------------- endpoints ----------------------------------
 
 
+def _dominant_color(colors: list) -> str | None:
+    """The colour most of a look's fixtures show ("#rrggbb"), first seen on a
+    tie; None when every fixture is dark or has no colour."""
+    counts: dict = {}
+    for c in colors or []:
+        if c and c != "#000000":
+            counts[c] = counts.get(c, 0) + 1
+    if not counts:
+        return None
+    best = max(counts.values())
+    return next(c for c in counts if counts[c] == best)
+
+
+def _chase_step_colors(chase_element, scene_elems: dict, workspace_mtime: float, fixtures: list) -> list:
+    """One colour per chase step, in step order: the main colour of the
+    step's scene (None for a dark step or a scene that no longer exists)."""
+    steps = []
+    for step in _find_children(chase_element, "Step"):
+        number = step.get("Number", "0")
+        scene_id = (step.get("Values") or (step.text or "")).strip()
+        steps.append((int(number) if number.isdigit() else 0, scene_id))
+    steps.sort(key=lambda x: x[0])
+    out = []
+    for _n, scene_id in steps:
+        sid = int(scene_id) if scene_id.isdigit() else scene_id
+        elem = scene_elems.get(sid)
+        colors = _get_scene_colors(sid, elem, workspace_mtime, fixtures=fixtures) if elem is not None else []
+        out.append(_dominant_color(colors))
+    return out
+
+
 @app.route("/api/chases", methods=["GET"])
 def list_chases():
-    """List all chases (Chaser functions) in the loaded workspace."""
+    """List all chases (Chaser functions) in the loaded workspace.
+
+    ?colors=1 adds "colors" to each chase: one "#rrggbb" (or null) per step,
+    for the swatch pickers. Off by default: tap tempo fetches this list on
+    every tap."""
     try:
-        return jsonify({"chases": get_workspace_chases()})
+        chases = get_workspace_chases()
+        if request.args.get("colors") and chases:
+            root = _workspace_root()
+            engine = _engine_element(root)
+            fixtures = get_workspace_fixtures(root=root)
+            try:
+                mtime = WORKSPACE_PATH.stat().st_mtime
+            except OSError:
+                mtime = 0.0
+            scene_elems = dict(_iter_scene_functions(engine)) if engine is not None else {}
+            funcs = {}
+            for func in (_engine_functions(engine) if engine is not None else []):
+                if func.get("Type") == "Chaser":
+                    fid = func.get("ID", "")
+                    funcs[int(fid) if fid.isdigit() else fid] = func
+            for c in chases:
+                try:
+                    func = funcs.get(c["id"])
+                    c["colors"] = _chase_step_colors(func, scene_elems, mtime, fixtures) if func is not None else []
+                except Exception:
+                    c["colors"] = []
+        return jsonify({"chases": chases})
     except Exception as e:
         return jsonify({"error": str(e), "chases": []}), 500
 
@@ -8850,6 +9158,9 @@ def _stop_cue_list(cl_id: int) -> bool:
     with _active_cue_lists_lock:
         if _active_cue_lists.get(cl_id) is entry:
             _active_cue_lists.pop(cl_id, None)
+    # A stop between a strobe cue and its "off" would leave a dimmer flash
+    # running for good; the look comes back instead.
+    _flash_strobe_stop()
     return True
 
 
@@ -9375,10 +9686,19 @@ def _preview_resolver(fixtures: list):
         if action == "strobe":
             if params.get("rate") is None:
                 return [("note", "strobe needs a rate")]
-            _, updates, per_fixture = _strobe_updates(params["rate"], params.get("intensity"), targets(groups))
+            dmx, updates, per_fixture = _strobe_updates(params["rate"], params.get("intensity"), targets(groups))
             ops = [("set", updates)]
-            if not updates:
-                ops.append(("note", "none of these fixtures has a strobe channel"))
+            flash = [f["id"] for f in per_fixture if f["status"] == "flash"]
+            if dmx == 0:
+                ops.append(("flash_stop",))
+            elif flash:
+                ids = {str(i) for i in flash}
+                if params.get("intensity") is not None:
+                    flashing = [f for f in targets(groups) if str(f["id"]) in ids]
+                    ops.append(("set", sorted(_strobe_flash_levels(flashing, {}, params["intensity"]).items())))
+                ops.append(("flash", sorted(ids), _strobe_flash_hz(params["rate"])))
+            if not updates and not flash:
+                ops.append(("note", "none of these fixtures has a strobe, dimmer or colour channel"))
             return ops
         if action == "fade":
             try:
@@ -9676,7 +9996,8 @@ def _preview_run(body: dict, cues: list, cue_errors: list, default_end: float, s
     frames = []
     for _t, out in sim.run(cues, start_ms=start_ms, end_ms=end_ms, step_ms=step_ms):
         colours = _live_fixture_colors(fixtures, out, lambda f: info[str(f["id"])])
-        hz = [_strobe_hz(out.get(ch, 0)) if ch else 0.0 for ch in strobe_ch]
+        hz = [sim.flash.get(str(f["id"]), _strobe_hz(out.get(ch, 0)) if ch else 0.0)
+              for f, ch in zip(fixtures, strobe_ch, strict=True)]
         frames.append(preview_sim.fixture_frame(colours, hz))
 
     return jsonify({
@@ -11028,6 +11349,35 @@ def _fx_audio_bpm() -> float | None:
         return None
 
 
+# How far ahead of the beat clock the lights render, to make up for the
+# time between the music and the lights: the mic and capture buffer on the
+# way in, then the frame, QLC+ and the wireless DMX on the way out. An
+# estimate (not yet measured on the rig, #226); set AUDIO_BEAT_LEAD_MS to tune.
+try:
+    FX_BEAT_LEAD_S = max(-0.5, min(0.5, float(os.environ.get("AUDIO_BEAT_LEAD_MS", "50")) / 1000.0))
+except ValueError:
+    FX_BEAT_LEAD_S = 0.05
+
+# Tap tempo's beat clock: the taps give the phase as well as the tempo.
+_fx_tap_clock = beat_clock.BeatClock(min_bpm=effects.MIN_BPM, max_bpm=effects.MAX_BPM)
+
+
+def _fx_beat(effect: dict, now: float) -> float | None:
+    """The beat position an effect follows now, or None to run free at its
+    tempo: the mic's beat clock for "audio" speed (once it has a tempo, and
+    it coasts through quiet passages), the taps' for "tap"."""
+    mode = effect["speed"]["mode"]
+    if mode == "audio":
+        try:
+            snap, _conf = _audio_engine.beat_snapshot()
+        except Exception:
+            return None
+        return beat_clock.position_at(snap, now + FX_BEAT_LEAD_S)
+    if mode == "tap" and _fx_tap_bpm:
+        return beat_clock.position_at(_fx_tap_clock.snapshot(), now)
+    return None
+
+
 EFFECTS_IDLE_S = 0.25             # how often an idle runner looks for new effects
 
 
@@ -11037,6 +11387,7 @@ async def _run_effects_async() -> None:
     on its way out."""
     last_sent: dict = {}
     cycles: dict = {}
+    anchors: dict = {}   # eid → where its cycles count from on a beat clock
     last_t = time.time()
     try:
         while True:
@@ -11044,6 +11395,7 @@ async def _run_effects_async() -> None:
             if not _fx_running:
                 last_sent.clear()
                 cycles.clear()
+                anchors.clear()
                 last_t = now
                 await asyncio.sleep(EFFECTS_IDLE_S)
                 continue
@@ -11051,12 +11403,23 @@ async def _run_effects_async() -> None:
             merged: dict = {}
             for eid, run in list(_fx_running.items()):
                 effect = run["effect"]
-                bpm = effects.bpm_for(effect, _fx_tap_bpm, _fx_audio_bpm())
-                cycle_s = effects.cycle_seconds(effect, bpm, run.get("steps", 1))
-                cycles[eid] = effects.advance_seconds(cycles.get(eid, 0.0), dt, cycle_s)
+                beat = _fx_beat(effect, now)
+                if beat is not None:
+                    # Locked to the beat: cycles count whole beats from the
+                    # beat it started on, so pulses land on the music's beats.
+                    per = effects.beats_per_cycle(effect, run.get("steps", 1))
+                    if eid not in anchors:
+                        anchors[eid] = effects.beat_anchor(beat, cycles.get(eid, 0.0), per)
+                    cycles[eid] = effects.beat_cycles(beat, anchors[eid], per)
+                else:
+                    anchors.pop(eid, None)
+                    bpm = effects.bpm_for(effect, _fx_tap_bpm, _fx_audio_bpm())
+                    cycle_s = effects.cycle_seconds(effect, bpm, run.get("steps", 1))
+                    cycles[eid] = effects.advance_seconds(cycles.get(eid, 0.0), dt, cycle_s)
                 merged.update(effects.frame(effect, run["plan"], _fx_base, cycles[eid]))
             for gone in [k for k in cycles if k not in _fx_running]:
                 cycles.pop(gone)
+                anchors.pop(gone, None)
             changed = [(ch, v) for ch, v in sorted(merged.items()) if last_sent.get(ch) != v]
             if changed:
                 try:
@@ -11292,9 +11655,12 @@ def stop_all_effects():
 def tap_effect_tempo():
     """Tap tempo: call on every beat. Effects set to "tap" follow it."""
     global _fx_taps, _fx_tap_bpm
-    _fx_taps, bpm = effects.tap_tempo(_fx_taps, time.time())
+    now = time.time()
+    _fx_taps, bpm = effects.tap_tempo(_fx_taps, now)
     if bpm:
         _fx_tap_bpm = bpm
+        # The tap is a beat: effects on tap tempo pulse on the taps.
+        _fx_tap_clock.align(now, bpm, now)
     return jsonify({"success": True, "taps": len(_fx_taps), **_fx_state()})
 
 
@@ -11383,7 +11749,18 @@ def _palette_stacks() -> list:
 @app.route("/api/palettes", methods=["GET"])
 def list_palettes():
     stacks = _palette_stacks()
-    return jsonify({"palettes": [palettes.public(p, stacks) for p in _load_palettes()["palettes"]]})
+    out = [palettes.public(p, stacks) for p in _load_palettes()["palettes"]]
+    # Each palette's colour per fixture it covers, for the swatch pickers.
+    try:
+        fixtures = get_workspace_fixtures()
+    except Exception:
+        fixtures = []
+    for p in out:
+        try:
+            p["colors"] = _palette_colors(p.get("values") or {}, fixtures, _fixture_channels_info)
+        except Exception:
+            p["colors"] = []
+    return jsonify({"palettes": out})
 
 
 @app.route("/api/palettes", methods=["POST"])
@@ -12697,6 +13074,7 @@ async def _run_audio_chase_async(chase_key: str, step_channel_values: list) -> N
         return
 
     current_step = 0
+    last_beat = None
     # Runs on the QLC+ loop thread: no green locks (see _run_cue_list_async),
     # no set_channel_values() (it would wait on this same loop), and no
     # AudioEngine.get_bpm() (it takes the engine's green lock).
@@ -12713,10 +13091,23 @@ async def _run_audio_chase_async(chase_key: str, step_channel_values: list) -> N
                     _emit("channel_change", _channel_change_payload(commands))
                 except Exception as exc:
                     print(f"[audio-chase {chase_key}] write failed: {type(exc).__name__}: {exc}")
-            bpm = _audio_engine.bpm_snapshot()
-            interval_ms = bpm_to_interval_ms(bpm) if bpm > 0 else 500.0
             current_step += 1
-            await asyncio.sleep(interval_ms / 1000.0)
+            # Step on the next beat of the mic's beat clock; without one,
+            # every beat of the detected tempo from here.
+            snap, _conf = _audio_engine.beat_snapshot()
+            at = time.time() + FX_BEAT_LEAD_S
+            pos = beat_clock.position_at(snap, at)
+            if pos is not None:
+                target = math.floor(pos) + 1
+                if last_beat is not None:
+                    target = max(target, last_beat + 1)
+                last_beat = target
+                wait_s = min(2.0, beat_clock.seconds_to_beat(snap, at, target))
+            else:
+                last_beat = None
+                bpm = _audio_engine.bpm_snapshot()
+                wait_s = (bpm_to_interval_ms(bpm) if bpm > 0 else 500.0) / 1000.0
+            await asyncio.sleep(wait_s)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -13486,15 +13877,21 @@ _CHAT_SYSTEM_PROMPT = (
 )
 
 
-def _anthropic_chat_loop(messages: list, tools: list, model: str, api_key: str, max_iters: int = 10) -> dict:
+def _anthropic_chat_loop(messages: list, tools: list, model: str, api_key: str, max_iters: int = 10,
+                         system: str | None = None, tool_choice: str | None = None,
+                         stop_when=None) -> dict:
     """Run Anthropic's tool_use loop against /v1/messages.
 
     Returns:
         {
           "messages": updated history (assistant messages + tool_result user messages),
           "tool_calls": [{name, input, output}, ...] for telemetry,
-          "stop_reason": 'end_turn' | 'max_iters' | 'tool_use' | 'error',
+          "stop_reason": 'end_turn' | 'max_iters' | 'tool_use' | 'error' | 'stopped',
         }
+
+    *system* replaces the Chat prompt; tool_choice "any" makes every reply a
+    tool call; *stop_when* (no arguments) is asked after each round of tool
+    calls and ends the loop with stop_reason "stopped" when it says so.
     """
     import requests
 
@@ -13514,10 +13911,12 @@ def _anthropic_chat_loop(messages: list, tools: list, model: str, api_key: str, 
         payload = {
             "model": model,
             "max_tokens": 4096,
-            "system": _CHAT_SYSTEM_PROMPT,
+            "system": system or _CHAT_SYSTEM_PROMPT,
             "messages": messages,
             "tools": anthropic_tools,
         }
+        if tool_choice:
+            payload["tool_choice"] = {"type": tool_choice}
         try:
             resp = requests.post(
                 "https://api.anthropic.com/v1/messages",
@@ -13574,6 +13973,8 @@ def _anthropic_chat_loop(messages: list, tools: list, model: str, api_key: str, 
 
         # Feed tool results back as a user turn
         messages.append({"role": "user", "content": tool_results})
+        if stop_when is not None and stop_when():
+            return {"messages": messages, "tool_calls": tool_calls_made, "stop_reason": "stopped"}
 
     return {
         "messages": messages,
@@ -13586,11 +13987,15 @@ def _anthropic_chat_loop(messages: list, tools: list, model: str, api_key: str, 
 # OpenAI tool-calling loop (parallel path)
 # ----------------------------------------------------------------------------
 
-def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max_iters: int = 10) -> dict:
+def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max_iters: int = 10,
+                      system: str | None = None, tool_choice: str | None = None,
+                      stop_when=None) -> dict:
     """Run OpenAI's function-calling loop against /v1/chat/completions.
 
     Translates between OpenAI's message shape and our normalized shape on
     the way out — the client always sees Anthropic-style messages.
+    *system*, *tool_choice* and *stop_when* as for _anthropic_chat_loop
+    (tool_choice "any" is OpenAI's "required").
     """
     import requests
 
@@ -13609,7 +14014,7 @@ def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max
     tool_calls_made = []
 
     # Translate incoming history (Anthropic-style) to OpenAI-style
-    openai_messages = [{"role": "system", "content": _CHAT_SYSTEM_PROMPT}]
+    openai_messages = [{"role": "system", "content": system or _CHAT_SYSTEM_PROMPT}]
     for m in messages:
         if m["role"] == "user":
             content = m["content"]
@@ -13667,7 +14072,11 @@ def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max
                     "model": model,
                     "messages": openai_messages,
                     "tools": openai_tools,
-                    "max_tokens": 4096,
+                    # max_tokens is refused by OpenAI's reasoning models;
+                    # max_completion_tokens works for those and gpt-4.1 alike.
+                    "max_completion_tokens": 4096,
+                    **({"tool_choice": "required" if tool_choice == "any" else tool_choice}
+                       if tool_choice else {}),
                 },
                 timeout=60,
             )
@@ -13744,6 +14153,8 @@ def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max
             })
         # Mirror into normalized history
         messages.append({"role": "user", "content": tool_result_blocks})
+        if stop_when is not None and stop_when():
+            return {"messages": messages, "tool_calls": tool_calls_made, "stop_reason": "stopped"}
 
     return {
         "messages": messages,
@@ -13756,20 +14167,25 @@ def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max
 # Failover orchestrator
 # ----------------------------------------------------------------------------
 
-def _run_chat_with_failover(incoming_messages: list, tools: list) -> dict:
+def _run_chat_with_failover(incoming_messages: list, tools: list, purpose: str = "chat",
+                            model_override: str | None = None, **loop_kwargs) -> dict:
     """Run one chat turn through the failover chain.
 
     Iterates _AI_FAILOVER_CHAIN; skips providers whose circuit breaker is open
     or whose API key is missing. On a failover-eligible error records the failure
     and continues to the next provider. Returns the loop result dict augmented
-    with 'served_by', 'switched', and 'attempts'.
+    with 'served_by', 'served_model', 'switched', and 'attempts'. *purpose*
+    picks each provider's model (_provider_config); *model* overrides it for
+    every provider (*model_override*). *loop_kwargs* go to the provider loop (max_iters,
+    system, tool_choice, stop_when).
     """
     chain = _AI_FAILOVER_CHAIN
     attempts: list = []
     messages_to_try = list(incoming_messages)
 
     for provider in chain:
-        model, api_key = _provider_config(provider)
+        provider_model, api_key = _provider_config(provider, purpose)
+        model = model_override or provider_model
         if not api_key:
             logging.warning("chat_failover: skipping %s — no API key configured", provider)
             attempts.append({"provider": provider, "skipped": "no_api_key"})
@@ -13789,9 +14205,9 @@ def _run_chat_with_failover(incoming_messages: list, tools: list) -> dict:
                     continue
 
         if provider == "anthropic":
-            result = _anthropic_chat_loop(list(messages_to_try), tools, model, api_key)
+            result = _anthropic_chat_loop(list(messages_to_try), tools, model, api_key, **loop_kwargs)
         else:
-            result = _openai_chat_loop(list(messages_to_try), tools, model, api_key)
+            result = _openai_chat_loop(list(messages_to_try), tools, model, api_key, **loop_kwargs)
 
         if result.get("stop_reason") == "error" and result.get("should_failover"):
             with _breaker_lock:
@@ -13815,6 +14231,7 @@ def _run_chat_with_failover(incoming_messages: list, tools: list) -> dict:
                 _breaker_record_success(_provider_breaker, provider)
 
         result["served_by"] = provider
+        result["served_model"] = model
         result["switched"] = bool(chain) and provider != chain[0]
         result["attempts"] = attempts
         return result
@@ -13992,7 +14409,7 @@ def handle_chat():
     tools = _build_chat_tools(history=incoming_messages)
     result = _run_chat_with_failover(list(incoming_messages), tools)
     served_by = result.get("served_by") or AI_PROVIDER
-    served_model = _provider_config(served_by)[0] if served_by else AI_MODEL
+    served_model = result.get("served_model") or (_provider_config(served_by)[0] if served_by else AI_MODEL)
 
     # Persist the new turns (everything that wasn't already in the DB).
     new_turns = result.get("messages", [])[existing_count:]
@@ -14016,6 +14433,193 @@ def handle_chat():
         "failover_chain": _AI_FAILOVER_CHAIN,
         "attempts": result.get("attempts", []),
         **({"error": result["error"]} if result.get("error") else {}),
+    })
+
+
+# ----------------------------------------------------------------------------
+# Ask AI to change a timeline cue
+# ----------------------------------------------------------------------------
+# One cue, one request, a proposal back. cue_edit.py builds the context and
+# checks the answer; this runs the provider loop with a few tools that never
+# reach the rig, and validates the proposed cue like a save would. Nothing is
+# stored: the timeline applies the proposal as an ordinary (undoable) edit.
+
+def _cue_edit_rig() -> dict:
+    """The rig's fixtures, groups and named looks for the cue-edit context."""
+    def items(result, key):
+        value = result.get(key) if isinstance(result, dict) else None
+        return value if isinstance(value, list) else []
+    pals = items(mcp_tools.list_palettes(), "palettes")
+    try:
+        rgb_plans = []
+        for f in get_workspace_fixtures():
+            fx = audio_react.plan_fixture(_fixture_roles(f), lambda off, f=f: _absolute_channel(f, off))
+            if fx["rgb"]:
+                rgb_plans.append(fx["rgb"])
+        for p in pals:
+            rgb = effects.palette_swatch(p.get("values") or {}, rgb_plans)
+            if rgb is not None:
+                p["color"] = cue_edit.hex_color(rgb)
+    except Exception as e:   # colours are a nicety; the names still go
+        log.warning("cue_edit_palette_colors_failed", error=str(e))
+    return cue_edit.summarize_rig(
+        fixtures=items(mcp_tools.list_fixtures(), "fixtures"),
+        groups=items(mcp_tools.list_groups(), "groups"),
+        scenes=items(mcp_tools.list_scenes(), "scenes"),
+        palettes=pals,
+        effects=items(mcp_tools.list_effects(), "effects"),
+        chases=items(mcp_tools.list_chases(), "chases"),
+    )
+
+
+def _cue_edit_tools(current: dict, known_groups: list, state: dict, source: str = "any") -> list[dict]:
+    """propose_cue plus the catalog tools in cue_edit.CATALOG_TOOLS, made safe
+    for editing: a generated scene is never applied and a new effect never
+    starts."""
+    by_name = {t["name"]: t for t in _chat_tool_catalog()}
+    tools = []
+    for name in cue_edit.tools_for(source):
+        tool = by_name.get(name)
+        if tool is None:
+            continue
+        handler = tool["handler"]
+        if name == "generate_scene":
+            handler = (lambda h: lambda a: h({**(a or {}), "apply": False}))(handler)
+        elif name == "create_effect":
+            handler = (lambda h: lambda a: h({**(a or {}), "start": False}))(handler)
+
+        def recorded(args, _h=handler, _name=name):
+            out = _h(args)
+            state["calls"].append({"name": _name, "input": args or {}, "output": out})
+            return out
+        tools.append({**tool, "handler": recorded})
+
+    def propose(args):
+        cue, err = cue_edit.proposal_to_cue(current, args, known_groups)
+        if not err and source == "new" and not cue_edit.uses_created(cue, cue_edit.created_items(state["calls"])):
+            err = ("The user asked for something new: make a palette or effect first "
+                   "(create_palettes or create_effect), then propose a cue that uses it.")
+        if not err:
+            norm = _normalize_cue(cue)
+            err = norm.get("error") or _validate_cue_action(norm)
+        if err:
+            state["errors"].append(err)
+            return {"success": False, "error": err}
+        state["cue"] = norm
+        state["summary"] = str((args or {}).get("summary") or "").strip()[:300]
+        return {"success": True}
+
+    tools.append({**cue_edit.PROPOSE_TOOL, "handler": propose})
+    return tools
+
+
+def _ai_models_view(saved: dict | None = None) -> dict:
+    saved = _load_ai_models() if saved is None else saved
+    return ai_models.describe(saved, os.environ, {"openai": _OPENAI_MODEL, "anthropic": _ANTHROPIC_MODEL},
+                              _AI_FAILOVER_CHAIN)
+
+
+@app.route("/api/ai/models", methods=["GET"])
+def get_ai_models():
+    """Which model Chat and Ask AI on a cue use, per provider in the chain."""
+    return jsonify({"success": True, "provider": AI_PROVIDER, **_ai_models_view()})
+
+
+@app.route("/api/ai/models", methods=["PUT", "POST"])
+def put_ai_models():
+    """Save {provider: {"chat": model, "cue_edit": model}}; "" goes back to
+    the environment's model. Replaces the whole setting."""
+    saved, errors = ai_models.parse_update(request.get_json(silent=True))
+    if errors:
+        return jsonify({"success": False, "error": " ".join(errors)}), 400
+    AI_MODELS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write_text(AI_MODELS_FILE, json.dumps(saved, indent=2))
+    return jsonify({"success": True, "provider": AI_PROVIDER, **_ai_models_view(saved)})
+
+
+@app.route("/api/cue_lists/<cl_id_or_name>/cues/<int:index>/suggest_edit", methods=["POST"])
+def suggest_cue_edit(cl_id_or_name, index):
+    """Ask the AI to change one cue. Stores nothing.
+
+    Body: {"prompt": "...", "cues": [...]?, "song": {...}?}. *cues* are the
+    timeline's unsaved cues (default: the saved ones); *index* counts them
+    in time order from 0. *song* is what the music does around the cue
+    (AudioCues.songContextAt in the browser).
+
+    Returns {"success", "cue" (normalized, validated), "before", "changes"
+    (field-by-field), "summary", "created" ([{kind, name}] saved on the way),
+    "provider", "model", "rounds", "elapsed_ms"}.
+    """
+    body = request.get_json(silent=True) or {}
+    _data, cl = _find_cue_list(cl_id_or_name)
+    if cl is None:
+        return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
+    prompt, err = cue_edit.clean_prompt(body.get("prompt"))
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+    if "cues" in body:
+        cues, errors = _normalize_cues(body["cues"], check_refs=False)
+        if errors:
+            return jsonify({"success": False, "error": "One or more cues are invalid", "cue_errors": errors}), 400
+    else:
+        cues = sorted(cl.get("cues", []), key=lambda c: c["at_ms"])
+    if not 0 <= index < len(cues):
+        return jsonify({"success": False, "error": f"No cue {index + 1}: the list has {len(cues)}."}), 404
+
+    if not _AI_FAILOVER_CHAIN:
+        return jsonify({
+            "success": False,
+            "error": (f"Ask AI needs AI_PROVIDER=anthropic or openai (it's {AI_PROVIDER!r}): "
+                      "it picks and makes looks with tools, which Ollama can't call. "
+                      "Edit the cue by hand, or set an Anthropic or OpenAI key in .env."),
+        }), 400
+    if not any(_provider_config(p)[1] for p in _AI_FAILOVER_CHAIN):
+        return jsonify({"success": False, "error": "No API key is set for the AI provider."}), 400
+    model_override = body.get("model")
+    if model_override is not None and not ai_models.valid_model(model_override):
+        return jsonify({"success": False, "error": "model must be a model ID like gpt-6.1-terra."}), 400
+    source = body.get("source", "any")
+    if source not in cue_edit.SOURCES:
+        return jsonify({"success": False, "error": f"source must be one of {', '.join(cue_edit.SOURCES)}."}), 400
+
+    current = cues[index]
+    rig = _cue_edit_rig()
+    context = cue_edit.build_context(cl["name"], cues, index, cue_edit.clean_song(body.get("song")), rig)
+    state = {"cue": None, "summary": "", "errors": [], "calls": []}
+    tools = _cue_edit_tools(current, [g["name"] for g in rig["groups"]], state, source)
+    started = time.monotonic()
+    result = _run_chat_with_failover(
+        [{"role": "user", "content": cue_edit.user_message(context, prompt, source)}], tools,
+        purpose="cue_edit", model_override=model_override,
+        max_iters=cue_edit.MAX_ROUNDS, system=cue_edit.SYSTEM_PROMPT, tool_choice="any",
+        stop_when=lambda: state["cue"] is not None,
+    )
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    served_by = result.get("served_by") or AI_PROVIDER
+    tool_calls = result.get("tool_calls", [])
+    meta = {
+        "provider": served_by,
+        "model": result.get("served_model") or (_provider_config(served_by, "cue_edit")[0] if served_by else ""),
+        "source": source,
+        "rounds": sum(1 for m in result.get("messages", []) if m.get("role") == "assistant"),
+        "elapsed_ms": elapsed_ms,
+        "created": cue_edit.created_items(tool_calls),
+        "tool_calls": [{"name": c.get("name"), "input": c.get("input")} for c in tool_calls],
+    }
+    log.info("cue_edit", cue_list=cl["id"], index=index, provider=served_by,
+             rounds=meta["rounds"], elapsed_ms=elapsed_ms, proposed=state["cue"] is not None)
+    if state["cue"] is None:
+        why = result.get("error") or (state["errors"][-1] if state["errors"]
+                                      else "The AI didn't propose a change.")
+        return jsonify({"success": False, "error": why, **meta}), 502 if result.get("error") else 422
+    return jsonify({
+        "success": True,
+        "index": index,
+        "before": _serialize_cue(current),
+        "cue": _serialize_cue(state["cue"]),
+        "changes": cue_edit.diff_cues(current, state["cue"]),
+        "summary": state["summary"],
+        **meta,
     })
 
 

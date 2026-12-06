@@ -1359,6 +1359,43 @@
         return { ms: Math.round(best.ms), kind: best.kind, what: best.what, distanceMs: Math.round(best.ms - hintMs) };
     }
 
+    /* ── song context around a moment ── */
+
+    // What the music does around `ms`, for Ask AI on a cue: the tempo there,
+    // where it sits (inside a build, just after a drop…) and the section
+    // moments within `windowMs`, nearest first (at most `max`). Plain data,
+    // ready to send to the server.
+    function songContextAt(analysis, ms, opts = {}) {
+        const windowMs = opts.windowMs || 20000, max = opts.max || 12;
+        const moments = [];
+        const add = (kind, at, extra) => { if (at != null && Math.abs(at - ms) <= windowMs) moments.push({ kind, at_ms: Math.round(at), ...extra }); };
+        for (const d of analysis.drops || []) add('drop', d.ms, { what: d.what || '', db: d.db });
+        for (const p of analysis.pullbacks || []) add('pullback', p.ms, { what: p.what || '', db: p.db });
+        for (const c of analysis.changes || []) add('change', c.ms, { what: c.what || '' });
+        for (const b of analysis.builds || []) {
+            if (Math.abs(b.startMs - ms) <= windowMs || Math.abs(b.endMs - ms) <= windowMs || (b.startMs <= ms && ms <= b.endMs)) {
+                moments.push({ kind: 'build', at_ms: Math.round(b.startMs), end_ms: Math.round(b.endMs), what: b.what || '', db: b.db });
+            }
+        }
+        if (analysis.ending) add('ending', analysis.ending.ms, { db: analysis.ending.db });
+        const dist = (m) => (m.end_ms != null && m.at_ms <= ms && ms <= m.end_ms) ? 0 : Math.abs(m.at_ms - ms);
+        moments.sort((a, b) => dist(a) - dist(b) || a.at_ms - b.at_ms);
+        const words = { drop: 'a drop', pullback: 'a pull-back', change: 'a change in the sound', ending: 'the ending' };
+        let section = null;
+        const inBuild = (analysis.builds || []).find(b => b.startMs <= ms && ms < b.endMs);
+        if (inBuild) section = 'inside a build';
+        else if (analysis.ending && ms >= analysis.ending.ms) section = 'the ending';
+        else {
+            const prev = moments.filter(m => m.kind !== 'build' && m.at_ms <= ms).sort((a, b) => b.at_ms - a.at_ms)[0];
+            const next = moments.filter(m => m.kind !== 'build' && m.at_ms > ms).sort((a, b) => a.at_ms - b.at_ms)[0];
+            if (next && next.at_ms - ms <= 1500) section = `just before ${words[next.kind]}`;
+            else if (prev && ms - prev.at_ms <= 4000) section = `just after ${words[prev.kind]}`;
+        }
+        const out = { tempo_bpm: tempoAt(analysis, ms), duration_ms: analysis.durationMs || null, moments: moments.slice(0, max) };
+        if (section) out.section = section;
+        return out;
+    }
+
     /* ── analysis + mapping → proposed cues ── */
 
     const SENSITIVITY = {
@@ -1402,10 +1439,23 @@
         return base;
     }
 
+    // Layer types that can aim at one fixture group (`target`: a group
+    // name; empty = every light). The others act on the whole rig.
+    const TARGETED_TYPES = ['strobe', 'intensity'];
+
     // One layer at one moment → the cues it adds (or null if it isn't set
     // up yet). `spanMs` is the build length: fades, strobes and timed
-    // effects then last the whole build.
+    // effects then last the whole build. A strobe or intensity layer with a
+    // `target` group gives its cues `groups: [target]`; without one they go
+    // to every light.
     function cuesForLayer(layer, atMs, spanMs) {
+        const cues = untargetedCuesForLayer(layer, atMs, spanMs);
+        const target = typeof layer.target === 'string' ? layer.target.trim() : '';
+        if (!cues || !target || !TARGETED_TYPES.includes(layer.type)) return cues;
+        return cues.map(c => ({ ...c, groups: [target] }));
+    }
+
+    function untargetedCuesForLayer(layer, atMs, spanMs) {
         const at = Math.max(0, Math.round(atMs));
         const span = spanMs != null ? Math.max(0, Math.round(spanMs)) : null;
         const fadeMs = span != null ? span : (+layer.fade_ms || 0);
@@ -1426,6 +1476,7 @@
             case 'blackout': return [{ at_ms: at, action: 'blackout', parameters: {} }];
             case 'strobe': {
                 // Strobes whatever look is up; off again after its length.
+                // Lights with no strobe channel flash their dimmer (app.py).
                 const rate = Math.min(20, Math.max(1, +layer.rate || 12));
                 const len = span != null ? span : Math.max(50, +layer.length_ms || 150);
                 return [
@@ -1591,6 +1642,7 @@
         barPhase,
         barsAndPhrases,
         snapToHint,
+        songContextAt,
         analyse,
         defaultMapping,
         normalizeMapping,
