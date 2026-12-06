@@ -2649,7 +2649,7 @@
                         <option value="intensity">Intensity</option>
                         <option value="look">Full look</option>
                     </select>
-                    <select id="palGroup" class="field-input" data-swatch aria-label="Which fixtures"><option value="">All fixtures</option></select>
+                    <select id="palGroup" class="field-input" data-swatch data-swatch-live="group" aria-label="Which fixtures"><option value="">All fixtures</option></select>
                     <button class="btn-primary" onclick="palCreate()">Save current look</button>
                 </div>
                 <div id="palResult" class="result-bar"></div>
@@ -3205,7 +3205,7 @@
                         <select class="field-input" id="midiAction" onchange="midiSyncBindFields()"></select>
                         <div data-for="channel">
                             <label class="field-label" for="midiFixture">Fixture</label>
-                            <select class="field-input" id="midiFixture" data-swatch onchange="midiFillChannels()"></select>
+                            <select class="field-input" id="midiFixture" data-swatch data-swatch-live="fixture" onchange="midiFillChannels()"></select>
                             <label class="field-label" for="midiChannel">Channel</label>
                             <select class="field-input" id="midiChannel"></select>
                             <details>
@@ -3275,7 +3275,7 @@
                             <option value="two_color">Two-colour fade</option>
                             <option value="color_cycle">Colour cycle</option>
                         </select></label>
-                        <label class="field-label">Fixtures<select id="fxGroup" class="field-input" data-swatch aria-label="Fixtures the effect runs on"><option value="">All fixtures</option></select></label>
+                        <label class="field-label">Fixtures<select id="fxGroup" class="field-input" data-swatch data-swatch-live="group" aria-label="Fixtures the effect runs on"><option value="">All fixtures</option></select></label>
                         <label class="field-label">Speed<select id="fxSpeedMode" class="field-input" onchange="fxTypeChanged()">
                             <option value="time" class="fx-cycle-opt" hidden>Time per colour</option>
                             <option value="bpm">Set BPM</option>
@@ -3329,7 +3329,7 @@
                     <span>10000 · sky</span>
                 </div>
                 <div class="tool-actions">
-                    <select id="kelvinGroup" class="field-input" data-swatch aria-label="Fixtures to set the white balance on" style="flex:1;">
+                    <select id="kelvinGroup" class="field-input" data-swatch data-swatch-live="group" aria-label="Fixtures to set the white balance on" style="flex:1;">
                         <option value="">All fixtures</option>
                     </select>
                     <button class="btn-primary" onclick="applyKelvin()">Apply</button>
@@ -3349,7 +3349,7 @@
                     <span>20 · pulse</span>
                 </div>
                 <div class="tool-actions">
-                    <select id="strobeGroup" class="field-input" data-swatch aria-label="Fixtures to strobe" style="flex:1;">
+                    <select id="strobeGroup" class="field-input" data-swatch data-swatch-live="group" aria-label="Fixtures to strobe" style="flex:1;">
                         <option value="">All fixtures</option>
                     </select>
                     <button class="btn-secondary" onclick="stopStrobe()">Stop</button>
@@ -3497,7 +3497,7 @@
                 <div class="tool-actions">
                     <label class="field-label" style="margin:0;flex:0 0 auto;">Duration (s)</label>
                     <input type="number" id="testDmxDuration" class="field-input" value="5" min="2" max="30" step="1" style="width:80px;">
-                    <select id="testDmxGroup" class="field-input" data-swatch aria-label="Fixtures to sweep" style="flex:1;">
+                    <select id="testDmxGroup" class="field-input" data-swatch data-swatch-live="group" aria-label="Fixtures to sweep" style="flex:1;">
                         <option value="">All fixtures</option>
                     </select>
                     <button class="btn-primary" onclick="runTestDmx()">Run test</button>
@@ -3902,7 +3902,7 @@
             else if (tabName === 'audio')  initAudio();
             else if (tabName === 'midi')   initMidi();
             else if (tabName === 'tools') { populateToolsGroupSelects(); loadEffects(); }
-            else if (tabName === 'diag')  { toolsGroupColorsRefresh(0); loadPreshow(); loadSnapshots(); loadSystemInfo(); loadResponseTimes(0); loadIntegrity(); loadSystemChecks(); loadVersion(); loadRfSettings(); }
+            else if (tabName === 'diag')  { swLiveRefresh(0); loadPreshow(); loadSnapshots(); loadSystemInfo(); loadResponseTimes(0); loadIntegrity(); loadSystemChecks(); loadVersion(); loadRfSettings(); }
             else if (tabName === 'settings') { loadWorkspaces(); loadOscStatus(); loadRfSettings(); loadChatToolSettings(); loadAiModels(); }
             else if (tabName === 'chat')  { renderChatHistory(); loadConversations(); loadChatToolsBadge(); }
             if (tabName === 'settings') startOscPolling(); else stopOscPolling();
@@ -6447,6 +6447,19 @@
             btn.disabled = sel.disabled;
         }
 
+        // Redraw a picker after its options' colours changed: the button, and the open list's rows in place.
+        function swRedraw(sel) {
+            swatchPickerRefresh(sel);
+            if (!(swState && swState.sel === sel)) return;
+            for (const { opt, el } of swState.items) {
+                const colors = swOptColorsOf(opt);
+                const chips = el.querySelector('.sw-chips');
+                if (chips) chips.outerHTML = swChipsHtml(colors, SW_CHIPS_LIST);
+                if (colors.length) el.title = SwatchPicker.describe(colors, opt.dataset.swatchUnit || sel.dataset.swatch);
+                else el.removeAttribute('title');
+            }
+        }
+
         function swOpen(btn) {
             if (swState) swClose();
             const sel = btn._swSelect;
@@ -6493,6 +6506,8 @@
             });
             document.body.appendChild(list);
             swState = { btn, sel, list, items, active: -1, buffer: '', timer: null };
+            // A live picker fetches what the rig shows now and recolours the open list.
+            if (sel.dataset.swatchLive) swLiveFetch(1000).then(ok => { if (ok) swLiveColor(sel); });
             btn.setAttribute('aria-expanded', 'true');
             btn.setAttribute('aria-controls', list.id);
             swPlace();
@@ -6630,7 +6645,7 @@
             if (groupSel && groupSel.options.length <= 1) {
                 if (!allGroupsData.length) { try { await loadGroups(); } catch (e) { /* all fixtures still works */ } }
                 else populateToolsGroupSelects();
-            } else toolsGroupColorsRefresh(0);
+            } else swLiveRefresh(0);
             if (!allPalettes.length) { box.innerHTML = '<p class="empty-state">No palettes yet. Set the lights, pick what to keep, and press Save current look.</p>'; return; }
             box.innerHTML = allPalettes.map(p => {
                 const users = p.used_by || [];
@@ -8491,11 +8506,7 @@
                 };
                 lookEdRender();
                 if (lookEdLive()) lookEdPush();
-                const ed = lookEd;
-                setTimeout(async () => {
-                    const live = await fetchLiveColors();
-                    if (live && lookEd === ed) { ed.live = live; lookEdAddColors(); }
-                }, lookEdLive() ? 400 : 0);
+                swLiveRefresh(lookEdLive() ? 400 : 0);   // after the push lands on the rig
             } catch (e) {
                 document.getElementById('lookEdBody').innerHTML = `<p class="tl-ask-error" role="alert">Couldn't load ${escHtml(name)}: ${escHtml(e.message)}</p>`;
             }
@@ -8577,21 +8588,14 @@
                 <div class="look-ed-top">
                     <label><input type="checkbox" ${lookEdLive() ? 'checked' : ''} onchange="lookEdSetLive(this.checked)"> Show on the rig</label>
                     ${anyRgb ? `<label>All colours <input type="color" value="#ffffff" oninput="lookEdColorAll(this.value)" aria-label="Colour for every fixture"></label>` : ''}
-                    ${outLook.length ? `<select class="field-input" style="width:auto;" data-swatch onchange="lookEdAdd(this.value); this.value='';" aria-label="Add a fixture">
+                    ${outLook.length ? `<select class="field-input" style="width:auto;" data-swatch data-swatch-live="fixture" onchange="lookEdAdd(this.value); this.value='';" aria-label="Add a fixture">
                         <option value="">+ Add a fixture</option>${outLook.map(f => `<option value="${f.id}">${escHtml(fxName(f))}</option>`).join('')}</select>` : ''}
                 </div>
                 ${cards || '<p class="hint">No fixtures yet. Add one above.</p>'}`;
-            lookEdAddColors();
+            // "+ Add a fixture" shows each fixture in its live colour (data-swatch-live).
+            const add = document.querySelector('#lookEdBody select[data-swatch-live]');
+            if (add) swLiveColor(add);
             lookEdDirtyUI();
-        }
-
-        // "+ Add a fixture" shows each fixture in its live colour, so you can
-        // tell which light you're adding. Fetched when the editor opens.
-        function lookEdAddColors() {
-            const sel = document.querySelector('#lookEdBody select[data-swatch]');
-            if (!sel) return;
-            if (lookEd && lookEd.live) swSetFixtureColors(sel, lookEd.live);
-            else swatchPickerRefresh(sel);
         }
 
         function lookEdDirtyUI() {
@@ -11828,7 +11832,7 @@
                 });
                 const data = await r.json();
                 renderHistoryItem(`${kelvin}K → ${group || 'all'}`, data, new Date().toLocaleTimeString());
-                toolsGroupColorsRefresh(400);
+                swLiveRefresh(400);
             } catch (e) { console.error(e); }
         }
         async function applyStrobe() {
@@ -11858,7 +11862,7 @@
                 });
                 const data = await r.json();
                 renderHistoryItem(`Strobe off → ${group || 'all'}`, data, new Date().toLocaleTimeString());
-                toolsGroupColorsRefresh(400);
+                swLiveRefresh(400);
             } catch (e) { console.error(e); }
         }
         function renderPaletteRows() {
@@ -11892,67 +11896,73 @@
             } catch (e) { console.error(e); }
         }
 
-        // The group pickers for Kelvin, strobe, the effect editor's Fixtures
-        // (Tools), the palette editor's Which fixtures and Test DMX (Check) show each group's fixtures in their live colours (/api/stage/colors,
-        // as the Stage tab draws them), so you see which lights a change hits
-        // and what they show now. Refreshed when Tools or Check opens, after
-        // Apply / strobe Stop and after a DMX sweep restores the look (not
-        // after Strobe: mid-flash colours mean nothing).
+        // Live-colour pickers. A select marked data-swatch-live shows what the
+        // rig shows now (/api/stage/colors, as the Stage tab draws it):
+        //   "group"   options are group names ('' = all fixtures), each shown
+        //             as its fixtures in stage order — Kelvin, strobe, the
+        //             effect editor's Fixtures, the palette editor's Which
+        //             fixtures and Test DMX;
+        //   "fixture" options are fixture ids, one chip each — MIDI Fixture
+        //             and the look editor's + Add a fixture.
+        // Colours are fetched again whenever one of these lists opens (scenes
+        // change from MIDI, OSC, phones and the AI, and this page isn't told),
+        // and after actions here that change the look: Apply / strobe Stop and
+        // a DMX sweep restoring the look (not after Strobe: mid-flash colours
+        // mean nothing). The options are recoloured in place, so an open list
+        // redraws its chips without losing its place.
         const TOOLS_GROUP_PICKERS = ['kelvinGroup', 'strobeGroup', 'fxGroup', 'palGroup', 'testDmxGroup'];
-        let toolsLiveColors = null;
-        let toolsLiveOrder = [];
-        function toolsGroupOptions() {
-            const live = toolsLiveColors;
-            const colors = ids => live ? swOptColors(SwatchPicker.groupColors(ids, live)) : '';
-            return `<option value=""${colors(toolsLiveOrder)}>All fixtures</option>` +
-                allGroupsData.map(g => `<option value="${escHtml(g.name)}"${colors(StageNames.sortIds(g.fixtures, toolsLiveOrder))}>${escHtml(g.name)}</option>`).join('');
+        const swLive = { map: null, order: [], at: 0, pending: null };
+
+        // Fetch the live colours unless the copy is younger than maxAgeMs. Resolves true when there are colours.
+        function swLiveFetch(maxAgeMs) {
+            if (!window.SwatchPicker) return Promise.resolve(false);
+            if (swLive.map && performance.now() - swLive.at < (maxAgeMs || 0)) return Promise.resolve(true);
+            if (!swLive.pending) {
+                swLive.pending = fetch('/api/stage/colors').then(r => r.json()).then(d => {
+                    swLive.map = SwatchPicker.liveColors(d.fixtures);
+                    swLive.order = (d.fixtures || []).map(f => String(f.id));   // stage order
+                    swLive.at = performance.now();
+                    noteStageFixtures(d.fixtures || []);
+                    return true;
+                }).catch(() => !!swLive.map).finally(() => { swLive.pending = null; });
+            }
+            return swLive.pending;
         }
+
+        // Recolour one live picker's options from the copy we have, then its button and open list.
+        function swLiveColor(sel) {
+            if (!sel || !window.SwatchPicker) return;
+            if (swLive.map) {
+                for (const o of sel.options) {
+                    const c = SwatchPicker.liveOptionColors(sel.dataset.swatchLive, o.value, swLive.map, allGroupsData, swLive.order);
+                    if (c.length) o.dataset.colors = SwatchPicker.encode(c); else delete o.dataset.colors;
+                }
+            }
+            swRedraw(sel);
+        }
+
+        let swLiveTimer = null;
+        // Fetch fresh colours (after *delay* ms, debounced) and recolour every live picker on the page.
+        function swLiveRefresh(delay) {
+            clearTimeout(swLiveTimer);
+            swLiveTimer = setTimeout(async () => {
+                if (await swLiveFetch(0)) document.querySelectorAll('select[data-swatch-live]').forEach(swLiveColor);
+            }, delay || 0);
+        }
+
         function populateToolsGroupSelects() {
+            const html = '<option value="">All fixtures</option>' +
+                allGroupsData.map(g => `<option value="${escHtml(g.name)}">${escHtml(g.name)}</option>`).join('');
             TOOLS_GROUP_PICKERS.forEach(id => {
                 const el = document.getElementById(id);
                 if (!el) return;
                 const keep = el.value;
-                el.innerHTML = toolsGroupOptions();
+                el.innerHTML = html;
                 if ([...el.options].some(o => o.value === keep)) el.value = keep;
-                swatchPickerRefresh(el);
+                swLiveColor(el);
             });
             renderPaletteRows();
-            toolsGroupColorsRefresh(0);
-        }
-        // Live colour by fixture id (a Map), or null when the rig can't say.
-        async function fetchLiveColors() {
-            if (!window.SwatchPicker) return null;
-            try { return SwatchPicker.liveColors((await fetch('/api/stage/colors').then(r => r.json())).fixtures); } catch (e) { return null; }
-        }
-        // One live-colour chip on each option of a fixture picker (option value = fixture id).
-        function swSetFixtureColors(sel, live) {
-            for (const o of sel.options) {
-                const c = o.value !== '' && live.get(String(o.value));
-                if (c) o.dataset.colors = SwatchPicker.encode([c]); else delete o.dataset.colors;
-            }
-            if (!(swState && swState.sel === sel)) swatchPickerRefresh(sel);
-        }
-        let toolsColorsTimer = null;
-        function toolsGroupColorsRefresh(delay) {
-            if (!window.SwatchPicker) return;
-            clearTimeout(toolsColorsTimer);
-            toolsColorsTimer = setTimeout(async () => {
-                try {
-                    const d = await fetch('/api/stage/colors').then(r => r.json());
-                    toolsLiveColors = SwatchPicker.liveColors(d.fixtures);
-                    toolsLiveOrder = (d.fixtures || []).map(f => f.id);   // stage order
-                    noteStageFixtures(d.fixtures || []);
-                } catch (e) { return; }
-                TOOLS_GROUP_PICKERS.forEach(id => {
-                    const el = document.getElementById(id);
-                    // Leave a list that's open alone: its rows point at these options.
-                    if (!el || (swState && swState.sel === el)) return;
-                    const keep = el.value;
-                    el.innerHTML = toolsGroupOptions();
-                    if ([...el.options].some(o => o.value === keep)) el.value = keep;
-                    swatchPickerRefresh(el);
-                });
-            }, delay || 0);
+            swLiveRefresh(0);
         }
 
         /* ══════════════════════════════════════
@@ -12207,8 +12217,8 @@
                 ? midi.fixtures.map(f => `<option value="${f.id}">${escHtml(fxName(f))}</option>`).join('')
                 : '<option value="">No fixtures in this workspace</option>';
             if (action.fixture_id != null) document.getElementById('midiFixture').value = String(action.fixture_id);
-            swatchPickerRefresh(document.getElementById('midiFixture'));
-            fetchLiveColors().then(live => { if (live) swSetFixtureColors(document.getElementById('midiFixture'), live); });
+            swLiveColor(document.getElementById('midiFixture'));
+            swLiveRefresh(0);
             midiFillChannels(action.channel_offset);
             document.getElementById('midiOutMin').value = action.out_min ?? 0;
             document.getElementById('midiOutMax').value = action.out_max ?? 255;
@@ -13182,7 +13192,7 @@
                 if (data.success) {
                     result.className = 'result-bar ok';
                     result.textContent = `✓ Swept ${data.fixtures_tested} fixture${data.fixtures_tested !== 1 ? 's' : ''} in ${data.duration}s — channels restored`;
-                    toolsGroupColorsRefresh(400);
+                    swLiveRefresh(400);
                 } else {
                     result.className = 'result-bar err';
                     result.textContent = `✗ ${data.error || 'failed'}`;

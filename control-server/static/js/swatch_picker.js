@@ -206,5 +206,36 @@
         return (Array.isArray(ids) ? ids : []).map(id => (live && live.get(String(id))) || null);
     }
 
-    return { normHex, luminance, isDim, chips, encode, decode, moveIndex, typeahead, colorName, describe, liveColors, groupColors, OFF };
+    /* *ids* in stage *order* (fixture ids left to right) first, any others after as given; as StageNames.sortIds. */
+    function stageSort(ids, order) {
+        const rank = new Map((order || []).map((id, i) => [String(id), i]));
+        return (Array.isArray(ids) ? ids : [])
+            .map((id, i) => [id, rank.has(String(id)) ? rank.get(String(id)) : Infinity, i])
+            .sort((a, b) => (a[1] - b[1]) || (a[2] - b[2]))
+            .map(e => e[0]);
+    }
+
+    /*
+     * The live colours one option of a live picker shows, from *live*
+     * (liveColors' Map). *kind* 'group': the option's value names a group in
+     * *groups* ([{name, fixtures: [ids]}]), or '' for every fixture in
+     * *order*; a group's fixtures show in stage *order*. *kind* 'fixture': the
+     * value is a fixture id, one chip. [] when there's nothing to show: no
+     * live colours yet, a group that isn't there, a placeholder option or a
+     * fixture the rig didn't report.
+     */
+    function liveOptionColors(kind, value, live, groups, order) {
+        if (!live) return [];
+        const v = value == null ? '' : String(value);
+        if (kind === 'fixture') {
+            const c = v !== '' && live.get(v);
+            return c ? [c] : [];
+        }
+        if (kind !== 'group') return [];
+        if (v === '') return groupColors(order || [], live);
+        const g = (groups || []).find(x => x && String(x.name) === v);
+        return g ? groupColors(stageSort(g.fixtures, order), live) : [];
+    }
+
+    return { normHex, luminance, isDim, chips, encode, decode, moveIndex, typeahead, colorName, describe, liveColors, groupColors, liveOptionColors, OFF };
 });

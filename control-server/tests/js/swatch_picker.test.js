@@ -136,3 +136,23 @@ test('groupColors: one colour per fixture in group order, null when unknown', ()
     assert.deepEqual(SP.groupColors(undefined, live), []);
     assert.equal(SP.chips(SP.groupColors([9], live)).chips[0], SP.OFF);
 });
+
+test('liveOptionColors: groups in stage order, "" is every fixture, fixtures get one chip', () => {
+    const live = SP.liveColors([
+        { id: 1, rgb: [255, 0, 0], level: 255 },
+        { id: 2, rgb: null, level: 0 },
+        { id: 3, rgb: [0, 0, 255], level: 255 },
+    ]);
+    const groups = [{ name: 'Pars', fixtures: [3, 1] }, { name: 'Ghost', fixtures: [9] }];
+    const order = ['1', '3', '2'];
+    // A group shows its fixtures left to right on the stage, not in stored order.
+    assert.deepEqual(SP.liveOptionColors('group', 'Pars', live, groups, order), ['#ff0000', '#0000ff']);
+    assert.deepEqual(SP.liveOptionColors('group', '', live, groups, order), ['#ff0000', '#0000ff', '#000000']);
+    assert.deepEqual(SP.liveOptionColors('group', 'Ghost', live, groups, order), [null]);   // not on the rig: an off chip
+    assert.deepEqual(SP.liveOptionColors('group', 'Missing', live, groups, order), []);
+    assert.deepEqual(SP.liveOptionColors('fixture', '3', live), ['#0000ff']);
+    assert.deepEqual(SP.liveOptionColors('fixture', '', live), []);                       // "+ Add a fixture"
+    assert.deepEqual(SP.liveOptionColors('fixture', '9', live), []);
+    assert.deepEqual(SP.liveOptionColors('group', 'Pars', null, groups, order), []);       // nothing fetched yet
+    assert.deepEqual(SP.liveOptionColors('scene', 'Pars', live, groups, order), []);
+});
