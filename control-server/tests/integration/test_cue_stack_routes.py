@@ -118,6 +118,17 @@ class TestStorage:
         _ok(client.delete(f"/api/cue_stacks/{stack['id']}"))
         assert client.get(f"/api/cue_stacks/{stack['id']}").status_code == 404
 
+    def test_list_colors_for_swatch_pickers(self, rig):
+        client, *_ = rig
+        _make(client, LOOKS)
+        plain = _ok(client.get("/api/cue_stacks"))["cue_stacks"][0]
+        assert "colors" not in plain                               # opt-in: GO paths don't pay for it
+        colors = _ok(client.get("/api/cue_stacks?colors=1"))["cue_stacks"][0]["colors"]
+        assert len(colors) == 3                                    # one per cue, in cue order
+        assert colors[0] == "#646464"                              # Preset: the dimmer at 100, RGB dark
+        assert colors[1] == "#ffffff"                              # Warm: dimmer full ties red 200; first wins
+        assert colors[2] is None                                   # Out: dark
+
     def test_validation(self, rig):
         client, *_ = rig
         assert client.post("/api/cue_stacks", json={"cues": []}).status_code == 400          # no name
