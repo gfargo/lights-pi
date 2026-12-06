@@ -1402,7 +1402,7 @@ Set `AI_PROVIDER=anthropic` or `openai` in `.env` plus your `AI_API_KEY`.
 Ollama tool-calling isn't supported yet — it varies too much by model.
 
 **Choosing the Chat agent's tools (v2.26+).** Diagnostics → **Chat tools**
-sets which of the 91 MCP tools Chat can use, and the Chat tab shows the
+sets which of the 92 MCP tools Chat can use, and the Chat tab shows the
 active set ("Chat can use 59 tools · Operator", a link to the setting).
 
 - **Operator** (the default): the safe show-time set. Run scenes, cue

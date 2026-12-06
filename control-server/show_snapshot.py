@@ -38,6 +38,7 @@ IMAGE_TYPES = ("png", "jpg", "webp")
 MAX_MEMBER_BYTES = 16 * 1024 * 1024
 MAX_TOTAL_BYTES = 40 * 1024 * 1024
 MAX_NAME = 60
+MAX_NOTE = 1000
 
 
 def allowed_member(name: str) -> bool:
@@ -46,8 +47,30 @@ def allowed_member(name: str) -> bool:
 
 def clean_name(raw) -> str:
     """A snapshot's display name: printable, trimmed, at most 60 chars."""
+    return _one_line(raw)[:MAX_NAME]
+
+
+def clean_note(raw) -> str:
+    """A note: printable, line breaks kept, at most MAX_NOTE chars."""
+    return _note_text(raw)[:MAX_NOTE]
+
+
+def _one_line(raw) -> str:
     text = "".join(ch if ch.isprintable() else " " for ch in str(raw or ""))
-    return " ".join(text.split())[:MAX_NAME]
+    return " ".join(text.split())
+
+
+def _note_text(raw) -> str:
+    return "\n".join(_one_line(line) for line in str(raw or "").splitlines()).strip()
+
+
+def text_error(name, note) -> str | None:
+    """Why a name or note given to save is too long, rather than cutting it."""
+    if len(_one_line(name)) > MAX_NAME:
+        return f"name is longer than {MAX_NAME} characters"
+    if len(_note_text(note)) > MAX_NOTE:
+        return f"note is longer than {MAX_NOTE} characters"
+    return None
 
 
 def file_name(name: str, created: float) -> str:
@@ -71,7 +94,7 @@ def pack(name: str, files: dict, *, created: float, workspace_name: str, note: s
         "format": FORMAT,
         "version": VERSION,
         "name": name,
-        "note": clean_name(note),
+        "note": clean_note(note),
         "created": created,
         "workspace_name": workspace_name,
         "members": sorted(files),

@@ -2468,7 +2468,7 @@
                             <label class="field-label" for="stkPickName">Name</label>
                             <input type="text" id="stkPickName" class="field-input" maxlength="80" placeholder="Act 1" autocomplete="off">
                             <label class="field-label" for="stkPickDesc">Description (optional)</label>
-                            <input type="text" id="stkPickDesc" class="field-input" maxlength="200" placeholder="Opening set, up to the interval" autocomplete="off">
+                            <input type="text" id="stkPickDesc" class="field-input" maxlength="1000" placeholder="Opening set, up to the interval" autocomplete="off">
                         </div>
                         <label class="field-label" id="stkPickCuesLabel">Cues<span class="field-hint">Tap scenes in the order the show runs them. Each one becomes a cue. A scene can appear more than once.</span></label>
                         <div class="pick-wrap">
@@ -5744,13 +5744,13 @@
                 <div class="stk-row${c.id === cur ? ' is-current' : ''}${c.id === nxt ? ' is-next' : ''}" data-i="${i}">
                     <button type="button" class="stk-grip" data-grip="${i}" aria-label="Move cue ${escHtml(String(c.number))}${c.label ? ' ' + escHtml(c.label) : ''}. Arrow keys move it up or down." title="Drag to move">⠿</button>
                     <label class="stk-f stk-num"><span>Cue</span><input class="field-input" inputmode="decimal" value="${escHtml(String(c.number))}" data-k="number" aria-label="Cue number"></label>
-                    <label class="stk-f stk-label"><span>Label</span><input class="field-input" value="${escHtml(c.label || '')}" data-k="label" placeholder="What it is"></label>
+                    <label class="stk-f stk-label"><span>Label</span><input class="field-input" value="${escHtml(c.label || '')}" data-k="label" maxlength="200" placeholder="What it is"></label>
                     <label class="stk-f stk-look"><span>Look</span><select class="field-input" data-k="look">${stkLookOptions(c)}</select></label>
                     <label class="stk-f stk-t"><span>Fade s</span><input class="field-input" inputmode="decimal" value="${stkSec(c.fade_ms)}" data-k="fade_ms" placeholder="0"></label>
                     <label class="stk-f stk-t"><span>Out s</span><input class="field-input" inputmode="decimal" value="${stkSec(c.fade_out_ms)}" data-k="fade_out_ms" placeholder="same"></label>
                     <label class="stk-f stk-t"><span>Delay s</span><input class="field-input" inputmode="decimal" value="${c.delay_ms ? stkSec(c.delay_ms) : ''}" data-k="delay_ms" placeholder="0"></label>
                     <label class="stk-f stk-t"><span>Follow s</span><input class="field-input" inputmode="decimal" value="${stkSec(c.follow_ms)}" data-k="follow_ms" placeholder="off"></label>
-                    <label class="stk-f stk-note"><span>Note</span><input class="field-input" value="${escHtml(c.note || '')}" data-k="note" placeholder="Operator note"></label>
+                    <label class="stk-f stk-note"><span>Note</span><input class="field-input" value="${escHtml(c.note || '')}" data-k="note" maxlength="200" placeholder="Operator note"></label>
                     <span class="stk-row-actions">
                         <button class="btn-ghost btn-tiny" onclick="stkJump(${i})" title="Fade to this cue now">Go to</button>
                         <button class="btn-ghost btn-tiny" onclick="stkDuplicateCue(${i})" title="Copy this cue, numbered between it and the next">Copy</button>
