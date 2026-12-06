@@ -8,6 +8,14 @@ channels. So a fixture with only RGB dims through its colour channels, and
 one with a dimmer and RGB has both scaled. Stored scene, palette and cue
 values never change; the master is applied on output.
 
+Left alone, that scales a fixture with a dimmer twice (dimmer x colour, so
+50% on the fader is 25% light) and a colour-only fixture once. To make every
+fixture drop by the same amount, the colour channels of fixtures that have a
+dimmer are forced to LTP in the workspace (<ForcedLTP> on the <Fixture>):
+QLC+ only applies the master to Intensity channels it treats as HTP, so
+those fixtures dim through their dimmer alone, and colour-only fixtures dim
+through their colour. QLC+ reads the list when it loads the workspace.
+
 Pure helpers only (no I/O) so they can be unit tested.
 """
 
@@ -71,3 +79,30 @@ def stored_level(data) -> int:
         except (TypeError, ValueError):
             pass
     return FULL
+
+
+# Channel roles the master reaches on a fixture with no dimmer.
+COLOUR_ROLES = ("red", "green", "blue", "white", "warm", "cool", "amber", "uv")
+
+
+def even_ltp_offsets(channel_info) -> list[int]:
+    """Channel offsets to force LTP so the master scales this fixture once:
+    its colour channels when it has a dimmer, else none."""
+    info = list(channel_info or [])
+    if not any(ci.get("role") == "dimmer" for ci in info):
+        return []
+    return sorted({int(ci["offset"]) for ci in info if ci.get("role") in COLOUR_ROLES})
+
+
+def merged_forced_ltp(existing: str | None, offsets) -> str | None:
+    """The <ForcedLTP> text with *offsets* added to what's there, or None
+    when nothing needs adding. Keeps the user's own entries."""
+    have = set()
+    for part in (existing or "").split(","):
+        part = part.strip()
+        if part.lstrip("-").isdigit():
+            have.add(int(part))
+    want = have | {int(o) for o in offsets}
+    if want == have:
+        return None
+    return ",".join(str(o) for o in sorted(want))

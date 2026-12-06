@@ -1712,7 +1712,16 @@ def _restart_qlc() -> dict:
     """Restart the qlcplus-web.service; only works when IS_LOCAL."""
     if not IS_LOCAL:
         return {"success": False, "error": "not local — restart manually"}
-    return execute_command("sudo systemctl restart qlcplus-web.service")
+    # QLC+ reads the even-master marks when it loads the workspace, so put
+    # them in first (a switched or restored workspace may not have them).
+    try:
+        _ensure_even_master()
+    except Exception as e:
+        print(f"even-master marks skipped: {type(e).__name__}: {e}")
+    result = execute_command("sudo systemctl restart qlcplus-web.service")
+    if result.get("success"):
+        _gm_file_update(even_pending_qlc_start=None)
+    return result
 
 
 def _find_children(element, tag):
@@ -6354,19 +6363,92 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
 # Grand master — QLC+'s own output master (see grand_master.py)
 # ----------------------------------------------------------------------------
 
-def _load_grand_master() -> int:
+def _gm_file_read() -> dict:
     try:
-        return grand_master.stored_level(json.loads(GRAND_MASTER_FILE.read_text()))
+        data = json.loads(GRAND_MASTER_FILE.read_text())
     except (OSError, ValueError):
-        return grand_master.FULL
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _gm_file_update(**changes) -> None:
+    data = _gm_file_read()
+    data.update(changes)
+    data = {k: v for k, v in data.items() if v is not None}
+    try:
+        GRAND_MASTER_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_text(GRAND_MASTER_FILE, json.dumps(data))
+    except OSError as e:
+        log.warning("grand_master_save_failed", error=str(e))
+
+
+def _load_grand_master() -> int:
+    return grand_master.stored_level(_gm_file_read())
 
 
 def _save_grand_master(level: int) -> None:
+    _gm_file_update(value=int(level))
+
+
+def _ensure_even_master() -> int:
+    """Force LTP on the colour channels of fixtures that have a dimmer, in
+    the live workspace, so the grand master scales every fixture once (see
+    grand_master.py). Returns how many fixtures changed; 0 when all are set."""
+    ns = "http://www.qlcplus.org/Workspace"
+    with _WORKSPACE_LOCK:
+        if not WORKSPACE_PATH.exists():
+            return 0
+        tree = ET.parse(WORKSPACE_PATH)
+        changed = 0
+        for el in _fixture_elements(tree.getroot()):
+            offsets = grand_master.even_ltp_offsets(_fixture_channels_info(_fixture_to_dict(el)))
+            if not offsets:
+                continue
+            ltp = el.find(f"{{{ns}}}ForcedLTP")
+            text = grand_master.merged_forced_ltp(ltp.text if ltp is not None else None, offsets)
+            if text is None:
+                continue
+            if ltp is None:
+                ltp = ET.SubElement(el, f"{{{ns}}}ForcedLTP")
+            ltp.text = text
+            changed += 1
+        if changed:
+            ET.register_namespace("", ns)
+            _atomic_write_tree(tree)
+    return changed
+
+
+_even_pending_cache = {"at": 0.0, "value": False}
+
+
+def _even_master_pending() -> bool:
+    """True while QLC+ is still running the workspace it loaded before the
+    marks went in (it reads them on its next start)."""
+    stamp = _gm_file_read().get("even_pending_qlc_start")
+    if not stamp or MOCK_DMX or not IS_LOCAL:
+        return False
+    now = time.time()
+    if now - _even_pending_cache["at"] < 10:
+        return _even_pending_cache["value"]
+    current = _qlc_service_started_at()
+    pending = bool(current) and current == stamp
+    if current and not pending:
+        _gm_file_update(even_pending_qlc_start=None)   # QLC+ restarted since
+    _even_pending_cache.update(at=now, value=pending)
+    return pending
+
+
+def _mark_even_master_at_startup() -> None:
     try:
-        GRAND_MASTER_FILE.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_text(GRAND_MASTER_FILE, json.dumps({"value": int(level)}))
-    except OSError as e:
-        log.warning("grand_master_save_failed", error=str(e))
+        changed = _ensure_even_master()
+    except Exception as e:
+        print(f"even-master marks skipped: {type(e).__name__}: {e}")
+        return
+    if changed and IS_LOCAL and not MOCK_DMX:
+        stamp = _qlc_service_started_at()
+        if stamp:
+            _gm_file_update(even_pending_qlc_start=stamp)
+        print(f"even master: marked {changed} fixture(s); applies when QLC+ next restarts")
 
 
 _grand_master_level = _load_grand_master()
@@ -6375,7 +6457,7 @@ _grand_master_level = _load_grand_master()
 def _grand_master_state() -> dict:
     level = _grand_master_level
     return {"value": level, "percent": grand_master.percent(level), "mock": MOCK_DMX,
-            "scales": "intensity"}
+            "scales": "even", "restart_needed": _even_master_pending()}
 
 
 @app.route("/api/grand_master", methods=["GET"])
@@ -6383,6 +6465,20 @@ def get_grand_master():
     """The grand master level. It scales every intensity channel (dimmers and
     red/green/blue/amber/white) in QLC+ on output; stored looks never change."""
     return jsonify(_grand_master_state())
+
+
+@app.route("/api/grand_master/apply", methods=["POST"])
+def apply_even_grand_master():
+    """Restart QLC+ so it loads the even-master marks. The look comes back
+    on its own after the restart (see _restore_after_qlc_restart)."""
+    changed = _ensure_even_master()
+    if MOCK_DMX or not IS_LOCAL:
+        return jsonify({"success": True, "marked": changed, "restarted": False})
+    result = _restart_qlc()
+    _even_pending_cache.update(at=0.0)
+    if not result.get("success"):
+        return jsonify({"success": False, "error": result.get("error") or "QLC+ didn't restart"}), 502
+    return jsonify({"success": True, "marked": changed, "restarted": True})
 
 
 @app.route("/api/grand_master", methods=["POST"])
@@ -15152,6 +15248,9 @@ def init_runtime() -> None:
     if not LIGHTSCTL.exists():
         print(f"Error: lightsctl.sh not found at {LIGHTSCTL}")
         sys.exit(1)
+
+    # Mark the workspace so the grand master dims every fixture evenly.
+    _mark_even_master_at_startup()
 
     # Start the dedicated QLC+ WebSocket loop in a background thread.
     # All QLC+ comms go through this one persistent connection.

@@ -39,3 +39,24 @@ def test_stored_level():
     assert gm.stored_level({}) == 255
     assert gm.stored_level({"value": "x"}) == 255
     assert gm.stored_level(["nope"]) == 255
+
+
+PRO_H = [{"offset": 0, "role": "dimmer"}, {"offset": 1, "role": "red"}, {"offset": 2, "role": "green"},
+         {"offset": 3, "role": "blue"}, {"offset": 4, "role": "amber"}, {"offset": 5, "role": "macro"},
+         {"offset": 6, "role": "strobe"}]
+PAR_56 = [{"offset": 0, "role": "red"}, {"offset": 1, "role": "green"}, {"offset": 2, "role": "blue"}]
+
+
+def test_even_ltp_offsets_only_on_fixtures_with_a_dimmer():
+    assert gm.even_ltp_offsets(PRO_H) == [1, 2, 3, 4]
+    assert gm.even_ltp_offsets(PAR_56) == []
+    assert gm.even_ltp_offsets([{"offset": 0, "role": "dimmer"}]) == []
+    assert gm.even_ltp_offsets(None) == []
+
+
+def test_merged_forced_ltp_adds_and_keeps_existing():
+    assert gm.merged_forced_ltp(None, [1, 2, 3]) == "1,2,3"
+    assert gm.merged_forced_ltp("6", [3, 1]) == "1,3,6"
+    assert gm.merged_forced_ltp("3,1", [1, 3]) is None
+    assert gm.merged_forced_ltp("", []) is None
+    assert gm.merged_forced_ltp(" 2 , x", [2]) is None
