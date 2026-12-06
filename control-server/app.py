@@ -11995,16 +11995,26 @@ def replace_look():
         return jsonify({"success": True, "target": target, "source": source,
                         "channels": len(updated["values"])})
 
+    count, err, status = _write_scene_levels(target["name"], levels)
+    if err:
+        return jsonify({"success": False, "error": err}), status
+    return jsonify({"success": True, "target": target, "source": source, "fixtures": count})
+
+
+def _write_scene_levels(scene_ref, levels: dict) -> tuple[int, str | None, int]:
+    """Replace a scene's FixtureVals with absolute *levels*, on the fixtures
+    they cover. Keeps the scene's name and fade-in. Returns (fixtures written,
+    error, HTTP status)."""
     pairs = look_copy.fixture_pairs(get_workspace_fixtures(), levels)
     if not pairs:
-        return jsonify({"success": False, "error": f"{source['name']} has no levels on this rig's fixtures"}), 400
+        return 0, "No levels on this rig's fixtures", 400
     try:
         with _WORKSPACE_LOCK:
             tree = ET.parse(WORKSPACE_PATH)
             engine = _engine_element(tree.getroot())
-            scene = _find_scene_function(engine, target["name"]) if engine is not None else None
+            scene = _find_scene_function(engine, scene_ref) if engine is not None else None
             if scene is None:
-                return jsonify({"success": False, "error": f"Scene not found: {target['name']}"}), 404
+                return 0, f"Scene not found: {scene_ref}", 404
             for fv in _find_children(scene, "FixtureVal"):
                 scene.remove(fv)
             ns = "http://www.qlcplus.org/Workspace"
@@ -12015,8 +12025,22 @@ def replace_look():
             _atomic_write_tree(tree)
         _bust_scene_swatch_cache()
     except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
-    return jsonify({"success": True, "target": target, "source": source, "fixtures": len(pairs)})
+        return 0, str(e), 500
+    return len(pairs), None, 200
+
+
+@app.route("/api/scenes/<scene_id>/levels", methods=["PUT"])
+def put_scene_levels(scene_id):
+    """Set a scene's levels from the look editor: {"values": {"channel": level}}.
+    Fixtures with no channel in *values* drop out of the scene."""
+    body = request.get_json(silent=True) or {}
+    values, err = palettes.clean_values(body.get("values"))
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+    count, err, status = _write_scene_levels(scene_id, values)
+    if err:
+        return jsonify({"success": False, "error": err}), status
+    return jsonify({"success": True, "fixtures": count})
 
 
 @app.route("/api/palettes/<ref>/apply", methods=["POST"])

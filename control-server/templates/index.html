@@ -1985,6 +1985,26 @@
             transform: translateY(100%); transition: transform 0.22s ease-out;
         }
         .rp-drawer.open { transform: none; }
+
+        /* Look editor: a scene's or palette's levels, fixture by fixture. */
+        .look-ed { width: 440px; z-index: 111; }
+        .look-ed[hidden] { display: none; }
+        .look-ed .drawer-body { display: flex; flex-direction: column; gap: 0.75rem; }
+        .look-ed-top { display: flex; flex-wrap: wrap; gap: 0.5rem 0.9rem; align-items: center; }
+        .look-ed-top label { display: inline-flex; align-items: center; gap: 0.35rem; font-size: var(--fs-small); color: var(--paper-80); cursor: pointer; }
+        .look-ed-fx { border: 1px solid var(--rule-strong); }
+        .look-ed-fx-head { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.6rem; background: var(--ink-2); }
+        .look-ed-fx-head strong { flex: 1; font-size: var(--fs-small); font-weight: 600; color: var(--paper); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .look-ed-chip { width: 1.1rem; height: 1.1rem; border-radius: 50%; flex-shrink: 0; box-shadow: inset 0 0 0 1px var(--rule-strong); }
+        .look-ed input[type=color] { width: 2.2rem; height: 1.6rem; padding: 0; border: 1px solid var(--rule-strong); background: none; cursor: pointer; }
+        .look-ed-ch { display: grid; grid-template-columns: 6.5rem 1fr 2.6rem; align-items: center; gap: 0.5rem; padding: 0.15rem 0.6rem; font-size: var(--fs-small); color: var(--paper-80); }
+        .look-ed-ch:first-of-type { padding-top: 0.45rem; }
+        .look-ed-ch:last-child { padding-bottom: 0.5rem; }
+        .look-ed-ch span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .look-ed-ch input[type=range] { width: 100%; accent-color: var(--amber-tungsten); }
+        .look-ed-ch output { font-family: var(--font-mono); text-align: right; color: var(--paper); }
+        .look-ed-foot { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; padding: 0.75rem 1.25rem; border-top: 1px solid var(--rule); }
+        .look-ed-foot .hint { flex-basis: 100%; margin: 0; }
         .rp-grip {
             display: block; width: 100%; height: 14px; padding: 0; border: 0; background: none;
             cursor: ns-resize; touch-action: none; flex: none;
@@ -2139,6 +2159,20 @@
         <!-- After the server restarts mid-show: what came back by itself and
              what waits for Resume (GET/POST /api/show/resume). -->
         <div id="resumeBanner" class="resume-banner" role="alert" style="display:none;"></div>
+
+        <!-- Look editor: a scene's or palette's levels, fixture by fixture (opened from a timeline cue). -->
+        <div class="groups-drawer look-ed" id="lookEd" role="dialog" aria-labelledby="lookEdTitle" aria-modal="false" hidden>
+            <div class="drawer-header">
+                <span class="drawer-title" id="lookEdTitle">Edit levels</span>
+                <button class="drawer-close" onclick="lookEdClose()" aria-label="Close the level editor">✕</button>
+            </div>
+            <div class="drawer-body" id="lookEdBody"></div>
+            <div class="look-ed-foot">
+                <button class="btn-primary btn-tiny" id="lookEdSave" onclick="lookEdSave()" disabled>Save</button>
+                <button class="btn-ghost btn-tiny" id="lookEdRevert" onclick="lookEdRevert()" disabled>Revert</button>
+                <p class="hint" id="lookEdStatus" aria-live="polite"></p>
+            </div>
+        </div>
 
         <!-- Groups slide-out drawer (now interactive: create / delete / edit) -->
         <div class="drawer-overlay" id="drawerOverlay" onclick="closeDrawer()"></div>
@@ -7424,6 +7458,8 @@
                     <button class="btn-secondary btn-tiny" onclick="timelinePreviewCue()" title="Preview this cue (P)">Preview this cue</button>
                     ${tl.wave || tl.audioEnv ? `<button class="btn-secondary btn-tiny" onclick="timelineSnapCue()"
                         title="Move this cue to the strongest moment in the music within 6 s: a drop, pull-back, build or change in the sound. Type a rough time first (about 11:25), then snap.">Snap to the music</button>` : ''}
+                    ${tlCueLook(cue) ? `<button class="btn-secondary btn-tiny" onclick="timelineEditLook()"
+                        title="Tune this ${kind}'s levels fixture by fixture, optionally on the real lights, then save it. Every cue that uses it changes.">Edit levels</button>` : ''}
                     <button class="btn-secondary btn-tiny" onclick="timelineDuplicate()" title="Duplicate (⌘/Ctrl D)">Duplicate</button>
                     <button class="btn-danger btn-tiny" onclick="timelineDelete()" title="Delete (Delete or Backspace)">Delete</button>
                 </div>
@@ -7670,6 +7706,250 @@
             if (rp.open) rigPreviewRefresh(true);
             tlSetStatus(`${from.name} now has the levels of ${to.name}, everywhere it's used. This cue stays on ${from.name}; Save keeps its other changes.`);
         }
+
+        /* ── look editor ──
+           Edits a scene's or palette's absolute levels ({"channel": level}),
+           one card per fixture. Show on the rig sends every change to
+           /api/channel_values; Save writes the scene (PUT /api/scenes/<n>/levels)
+           or palette (PATCH /api/palettes/<n>). */
+        const LOOK_COLOR_ROLES = ['red', 'green', 'blue', 'white', 'warm', 'cool', 'amber', 'uv', 'lime', 'cyan', 'magenta', 'yellow', 'indigo'];
+        let lookEd = null;
+
+        function timelineEditLook() {
+            const look = tlCueLook(tlSelectedOne());
+            if (look) lookEdOpen(look.kind, look.name);
+        }
+
+        function lookEdAbs(f, offset) { return f.universe * 512 + f.address + offset + 1; }
+
+        async function lookEdOpen(kind, name) {
+            if (lookEd && lookEd.dirty() && !confirm(`Discard your changes to ${lookEd.name}?`)) return;
+            const drawer = document.getElementById('lookEd');
+            drawer.hidden = false;
+            requestAnimationFrame(() => drawer.classList.add('open'));
+            document.getElementById('lookEdTitle').textContent = name;
+            document.getElementById('lookEdBody').innerHTML = '<p class="hint">Loading…</p>';
+            lookEdStatus('');
+            try {
+                const [fx, look] = await Promise.all([
+                    fetch('/api/fixtures').then(r => r.json()),
+                    fetch(`/api/${kind === 'scene' ? 'scenes' : 'palettes'}/${encodeURIComponent(name)}`).then(r => r.json()),
+                ]);
+                if (look.success === false) throw new Error(look.error || 'not found');
+                const fixtures = (fx.fixtures || []).map(f => ({ ...f, universe: +f.universe || 0, address: +f.address || 0 }));
+                const values = {};
+                if (kind === 'scene') {
+                    for (const row of look.fixtures || []) {
+                        const f = fixtures.find(x => String(x.id) === String(row.fixture_id));
+                        if (f) for (const ch of row.channels) values[lookEdAbs(f, ch.offset)] = ch.value;
+                    }
+                } else {
+                    for (const [ch, v] of Object.entries(look.palette.values || {})) values[+ch] = v;
+                }
+                lookEd = {
+                    kind, name, fixtures, values, palKind: kind === 'palette' ? look.palette.kind : 'look',
+                    saved: JSON.stringify(values),
+                    dirty() { return JSON.stringify(this.values) !== this.saved; },
+                };
+                lookEdRender();
+                if (lookEdLive()) lookEdPush();
+            } catch (e) {
+                document.getElementById('lookEdBody').innerHTML = `<p class="tl-ask-error" role="alert">Couldn't load ${escHtml(name)}: ${escHtml(e.message)}</p>`;
+            }
+        }
+
+        function lookEdClose() {
+            if (lookEd && lookEd.dirty() && !confirm(`Discard your changes to ${lookEd.name}?`)) return;
+            const drawer = document.getElementById('lookEd');
+            drawer.classList.remove('open');
+            setTimeout(() => { if (!drawer.classList.contains('open')) drawer.hidden = true; }, 300);
+            lookEd = null;
+        }
+
+        function lookEdLive() { try { return localStorage.getItem('lookEdLive') === '1'; } catch (e) { return false; } }
+        function lookEdSetLive(on) {
+            try { localStorage.setItem('lookEdLive', on ? '1' : '0'); } catch (e) {}
+            if (on) lookEdPush();
+            lookEdStatus(on ? 'Showing on the rig. Changes go to the real lights as you make them.' : 'The real lights keep what they show now.');
+        }
+
+        function lookEdStatus(text) { document.getElementById('lookEdStatus').textContent = text; }
+
+        // The fixture's channels in this look (palettes only hold some).
+        function lookEdChannels(f) {
+            return (f.channel_info || []).filter(ci => lookEdAbs(f, ci.offset) in lookEd.values);
+        }
+
+        function lookEdRgb(f) {
+            const role = {};
+            for (const ci of lookEdChannels(f)) if (ci.role && !(ci.role in role)) role[ci.role] = lookEd.values[lookEdAbs(f, ci.offset)];
+            return role;
+        }
+
+        // An approximate on-stage colour for the chip.
+        function lookEdChipColor(f) {
+            const r = lookEdRgb(f);
+            const add = [0, 0, 0];
+            const mix = (v, c) => { if (v) for (let i = 0; i < 3; i++) add[i] += v * c[i] / 255; };
+            mix(r.red, [255, 0, 0]); mix(r.green, [0, 255, 0]); mix(r.blue, [0, 0, 255]);
+            mix(r.white, [255, 255, 255]); mix(r.warm, [255, 190, 120]); mix(r.cool, [210, 225, 255]);
+            mix(r.amber, [255, 150, 0]); mix(r.uv, [110, 0, 200]);
+            const dim = r.dimmer != null ? r.dimmer / 255 : 1;
+            const c = add.map(v => Math.round(Math.min(255, v) * dim));
+            return `rgb(${c.join(',')})`;
+        }
+
+        function lookEdHex(r) {
+            return '#' + [r.red, r.green, r.blue].map(v => Math.max(0, Math.min(255, v | 0)).toString(16).padStart(2, '0')).join('');
+        }
+
+        function lookEdRender() {
+            const ed = lookEd; if (!ed) return;
+            const inLook = ed.fixtures.filter(f => lookEdChannels(f).length);
+            const outLook = ed.fixtures.filter(f => !lookEdChannels(f).length);
+            const anyRgb = inLook.some(f => { const r = lookEdRgb(f); return 'red' in r && 'green' in r && 'blue' in r; });
+            const cards = inLook.map(f => {
+                const rgb = lookEdRgb(f);
+                const hasRgb = 'red' in rgb && 'green' in rgb && 'blue' in rgb;
+                const rows = lookEdChannels(f).map(ci => {
+                    const ch = lookEdAbs(f, ci.offset), v = ed.values[ch];
+                    return `<label class="look-ed-ch"><span title="${escHtml(ci.name)}">${escHtml(ci.name)}</span>
+                        <input type="range" min="0" max="255" value="${v}" data-ch="${ch}" oninput="lookEdSet(${ch}, this.value)" aria-label="${escHtml(f.name)} ${escHtml(ci.name)}">
+                        <output id="lookEdOut${ch}">${v}</output></label>`;
+                }).join('');
+                return `<section class="look-ed-fx" aria-label="${escHtml(f.name)}">
+                    <div class="look-ed-fx-head">
+                        <span class="look-ed-chip" id="lookEdChip${f.id}" style="background:${lookEdChipColor(f)}"></span>
+                        <strong title="${escHtml(f.name)}">${escHtml(f.name)}</strong>
+                        ${hasRgb ? `<input type="color" value="${lookEdHex(rgb)}" oninput="lookEdColor(${f.id}, this.value)" title="Colour: sets red, green and blue" aria-label="${escHtml(f.name)} colour">` : ''}
+                        <button class="btn-ghost btn-tiny" onclick="lookEdRemove(${f.id})" title="Take this fixture out of the ${ed.kind}" aria-label="Remove ${escHtml(f.name)}">✕</button>
+                    </div>
+                    ${rows}
+                </section>`;
+            }).join('');
+            const kindNote = ed.kind === 'palette' ? ` · ${({ color: 'colour', intensity: 'intensity', look: 'full look' })[ed.palKind] || ed.palKind} palette` : ' · scene';
+            document.getElementById('lookEdTitle').textContent = ed.name;
+            document.getElementById('lookEdBody').innerHTML = `
+                <p class="hint" style="margin:0;">${inLook.length} fixture${inLook.length === 1 ? '' : 's'}${kindNote}. Saving changes every cue that uses ${escHtml(ed.name)}.</p>
+                <div class="look-ed-top">
+                    <label><input type="checkbox" ${lookEdLive() ? 'checked' : ''} onchange="lookEdSetLive(this.checked)"> Show on the rig</label>
+                    ${anyRgb ? `<label>All colours <input type="color" value="#ffffff" oninput="lookEdColorAll(this.value)" aria-label="Colour for every fixture"></label>` : ''}
+                    ${outLook.length ? `<select class="field-input" style="width:auto;" onchange="lookEdAdd(this.value); this.value='';" aria-label="Add a fixture">
+                        <option value="">+ Add a fixture</option>${outLook.map(f => `<option value="${f.id}">${escHtml(f.name)}</option>`).join('')}</select>` : ''}
+                </div>
+                ${cards || '<p class="hint">No fixtures yet. Add one above.</p>'}`;
+            lookEdDirtyUI();
+        }
+
+        function lookEdDirtyUI() {
+            const dirty = !!(lookEd && lookEd.dirty());
+            document.getElementById('lookEdSave').disabled = !dirty;
+            document.getElementById('lookEdRevert').disabled = !dirty;
+        }
+
+        let lookEdPushTimer = null;
+        function lookEdQueuePush() {
+            if (!lookEdLive()) return;
+            clearTimeout(lookEdPushTimer);
+            lookEdPushTimer = setTimeout(lookEdPush, 60);
+        }
+        async function lookEdPush() {
+            if (!lookEd || !Object.keys(lookEd.values).length) return;
+            try {
+                const r = await fetch('/api/channel_values', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ values: lookEd.values }) });
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok || !d.success) lookEdStatus(`The rig didn't take it: ${d.error || 'HTTP ' + r.status}`);
+            } catch (e) { lookEdStatus(`The rig didn't take it: ${e.message}`); }
+        }
+
+        function lookEdFixtureOf(ch) {
+            return lookEd.fixtures.find(f => ch >= lookEdAbs(f, 0) && ch < lookEdAbs(f, 0) + (+f.channels || 0));
+        }
+
+        function lookEdSet(ch, value) {
+            if (!lookEd) return;
+            lookEd.values[ch] = Math.max(0, Math.min(255, parseInt(value, 10) || 0));
+            const out = document.getElementById('lookEdOut' + ch); if (out) out.textContent = lookEd.values[ch];
+            const f = lookEdFixtureOf(ch);
+            const chip = f && document.getElementById('lookEdChip' + f.id); if (chip) chip.style.background = lookEdChipColor(f);
+            lookEdDirtyUI(); lookEdQueuePush();
+        }
+
+        function lookEdColor(fid, hex, render = true) {
+            const f = lookEd && lookEd.fixtures.find(x => x.id === fid); if (!f) return;
+            const rgb = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+            const chans = lookEdChannels(f);
+            ['red', 'green', 'blue'].forEach((role, i) => {
+                const ci = chans.find(c => c.role === role);
+                if (ci) lookEd.values[lookEdAbs(f, ci.offset)] = rgb[i];
+            });
+            if (render) {
+                for (const ci of chans) {
+                    const ch = lookEdAbs(f, ci.offset);
+                    const sl = document.querySelector(`#lookEdBody input[data-ch="${ch}"]`); if (sl) sl.value = lookEd.values[ch];
+                    const out = document.getElementById('lookEdOut' + ch); if (out) out.textContent = lookEd.values[ch];
+                }
+                const chip = document.getElementById('lookEdChip' + f.id); if (chip) chip.style.background = lookEdChipColor(f);
+                lookEdDirtyUI(); lookEdQueuePush();
+            }
+        }
+
+        function lookEdColorAll(hex) {
+            if (!lookEd) return;
+            for (const f of lookEd.fixtures) if (lookEdChannels(f).length) lookEdColor(f.id, hex, false);
+            lookEdRender(); lookEdQueuePush();
+        }
+
+        function lookEdAdd(fid) {
+            const f = lookEd && lookEd.fixtures.find(x => String(x.id) === String(fid)); if (!f) return;
+            const want = ci => lookEd.kind === 'scene' || lookEd.palKind === 'look' ? true
+                : lookEd.palKind === 'color' ? LOOK_COLOR_ROLES.includes(ci.role) : ci.role === 'dimmer';
+            const chans = (f.channel_info || []).filter(want);
+            if (!chans.length) { lookEdStatus(`${f.name} has no channels a ${lookEd.palKind} palette covers.`); return; }
+            for (const ci of chans) lookEd.values[lookEdAbs(f, ci.offset)] = ci.role === 'dimmer' ? 255 : 0;
+            lookEdRender(); lookEdQueuePush();
+        }
+
+        function lookEdRemove(fid) {
+            const f = lookEd && lookEd.fixtures.find(x => x.id === fid); if (!f) return;
+            for (let o = 0; o < (+f.channels || 0); o++) delete lookEd.values[lookEdAbs(f, o)];
+            lookEdRender(); lookEdQueuePush();
+        }
+
+        function lookEdRevert() {
+            if (!lookEd) return;
+            lookEd.values = JSON.parse(lookEd.saved);
+            lookEdRender(); lookEdQueuePush();
+            lookEdStatus('Back to the saved levels.');
+        }
+
+        async function lookEdSave() {
+            const ed = lookEd; if (!ed || !ed.dirty()) return;
+            if (!Object.keys(ed.values).length) { lookEdStatus('Add at least one fixture before saving.'); return; }
+            const url = ed.kind === 'scene'
+                ? `/api/scenes/${encodeURIComponent(ed.name)}/levels`
+                : `/api/palettes/${encodeURIComponent(ed.name)}`;
+            document.getElementById('lookEdSave').disabled = true;
+            let d;
+            try {
+                const r = await fetch(url, { method: ed.kind === 'scene' ? 'PUT' : 'PATCH', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ values: ed.values }) });
+                d = await r.json().catch(() => ({ success: false, error: `HTTP ${r.status}` }));
+            } catch (e) { d = { success: false, error: e.message }; }
+            if (!d.success) { lookEdStatus(`Couldn't save: ${d.error || 'unknown error'}`); lookEdDirtyUI(); return; }
+            ed.saved = JSON.stringify(ed.values);
+            lookEdDirtyUI();
+            lookEdStatus(`Saved ${ed.name}. Every cue that uses it plays these levels.`);
+            await Promise.all([loadScenes(), loadPalettes()]).catch(() => {});
+            if (tl) tlRenderInspector();
+            if (typeof rp !== 'undefined' && rp.open) rigPreviewRefresh(true);
+        }
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && lookEd && !document.getElementById('lookEd').hidden) { e.stopPropagation(); lookEdClose(); }
+        }, true);
+        document.getElementById('lookEd').addEventListener('keydown', (e) => { if (e.key !== 'Escape') e.stopPropagation(); });
 
         function timelineAskPreview() {
             const cue = tlAskCue(); if (!cue) return;
