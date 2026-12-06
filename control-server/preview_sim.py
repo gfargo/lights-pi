@@ -44,6 +44,7 @@ that cue as app._cue_stack_go does: effects stop and start on the GO, a fade
 in progress stops where it got to, the look fades in after delay_ms, and
 follow_ms after the fade ends the next cue GOes by itself.
 """
+import bisect
 import heapq
 import math
 
@@ -76,15 +77,70 @@ def beats_between(tempo_map: list, t0: float, t1: float) -> float:
     return beats
 
 
+class BeatMap:
+    """The song's tracked beats (ms, from the browser's audio analysis) as a
+    continuous beat position, so effects can count whole beats from where
+    they start and pulse on the music's beats, as they do on the live beat
+    clock at the show.
+
+    Each beat gets a number: one more than the last, or more across a gap
+    with no beats (a stretch without a steady beat), counted at the tempo
+    before it. Between beats the position runs evenly; before the first and
+    after the last it carries on at the nearest beat's spacing.
+    *downbeats* (ms, a subset) mark where bars start.
+    """
+
+    def __init__(self, beats: list, downbeats: list | None = None):
+        self.ms = sorted(float(b) for b in beats)
+        nums = [0.0] if self.ms else []
+        for i in range(1, len(self.ms)):
+            gaps = [self.ms[j] - self.ms[j - 1] for j in range(max(1, i - 4), i)]
+            ref = sorted(gaps)[len(gaps) // 2] if gaps else self.ms[i] - self.ms[i - 1]
+            gap = self.ms[i] - self.ms[i - 1]
+            nums.append(nums[-1] + max(1, round(gap / ref)) if ref > 0 else nums[-1] + 1)
+        self.nums = nums
+        by_ms = dict(zip(self.ms, nums, strict=True))
+        self.down = sorted(by_ms[float(d)] for d in (downbeats or []) if float(d) in by_ms)
+
+    def __bool__(self) -> bool:
+        return len(self.ms) >= 2
+
+    def position(self, t: float) -> float:
+        ms, nums = self.ms, self.nums
+        i = bisect.bisect_right(ms, t) - 1
+        if i < 0:
+            return nums[0] - (ms[0] - t) / (ms[1] - ms[0])
+        if i >= len(ms) - 1:
+            return nums[-1] + (t - ms[-1]) / (ms[-1] - ms[-2])
+        return nums[i] + (nums[i + 1] - nums[i]) * (t - ms[i]) / (ms[i + 1] - ms[i])
+
+    def anchor(self, t: float, beats_per_cycle: float) -> float:
+        """Where an effect starting at *t* counts its cycles from: the beat
+        at or before it, or the bar's first beat when a cycle is whole bars
+        and that beat is in the bar just begun."""
+        pos = self.position(t)
+        beat = math.floor(pos + 1e-9)
+        if self.down and beats_per_cycle >= 4 and abs(beats_per_cycle / 4 - round(beats_per_cycle / 4)) < 1e-9:
+            k = bisect.bisect_right(self.down, beat) - 1
+            if k >= 0 and beat - self.down[k] < 4:
+                return self.down[k]
+        return beat
+
+
 class Sim:
     def __init__(self, resolve, *, initial: dict | None = None, bpm: float | None = None,
-                 tempo_map: list | None = None):
+                 tempo_map: list | None = None, beat_map: dict | None = None):
         self.resolve = resolve
         self.bpm = bpm
         # [(at_ms, bpm)]: the song's tempo section by section (from the
         # browser's audio analysis). Tap- and audio-speed effects follow it,
         # as they would follow the live tempo; it wins over ``bpm``.
         self.tempo_map = sorted((float(a), float(b)) for a, b in (tempo_map or []))
+        # {"beats": [ms], "downbeats": [ms]}: the tracked beats themselves.
+        # Tap- and audio-speed effects then count beats from the beat they
+        # start on, as they do on the mic's beat clock; it wins over both.
+        bm = BeatMap((beat_map or {}).get("beats") or [], (beat_map or {}).get("downbeats"))
+        self.beat_map = bm if bm else None
         self.levels: dict = {int(k): _clamp(v) for k, v in (initial or {}).items()}
         self.look: dict | None = None         # {"start", "target", "t0", "ms"}
         self.fades: list = []                 # brightness fades, same shape
@@ -123,11 +179,19 @@ class Sim:
         out = dict(base)
         for run in self.effects.values():
             effect = run["effect"]
-            if self.tempo_map and effect["speed"]["mode"] in ("tap", "audio"):
-                cycles = beats_between(self.tempo_map, run["t0"], t) / max(effect["beats"], 1e-6)
+            # A colour cycle's cycle is every colour in turn, as on the rig.
+            steps = max((len(fx.get("cycle") or []) for fx in run["plan"]), default=1)
+            per = effects.cycle_seconds(effect, 60.0, steps)    # beats per cycle
+            follows = effect["speed"]["mode"] in ("tap", "audio")
+            if follows and self.beat_map:
+                if "anchor" not in run:
+                    run["anchor"] = self.beat_map.anchor(run["t0"], per)
+                cycles = max(0.0, self.beat_map.position(t) - run["anchor"]) / max(per, 1e-6)
+            elif follows and self.tempo_map:
+                cycles = beats_between(self.tempo_map, run["t0"], t) / max(per, 1e-6)
             else:
                 bpm = effects.bpm_for(effect, self.bpm, self.bpm)
-                cycles = effects.advance(0.0, (t - run["t0"]) / 1000.0, bpm, effect["beats"])
+                cycles = (t - run["t0"]) / 1000.0 / effects.cycle_seconds(effect, bpm, steps)
             out.update(effects.frame(effect, run["plan"], base, cycles))
         return out
 

@@ -8127,7 +8127,7 @@
                 if (kind === 'beat') {
                     const every = +m.every || 4;
                     opts.push(`<label>Every <select class="field-input" onchange="tlSugKindSet('beat','every',parseInt(this.value,10))">
-                        ${[1, 2, 4, 8].map(n => `<option value="${n}" ${n === every ? 'selected' : ''}>${n === 4 ? '4 beats (bar)' : n === 1 ? 'beat' : n + ' beats'}</option>`).join('')}</select></label>`);
+                        ${[[1, 'beat'], [2, '1 and 3'], [4, 'bar'], [8, '2 bars'], [16, 'phrase (4 bars)']].map(([n, l]) => `<option value="${n}" ${n === every ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`);
                 }
                 const layers = m.layers.map((l, i) => tlSugLayerHtml(kind, i, l)).join('');
                 return `<div class="sug-row${unavailable ? ' unavailable' : ''}">
@@ -8632,6 +8632,7 @@
            A source is what the drawer previews:
              { label(), cues() → [api cues], suggested() → [api cues] | null,
                bpm() → number | null, tempoMap?() → [{at_ms, bpm}] | null,
+               beatMap?() → {beats, downbeats} | null,
                cursor() → ms | null, onTime(ms) }
            The timeline editor is the first source; suggestions from the
            audio (tl.suggest, #200) join it when they exist.
@@ -8681,6 +8682,15 @@
                     const map = AudioCues.tempoMap(a).filter(x => x.bpm >= 10 && x.bpm <= 300).slice(0, 64)
                         .map(x => ({ at_ms: x.at_ms, bpm: Math.round(x.bpm * 10) / 10 }));
                     return map.length ? map : null;
+                },
+                // The tracked beats themselves: tap- and audio-speed effects
+                // count beats from the one they start on, so they pulse on
+                // the song's beats (and whole-bar cycles start on the bar).
+                beatMap: () => {
+                    const a = tl && tl.sugAnalysis && tl.sugAnalysis.result;
+                    if (!a || !a.beats || !window.AudioCues || !AudioCues.beatMap) return null;
+                    const m = AudioCues.beatMap(a);
+                    return m.beats.length >= 2 && m.beats.length <= 20000 ? { beats: m.beats, downbeats: m.downbeats } : null;
                 },
                 cursor: () => (tl && tl.cursorMs >= 0 ? tl.cursorMs : null),
                 audio: () => (tl && tl.audioFile ? { id: tl.id, name: tl.audioFile, version: tl.audioVersion || null } : null),
@@ -8883,6 +8893,8 @@
             if (bpm) body.bpm = Math.round(bpm * 10) / 10;
             const tempoMap = src.tempoMap ? src.tempoMap() : null;
             if (tempoMap) body.tempo_map = tempoMap;
+            const beatMap = src.beatMap ? src.beatMap() : null;
+            if (beatMap) body.beat_map = beatMap;
             if (document.getElementById('rpLiveLook').checked) body.initial = 'live';
             return { body, ownCount: cues.length, sugCount: withSug ? sug.length : 0 };
         }

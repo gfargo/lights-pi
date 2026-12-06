@@ -148,6 +148,42 @@ class TestEffects:
         b = run([cue(0, ("effect", effect, self.plan()))], 2000, step_ms=1000)
         assert a == b
 
+    def test_beat_map_counts_from_the_beat_it_starts_on(self):
+        # Beats every 500 ms from 300 ms. An audio-speed effect started at
+        # 1000 ms (between beats) counts from the beat before (800 ms), so
+        # its cycle starts land on beats: at 1800 ms it has run 2 beats,
+        # half of its 4-beat cycle, as a 120 BPM effect started on a beat.
+        effect = {"id": 3, "type": "rainbow", "size": 1.0, "spread": 0.0, "beats": 4,
+                  "speed": {"mode": "audio", "bpm": 60}}
+        beats = [300 + 500 * k for k in range(20)]
+        locked = run([cue(1000, ("effect", effect, self.plan()))], 1800, step_ms=100,
+                     bpm=60, tempo_map=[(0, 60)], beat_map={"beats": beats, "downbeats": []})
+        flat = run([cue(0, ("effect", effect, self.plan()))], 1000, step_ms=100, bpm=120)
+        assert locked[1800] == flat[1000]
+
+    def test_beat_map_whole_bar_cycles_start_on_the_bar(self):
+        bm = preview_sim.BeatMap([300 + 500 * k for k in range(20)], downbeats=[800 + 2000 * k for k in range(5)])
+        assert bm.anchor(2400, 4) == 1        # beat 4 (2300 ms) is in the bar from beat 1 (800 ms)
+        assert bm.anchor(2400, 2) == 4        # half-bar cycles: the beat before
+        assert bm.anchor(2400, 8) == 1
+
+    def test_beat_map_position_runs_through_gaps_and_past_the_ends(self):
+        bm = preview_sim.BeatMap([0, 500, 1000, 1500, 4000, 4500])   # no beats 1500–4000
+        assert bm.position(250) == pytest.approx(0.5)
+        assert bm.position(4000) == pytest.approx(8)                 # the gap counts 5 beats at 500 ms
+        assert bm.position(-500) == pytest.approx(-1)
+        assert bm.position(5500) == pytest.approx(11)
+        assert not preview_sim.BeatMap([100])
+
+    def test_colour_cycle_cycle_is_every_colour_as_on_the_rig(self):
+        # Two colours, 2 beats each, 120 BPM: back to the first colour after
+        # 4 beats (2 s), not after 2 beats.
+        effect = {"id": 4, "type": "color_cycle", "size": 1.0, "spread": 0.0, "beats": 2, "hold": 1.0,
+                  "speed": {"mode": "bpm", "bpm": 120}}
+        plan = [{"dimmer": None, "brightness": [], "rgb": (1, 2, 3), "cycle": [(255, 0, 0), (0, 0, 255)]}]
+        out = run([cue(0, ("effect", effect, plan))], 3000, step_ms=500)
+        assert out[0][1] == 255 and out[1000][3] == 255 and out[2000][1] == 255
+
     def test_stop_returns_to_the_look(self):
         effect = {"id": 3, "type": "rainbow", "size": 1.0, "spread": 0.0, "beats": 4,
                   "speed": {"mode": "bpm", "bpm": 60}}
@@ -351,6 +387,12 @@ class TestEndpoint:
         ({"cues": [], "tempo_map": [{"at_ms": -5, "bpm": 120}]}, "0 or more"),
         ({"cues": [], "tempo_map": [{"at_ms": 0, "bpm": 999}]}, "tempo_map bpm"),
         ({"cues": [], "tempo_map": [{"at_ms": i, "bpm": 120} for i in range(65)]}, "at most"),
+        ({"cues": [], "beat_map": [1, 2]}, "beat_map must be"),
+        ({"cues": [], "beat_map": {"beats": "x"}}, "beat_map.beats"),
+        ({"cues": [], "beat_map": {"beats": [0, "a"]}}, "numbers"),
+        ({"cues": [], "beat_map": {"beats": [0, True]}}, "numbers"),
+        ({"cues": [], "beat_map": {"beats": [-1, 500]}}, "0 or more"),
+        ({"cues": [], "beat_map": {"beats": list(range(20001))}}, "at most"),
         ({"cues": [], "start_ms": 5000, "end_ms": 1000}, "before"),
         ({"cues": [], "end_ms": "3:00:00"}, "two hours"),
     ])
@@ -371,6 +413,14 @@ def test_beats_between():
     assert preview_sim.beats_between([(5000.0, 90.0)], 0, 2000) == pytest.approx(3)  # first tempo holds before it
     assert preview_sim.beats_between([], 0, 1000) == 0
     assert preview_sim.beats_between(tm, 2000, 1000) == 0
+
+
+def test_parse_beat_map_sorts_and_accepts_empty():
+    assert app._parse_beat_map(None) == (None, None)
+    assert app._parse_beat_map({}) == (None, None)
+    assert app._parse_beat_map({"beats": [500]}) == (None, None)
+    assert app._parse_beat_map({"beats": [900, 400], "downbeats": [400]}) == (
+        {"beats": [400.0, 900.0], "downbeats": [400.0]}, None)
 
 
 def test_parse_tempo_map_sorts_and_accepts_empty():

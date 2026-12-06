@@ -19,7 +19,9 @@
  *   - section changes from a novelty curve over loudness and timbre
  *     (octave-band shape, brightness, how busy it is), a linear-time
  *     stand-in for Foote's checkerboard kernel;
- *   - tempo per section, with a half/double-time check.
+ *   - tempo per section, with a half/double-time check;
+ *   - bars from the low band and the change in the sound's colour on each
+ *     beat, and phrases of four bars started again at section moments.
  * Bands match the Pi's live audio engine (audio_react.py): low 30–150 Hz,
  * mid 150–2000 Hz, high 2–8 kHz.
  *
@@ -32,10 +34,13 @@
  *   findSections(env)                          → builds, drops, pull-backs
  *   findChanges(env)                           → section changes, each saying what changed
  *   tempoSections(curve, hopMs, cuts)          → [{ startMs, endMs, bpm, confidence, … }]
+ *   trackSectionBeats(curve, hopMs, sections)  → beats through the stretches, one chain where tempos are near
+ *   barsAndPhrases(beats, env, sections)       → bar phase per stretch, 4-bar phrases (downbeats, phrases)
  *   analyse(env)                               → all of the above, bursts merged, ending split off
  *   pickChanges(analysis, sensitivity)         → the changes kept at a sensitivity
  *   snapToHint(analysis, ms)                   → the strongest moment near a rough time
  *   tempoAt / tempoMap(analysis)               → the tempo at a time / where it changes
+ *   beatMap(analysis)                          → { beats, downbeats, phrases } times, for a player
  *   proposeCues(analysis, mapping)             → suggestions to preview
  */
 (function (root, factory) {
@@ -369,10 +374,14 @@
     // its onset strength plus the best earlier beat's score, less a penalty
     // for straying from the expected period. Backtracking from the best
     // last beat gives beats on the onsets that still keep a steady pulse.
+    // `periodMs` is one period, or an array with the period at each frame
+    // (ms; tempo per section), so one chain runs through tempo changes
+    // instead of starting again at each.
     function trackBeats(novelty, hopMs, periodMs, opts = {}) {
         const n = novelty.length;
-        if (!periodMs || n < 4) return [];
-        const P = periodMs / hopMs;
+        const perFrame = periodMs && typeof periodMs !== 'number';
+        if (!periodMs || n < 4 || (perFrame && periodMs.length < n)) return [];
+        const Pof = perFrame ? (t) => periodMs[t] / hopMs : () => periodMs / hopMs;
         const tight = opts.tightness != null ? opts.tightness : 400;
         let mean = 0, sq = 0;
         for (let i = 0; i < n; i++) { mean += novelty[i]; sq += novelty[i] * novelty[i]; }
@@ -381,8 +390,9 @@
         const o = new Float32Array(n);
         for (let i = 0; i < n; i++) o[i] = novelty[i] / sd;
         const score = new Float32Array(n), back = new Int32Array(n).fill(-1);
-        const lo = Math.round(2 * P), hi = Math.max(1, Math.round(P / 2));
         for (let t = 0; t < n; t++) {
+            const P = Pof(t);
+            const lo = Math.round(2 * P), hi = Math.max(1, Math.round(P / 2));
             let best = -Infinity, arg = -1;
             for (let tau = Math.max(0, t - lo); tau <= t - hi; tau++) {
                 const r = Math.log((t - tau) / P);
@@ -393,12 +403,30 @@
         }
         // Last beat: the best-scoring frame within the final period.
         let end = n - 1, bestEnd = -Infinity;
-        for (let t = Math.max(0, n - Math.ceil(P)); t < n; t++) if (score[t] > bestEnd) { bestEnd = score[t]; end = t; }
+        for (let t = Math.max(0, n - Math.ceil(Pof(n - 1))); t < n; t++) if (score[t] > bestEnd) { bestEnd = score[t]; end = t; }
+        // Where the chain breaks (a quiet stretch scored nothing), carry on
+        // from the best frame about a period earlier, so the beats before
+        // still sit on onsets rather than on a grid counted back.
         const beats = [];
-        for (let t = end; t >= 0; t = back[t]) { beats.push(Math.round(t * hopMs)); if (back[t] < 0) break; }
+        for (let t = end; t >= 0;) {
+            beats.push(Math.round(t * hopMs));
+            if (back[t] >= 0) { t = back[t]; continue; }
+            const P = Pof(t);
+            const a = Math.max(0, Math.round(t - 1.5 * P)), b = Math.round(t - 0.5 * P);
+            if (b < 0 || t < P) break;
+            let arg = -1, bs = -Infinity;
+            for (let u = a; u <= b; u++) {
+                const r = Math.log((t - u) / P);
+                const v = score[u] - tight * r * r;
+                if (v > bs) { bs = v; arg = u; }
+            }
+            if (arg < 0) break;
+            t = arg;
+        }
         beats.reverse();
         // Fill the start with the period if the chain stopped early.
-        while (beats.length && beats[0] - periodMs >= 0) beats.unshift(Math.round(beats[0] - periodMs));
+        const Pms = (ms) => Pof(Math.min(n - 1, Math.max(0, Math.round(ms / hopMs)))) * hopMs;
+        while (beats.length && beats[0] - Pms(beats[0]) >= 0) beats.unshift(Math.round(beats[0] - Pms(beats[0])));
         return beats;
     }
 
@@ -869,15 +897,28 @@
         return s && s.bpm ? s.bpm : null;
     }
 
-    // [{ at_ms, bpm }] where the tempo changes, for a player or the preview.
+    // [{ at_ms, bpm }] where the tempo changes, for a player or the preview:
+    // each stretch's tempo as its tracked beats run where it has them.
     function tempoMap(analysis) {
         const out = [];
         for (const s of analysis.tempoSections || []) {
             if (!s.bpm) continue;
-            if (out.length && Math.abs(out[out.length - 1].bpm - s.bpm) < 0.05) continue;
-            out.push({ at_ms: s.startMs, bpm: s.bpm });
+            const bpm = s.beatBpm || s.bpm;
+            if (out.length && Math.abs(out[out.length - 1].bpm - bpm) < 0.05) continue;
+            out.push({ at_ms: s.startMs, bpm });
         }
         return out;
+    }
+
+    // The beats for a player or the preview: their times, and which of them
+    // start a bar and a phrase. { beats: [ms], downbeats: [ms], phrases: [ms] }.
+    function beatMap(analysis) {
+        const beats = analysis.beats || [];
+        return {
+            beats: beats.map(b => b.ms),
+            downbeats: beats.filter(b => b.downbeat).map(b => b.ms),
+            phrases: beats.filter(b => b.phraseStart).map(b => b.ms),
+        };
     }
 
     // A short dip just before a moment: the music cutting out for a breath
@@ -970,6 +1011,179 @@
 
     /* ── everything ── */
 
+    /* ── beats, bars and phrases ── */
+
+    // Beats through the stretches with a tempo: one chain through each run
+    // of neighbouring stretches at similar tempos (each frame at its
+    // stretch's period), so a tempo change doesn't start the count again
+    // with an odd gap or a doubled beat at the seam. Where the tempo jumps,
+    // the next stretch is tracked on its own, its first beat at least half a
+    // beat after the last. [{ ms, section }] (section: index in secs).
+    function trackSectionBeats(curve, hopMs, secs, opts = {}) {
+        const out = [];
+        for (let i = 0; i < secs.length;) {
+            if (!secs[i].periodMs) { i++; continue; }
+            let j = i;
+            // Joined when the tempo moves by less than `joinRatio` (a drift,
+            // a push); a bigger change is a new piece, counted afresh.
+            const ratio = opts.joinRatio || 1.3;
+            const near = (x, y) => Math.max(x, y) / Math.min(x, y) <= ratio;
+            while (j + 1 < secs.length && secs[j + 1].periodMs && secs[j + 1].startMs <= secs[j].endMs + hopMs
+                && near(secs[j + 1].periodMs, secs[j].periodMs)) j++;
+            const a = Math.max(0, Math.round(secs[i].startMs / hopMs));
+            const b = Math.min(curve.length, Math.round(secs[j].endMs / hopMs));
+            if (b - a >= 4) {
+                const periods = new Float32Array(b - a);
+                let k = i;
+                for (let f = 0; f < b - a; f++) {
+                    const ms = (a + f) * hopMs;
+                    while (k < j && ms >= secs[k].endMs) k++;
+                    periods[f] = secs[k].periodMs;
+                }
+                let k2 = i;
+                for (const ms of trackBeats(curve.subarray(a, b), hopMs, periods, opts)) {
+                    const at = Math.round(ms + a * hopMs);
+                    while (k2 < j && at >= secs[k2].endMs) k2++;
+                    if (out.length && at - out[out.length - 1].ms < secs[k2].periodMs * 0.5) continue;
+                    out.push({ ms: at, section: k2 });
+                }
+            }
+            i = j + 1;
+        }
+        return out;
+    }
+
+    function zscores(arr) {
+        const n = arr.length;
+        if (!n) return arr;
+        let m = 0; for (const v of arr) m += v; m /= n;
+        let q = 0; for (const v of arr) q += (v - m) * (v - m);
+        const sd = Math.sqrt(q / n) || 1;
+        return arr.map(v => (v - m) / sd);
+    }
+
+    // Per beat: how hard the low band hits on it (kick, bass note) and how
+    // much the sound's colour (octave-band shape, a coarse stand-in for the
+    // harmony) differs between the two beats after it and the two before.
+    // Bars start where both tend to be strongest.
+    function beatAccents(beats, env) {
+        const hop = env.hopMs;
+        const low = env.flux ? env.flux.low : onsetNovelty(env);
+        const w = Math.max(1, Math.round(30 / hop));
+        const lowAt = beats.map((b) => {
+            const i = Math.round(b.ms / hop);
+            let v = 0;
+            for (let j = i - w; j <= i + w; j++) if (j >= 0 && j < low.length && low[j] > v) v = low[j];
+            return v;
+        });
+        let change = beats.map(() => 0);
+        const tb = env.timbre;
+        if (tb && tb.power && tb.power.length) {
+            const K = tb.k, nB = tb.power.length / K, B = tb.blockMs;
+            const shape = (a, b) => {
+                const v = new Float64Array(K);
+                const i0 = Math.max(0, Math.floor(a / B)), i1 = Math.min(nB, Math.max(i0 + 1, Math.floor(b / B)));
+                for (let i = i0; i < i1; i++) for (let k = 0; k < K; k++) v[k] += tb.power[i * K + k];
+                let m = 0;
+                for (let k = 0; k < K; k++) { v[k] = Math.log10(v[k] / Math.max(1, i1 - i0) + 1e-10); m += v[k]; }
+                m /= K;
+                for (let k = 0; k < K; k++) v[k] -= m;
+                return v;
+            };
+            change = beats.map((b, k) => {
+                if (k < 2 || k + 2 >= beats.length) return 0;
+                const x = shape(beats[k - 2].ms, b.ms), y = shape(b.ms, beats[k + 2].ms);
+                let d = 0;
+                for (let i = 0; i < K; i++) d += (x[i] - y[i]) * (x[i] - y[i]);
+                return Math.sqrt(d);
+            });
+        }
+        return { low: lowAt, change };
+    }
+
+    // Which beat of four starts the bar in a run of beats: the position whose
+    // beats carry the most accent (weighted low band and colour change).
+    // Returns { phase, strength } (strength: how far the best stands above
+    // the mean of the four, in standard deviations of the accent).
+    function barPhase(accents, from, to, opts = {}) {
+        const wl = opts.low != null ? opts.low : 1, wc = opts.change != null ? opts.change : 1;
+        const zl = zscores(accents.low.slice(from, to)), zc = zscores(accents.change.slice(from, to));
+        const sum = [0, 0, 0, 0], cnt = [0, 0, 0, 0];
+        for (let k = 0; k < to - from; k++) { sum[k % 4] += wl * zl[k] + wc * zc[k]; cnt[k % 4]++; }
+        const mean4 = sum.map((v, i) => (cnt[i] ? v / cnt[i] : -Infinity));
+        let phase = 0;
+        for (let i = 1; i < 4; i++) if (mean4[i] > mean4[phase]) phase = i;
+        const avg = mean4.reduce((x, y) => x + y, 0) / 4;
+        return { phase: (from + phase) % 4, strength: Math.round((mean4[phase] - avg) * 100) / 100 };
+    }
+
+    // Bars and phrases on the beats (4/4 assumed). Each tempo stretch gets
+    // its own bar phase from the accents. Phrases are four bars, counted
+    // from the start of a stretch and started again at a section moment
+    // (drop, pull-back or change) that lands on a beat, where the new
+    // section's first bar begins. Adds bar, beatInBar, downbeat, phrase and
+    // phraseStart to each beat; returns { downbeats, phrases }.
+    function barsAndPhrases(beats, env, secs, opts = {}) {
+        const barsPer = opts.phraseBars || 4;
+        const accents = beatAccents(beats, env);
+        // Bar phase per stretch (beats grouped by section).
+        let i = 0;
+        while (i < beats.length) {
+            let j = i;
+            while (j + 1 < beats.length && beats[j + 1].section === beats[i].section) j++;
+            const ph = j - i + 1 >= 8 ? barPhase(accents, i, j + 1, opts).phase : i % 4;
+            for (let k = i; k <= j; k++) beats[k].beatInBar = (((k - ph) % 4) + 4) % 4;
+            i = j + 1;
+        }
+        // Section moments restart the bar and phrase count on their beat.
+        const restarts = new Set();
+        for (const ms of opts.restartAt || []) {
+            let lo = 0, hi = beats.length - 1;
+            while (lo < hi) { const mid = (lo + hi) >> 1; if (beats[mid].ms < ms) lo = mid + 1; else hi = mid; }
+            for (const k of [lo - 1, lo]) {
+                if (k < 0 || k >= beats.length) continue;
+                const P = (secs[beats[k].section] || {}).periodMs || 500;
+                if (Math.abs(beats[k].ms - ms) <= P / 4) { restarts.add(k); break; }
+            }
+        }
+        let bar = -1, inPhrase = 0, phrase = -1, startPending = true;
+        const downbeats = [], phrases = [];
+        for (let k = 0; k < beats.length; k++) {
+            const b = beats[k];
+            // A gap (a stretch without a beat between) starts a new run.
+            const newRun = k === 0 || b.ms - beats[k - 1].ms > 2.5 * ((secs[b.section] || {}).periodMs || 500);
+            if (restarts.has(k) && b.beatInBar !== 0) {
+                // Shift this stretch's bars so the moment's beat is a one.
+                const shift = b.beatInBar;
+                for (let m = k; m < beats.length && beats[m].section === b.section; m++) beats[m].beatInBar = (((beats[m].beatInBar - shift) % 4) + 4) % 4;
+            }
+            // A new run or stretch starts a phrase at its first bar.
+            if (newRun || b.section !== beats[k - 1].section) startPending = true;
+            if (b.beatInBar === 0) {
+                bar++;
+                if (startPending || restarts.has(k) || inPhrase >= barsPer) {
+                    startPending = false;
+                    phrase++;
+                    inPhrase = 0;
+                    phrases.push({ startMs: b.ms, endMs: b.ms, bars: 0, index: phrase });
+                }
+                inPhrase++;
+                downbeats.push(b.ms);
+            }
+            b.bar = Math.max(0, bar);
+            b.barInPhrase = Math.max(0, inPhrase - 1);
+            b.downbeat = b.beatInBar === 0;
+            b.phrase = Math.max(0, phrase);
+            b.phraseStart = b.downbeat && phrases.length > 0 && phrases[phrases.length - 1].startMs === b.ms;
+            if (phrases.length) {
+                const p = phrases[phrases.length - 1];
+                p.endMs = k + 1 < beats.length ? beats[k + 1].ms : b.ms;
+                p.bars = inPhrase;
+            }
+        }
+        return { downbeats, phrases };
+    }
+
     function analyse(env, opts = {}) {
         const durationMs = Math.round(env.rms.length * env.hopMs);
         const novelty = onsetNovelty(env);
@@ -1052,22 +1266,25 @@
         const cuts = sections.drops.concat(sections.pullbacks).map(e => ({ ms: e.ms, strength: Math.abs(e.db) / 6 }))
             .concat(changes.map(c => ({ ms: c.ms, strength: c.score / CHANGE_SENSITIVITY.medium.min })));
         const tSecs = durationMs >= 4000 ? tempoSections(tempoCurve, env.hopMs, cuts, opts.tempo) : [];
-        const beats = [];
-        for (const sec of tSecs) {
-            if (!sec.periodMs) continue;
-            const a = Math.round(sec.startMs / env.hopMs), b = Math.min(tempoCurve.length, Math.round(sec.endMs / env.hopMs));
-            const seg = tempoCurve.subarray(a, b);
-            const local = trackBeats(seg, env.hopMs, sec.periodMs).map(ms => Math.round(ms + a * env.hopMs))
-                .filter(ms => !beats.length || ms - beats[beats.length - 1].ms >= sec.periodMs * 0.5);
-            // Downbeat guess: which beat of four lines up with the most kick energy.
-            let downbeat = 0;
-            if (local.length >= 8) {
-                const score = [0, 0, 0, 0];
-                local.forEach((ms, k) => { score[k % 4] += tempoCurve[Math.min(tempoCurve.length - 1, Math.round(ms / env.hopMs))] || 0; });
-                downbeat = score.indexOf(Math.max(...score));
-            }
-            local.forEach((ms, k) => beats.push({ ms, index: beats.length, loud: loudAt(ms) >= med, downbeat: (((k - downbeat) % 4) + 4) % 4 === 0 }));
+        const beats = trackSectionBeats(tempoCurve, env.hopMs, tSecs, opts.beats)
+            .map((x, index) => ({ ms: x.ms, index, section: x.section, loud: loudAt(x.ms) >= med }));
+        // Each stretch's tempo as its beats actually run (a least-squares
+        // fit), for the tempo map: the estimate alone can be a little off
+        // (joined stretches take a weighted mean), and anything running at
+        // the map's tempo slides off the beats by that much a minute.
+        for (let k = 0; k < tSecs.length; k++) {
+            const bs = beats.filter(b => b.section === k).map(b => b.ms);
+            if (bs.length < 8) continue;
+            const n = bs.length, mx = (n - 1) / 2, my = bs.reduce((x, y) => x + y, 0) / n;
+            let sxy = 0, sxx = 0;
+            for (let i = 0; i < n; i++) { sxy += (i - mx) * (bs[i] - my); sxx += (i - mx) * (i - mx); }
+            if (sxy > 0) tSecs[k].beatBpm = Math.round((60000 / (sxy / sxx)) * 100) / 100;
         }
+        const barOpts = opts.bars || {};
+        const meter = barsAndPhrases(beats, env, tSecs, {
+            ...barOpts,
+            restartAt: barOpts.restart === false ? [] : sections.drops.concat(sections.pullbacks, changes).map(e => e.ms),
+        });
         return {
             durationMs,
             hopMs: env.hopMs,
@@ -1075,6 +1292,8 @@
             tempo,
             tempoSections: tSecs,
             beats,
+            downbeats: meter.downbeats,
+            phrases: meter.phrases,
             onsets,
             bandOnsets,
             ...sections,
@@ -1297,6 +1516,19 @@
     // Suggestions: [{ id, kind, at_ms, end_ms, cues, accepted }]. Kinds with
     // no layers (or none set up) add nothing; their counts still come back
     // in `counts` so the dialog can show them.
+    // Is beat *b* on the level picked by `every`: 1 every beat, 2 the
+    // bar's 1 and 3, 4 the bar's first beat, 8 every other bar (from the
+    // phrase's start), 16 the first beat of each phrase. Beats without bar
+    // numbers (older analyses) count by index, with 4 the downbeat flag.
+    function onLevel(b, every) {
+        if (every <= 1) return true;
+        if (b.beatInBar == null) return every === 4 ? !!b.downbeat : b.index % every === 0;
+        if (every === 2) return b.beatInBar % 2 === 0;
+        if (every === 4) return b.beatInBar === 0;
+        if (every === 8) return b.beatInBar === 0 && (b.barInPhrase || 0) % 2 === 0;
+        return !!b.phraseStart;
+    }
+
     function proposeCues(analysis, mapping, opts = {}) {
         const m = normalizeMapping(mapping);
         const maxCues = opts.maxSuggestions || 400;
@@ -1344,7 +1576,7 @@
         const every = Math.max(1, Math.round(+(m.beat && m.beat.every) || 4));
         (analysis.beats || []).forEach((b) => {
             if (!b.loud) return;
-            if (every === 4 ? !b.downbeat : b.index % every !== 0) return;
+            if (!onLevel(b, every)) return;
             moments.beat.push({ at: b.ms, info: b });
         });
 
@@ -1404,6 +1636,11 @@
         tempoSections,
         tempoAt,
         tempoMap,
+        beatMap,
+        onLevel,
+        trackSectionBeats,
+        barPhase,
+        barsAndPhrases,
         snapToHint,
         songContextAt,
         analyse,
