@@ -62,6 +62,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import audio_react
 import chat_store
 import chat_tools
+import cue_edit
 import cue_stack
 import cue_transport
 import effects
@@ -13448,15 +13449,21 @@ _CHAT_SYSTEM_PROMPT = (
 )
 
 
-def _anthropic_chat_loop(messages: list, tools: list, model: str, api_key: str, max_iters: int = 10) -> dict:
+def _anthropic_chat_loop(messages: list, tools: list, model: str, api_key: str, max_iters: int = 10,
+                         system: str | None = None, tool_choice: str | None = None,
+                         stop_when=None) -> dict:
     """Run Anthropic's tool_use loop against /v1/messages.
 
     Returns:
         {
           "messages": updated history (assistant messages + tool_result user messages),
           "tool_calls": [{name, input, output}, ...] for telemetry,
-          "stop_reason": 'end_turn' | 'max_iters' | 'tool_use' | 'error',
+          "stop_reason": 'end_turn' | 'max_iters' | 'tool_use' | 'error' | 'stopped',
         }
+
+    *system* replaces the Chat prompt; tool_choice "any" makes every reply a
+    tool call; *stop_when* (no arguments) is asked after each round of tool
+    calls and ends the loop with stop_reason "stopped" when it says so.
     """
     import requests
 
@@ -13476,10 +13483,12 @@ def _anthropic_chat_loop(messages: list, tools: list, model: str, api_key: str, 
         payload = {
             "model": model,
             "max_tokens": 4096,
-            "system": _CHAT_SYSTEM_PROMPT,
+            "system": system or _CHAT_SYSTEM_PROMPT,
             "messages": messages,
             "tools": anthropic_tools,
         }
+        if tool_choice:
+            payload["tool_choice"] = {"type": tool_choice}
         try:
             resp = requests.post(
                 "https://api.anthropic.com/v1/messages",
@@ -13536,6 +13545,8 @@ def _anthropic_chat_loop(messages: list, tools: list, model: str, api_key: str, 
 
         # Feed tool results back as a user turn
         messages.append({"role": "user", "content": tool_results})
+        if stop_when is not None and stop_when():
+            return {"messages": messages, "tool_calls": tool_calls_made, "stop_reason": "stopped"}
 
     return {
         "messages": messages,
@@ -13548,11 +13559,15 @@ def _anthropic_chat_loop(messages: list, tools: list, model: str, api_key: str, 
 # OpenAI tool-calling loop (parallel path)
 # ----------------------------------------------------------------------------
 
-def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max_iters: int = 10) -> dict:
+def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max_iters: int = 10,
+                      system: str | None = None, tool_choice: str | None = None,
+                      stop_when=None) -> dict:
     """Run OpenAI's function-calling loop against /v1/chat/completions.
 
     Translates between OpenAI's message shape and our normalized shape on
     the way out — the client always sees Anthropic-style messages.
+    *system*, *tool_choice* and *stop_when* as for _anthropic_chat_loop
+    (tool_choice "any" is OpenAI's "required").
     """
     import requests
 
@@ -13571,7 +13586,7 @@ def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max
     tool_calls_made = []
 
     # Translate incoming history (Anthropic-style) to OpenAI-style
-    openai_messages = [{"role": "system", "content": _CHAT_SYSTEM_PROMPT}]
+    openai_messages = [{"role": "system", "content": system or _CHAT_SYSTEM_PROMPT}]
     for m in messages:
         if m["role"] == "user":
             content = m["content"]
@@ -13630,6 +13645,8 @@ def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max
                     "messages": openai_messages,
                     "tools": openai_tools,
                     "max_tokens": 4096,
+                    **({"tool_choice": "required" if tool_choice == "any" else tool_choice}
+                       if tool_choice else {}),
                 },
                 timeout=60,
             )
@@ -13706,6 +13723,8 @@ def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max
             })
         # Mirror into normalized history
         messages.append({"role": "user", "content": tool_result_blocks})
+        if stop_when is not None and stop_when():
+            return {"messages": messages, "tool_calls": tool_calls_made, "stop_reason": "stopped"}
 
     return {
         "messages": messages,
@@ -13718,13 +13737,14 @@ def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max
 # Failover orchestrator
 # ----------------------------------------------------------------------------
 
-def _run_chat_with_failover(incoming_messages: list, tools: list) -> dict:
+def _run_chat_with_failover(incoming_messages: list, tools: list, **loop_kwargs) -> dict:
     """Run one chat turn through the failover chain.
 
     Iterates _AI_FAILOVER_CHAIN; skips providers whose circuit breaker is open
     or whose API key is missing. On a failover-eligible error records the failure
     and continues to the next provider. Returns the loop result dict augmented
-    with 'served_by', 'switched', and 'attempts'.
+    with 'served_by', 'switched', and 'attempts'. *loop_kwargs* go to the
+    provider loop (max_iters, system, tool_choice, stop_when).
     """
     chain = _AI_FAILOVER_CHAIN
     attempts: list = []
@@ -13751,9 +13771,9 @@ def _run_chat_with_failover(incoming_messages: list, tools: list) -> dict:
                     continue
 
         if provider == "anthropic":
-            result = _anthropic_chat_loop(list(messages_to_try), tools, model, api_key)
+            result = _anthropic_chat_loop(list(messages_to_try), tools, model, api_key, **loop_kwargs)
         else:
-            result = _openai_chat_loop(list(messages_to_try), tools, model, api_key)
+            result = _openai_chat_loop(list(messages_to_try), tools, model, api_key, **loop_kwargs)
 
         if result.get("stop_reason") == "error" and result.get("should_failover"):
             with _breaker_lock:
@@ -13978,6 +13998,140 @@ def handle_chat():
         "failover_chain": _AI_FAILOVER_CHAIN,
         "attempts": result.get("attempts", []),
         **({"error": result["error"]} if result.get("error") else {}),
+    })
+
+
+# ----------------------------------------------------------------------------
+# Ask AI to change a timeline cue
+# ----------------------------------------------------------------------------
+# One cue, one request, a proposal back. cue_edit.py builds the context and
+# checks the answer; this runs the provider loop with a few tools that never
+# reach the rig, and validates the proposed cue like a save would. Nothing is
+# stored: the timeline applies the proposal as an ordinary (undoable) edit.
+
+def _cue_edit_rig() -> dict:
+    """The rig's fixtures, groups and named looks for the cue-edit context."""
+    def items(result, key):
+        value = result.get(key) if isinstance(result, dict) else None
+        return value if isinstance(value, list) else []
+    return cue_edit.summarize_rig(
+        fixtures=items(mcp_tools.list_fixtures(), "fixtures"),
+        groups=items(mcp_tools.list_groups(), "groups"),
+        scenes=items(mcp_tools.list_scenes(), "scenes"),
+        palettes=items(mcp_tools.list_palettes(), "palettes"),
+        effects=items(mcp_tools.list_effects(), "effects"),
+        chases=items(mcp_tools.list_chases(), "chases"),
+    )
+
+
+def _cue_edit_tools(current: dict, known_groups: list, state: dict) -> list[dict]:
+    """propose_cue plus the catalog tools in cue_edit.CATALOG_TOOLS, made safe
+    for editing: a generated scene is never applied and a new effect never
+    starts."""
+    by_name = {t["name"]: t for t in _chat_tool_catalog()}
+    tools = []
+    for name in cue_edit.CATALOG_TOOLS:
+        tool = by_name.get(name)
+        if tool is None:
+            continue
+        handler = tool["handler"]
+        if name == "generate_scene":
+            handler = (lambda h: lambda a: h({**(a or {}), "apply": False}))(handler)
+        elif name == "create_effect":
+            handler = (lambda h: lambda a: h({**(a or {}), "start": False}))(handler)
+        tools.append({**tool, "handler": handler})
+
+    def propose(args):
+        cue, err = cue_edit.proposal_to_cue(current, args, known_groups)
+        if not err:
+            norm = _normalize_cue(cue)
+            err = norm.get("error") or _validate_cue_action(norm)
+        if err:
+            state["errors"].append(err)
+            return {"success": False, "error": err}
+        state["cue"] = norm
+        state["summary"] = str((args or {}).get("summary") or "").strip()[:300]
+        return {"success": True}
+
+    tools.append({**cue_edit.PROPOSE_TOOL, "handler": propose})
+    return tools
+
+
+@app.route("/api/cue_lists/<cl_id_or_name>/cues/<int:index>/suggest_edit", methods=["POST"])
+def suggest_cue_edit(cl_id_or_name, index):
+    """Ask the AI to change one cue. Stores nothing.
+
+    Body: {"prompt": "...", "cues": [...]?, "song": {...}?}. *cues* are the
+    timeline's unsaved cues (default: the saved ones); *index* counts them
+    in time order from 0. *song* is what the music does around the cue
+    (AudioCues.songContextAt in the browser).
+
+    Returns {"success", "cue" (normalized, validated), "before", "changes"
+    (field-by-field), "summary", "created" ([{kind, name}] saved on the way),
+    "provider", "model", "rounds", "elapsed_ms"}.
+    """
+    body = request.get_json(silent=True) or {}
+    _data, cl = _find_cue_list(cl_id_or_name)
+    if cl is None:
+        return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
+    prompt, err = cue_edit.clean_prompt(body.get("prompt"))
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+    if "cues" in body:
+        cues, errors = _normalize_cues(body["cues"], check_refs=False)
+        if errors:
+            return jsonify({"success": False, "error": "One or more cues are invalid", "cue_errors": errors}), 400
+    else:
+        cues = sorted(cl.get("cues", []), key=lambda c: c["at_ms"])
+    if not 0 <= index < len(cues):
+        return jsonify({"success": False, "error": f"No cue {index + 1}: the list has {len(cues)}."}), 404
+
+    if not _AI_FAILOVER_CHAIN:
+        return jsonify({
+            "success": False,
+            "error": (f"Ask AI needs AI_PROVIDER=anthropic or openai (it's {AI_PROVIDER!r}): "
+                      "it picks and makes looks with tools, which Ollama can't call. "
+                      "Edit the cue by hand, or set an Anthropic or OpenAI key in .env."),
+        }), 400
+    if not any(_provider_config(p)[1] for p in _AI_FAILOVER_CHAIN):
+        return jsonify({"success": False, "error": "No API key is set for the AI provider."}), 400
+
+    current = cues[index]
+    rig = _cue_edit_rig()
+    context = cue_edit.build_context(cl["name"], cues, index, cue_edit.clean_song(body.get("song")), rig)
+    state = {"cue": None, "summary": "", "errors": []}
+    tools = _cue_edit_tools(current, [g["name"] for g in rig["groups"]], state)
+    started = time.monotonic()
+    result = _run_chat_with_failover(
+        [{"role": "user", "content": cue_edit.user_message(context, prompt)}], tools,
+        max_iters=cue_edit.MAX_ROUNDS, system=cue_edit.SYSTEM_PROMPT, tool_choice="any",
+        stop_when=lambda: state["cue"] is not None,
+    )
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    served_by = result.get("served_by") or AI_PROVIDER
+    tool_calls = result.get("tool_calls", [])
+    meta = {
+        "provider": served_by,
+        "model": _provider_config(served_by)[0] if served_by else AI_MODEL,
+        "rounds": sum(1 for m in result.get("messages", []) if m.get("role") == "assistant"),
+        "elapsed_ms": elapsed_ms,
+        "created": cue_edit.created_items(tool_calls),
+        "tool_calls": [{"name": c.get("name"), "input": c.get("input")} for c in tool_calls],
+    }
+    log.info("cue_edit", cue_list=cl["id"], index=index, provider=served_by,
+             rounds=meta["rounds"], elapsed_ms=elapsed_ms, proposed=state["cue"] is not None)
+    if state["cue"] is None:
+        why = result.get("error") or (state["errors"][-1] if state["errors"]
+                                      else "The AI didn't propose a change.")
+        return jsonify({"success": False, "error": why, **meta}), 502 if result.get("error") else 422
+    return jsonify({
+        "success": True,
+        "index": index,
+        "before": _serialize_cue(current),
+        "cue": _serialize_cue(state["cue"]),
+        "changes": cue_edit.diff_cues(current, state["cue"]),
+        "summary": state["summary"],
+        **meta,
     })
 
 

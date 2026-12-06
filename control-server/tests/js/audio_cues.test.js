@@ -676,3 +676,31 @@ test('dip: offered as a place to land and to snap to', () => {
     assert.equal(s.ms, 32300);
     assert.equal(AC.snapToHint(fakeA, 34500).kind, 'drop');
 });
+
+test('songContextAt: tempo, where the moment sits, and nearby moments nearest first', () => {
+    const analysis = {
+        durationMs: 120000,
+        tempoSections: [{ startMs: 0, endMs: 60000, bpm: 77 }, { startMs: 60000, endMs: 120000, bpm: 128 }],
+        drops: [{ ms: 31800, db: 13, what: 'strings come in' }, { ms: 90000, db: 9, what: 'bass' }],
+        pullbacks: [{ ms: 50000, db: -8, what: 'drums drop out' }],
+        changes: [{ ms: 20000, score: 1, what: 'the sound brightens' }],
+        builds: [{ startMs: 25000, endMs: 31700, db: 6, what: 'rising' }],
+        ending: { ms: 115000, db: -20 },
+    };
+    const atDrop = AC.songContextAt(analysis, 32500);
+    assert.equal(atDrop.tempo_bpm, 77);
+    assert.equal(atDrop.duration_ms, 120000);
+    assert.equal(atDrop.section, 'just after a drop');
+    assert.deepEqual(atDrop.moments.map(m => m.kind), ['drop', 'build', 'change', 'pullback']);
+    assert.deepEqual(atDrop.moments[0], { kind: 'drop', at_ms: 31800, what: 'strings come in', db: 13 });
+    assert.equal(atDrop.moments[1].end_ms, 31700);
+
+    assert.equal(AC.songContextAt(analysis, 28000).section, 'inside a build');
+    assert.equal(AC.songContextAt(analysis, 28000).moments[0].kind, 'build');
+    assert.equal(AC.songContextAt(analysis, 89000).section, 'just before a drop');
+    assert.equal(AC.songContextAt(analysis, 116000).section, 'the ending');
+    assert.equal(AC.songContextAt(analysis, 70000).section, undefined);
+    assert.equal(AC.songContextAt(analysis, 70000).tempo_bpm, 128);
+    assert.equal(AC.songContextAt(analysis, 32500, { max: 2 }).moments.length, 2);
+    assert.deepEqual(AC.songContextAt({}, 1000), { tempo_bpm: null, duration_ms: null, moments: [] });
+});

@@ -45,7 +45,7 @@ English and re-running it through another LLM would be wasted latency.
 
 ## Tool Catalog
 
-All 94 tools are defined in [mcp-server/server.py](../mcp-server/server.py).
+All 95 tools are defined in [mcp-server/server.py](../mcp-server/server.py).
 
 ### The in-app Chat agent uses this catalog (#201)
 
@@ -59,7 +59,7 @@ tools Chat gets is a setting: Diagnostics → **Chat tools**, or
 | Preset | What Chat can use |
 |---|---|
 | **Operator** (default) | Read anything; run scenes, cue lists, cue stacks, chases, effects, palettes, audio; pre-show check and snapshot saving. No deletes, no create/update of show structure, no workspace switching, no raw DMX. |
-| **Show builder** | All 94 tools. |
+| **Show builder** | All 95 tools. |
 | **Custom** | Per-section and per-tool choices. A tool with no saved choice follows its operator-safe flag. |
 
 `PUT /api/chat/tools` takes `{"preset": "operator" | "builder" | "custom",
@@ -167,6 +167,7 @@ cue at its time. Sync-mode only: the user runs their audio in OBS / Logic
 | `get_active_cue_lists`| Only currently-playing lists, with elapsed time               |
 | `create_cue_list`     | Build a new cue list from name + cues array                   |
 | `update_cue_list`     | Rename, change description, or replace the cues array         |
+| `suggest_cue_edit`    | Ask the AI to change one cue (`cue` from 1, `prompt`): the proposed cue and what changed; saves nothing |
 | `delete_cue_list`     | Remove (stops playback first if running)                      |
 | `go_cue_list`         | GO — start playback from the top, or from `at` ("2:30")      |
 | `pause_cue_list`      | Pause: the look and the elapsed time hold                     |

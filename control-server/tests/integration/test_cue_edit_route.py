@@ -1,0 +1,236 @@
+"""POST /api/cue_lists/<id>/cues/<index>/suggest_edit end to end.
+
+The provider is scripted at the HTTP boundary (requests.post), so the real
+Anthropic / OpenAI loop, the tools, the validation and the diff all run.
+"""
+import json
+
+import pytest
+import requests
+
+
+def _ok(response, status=200):
+    assert response.status_code == status, response.get_data(as_text=True)[:600]
+    return response.get_json()
+
+
+class _Resp:
+    def __init__(self, data):
+        self._data = data
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._data
+
+
+def _tool_use(name, args, i=1):
+    return {"content": [{"type": "tool_use", "id": f"tu{i}", "name": name, "input": args}],
+            "stop_reason": "tool_use"}
+
+
+@pytest.fixture
+def provider(monkeypatch):
+    """Script the provider's replies; returns the list of request payloads."""
+    import app as app_module
+
+    monkeypatch.setattr(app_module, "_AI_FAILOVER_CHAIN", ["anthropic"])
+    monkeypatch.setattr(app_module, "_provider_config", lambda p: ("test-model", "test-key"))
+    script, sent = [], []
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        sent.append({"url": url, "payload": json})
+        if "api.anthropic.com" not in url:
+            raise AssertionError(f"unexpected request to {url}")
+        return _Resp(script.pop(0))
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    return script, sent
+
+
+def _setup(client):
+    _ok(client.post("/api/groups", json={"name": "front", "fixtures": [1]}))
+    _ok(client.post("/api/palettes", json={"name": "Ice", "kind": "look", "values": {"1": 200}}))
+    _ok(client.post("/api/palettes", json={"name": "Ember", "kind": "look", "values": {"1": 90}}))
+    cues = [
+        {"at_ms": 0, "action": "blackout"},
+        {"at_ms": 32000, "palette": "Ember", "fade": "3s"},
+        {"at_ms": 40000, "action": "blackout"},
+    ]
+    return _ok(client.post("/api/cue_lists", json={"name": "Shadow World", "cues": cues}))["cue_list"]["id"]
+
+
+SONG = {"tempo_bpm": 77, "section": "strings coming in",
+        "moments": [{"kind": "drop", "at_ms": 31800, "what": "strings come in", "db": 13}]}
+
+
+def test_proposes_an_existing_palette_in_one_round(flask_client, provider):
+    client, recorded = flask_client
+    script, sent = provider
+    cl_id = _setup(client)
+    script.append(_tool_use("propose_cue", {"palette": "Ice", "fade_s": 0, "summary": "Snap to ice on the strings."}))
+
+    body = _ok(client.post(f"/api/cue_lists/{cl_id}/cues/1/suggest_edit",
+                           json={"prompt": "cold and sudden", "song": SONG}))
+    assert body["cue"]["parameters"] == {"palette": "Ice", "fade_ms": 0}
+    assert body["before"]["parameters"] == {"palette": "Ember", "fade_ms": 3000}
+    assert [c["field"] for c in body["changes"]] == ["target", "fade"]
+    assert body["summary"] == "Snap to ice on the strings."
+    assert body["created"] == [] and body["rounds"] == 1
+
+    # One request: constrained tools, forced tool use, our system prompt and the context.
+    assert len(sent) == 1
+    payload = sent[0]["payload"]
+    assert payload["tool_choice"] == {"type": "any"}
+    assert {t["name"] for t in payload["tools"]} == {"generate_scene", "create_palettes", "create_effect",
+                                                      "describe_scene", "propose_cue"}
+    assert payload["system"].startswith("You edit one cue")
+    msg = payload["messages"][0]["content"]
+    assert "strings come in" in msg and '"Ice"' in msg and "cold and sudden" in msg
+
+    # Nothing stored, nothing sent to the rig.
+    stored = _ok(client.get(f"/api/cue_lists/{cl_id}"))["cue_list"]["cues"][1]
+    assert stored["parameters"]["palette"] == "Ember"
+    assert recorded == []
+
+
+def test_uses_the_unsaved_cues_the_timeline_sends(flask_client, provider):
+    client, _ = flask_client
+    script, sent = provider
+    cl_id = _setup(client)
+    script.append(_tool_use("propose_cue", {"fade_s": 1, "summary": "Shorter."}))
+    unsaved = [{"at_ms": 0, "action": "blackout"}, {"at_ms": 5000, "action": "apply_palette",
+                                                    "parameters": {"palette": "Ice", "fade_ms": 4000}}]
+    body = _ok(client.post(f"/api/cue_lists/{cl_id}/cues/1/suggest_edit",
+                           json={"prompt": "faster fade", "cues": unsaved}))
+    assert body["before"]["at_ms"] == 5000
+    assert body["cue"]["parameters"] == {"palette": "Ice", "fade_ms": 1000}
+
+
+def test_bad_proposal_goes_back_to_the_model_then_creates_a_palette(flask_client, provider):
+    client, _ = flask_client
+    script, sent = provider
+    cl_id = _setup(client)
+    script += [
+        _tool_use("propose_cue", {"palette": "Nope", "summary": "x"}, 1),
+        _tool_use("create_palettes", {"palettes": [{"name": "Deep ice", "kind": "look", "values": {"1": 30}}]}, 2),
+        _tool_use("propose_cue", {"palette": "Deep ice", "summary": "Made a darker ice."}, 3),
+    ]
+    body = _ok(client.post(f"/api/cue_lists/{cl_id}/cues/1/suggest_edit", json={"prompt": "darker ice"}))
+    assert body["cue"]["parameters"]["palette"] == "Deep ice"
+    assert body["created"] == [{"kind": "palette", "name": "Deep ice"}]
+    assert body["rounds"] == 3
+    # The model saw why its first proposal failed (the history is one list, shared by every request).
+    first_result = sent[1]["payload"]["messages"][2]["content"][0]["content"]
+    assert "Palette not found" in first_result
+
+
+def test_effect_tool_never_starts_and_generate_never_applies(flask_client, provider, monkeypatch):
+    import app as app_module
+
+    client, _ = flask_client
+    script, _sent = provider
+    cl_id = _setup(client)
+    seen = []
+    original = app_module._call_self
+
+    def spy(method, path, body=None):
+        seen.append((method, path, body))
+        if path == "/api/action":
+            return {"success": True, "values": {"1": 10}}
+        return original(method, path, body)
+
+    monkeypatch.setattr(app_module, "_call_self", spy)
+    script += [
+        _tool_use("generate_scene", {"description": "icy", "apply": True}, 1),
+        _tool_use("create_effect", {"name": "Shiver", "type": "dimmer_wave", "start": True}, 2),
+        _tool_use("propose_cue", {"action": "start_effect", "effect": "Shiver", "summary": "Shiver."}, 3),
+    ]
+    body = _ok(client.post(f"/api/cue_lists/{cl_id}/cues/1/suggest_edit", json={"prompt": "shiver"}))
+    gen = next(b for m, p, b in seen if p == "/api/action")
+    assert gen["parameters"]["apply"] is False
+    eff = next(b for m, p, b in seen if m == "POST" and p == "/api/effects")
+    assert eff["start"] is False
+    assert body["created"] == [{"kind": "effect", "name": "Shiver"}]
+    assert body["cue"]["action"] == "start_effect"
+    assert any(c["field"] == "fade" for c in body["changes"])   # fade dropped with the switch
+
+
+def test_gives_up_after_the_round_cap(flask_client, provider):
+    import cue_edit
+
+    client, _ = flask_client
+    script, sent = provider
+    cl_id = _setup(client)
+    script += [_tool_use("propose_cue", {"palette": "Nope", "summary": "x"}, i) for i in range(cue_edit.MAX_ROUNDS)]
+    body = _ok(client.post(f"/api/cue_lists/{cl_id}/cues/1/suggest_edit", json={"prompt": "x"}), status=422)
+    assert "Palette not found" in body["error"]
+    assert len(sent) == cue_edit.MAX_ROUNDS
+
+
+def test_openai_path(flask_client, monkeypatch):
+    import app as app_module
+
+    client, _ = flask_client
+    monkeypatch.setattr(app_module, "_AI_FAILOVER_CHAIN", ["openai"])
+    monkeypatch.setattr(app_module, "_provider_config", lambda p: ("gpt-test", "k"))
+    sent = []
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        sent.append(json)
+        call = {"id": "c1", "type": "function",
+                "function": {"name": "propose_cue", "arguments": '{"palette": "Ice", "summary": "Ice."}'}}
+        return _Resp({"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [call]},
+                                   "finish_reason": "tool_calls"}]})
+
+    monkeypatch.setattr(requests, "post", fake_post)
+    cl_id = _setup(client)
+    body = _ok(client.post(f"/api/cue_lists/{cl_id}/cues/1/suggest_edit", json={"prompt": "ice"}))
+    assert body["cue"]["parameters"]["palette"] == "Ice"
+    assert sent[0]["tool_choice"] == "required"
+    assert sent[0]["messages"][0]["content"].startswith("You edit one cue")
+
+
+class TestRefusals:
+    def test_ollama_explains_itself(self, flask_client, monkeypatch):
+        import app as app_module
+
+        client, _ = flask_client
+        monkeypatch.setattr(app_module, "_AI_FAILOVER_CHAIN", [])
+        monkeypatch.setattr(app_module, "AI_PROVIDER", "ollama")
+        cl_id = _setup(client)
+        body = _ok(client.post(f"/api/cue_lists/{cl_id}/cues/1/suggest_edit", json={"prompt": "x"}), status=400)
+        assert "Ollama can't call" in body["error"]
+
+    def test_no_key(self, flask_client, monkeypatch):
+        import app as app_module
+
+        client, _ = flask_client
+        monkeypatch.setattr(app_module, "_AI_FAILOVER_CHAIN", ["anthropic"])
+        monkeypatch.setattr(app_module, "_provider_config", lambda p: ("m", ""))
+        cl_id = _setup(client)
+        assert client.post(f"/api/cue_lists/{cl_id}/cues/1/suggest_edit", json={"prompt": "x"}).status_code == 400
+
+    def test_bad_input(self, flask_client, provider):
+        client, _ = flask_client
+        cl_id = _setup(client)
+        url = f"/api/cue_lists/{cl_id}/cues/1/suggest_edit"
+        assert client.post(url, json={}).status_code == 400
+        assert client.post(f"/api/cue_lists/{cl_id}/cues/9/suggest_edit", json={"prompt": "x"}).status_code == 404
+        assert client.post("/api/cue_lists/999/cues/0/suggest_edit", json={"prompt": "x"}).status_code == 404
+        bad = _ok(client.post(url, json={"prompt": "x", "cues": [{"at": "soon"}]}), status=400)
+        assert bad["cue_errors"]
+
+
+def test_chat_loop_defaults_unchanged(flask_client, provider):
+    """The Chat agent still gets its own prompt and no forced tool choice."""
+    import app as app_module
+
+    script, sent = provider
+    script.append({"content": [{"type": "text", "text": "hi"}], "stop_reason": "end_turn"})
+    result = app_module._anthropic_chat_loop([{"role": "user", "content": "hi"}], [], "m", "k")
+    assert result["stop_reason"] == "end_turn"
+    assert "tool_choice" not in sent[0]["payload"]
+    assert sent[0]["payload"]["system"] == app_module._CHAT_SYSTEM_PROMPT
+    json.dumps(result)
