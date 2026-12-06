@@ -23,6 +23,9 @@ scenarios:
            ffmpeg (or the stdlib WAV decoder when ffmpeg is missing) runs
            inside the request, and a ticker greenlet must keep getting the
            hub: the longest gap between its ticks must stay under 250 ms.
+  strobe - strobes started, taken over and stopped, hand-set channels and
+           blackouts from hub greenlets while dimmer-flash strobes (lights
+           with no strobe channel) run on the loop thread.
   osc    - the OSC UDP listener started under the monkey-patch on a free port,
            then a burst of packets; every one must be handled. A listener on a
            non-green serve_forever loop starved the hub in Sep 2026 (#109):
@@ -229,6 +232,38 @@ def _fx():
     return workers + [eventlet.spawn(effector) for _ in range(2)] + [eventlet.spawn(fader)]
 
 
+def _strobe():
+    # Plain 3-channel pars and 7-channel Pro H-shaped pars by the name
+    # heuristic: the pars have no strobe channel, so they flash their dimmer
+    # or RGB on the loop thread while hub greenlets take strobes over, stop
+    # them, hand-set channels and black out.
+    rig = [{"id": i, "name": f"Par {i}", "manufacturer": "Stress", "model": "RGB" if i % 2 else "SlimPAR Pro H",
+            "mode": "", "universe": 0, "address": i * 7, "channels": 3 if i % 2 else 7} for i in range(6)]
+    app.get_workspace_fixtures = lambda root=None: [dict(f) for f in rig]
+    app._target_fixtures = lambda groups=None: [dict(f) for f in rig if not groups or f["id"] % 2]
+
+    def strober():
+        while time.monotonic() < deadline:
+            roll = random.random()
+            if roll < 0.55:
+                app.apply_strobe_live(random.choice([2, 6, 12, 20, "8Hz"]),
+                                      random.choice([None, None, "80%"]),
+                                      target_groups=random.choice([None, ["odd"]]))
+            elif roll < 0.9:
+                app.apply_strobe_live("off")
+            else:
+                app._do_blackout(pause_cue_lists=False)
+            stats["ok"] += 1
+            eventlet.sleep(random.uniform(0, 0.05))
+
+    def hands():
+        while time.monotonic() < deadline:
+            app.set_channel_values([(c, random.randint(0, 255)) for c in range(1, 43)])
+            stats["ok"] += 1
+            eventlet.sleep(random.uniform(0, 0.03))
+    return [eventlet.spawn(strober) for _ in range(2)] + [eventlet.spawn(hands)]
+
+
 OSC_PACKETS = 20
 
 
@@ -329,7 +364,7 @@ def _decode():
 
 
 SCENARIOS = {"log": _log_from_loop, "emit": _emit_from_loop, "calls": _calls, "wedge": _wedge, "stack": _stack,
-             "fx": _fx, "osc": _osc, "decode": _decode}
+             "fx": _fx, "strobe": _strobe, "osc": _osc, "decode": _decode}
 workers = SCENARIOS[scenario]()
 
 watch_end = deadline + 20

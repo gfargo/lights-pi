@@ -247,6 +247,41 @@ test('proposeCues: strobe hit is a strobe-on/strobe-off pair, snapped to the bea
     ]);
 });
 
+test('proposeCues: a strobe hit with no target goes to every light (no groups)', () => {
+    const { suggestions } = AC.proposeCues(fake, { hit: { layers: [{ type: 'strobe', rate: 12, length_ms: 150 }], sensitivity: 'high' } });
+    const first = suggestions.find(s => s.kind === 'hit');
+    assert.ok(first.cues.every(c => !('groups' in c)), 'untargeted: the server strobes the whole rig');
+});
+
+test('proposeCues: a strobe hit aimed at a group sends both cues to that group', () => {
+    const { suggestions } = AC.proposeCues(fake, {
+        hit: { layers: [{ type: 'strobe', rate: 10, length_ms: 200, target: 'Pars Only' }], sensitivity: 'high' },
+    });
+    const first = suggestions.find(s => s.kind === 'hit');
+    assert.deepEqual(first.cues, [
+        { at_ms: 5000, action: 'strobe', parameters: { rate: 10 }, groups: ['Pars Only'] },
+        { at_ms: 5200, action: 'strobe', parameters: { rate: 'off' }, groups: ['Pars Only'] },
+    ]);
+});
+
+test('cuesForLayer: target applies to strobe and intensity only; blank means every light', () => {
+    const strobe = AC.cuesForLayer({ type: 'strobe', rate: 8, length_ms: 100, target: '  56s ' }, 1000, null);
+    assert.deepEqual(strobe.map(c => c.groups), [['56s'], ['56s']]);
+    const level = AC.cuesForLayer({ type: 'intensity', level: 50, fade_ms: 0, target: 'Left Side' }, 1000, null);
+    assert.deepEqual(level[0].groups, ['Left Side']);
+    const blank = AC.cuesForLayer({ type: 'strobe', rate: 8, target: '' }, 1000, null);
+    assert.ok(blank.every(c => !('groups' in c)));
+    const scene = AC.cuesForLayer({ type: 'scene', value: 'Red', target: 'Left Side' }, 1000, null);
+    assert.ok(!('groups' in scene[0]), 'scenes set their own fixtures');
+    const strobeBuild = AC.cuesForLayer({ type: 'strobe', rate: 6, target: 'All Lights' }, 12000, 7900);
+    assert.deepEqual(strobeBuild.map(c => [c.at_ms, c.groups[0]]), [[12000, 'All Lights'], [19900, 'All Lights']]);
+});
+
+test('normalizeMapping keeps a layer target', () => {
+    const m = AC.normalizeMapping({ hit: { layers: [{ type: 'strobe', rate: 12, target: 'Pars Only' }] } });
+    assert.equal(m.hit.layers[0].target, 'Pars Only');
+});
+
 test('proposeCues: hits keep their spacing and drops win over a hit at the same moment', () => {
     const mapping = {
         drop: { type: 'scene', value: 'Full', fade_ms: 0 },

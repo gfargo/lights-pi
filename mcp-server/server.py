@@ -1057,9 +1057,11 @@ def strobe(
 ) -> dict:
     """Strobe the targeted fixtures at the given rate.
 
-    First-class abstraction over each fixture's dedicated strobe channel —
-    no need to know per-fixture channel offsets or DMX value ranges. The
-    server maps rate → DMX value via the .qxf role parser.
+    Uses each fixture's strobe channel where it has one — no need to know
+    per-fixture channel offsets or DMX value ranges (the server maps rate →
+    DMX value via the .qxf role parser). Fixtures with no strobe channel
+    flash their dimmer (or colour channels) at the rate instead, capped at
+    15 Hz, until rate "off" brings the look back.
 
     Args:
         rate:      Frequency in Hz (0-20). Use "off" / 0 / "0Hz" to stop.
@@ -1071,7 +1073,7 @@ def strobe(
                    strobe happens at whatever level the fixture is
                    currently at.
         groups:    Optional list of group names to limit the strobe.
-                   Omit to strobe every fixture with a strobe channel.
+                   Omit to strobe every fixture.
 
     Common rates:
         1-3 Hz   — slow heartbeat / breathing
@@ -1079,9 +1081,10 @@ def strobe(
         12-15 Hz — aggressive accent
         18-20 Hz — pulse-machine territory
 
-    Fixtures without a dedicated strobe channel are listed in the
-    response under skipped — use blackout() and adjust_color() via
-    batch_action for brightness-cycled "strobe" effects on those.
+    In the response, fixtures strobing by dimmer flash have status
+    "flash"; only fixtures with no strobe, dimmer or colour channel are
+    skipped. One dimmer flash runs at a time: a new strobe takes it over,
+    and "off" (any groups), a full blackout or stopping a cue list ends it.
     """
     return _post("/api/action", {
         "action": "strobe",

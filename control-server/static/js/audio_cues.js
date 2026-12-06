@@ -1183,10 +1183,23 @@
         return base;
     }
 
+    // Layer types that can aim at one fixture group (`target`: a group
+    // name; empty = every light). The others act on the whole rig.
+    const TARGETED_TYPES = ['strobe', 'intensity'];
+
     // One layer at one moment → the cues it adds (or null if it isn't set
     // up yet). `spanMs` is the build length: fades, strobes and timed
-    // effects then last the whole build.
+    // effects then last the whole build. A strobe or intensity layer with a
+    // `target` group gives its cues `groups: [target]`; without one they go
+    // to every light.
     function cuesForLayer(layer, atMs, spanMs) {
+        const cues = untargetedCuesForLayer(layer, atMs, spanMs);
+        const target = typeof layer.target === 'string' ? layer.target.trim() : '';
+        if (!cues || !target || !TARGETED_TYPES.includes(layer.type)) return cues;
+        return cues.map(c => ({ ...c, groups: [target] }));
+    }
+
+    function untargetedCuesForLayer(layer, atMs, spanMs) {
         const at = Math.max(0, Math.round(atMs));
         const span = spanMs != null ? Math.max(0, Math.round(spanMs)) : null;
         const fadeMs = span != null ? span : (+layer.fade_ms || 0);
@@ -1207,6 +1220,7 @@
             case 'blackout': return [{ at_ms: at, action: 'blackout', parameters: {} }];
             case 'strobe': {
                 // Strobes whatever look is up; off again after its length.
+                // Lights with no strobe channel flash their dimmer (app.py).
                 const rate = Math.min(20, Math.max(1, +layer.rate || 12));
                 const len = span != null ? span : Math.max(50, +layer.length_ms || 150);
                 return [

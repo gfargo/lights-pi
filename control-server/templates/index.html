@@ -7441,9 +7441,12 @@
                 effect: new Set((tlEffects || []).map(x => x.name)),
             };
             known.stop_effect = known.effect;
+            const groups = groupsLoaded ? new Set((allGroupsData || []).map(g => g.name)) : null;
             for (const k of Object.keys(base)) {
-                // A scene/palette/effect that no longer exists falls back to "pick one".
-                base[k].layers = base[k].layers.map(l => (known[l.type] && l.value && !known[l.type].has(l.value) ? { ...l, value: '' } : l));
+                // A scene/palette/effect that no longer exists falls back to "pick one",
+                // and a group that no longer exists to every light.
+                base[k].layers = base[k].layers.map(l => (known[l.type] && l.value && !known[l.type].has(l.value) ? { ...l, value: '' } : l))
+                    .map(l => (groups && l.target && !groups.has(l.target) ? { ...l, target: '' } : l));
             }
             return base;
         }
@@ -7483,6 +7486,13 @@
             tlSugAnalyse();
             tlRenderSuggestDialog();
             document.getElementById('tlSuggestModal').classList.add('open');
+            // The layers' "On" lists name the fixture groups.
+            if (!groupsLoaded) {
+                const ed = tl;
+                loadGroups().then(() => {
+                    if (tl === ed && document.getElementById('tlSuggestModal').classList.contains('open')) tlRenderSuggestDialog();
+                }).catch(() => { /* "All lights" still works */ });
+            }
         }
 
         function timelineCloseSuggest() {
@@ -7537,6 +7547,7 @@
                 parts.push(num('rate', layer.rate || 12, 'Hz', 'Rate'));
                 parts.push(isBuild ? '<span>for the build</span>' : num('length_ms', layer.length_ms || 150, 'ms', 'for'));
             }
+            if (layer.type === 'strobe' || layer.type === 'intensity') parts.push(tlSugTargetHtml(kind, i, layer));
             if (layer.type === 'intensity') {
                 parts.push(num('level', layer.level != null ? layer.level : 100, '%', 'To'));
                 if (isBuild) parts.push('<span>over the build</span>');
@@ -7549,6 +7560,22 @@
             const ready = !['scene', 'palette', 'effect'].includes(layer.type) || layer.value;
             return `<div class="sug-layer${ready ? '' : ' unset'}">${parts.join('')}
                     <button class="btn-ghost btn-tiny sug-remove" onclick="tlSugRemoveLayer(${at})" aria-label="Remove this layer">✕</button></div>`;
+        }
+
+        // Which lights a strobe or intensity layer hits: every light (no
+        // groups on its cues) or one group. Lights with no strobe channel
+        // strobe by flashing their dimmer, so "All lights" really is all.
+        function tlSugTargetHtml(kind, i, layer) {
+            const target = layer.target || '';
+            const names = (allGroupsData || []).map(g => g.name);
+            if (target && !names.includes(target)) names.push(target);
+            const opts = [`<option value="" ${target ? '' : 'selected'}>All lights</option>`]
+                .concat(names.map(n => `<option value="${escHtml(n)}" ${n === target ? 'selected' : ''}>${escHtml(n)}</option>`));
+            const title = layer.type === 'strobe'
+                ? 'Lights with a strobe channel use it; the rest flash their dimmer at the same rate'
+                : 'Which lights this level change touches';
+            return `<label title="${title}">On <select class="field-input sug-target" aria-label="${SUG_KINDS[kind].label} layer ${i + 1}: which lights"
+                    onchange="tlSugLayerSet('${kind}',${i},'target',this.value)">${opts.join('')}</select></label>`;
         }
 
         function tlRenderSuggestDialog() {
@@ -7649,7 +7676,8 @@
         function tlSugLayerType(kind, i, type) {
             if (!tl || !tl.sugMapping) return;
             const layers = tl.sugMapping[kind].layers.slice();
-            layers[i] = { type, ...SUG_LAYER_DEFAULTS[type] };
+            const target = layers[i] && layers[i].target;
+            layers[i] = { type, ...SUG_LAYER_DEFAULTS[type], ...(target && ['strobe', 'intensity'].includes(type) ? { target } : {}) };
             tl.sugMapping[kind] = { ...tl.sugMapping[kind], layers };
             tlSugChanged();
         }
@@ -7784,7 +7812,8 @@
             const added = [];
             for (const s of kept) {
                 for (const c of s.cues) {
-                    added.push({ key: tlNewKey(), at_ms: c.at_ms, action: c.action, parameters: { ...c.parameters }, groups: null });
+                    added.push({ key: tlNewKey(), at_ms: c.at_ms, action: c.action, parameters: { ...c.parameters },
+                                 groups: Array.isArray(c.groups) && c.groups.length ? [...c.groups] : null });
                 }
             }
             if (!added.length) return;

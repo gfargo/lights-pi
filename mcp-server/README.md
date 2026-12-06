@@ -40,7 +40,7 @@ LLM Client  ──HTTP/MCP──▶  lighting-mcp.service  ──HTTP/REST──
 - `adjust_color(color, intensity?, groups?)` — set color preset
 - `color_temperature(kelvin, intensity?, groups?)` — Kelvin white balance (1800–10000K), role-aware per fixture type
 - `palette(assignments)` — set different colors / Kelvin values on different groups in one round trip (key/fill/back in a single call)
-- `strobe(rate, intensity?, groups?)` — strobe targeted fixtures at a given Hz rate (0–20Hz, or "off"). First-class abstraction over each fixture's dedicated strobe channel.
+- `strobe(rate, intensity?, groups?)` — strobe targeted fixtures at a given Hz rate (0–20Hz, or "off"). Uses each fixture's strobe channel; fixtures without one flash their dimmer at the rate instead.
 - `fade(target, duration, groups?)` — fade to target over seconds
 - `generate_scene(description, groups?)` — AI-synthesized scene, applied live
 - `set_channel(fixture_id, channel, value)` — direct DMX channel write
