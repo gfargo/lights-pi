@@ -1,6 +1,6 @@
 /*
- * Console helpers: the swatch colour for a fixture and what the grand
- * master reaches.
+ * Console helpers: the colour a fixture puts out, the card tint that shows
+ * it, and what the grand master reaches.
  *
  * Pure: no DOM, no network. Loaded by templates/index.html as
  * window.ConsoleView, and by tests/js/console_view.test.js under node.
@@ -18,36 +18,115 @@
     'use strict';
 
     const COLOUR_ROLES = ['red', 'green', 'blue', 'white', 'warm', 'cool', 'amber', 'uv'];
-    const MIX = {
-        red: [255, 0, 0], green: [0, 255, 0], blue: [0, 0, 255], white: [255, 255, 255],
-        warm: [255, 190, 120], cool: [210, 225, 255], amber: [255, 150, 0], uv: [110, 0, 200],
-    };
 
     // { role: value } for one fixture from absolute channel values
     // (keys are 1-based channel numbers, as /api/channel_values sends them).
-    // The first channel of a role wins.
+    // A role on several channels keeps its highest value, as the server does.
     function roleValues(fixture, values) {
         const out = {};
         const base = (Number(fixture.universe) || 0) * 512 + (Number(fixture.address) || 0);
         for (const ci of fixture.channel_info || []) {
-            if (!ci.role || ci.role in out) continue;
+            if (!ci.role) continue;
             const v = Number(values[String(base + ci.offset + 1)]);
-            out[ci.role] = Number.isFinite(v) ? Math.max(0, Math.min(255, v)) : 0;
+            const c = Number.isFinite(v) ? Math.max(0, Math.min(255, v)) : 0;
+            out[ci.role] = Math.max(out[ci.role] || 0, c);
         }
         return out;
     }
 
-    // Approximate on-stage colour as [r, g, b], or null when the fixture has
-    // no colour channels (a plain dimmer: the caller shows its level instead).
-    function swatchRgb(roles) {
-        if (!COLOUR_ROLES.some(r => r in roles)) return null;
-        const add = [0, 0, 0];
-        for (const r of COLOUR_ROLES) {
-            const v = roles[r];
-            if (v) for (let i = 0; i < 3; i++) add[i] += v * MIX[r][i] / 255;
-        }
+    // Python's round(): halves go to the even neighbour. Keeps liveRgb
+    // identical to the server's maths, not one step off on .5 values.
+    function pyRound(x) {
+        const f = Math.floor(x), d = x - f;
+        if (d > 0.5) return f + 1;
+        if (d < 0.5) return f;
+        return f % 2 === 0 ? f : f + 1;
+    }
+
+    // Black-body colour at *kelvin* (Tanner Helland), as app.py's _cct_to_rgb.
+    function cctToRgb(kelvin) {
+        const t = Math.max(1000, Math.min(40000, Number(kelvin))) / 100;
+        const r = t <= 66 ? 255 : 329.698727446 * Math.pow(t - 60, -0.1332047592);
+        const g = t <= 66 ? 99.4708025861 * Math.log(t) - 161.1195681661
+            : 288.1221695283 * Math.pow(t - 60, -0.0755148492);
+        const b = t >= 66 ? 255 : t <= 19 ? 0 : 138.5177312231 * Math.log(t - 10) - 305.0447927307;
+        return [r, g, b].map(v => Math.max(0, Math.min(255, pyRound(v))));
+    }
+    const WWA_WARM_K = 2700, WWA_COOL_K = 6500;
+
+    // The colour a fixture puts out as [r, g, b], from its { role: value }.
+    // A port of app.py's _fixture_values_to_rgb (Stage dots, scene and
+    // picker swatches, the virtual rig use that one): RGB plus white,
+    // amber and UV, or a warm/cool white mix, scaled by the dimmer. Null
+    // when the fixture has no colour channels and no dimmer (a fog fan).
+    // tests/fixtures/live_colour_cases.json keeps the two in step.
+    function liveRgb(roles) {
+        roles = roles || {};
         const dim = roles.dimmer != null ? roles.dimmer / 255 : 1;
-        return add.map(v => Math.round(Math.min(255, v) * dim));
+        const get = k => roles[k] || 0;
+        if (['red', 'green', 'blue', 'uv'].some(k => k in roles)) {
+            const w = get('white'), a = get('amber'), uv = get('uv');
+            let r = Math.min(255, get('red') + w), g = Math.min(255, get('green') + w), b = Math.min(255, get('blue') + w);
+            r = Math.min(255, r + a);
+            g = Math.min(255, g + pyRound(a * 191 / 255));
+            r = Math.min(255, r + pyRound(uv * 110 / 255));
+            b = Math.min(255, b + pyRound(uv * 200 / 255));
+            return [r, g, b].map(v => pyRound(v * dim));
+        }
+        if ('warm' in roles || 'cool' in roles) {
+            const warm = get('warm') / 255, cool = get('cool') / 255, amber = get('amber') / 255;
+            const total = warm + cool + amber;
+            if (total === 0) return null;
+            const wc = warm + cool;
+            const warmFrac = wc > 0 ? warm / wc : 1;
+            const [br, bg, bb] = cctToRgb(WWA_WARM_K + (1 - warmFrac) * (WWA_COOL_K - WWA_WARM_K));
+            const r = Math.min(255, br + pyRound(amber * 255));
+            const g = Math.min(255, bg + pyRound(amber * 191));
+            const scale = Math.min(1, total) * dim;
+            return [r, g, bb].map(v => pyRound(v * scale));
+        }
+        if ('dimmer' in roles) { const v = pyRound(255 * dim); return [v, v, v]; }
+        return null;
+    }
+
+    // Header swatch: the faders' colour, or null for a fixture with no
+    // colour channel and no dimmer (the caller shows its level as grey).
+    function swatchRgb(roles) { return liveRgb(roles); }
+
+    /* Card tint for a fixture putting out *rgb*, after a grand master of *gm*
+       (0-255). The hue always shows at full strength so a dim light still
+       reads as its colour; how bright it is sets the wash's opacity, from
+       TINT_MIN to TINT_MAX. TINT_MAX is low enough that --paper-60 text keeps
+       4.5:1 over the strongest wash of any colour, white included (tested).
+       Null when the light is off (no channel at 10 or more, as the Stage
+       tab's dots): the card stays plain. */
+    const TINT_MIN = 0.07, TINT_MAX = 0.22, LIT_AT = 10;
+    function cardTint(rgb, gm) {
+        if (!Array.isArray(rgb) || rgb.length < 3) return null;
+        const g = gm == null || !Number.isFinite(Number(gm)) ? 255 : Math.max(0, Math.min(255, Number(gm)));
+        const out = rgb.slice(0, 3).map(v => Math.max(0, Math.min(255, Number(v) || 0)) * g / 255);
+        const peak = Math.max(...out);
+        if (peak < LIT_AT) return null;
+        const level = peak / 255;
+        return {
+            rgb: out.map(v => Math.round(v)),
+            hue: out.map(v => Math.round(v * 255 / peak)),
+            level: Math.round(level * 1000) / 1000,
+            alpha: Math.round((TINT_MIN + (TINT_MAX - TINT_MIN) * level) * 1000) / 1000,
+        };
+    }
+
+    // WCAG contrast between two [r, g, b] colours; *over* lays *rgb* at
+    // *alpha* over *bg*. Used by the tests to prove the tint stays readable.
+    function over(rgb, alpha, bg) { return rgb.map((v, i) => v * alpha + bg[i] * (1 - alpha)); }
+    function luminance(rgb) {
+        const lin = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+        const [r, g, b] = rgb.map(lin);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+    function contrast(a, b) {
+        const la = luminance(a), lb = luminance(b);
+        return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
     }
 
     function hasRole(fixture, roles) {
@@ -79,5 +158,5 @@
         return out;
     }
 
-    return { roleValues, swatchRgb, masterScope, masterHint, COLOUR_ROLES };
+    return { roleValues, liveRgb, cctToRgb, swatchRgb, cardTint, over, contrast, masterScope, masterHint, COLOUR_ROLES, TINT_MAX };
 });

@@ -2610,6 +2610,10 @@ def _fixture_values_to_rgb(channels: list) -> tuple[int, int, int] | None:
 
     Uses the same CCT/WWA math as DMX output.  Returns None when no usable
     color role is found so the caller can substitute a neutral fallback.
+
+    The Console mirrors this in the browser (``liveRgb`` in
+    static/js/console_view.js); tests/fixtures/live_colour_cases.json holds
+    the cases both must agree on, so change them together.
     """
     roles: dict[str, int] = {}
     for ch in channels:
@@ -2623,7 +2627,7 @@ def _fixture_values_to_rgb(channels: list) -> tuple[int, int, int] | None:
 
     dim = _s(roles["dimmer"]) if "dimmer" in roles else 1.0
 
-    has_rgb = any(r in roles for r in ("red", "green", "blue"))
+    has_rgb = any(r in roles for r in ("red", "green", "blue", "uv"))
     has_wwa = any(r in roles for r in ("warm", "cool"))
 
     if has_rgb:
@@ -2638,6 +2642,10 @@ def _fixture_values_to_rgb(channels: list) -> tuple[int, int, int] | None:
         a = roles.get("amber", 0)
         r = min(255, r + a)
         g = min(255, g + round(a * 191 / 255))
+        # UV approximated as the deep violet it shows as (110, 0, 200)
+        uv = roles.get("uv", 0)
+        r = min(255, r + round(uv * 110 / 255))
+        b = min(255, b + round(uv * 200 / 255))
         return (round(r * dim), round(g * dim), round(b * dim))
 
     if has_wwa:
