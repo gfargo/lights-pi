@@ -3209,7 +3209,7 @@
                 <div class="tool-actions">
                     <label class="field-label" style="margin:0;flex:0 0 auto;">Duration (s)</label>
                     <input type="number" id="testDmxDuration" class="field-input" value="5" min="2" max="30" step="1" style="width:80px;">
-                    <select id="testDmxGroup" class="field-input" style="flex:1;">
+                    <select id="testDmxGroup" class="field-input" data-swatch aria-label="Fixtures to sweep" style="flex:1;">
                         <option value="">All fixtures</option>
                     </select>
                     <button class="btn-primary" onclick="runTestDmx()">Run test</button>
@@ -3609,7 +3609,7 @@
             else if (tabName === 'audio')  initAudio();
             else if (tabName === 'midi')   initMidi();
             else if (tabName === 'tools') { populateToolsGroupSelects(); loadEffects(); }
-            else if (tabName === 'diag')  { loadPreshow(); loadSnapshots(); loadSystemInfo(); loadResponseTimes(0); loadIntegrity(); loadSystemChecks(); loadVersion(); loadRfSettings(); }
+            else if (tabName === 'diag')  { toolsGroupColorsRefresh(0); loadPreshow(); loadSnapshots(); loadSystemInfo(); loadResponseTimes(0); loadIntegrity(); loadSystemChecks(); loadVersion(); loadRfSettings(); }
             else if (tabName === 'settings') { loadWorkspaces(); loadOscStatus(); loadRfSettings(); loadChatToolSettings(); loadAiModels(); }
             else if (tabName === 'chat')  { renderChatHistory(); loadConversations(); loadChatToolsBadge(); }
             if (tabName === 'settings') startOscPolling(); else stopOscPolling();
@@ -10212,25 +10212,27 @@
             } catch (e) { console.error(e); }
         }
 
-        // The Kelvin and strobe group pickers show each group's fixtures in
-        // their live colours (/api/stage/colors, as the Stage tab draws them),
-        // so you see which lights a change hits and what they show now.
-        // Refreshed when the Tools tab opens and after Apply / strobe Stop
-        // (not after Strobe: mid-flash colours mean nothing).
+        // The group pickers for Kelvin, strobe (Tools) and Test DMX (Check)
+        // show each group's fixtures in their live colours (/api/stage/colors,
+        // as the Stage tab draws them), so you see which lights a change hits
+        // and what they show now. Refreshed when Tools or Check opens, after
+        // Apply / strobe Stop and after a DMX sweep restores the look (not
+        // after Strobe: mid-flash colours mean nothing).
+        const TOOLS_GROUP_PICKERS = ['kelvinGroup', 'strobeGroup', 'testDmxGroup'];
         let toolsLiveColors = null;
         let toolsLiveOrder = [];
-        function toolsGroupOptions(withColors) {
-            const live = withColors ? toolsLiveColors : null;
+        function toolsGroupOptions() {
+            const live = toolsLiveColors;
             const colors = ids => live ? swOptColors(SwatchPicker.groupColors(ids, live)) : '';
             return `<option value=""${colors(toolsLiveOrder)}>All fixtures</option>` +
                 allGroupsData.map(g => `<option value="${escHtml(g.name)}"${colors(g.fixtures)}>${escHtml(g.name)}</option>`).join('');
         }
         function populateToolsGroupSelects() {
-            ['kelvinGroup', 'strobeGroup', 'testDmxGroup'].forEach(id => {
+            TOOLS_GROUP_PICKERS.forEach(id => {
                 const el = document.getElementById(id);
                 if (!el) return;
                 const keep = el.value;
-                el.innerHTML = toolsGroupOptions(id !== 'testDmxGroup');
+                el.innerHTML = toolsGroupOptions();
                 if ([...el.options].some(o => o.value === keep)) el.value = keep;
                 swatchPickerRefresh(el);
             });
@@ -10247,12 +10249,12 @@
                     toolsLiveColors = SwatchPicker.liveColors(d.fixtures);
                     toolsLiveOrder = (d.fixtures || []).map(f => f.id);
                 } catch (e) { return; }
-                ['kelvinGroup', 'strobeGroup'].forEach(id => {
+                TOOLS_GROUP_PICKERS.forEach(id => {
                     const el = document.getElementById(id);
                     // Leave a list that's open alone: its rows point at these options.
                     if (!el || (swState && swState.sel === el)) return;
                     const keep = el.value;
-                    el.innerHTML = toolsGroupOptions(true);
+                    el.innerHTML = toolsGroupOptions();
                     if ([...el.options].some(o => o.value === keep)) el.value = keep;
                     swatchPickerRefresh(el);
                 });
@@ -11483,6 +11485,7 @@
                 if (data.success) {
                     result.className = 'result-bar ok';
                     result.textContent = `✓ Swept ${data.fixtures_tested} fixture${data.fixtures_tested !== 1 ? 's' : ''} in ${data.duration}s — channels restored`;
+                    toolsGroupColorsRefresh(400);
                 } else {
                     result.className = 'result-bar err';
                     result.textContent = `✗ ${data.error || 'failed'}`;
