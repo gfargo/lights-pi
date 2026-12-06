@@ -156,3 +156,26 @@ test('liveOptionColors: groups in stage order, "" is every fixture, fixtures get
     assert.deepEqual(SP.liveOptionColors('group', 'Pars', null, groups, order), []);       // nothing fetched yet
     assert.deepEqual(SP.liveOptionColors('scene', 'Pars', live, groups, order), []);
 });
+
+test('syncPlan: recolours what the picker has, adds what is new, keeps the rest', () => {
+    const options = [
+        { value: '', label: '— pick a scene —' },
+        { value: '3', label: 'Red' },
+        { value: '7', label: 'Old name' },
+        { value: '99', label: 'Missing: 99' },
+    ];
+    const items = [
+        { value: '3', label: 'Red', colors: ['#ff0000'] },
+        { value: '7', label: 'New name', colors: [null, '#0000ff'] },
+        { value: '12', label: 'Saved from a phone', colors: ['#00ff00'] },
+        { value: '12', label: 'duplicate', colors: [] },
+    ];
+    assert.deepEqual(SP.syncPlan(options, items, true), {
+        update: [{ index: 1, colors: ['#ff0000'] }, { index: 2, colors: [null, '#0000ff'], label: 'New name' }],
+        add: [{ value: '12', label: 'Saved from a phone', colors: ['#00ff00'] }],
+    });
+    // Keyed by name, a rename is a new item, not a relabel.
+    const byName = SP.syncPlan([{ value: 'Red', label: 'Red' }], [{ value: 'Red', label: 'Red', colors: [] }]);
+    assert.deepEqual(byName, { update: [{ index: 0, colors: [] }], add: [] });
+    assert.deepEqual(SP.syncPlan(options, null), { update: [], add: [] });
+});

@@ -3239,7 +3239,7 @@
                 </div>
                 <p class="hint">Step a chase at the detected BPM instead of its fixed speed.</p>
                 <div class="tool-actions" style="flex-wrap:wrap;gap:0.5rem;">
-                    <select id="audioChaseSelect" class="field-input" data-swatch="step" aria-label="Chase to step at the detected BPM" style="flex:1;min-width:10rem;">
+                    <select id="audioChaseSelect" class="field-input" data-swatch="step" data-swatch-source="chases:id" aria-label="Chase to step at the detected BPM" style="flex:1;min-width:10rem;">
                         <option value="">— pick a chase —</option>
                     </select>
                     <button class="btn-secondary" onclick="stopAudioChase()">Stop</button>
@@ -3291,19 +3291,19 @@
                         </div>
                         <div data-for="scene">
                             <label class="field-label" for="midiScene">Scene</label>
-                            <select class="field-input" id="midiScene" data-swatch></select>
+                            <select class="field-input" id="midiScene" data-swatch data-swatch-source="scenes:id"></select>
                         </div>
                         <div data-for="chase_toggle">
                             <label class="field-label" for="midiChase">Chase</label>
-                            <select class="field-input" id="midiChase" data-swatch="step"></select>
+                            <select class="field-input" id="midiChase" data-swatch="step" data-swatch-source="chases:id"></select>
                         </div>
                         <div data-for="stack_go stack_back">
                             <label class="field-label" for="midiStack">Cue stack</label>
-                            <select class="field-input" id="midiStack" data-swatch="cue"></select>
+                            <select class="field-input" id="midiStack" data-swatch="cue" data-swatch-source="stacks:id"></select>
                         </div>
                         <div data-for="effect_toggle">
                             <label class="field-label" for="midiEffect">Effect</label>
-                            <select class="field-input" id="midiEffect" data-swatch="colour"></select>
+                            <select class="field-input" id="midiEffect" data-swatch="colour" data-swatch-source="effects:id"></select>
                         </div>
                         <label class="field-label" for="midiName">Name <span class="field-hint">optional</span></label>
                         <input class="field-input" id="midiName" maxlength="60" placeholder="Front wash">
@@ -4785,7 +4785,7 @@
         function fxPaletteSelect(value) {
             const usable = fxPalettes.filter(p => p.kind === 'color' || p.kind === 'look');
             const opts = usable.map(p => `<option value="${p.id}"${swOptColors(p.colors)} ${String(p.id) === String(value) ? 'selected' : ''}>${escHtml(p.name)}</option>`).join('');
-            return `<select class="field-input" data-swatch aria-label="Palette">${opts || '<option value="">No colour palettes yet</option>'}</select>`;
+            return `<select class="field-input" data-swatch data-swatch-source="colour-palettes:id" aria-label="Palette">${opts || '<option value="">No colour palettes yet</option>'}</select>`;
         }
 
         function fxCycleSetPalettes(ids) {
@@ -6668,6 +6668,66 @@
             btn.disabled = sel.disabled;
         }
 
+        // Pickers of saved things (scenes, chases, palettes, effects, cue
+        // stacks) are filled when their tab or editor opens, so one saved or
+        // recoloured since — from a phone, MIDI, the AI — was missing until
+        // the next visit. A select marked data-swatch-source="<list>:<key>"
+        // fetches its list again when it opens (one request per list at a
+        // time, reused for 2 s), recolours the options it has and adds the
+        // new ones; key "id" also picks up renames. Nothing is removed: an
+        // option the list lost may be a cue's saved, now missing, value.
+        const SW_SOURCES = {
+            scenes: { url: '/api/scenes', items: d => d.scenes, colors: x => x.colors },
+            chases: { url: '/api/chases?colors=1', items: d => d.chases, colors: x => x.colors },
+            palettes: { url: '/api/palettes', items: d => d.palettes, colors: x => x.colors },
+            'colour-palettes': { url: '/api/palettes', items: d => (d.palettes || []).filter(p => p.kind === 'color' || p.kind === 'look'), colors: x => x.colors },
+            effects: { url: '/api/effects?colors=1', items: d => d.effects, colors: x => x.swatch },
+            stacks: { url: '/api/cue_stacks?colors=1', items: d => d.cue_stacks, colors: x => x.colors },
+        };
+        const swSourceCache = new Map();   // url → { at, data } | { pending }
+        function swSourceFetch(url) {
+            const c = swSourceCache.get(url);
+            if (c && c.pending) return c.pending;
+            if (c && c.data && performance.now() - c.at < 2000) return Promise.resolve(c.data);
+            const pending = fetch(url).then(r => (r.ok ? r.json() : null)).catch(() => null).then(data => {
+                swSourceCache.set(url, data ? { at: performance.now(), data } : {});
+                return data;
+            });
+            swSourceCache.set(url, { pending });
+            return pending;
+        }
+        async function swSourceSync(sel) {
+            const [name, key] = String(sel.dataset.swatchSource).split(':');
+            const src = SW_SOURCES[name];
+            if (!src || !window.SwatchPicker) return;
+            const data = await swSourceFetch(src.url);
+            if (!data || !sel.isConnected) return;
+            const items = (src.items(data) || []).map(x => ({
+                value: String(key === 'id' ? x.id : x.name), label: x.name || String(x.id), colors: src.colors(x) || [],
+            }));
+            const plan = SwatchPicker.syncPlan([...sel.options].map(o => ({ value: o.value, label: o.text })), items, key === 'id');
+            const enc = c => (c.length ? SwatchPicker.encode(c) : null);
+            for (const u of plan.update) {
+                const o = sel.options[u.index];
+                const e = enc(u.colors);
+                if (e) o.dataset.colors = e; else delete o.dataset.colors;
+                if (u.label != null) o.text = u.label;
+            }
+            // "No scenes yet" stops being true once one arrives.
+            if (plan.add.length) [...sel.options].filter(o => o.value === '' && /^No .* yet$/.test(o.text)).forEach(o => o.remove());
+            for (const a of plan.add) {
+                const o = new Option(a.label, a.value);
+                const e = enc(a.colors);
+                if (e) o.dataset.colors = e;
+                sel.add(o);
+            }
+            // New rows need building: reopen the list where it was. Otherwise redraw chips in place.
+            if (plan.add.length && swState && swState.sel === sel) {
+                const btn = swState.btn, active = swState.active;
+                swClose(); swOpen(btn); swActivate(active, false);
+            } else swRedraw(sel);
+        }
+
         // Redraw a picker after its options' colours changed: the button, and the open list's rows in place.
         function swRedraw(sel) {
             swatchPickerRefresh(sel);
@@ -6732,6 +6792,7 @@
             swState = { btn, sel, list, items, active: -1, buffer: '', timer: null };
             // A live picker fetches what the rig shows now and recolours the open list.
             if (sel.dataset.swatchLive) swLiveFetch(1000).then(ok => { if (ok) swLiveColor(sel); });
+            if (sel.dataset.swatchSource) swSourceSync(sel);
             btn.setAttribute('aria-expanded', 'true');
             btn.setAttribute('aria-controls', list.id);
             swPlace();
@@ -7332,8 +7393,8 @@
                 .concat(Array.isArray(stop) && stop.length > 1 ? [`<option value="__keep" selected>${escHtml(stop.join(', '))}</option>`] : [])
                 .concat(stkEffects.map(e => opt(e, Array.isArray(stop) && stop.length === 1 && stop[0].toLowerCase() === e.name.toLowerCase())));
             const fx = stkEffects.length ? `
-                <label class="stk-f"><span>On GO, start effect</span><select class="field-input" data-k="effects_start" data-swatch="colour">${startOpts.join('')}</select></label>
-                <label class="stk-f"><span>and stop</span><select class="field-input" data-k="effects_stop" data-swatch="colour">${stopOpts.join('')}</select></label>` : '';
+                <label class="stk-f"><span>On GO, start effect</span><select class="field-input" data-k="effects_start" data-swatch="colour" data-swatch-source="effects:name">${startOpts.join('')}</select></label>
+                <label class="stk-f"><span>and stop</span><select class="field-input" data-k="effects_stop" data-swatch="colour" data-swatch-source="effects:name">${stopOpts.join('')}</select></label>` : '';
             return `<div class="stk-fx">${fx}
                 <label class="stk-f"><span>Audio react</span><select class="field-input" data-k="audio_react">${stkAudioOptions(c)}</select></label>
             </div>`;
@@ -7852,9 +7913,9 @@
                         <option value="chase"  ${cue.kind === 'chase' ? 'selected' : ''}>Chase</option>
                         <option value="action" ${cue.kind === 'action' ? 'selected' : ''}>Action</option>
                     </select>
-                    ${cue.kind === 'scene' ? `<select class="field-input" data-swatch aria-label="Cue ${i + 1} scene" onchange="cueListBuilderCues[${i}].value = this.value">
+                    ${cue.kind === 'scene' ? `<select class="field-input" data-swatch data-swatch-source="scenes:name" aria-label="Cue ${i + 1} scene" onchange="cueListBuilderCues[${i}].value = this.value">
                         <option value="">— pick a scene —</option>${sceneOpts(cue.value)}
-                    </select>` : cue.kind === 'chase' ? `<select class="field-input" id="clb-chase-${i}" data-swatch="step" aria-label="Cue ${i + 1} chase" onchange="cueListBuilderCues[${i}].value = this.value">
+                    </select>` : cue.kind === 'chase' ? `<select class="field-input" id="clb-chase-${i}" data-swatch="step" data-swatch-source="chases:name" aria-label="Cue ${i + 1} chase" onchange="cueListBuilderCues[${i}].value = this.value">
                         <option value="">— pick a chase —</option>
                     </select>` : `<input type="text" class="field-input" placeholder='blackout  or  strobe rate=8  or  fade target=0 duration=2'
                                   value="${escHtml(cue.value)}"
@@ -8529,15 +8590,15 @@
             const palOpts = allPalettes.map(p => `<option value="${escHtml(p.name)}"${swOptColors(p.colors)} ${p.name === cue.parameters.palette ? 'selected' : ''}>${escHtml(p.name)}</option>`).join('');
             const fxOpts = (tlEffects || []).map(e => `<option value="${escHtml(e.name)}"${swOptColors(e.swatch)} ${e.name === cue.parameters.effect ? 'selected' : ''}>${escHtml(e.name)}</option>`).join('');
             const value = kind === 'scene'
-                ? `<select id="tlInsValue" class="field-input" data-swatch onchange="timelineEditValue(this.value)"><option value="">— pick a scene —</option>${sceneOpts}</select>`
+                ? `<select id="tlInsValue" class="field-input" data-swatch data-swatch-source="scenes:name" onchange="timelineEditValue(this.value)"><option value="">— pick a scene —</option>${sceneOpts}</select>`
                 : kind === 'chase'
-                    ? `<select id="tlInsValue" class="field-input" data-swatch="step" onchange="timelineEditValue(this.value)"><option value="">— pick a chase —</option></select>`
+                    ? `<select id="tlInsValue" class="field-input" data-swatch="step" data-swatch-source="chases:name" onchange="timelineEditValue(this.value)"><option value="">— pick a chase —</option></select>`
                     : kind === 'palette'
-                        ? `<select id="tlInsValue" class="field-input" data-swatch onchange="timelineEditValue(this.value)"><option value="">— pick a palette —</option>${palOpts}</select>`
+                        ? `<select id="tlInsValue" class="field-input" data-swatch data-swatch-source="palettes:name" onchange="timelineEditValue(this.value)"><option value="">— pick a palette —</option>${palOpts}</select>`
                         : kind === 'effect_start'
-                            ? `<select id="tlInsValue" class="field-input" data-swatch="colour" onchange="timelineEditValue(this.value)"><option value="">— pick an effect —</option>${fxOpts}</select>`
+                            ? `<select id="tlInsValue" class="field-input" data-swatch="colour" data-swatch-source="effects:name" onchange="timelineEditValue(this.value)"><option value="">— pick an effect —</option>${fxOpts}</select>`
                             : kind === 'effect_stop'
-                                ? `<select id="tlInsValue" class="field-input" data-swatch="colour" onchange="timelineEditValue(this.value)"><option value="">All effects</option>${fxOpts}</select>`
+                                ? `<select id="tlInsValue" class="field-input" data-swatch="colour" data-swatch-source="effects:name" onchange="timelineEditValue(this.value)"><option value="">All effects</option>${fxOpts}</select>`
                                 : kind === 'audio'
                                     ? `<select id="tlInsValue" class="field-input" onchange="timelineEditValue(this.value)">${stkAudioOptions({ audio_react: cue.parameters }, true)}</select>`
                                     : kind === 'audio_stop'
@@ -9984,8 +10045,9 @@
                 return `<label>${label} <input class="field-input" inputmode="decimal" value="${shown}" onchange="tlSugLayerSet(${at},'${field}',${parse})">${unit ? ' ' + unit : ''}</label>`;
             };
             if (['scene', 'palette', 'effect', 'stop_effect'].includes(layer.type)) {
-                const swatch = layer.type === 'scene' || layer.type === 'palette' ? ' data-swatch'
-                    : layer.type === 'effect' || layer.type === 'stop_effect' ? ' data-swatch="colour"' : '';
+                const swatch = layer.type === 'scene' ? ' data-swatch data-swatch-source="scenes:name"'
+                    : layer.type === 'palette' ? ' data-swatch data-swatch-source="palettes:name"'
+                    : layer.type === 'effect' || layer.type === 'stop_effect' ? ' data-swatch="colour" data-swatch-source="effects:name"' : '';
                 parts.push(`<select class="field-input sug-value"${swatch} aria-label="${SUG_KINDS[kind].label} layer ${i + 1}: which" onchange="tlSugLayerSet(${at},'value',this.value)">${tlSugValueOptions(layer.type, layer.value)}</select>`);
             }
             if (layer.type === 'scene' || layer.type === 'palette') parts.push(isBuild ? '<span>fades over the build</span>' : num('fade_ms', layer.fade_ms || 0, 's', 'Fade', 's'));
