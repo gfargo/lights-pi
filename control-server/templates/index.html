@@ -3023,9 +3023,9 @@
                     <summary>New effect</summary>
                     <div class="fx-form">
                         <label class="field-label">Name<input id="fxName" class="field-input" maxlength="60" placeholder="Front wave"></label>
-                        <label class="field-label">Type<select id="fxType" class="field-input" onchange="fxTypeChanged(true)">
-                            <option value="dimmer_wave">Dimmer wave</option>
-                            <option value="dimmer_pulse">Dimmer pulse</option>
+                        <label class="field-label">Type<select id="fxType" class="field-input" data-swatch="colour" aria-label="Effect type" onchange="fxTypeChanged(true)">
+                            <option value="dimmer_wave" data-swatch-unit="level">Dimmer wave</option>
+                            <option value="dimmer_pulse" data-swatch-unit="level">Dimmer pulse</option>
                             <option value="rainbow">Rainbow</option>
                             <option value="two_color">Two-colour fade</option>
                             <option value="color_cycle">Colour cycle</option>
@@ -4175,6 +4175,7 @@
                 else populateToolsGroupSelects();
             }
             try { fxPalettes = (await fetch('/api/palettes').then(r => r.json())).palettes || []; } catch (e) { /* colour lists still work */ }
+            fxTypeSwatches();
             try {
                 const d = await fetch('/api/effects').then(r => r.json());
                 fxRenderTempo(d);
@@ -4256,6 +4257,41 @@
             document.getElementById('fxCyclePalettes').hidden = !fromPalettes;
             if (cycle && !document.querySelector('#fxCycleColors input')) fxCycleSetColors(FX_CYCLE_DEFAULT);
             if (cycle && fromPalettes && !document.querySelector('#fxCyclePalettes select')) fxCycleSetPalettes([]);
+            fxTypeSwatches();
+        }
+
+        // The Type picker shows what each type does: dimmer types as white
+        // levels, Rainbow as its hues, and the two colour types in the colours
+        // the form holds now (so editing a fade shows its own pair).
+        const FX_TYPE_RAINBOW = ['#ff0000', '#ffff00', '#00ff00', '#00ffff', '#0000ff', '#ff00ff'];   // effects.RAINBOW_SWATCH
+        function fxPaletteHex(id) {
+            const p = fxPalettes.find(x => String(x.id) === String(id));
+            const hex = p && window.SwatchPicker ? (p.colors || []).map(SwatchPicker.normHex).find(h => h && h !== '#000000') : null;
+            return hex || null;
+        }
+        document.addEventListener('input', e => { if (e.target.matches('.fx-form input[type=color]')) fxTypeSwatches(); });
+        document.addEventListener('change', e => { if (e.target.matches('#fxCyclePalettes select')) fxTypeSwatches(); });
+        function fxTypeSwatches() {
+            const sel = document.getElementById('fxType');
+            if (!sel || !window.SwatchPicker) return;
+            const val = id => document.getElementById(id).value;
+            const fromPalettes = val('fxCycleSource') === 'palettes';
+            let cycle = fromPalettes
+                ? [...document.querySelectorAll('#fxCyclePalettes select')].map(s => fxPaletteHex(s.value)).filter(Boolean)
+                : [...document.querySelectorAll('#fxCycleColors input')].map(i => i.value);
+            if (!cycle.length) cycle = FX_CYCLE_DEFAULT;
+            const colors = {
+                dimmer_wave: ['#ffffff', '#b4b4b4', '#6e6e6e', '#3c3c3c'],
+                dimmer_pulse: ['#ffffff', '#3c3c3c'],
+                rainbow: FX_TYPE_RAINBOW,
+                two_color: [val('fxColorA'), val('fxColorB')],
+                color_cycle: cycle,
+            };
+            for (const opt of sel.options) {
+                const c = colors[opt.value];
+                if (c) opt.dataset.colors = SwatchPicker.encode(c);
+            }
+            if (!(swState && swState.sel === sel)) swatchPickerRefresh(sel);
         }
 
         function fxCycleModeChanged() {
@@ -4304,6 +4340,7 @@
             const html = kind === 'colors' ? `<input type="color" value="${escHtml(items.length ? items[items.length - 1].value : '#0030ff')}" aria-label="Colour">` : fxPaletteSelect('');
             (items.length ? items[items.length - 1] : box.firstChild).insertAdjacentHTML(items.length ? 'afterend' : 'beforebegin', html);
             if (kind !== 'colors') swatchPickersUpgrade(box);
+            fxTypeSwatches();
         }
 
         function fxCycleRemove(kind) {
@@ -4317,6 +4354,7 @@
                 last._swTrigger.remove();
             }
             last.remove();
+            fxTypeSwatches();
         }
 
         function fxStepLabel(seconds) {
@@ -5889,7 +5927,7 @@
             const opt = sel.options[sel.selectedIndex];
             const colors = swOptColorsOf(opt);
             btn.innerHTML = `${colors.length ? swChipsHtml(colors, SW_CHIPS_TRIGGER) : ''}<span class="sw-label">${escHtml(opt ? opt.text : '')}</span>`;
-            btn.title = colors.length ? `${opt.text}: ${SwatchPicker.describe(colors, sel.dataset.swatch)}` : (opt ? opt.text : '');
+            btn.title = colors.length ? `${opt.text}: ${SwatchPicker.describe(colors, opt.dataset.swatchUnit || sel.dataset.swatch)}` : (opt ? opt.text : '');
             btn.disabled = sel.disabled;
         }
 
@@ -5912,7 +5950,7 @@
                 el.setAttribute('aria-selected', String(opt.selected));
                 if (opt.disabled) el.setAttribute('aria-disabled', 'true');
                 el.innerHTML = `${swChipsHtml(colors, SW_CHIPS_LIST)}<span class="sw-label">${escHtml(opt.text)}</span>`;
-                if (colors.length) el.title = SwatchPicker.describe(colors, sel.dataset.swatch);
+                if (colors.length) el.title = SwatchPicker.describe(colors, opt.dataset.swatchUnit || sel.dataset.swatch);
                 el.dataset.i = items.length;
                 parent.appendChild(el);
                 items.push({ opt, el });
