@@ -1270,6 +1270,12 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.32.0 — Check and Settings.** Workspaces, OSC, AI models and Chat tools
+moved to a new **Settings** tab, and Diagnostics is now **Check**. The
+Self-test panel is gone: each pre-show tile opens its own deeper test. Effect,
+chase, scene and palette pickers that still lacked colour swatches now show
+them.
+
 **v2.31.1 — Newer OpenAI models for Ask AI.** OpenAI's GPT-5 and GPT-6
 models (`gpt-6-luna`, `gpt-6.1-terra`) now work with Ask AI and Chat;
 before, every request to them failed. When OpenAI refuses a request, the
