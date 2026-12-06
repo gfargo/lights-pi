@@ -454,6 +454,33 @@
             color: var(--paper); margin-bottom: 0.85rem;
         }
         .hint { font-size: var(--fs-small); color: var(--paper-60); line-height: 1.5; }
+
+        /* Jump links at the top of long tabs (Check, Settings): one chip per
+           panel, built by initSubnavs(). Sticky under the header. */
+        .subnav {
+            position: sticky; top: 0; z-index: 20;
+            display: flex; gap: 0.35rem; overflow-x: auto; scrollbar-width: none;
+            margin: -0.25rem 0 1rem; padding: 0.5rem 0;
+            background: var(--ink); border-bottom: 1px solid var(--rule);
+        }
+        .subnav::-webkit-scrollbar { display: none; height: 0; }
+        .subnav:empty { display: none; }
+        .subnav-chip {
+            flex-shrink: 0; min-height: 36px; padding: 0 0.8rem;
+            background: transparent; border: 1px solid var(--rule); border-radius: 0;
+            font-family: var(--font-sans); font-size: var(--fs-small); color: var(--paper-60);
+            white-space: nowrap; cursor: pointer; transition: color 0.15s, border-color 0.15s;
+        }
+        .subnav-chip:hover { color: var(--paper); border-color: var(--rule-strong); }
+        .subnav-chip.active { color: var(--paper); border-color: var(--amber-tungsten); }
+        .subnav-chip:focus-visible { outline: 2px solid var(--amber-tungsten); outline-offset: 1px; }
+        /* A jump lands the panel just below the sticky row. */
+        .has-subnav .tool-panel { scroll-margin-top: 4.25rem; }
+        @media (pointer: coarse) { .subnav-chip { min-height: 44px; } }
+        @media (max-width: 600px) {
+            .subnav { top: calc(var(--header-h) + env(safe-area-inset-top)); margin-left: calc(-1 * var(--gutter)); margin-right: calc(-1 * var(--gutter)); padding-left: var(--gutter); padding-right: var(--gutter); }
+            .has-subnav .tool-panel { scroll-margin-top: calc(var(--header-h) + env(safe-area-inset-top) + 4.75rem); }
+        }
         .field-label {
             display: block;
             font-size: var(--fs-small); font-weight: 500; color: var(--paper-80);
@@ -3060,6 +3087,7 @@
              ══════════════════════════════════════ -->
         <div id="diag-tab" class="tab-content">
             <div class="section-title">Check</div>
+            <nav class="subnav" aria-label="Jump to a panel in Check"></nav>
             <div class="panel-grid">
 
             <div class="tool-panel span-2" data-eyebrow="Before doors">
@@ -3222,6 +3250,7 @@
              ══════════════════════════════════════ -->
         <div id="settings-tab" class="tab-content">
             <div class="section-title">Settings</div>
+            <nav class="subnav" aria-label="Jump to a panel in Settings"></nav>
             <div class="panel-grid">
 
             <div class="tool-panel span-2" data-eyebrow="Workspace" id="workspacesPanel">
@@ -3571,6 +3600,7 @@
             else if (tabName === 'settings') { loadWorkspaces(); loadOscStatus(); loadChatToolSettings(); loadAiModels(); }
             else if (tabName === 'chat')  { renderChatHistory(); loadConversations(); loadChatToolsBadge(); }
             if (tabName === 'settings') startOscPolling(); else stopOscPolling();
+            if (typeof syncSubnav === 'function') requestAnimationFrame(syncSubnav);
 
             // Persist the active tab in the URL so refresh / share-link works.
             try {
@@ -3579,6 +3609,71 @@
                 history.replaceState({}, '', url);
             } catch (e) { /* old browsers — silently skip */ }
         }
+
+        /* ── Jump links (Check, Settings) ──
+           One chip per panel in the tab, labelled with the panel's title. A
+           chip scrolls to its panel; the chip of the panel at the top of the
+           screen is lit while scrolling. Panels without an id get one. */
+        function initSubnavs() {
+            document.querySelectorAll('.tab-content > .subnav').forEach(nav => {
+                const tab = nav.parentElement;
+                tab.classList.add('has-subnav');
+                const panels = [...tab.querySelectorAll(':scope > .panel-grid > .tool-panel')];
+                nav.innerHTML = panels.map(p => {
+                    const title = p.querySelector('.tool-header .tool-title');
+                    if (!title) return '';
+                    if (!p.id) p.id = 'panel-' + title.textContent.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+                    return `<button type="button" class="subnav-chip" data-target="${p.id}">${escHtml(title.textContent.trim())}</button>`;
+                }).join('');
+                nav.addEventListener('click', e => {
+                    const chip = e.target.closest('.subnav-chip');
+                    const panel = chip && document.getElementById(chip.dataset.target);
+                    if (!panel) return;
+                    const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                    // The chip clicked stays lit while the page scrolls to it, even
+                    // when the page can't scroll far enough to bring the panel to the top.
+                    subnavPinned = Date.now();
+                    panel.scrollIntoView({ block: 'start', behavior: smooth ? 'smooth' : 'auto' });
+                    markSubnav(nav, chip);
+                });
+            });
+        }
+
+        function markSubnav(nav, chip) {
+            nav.querySelectorAll('.subnav-chip.active').forEach(c => c.classList.remove('active'));
+            if (!chip) return;
+            chip.classList.add('active');
+            // Keep the lit chip in view when the row scrolls sideways (row only, not the page).
+            if (nav.scrollWidth > nav.clientWidth) {
+                const c = chip.getBoundingClientRect(), r = nav.getBoundingClientRect();
+                if (c.left < r.left) nav.scrollLeft -= r.left - c.left + 16;
+                else if (c.right > r.right) nav.scrollLeft += c.right - r.right + 16;
+            }
+        }
+
+        let subnavFrame = 0, subnavPinned = 0;
+        function syncSubnav() {
+            subnavFrame = 0;
+            if (Date.now() - subnavPinned < 1200) return;
+            const nav = document.querySelector('.tab-content.active > .subnav');
+            if (!nav || !nav.children.length) return;
+            const line = nav.getBoundingClientRect().bottom + 24;
+            let current = nav.children[0];
+            for (const chip of nav.children) {
+                const panel = document.getElementById(chip.dataset.target);
+                if (panel && panel.getBoundingClientRect().top <= line) current = chip;
+            }
+            // At the bottom of the page the last panels can't reach the line.
+            if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) {
+                current = nav.children[nav.children.length - 1];
+            }
+            if (!current.classList.contains('active')) markSubnav(nav, current);
+        }
+        window.addEventListener('scroll', () => { if (!subnavFrame) subnavFrame = requestAnimationFrame(syncSubnav); }, { passive: true });
+        // A wheel, touch or key scroll is the user's own: the pin ends there.
+        ['wheel', 'touchstart', 'keydown'].forEach(ev =>
+            window.addEventListener(ev, () => { subnavPinned = 0; }, { passive: true }));
+        initSubnavs();
 
         /* ── More sheet (phone): the tabs that don't fit the bottom bar ── */
         function openMoreSheet() {
