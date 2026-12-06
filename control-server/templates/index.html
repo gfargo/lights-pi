@@ -999,6 +999,22 @@
         .tl-cursor[hidden], .tl-playhead[hidden] { display: none; }
         .tl-status { min-height: 1.5em; margin: 0.5rem 0 0; font-size: var(--fs-small); color: var(--paper-60); }
         .tl-status.error { color: var(--signal-red); }
+        .tl-go-error {
+            display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem;
+            margin: 0 0 0.5rem; padding: 0.6rem 0.75rem;
+            border: 1px solid var(--signal-red); border-left-width: 4px; border-radius: 2px;
+            background: var(--signal-red-deep); color: var(--paper); font-size: var(--fs-small);
+        }
+        .tl-go-error[hidden] { display: none; }
+        .tl-go-error-text { flex: 1 1 18rem; margin: 0; }
+        .tl-go-error-text b { color: var(--signal-red); }
+        .tl-go-error .btn-ghost, .tl-go-error .btn-secondary { padding: 0.3rem 0.6rem; }
+        .audio-alert {
+            margin: 0.5rem 0 0; padding: 0.5rem 0.65rem; font-size: var(--fs-small);
+            border: 1px solid var(--signal-red); border-left-width: 4px; border-radius: 2px;
+            background: var(--signal-red-deep); color: var(--paper);
+        }
+        .audio-alert[hidden] { display: none; }
         .tl-keys { margin: 0.25rem 0 0; font-size: var(--fs-small); color: var(--paper-60); }
         .tl-keys summary { cursor: pointer; }
         .tl-keys dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 0.75rem; margin: 0.5rem 0 0; }
@@ -2700,6 +2716,13 @@
                     </div>
                 </div>
 
+                <div id="tlGoError" class="tl-go-error" role="alert" hidden>
+                    <p class="tl-go-error-text" id="tlGoErrorText"></p>
+                    <button type="button" class="btn-secondary" id="tlGoErrorCue" onclick="tlGoErrorShowCue()" hidden>Show the cue</button>
+                    <button type="button" class="btn-secondary" id="tlGoErrorAnyway" onclick="timelineGoAnyway()" hidden
+                            title="Run the version on the Pi from the last save; your unsaved edits stay here">▶ Go anyway with the last saved version</button>
+                    <button type="button" class="btn-ghost" onclick="tlClearGoError()" aria-label="Dismiss">✕</button>
+                </div>
                 <div class="tl-frame" id="tlFrame">
                     <canvas id="tlCanvas" class="tl-canvas" aria-hidden="true"></canvas>
                     <div id="tlScroller" class="tl-scroller" tabindex="0"
@@ -3003,6 +3026,7 @@
                     <span id="audioStatusLabel">Disabled</span>
                     <span id="audioOnsetLabel">No hits yet</span>
                 </div>
+                <p id="audioDeviceAlert" class="audio-alert" role="alert" hidden></p>
                 <div class="audio-level" aria-hidden="true"><div id="audioLevelBar"></div></div>
                 <div class="tool-tick-row two"><span>Loudness</span><span class="mono" id="audioLevelValue">0%</span></div>
                 <div class="tool-actions">
@@ -7582,6 +7606,7 @@
                 document.getElementById('stacksSection').hidden = true;
                 document.getElementById('tlName').textContent = tl.name;
                 tlSetStatus('');
+                tlRenderGoError();
                 tlLoadWaveform();
                 tlBindOnce();
                 timelineFit();
@@ -7652,7 +7677,11 @@
             const ed = tl;
             const rev = ed.rev || 0;
             const sorted = tlSorted();
-            if (!sorted.length) { tlSetStatus('A timeline needs at least one cue.', true); return false; }
+            if (!sorted.length) {
+                ed.saveError = { message: 'A timeline needs at least one cue.', cueKey: null, cueNo: null };
+                tlSetStatus(ed.saveError.message, true);
+                return false;
+            }
             try {
                 const r = await fetch(`/api/cue_lists/${ed.id}`, {
                     method: 'PATCH',
@@ -7666,11 +7695,16 @@
                     const first = (data.cue_errors || [])[0];
                     if (first && sorted[first.index]) { ed.selected = new Set([sorted[first.index].key]); }
                     tlRender(); tlRenderInspector();
-                    tlSetStatus((data.error || 'Save failed') + (first ? `: ${first.error}` : ''), true);
+                    const msg = (data.error || 'Save failed') + (first ? `: ${first.error}` : '');
+                    ed.saveError = { message: msg, cueKey: first && sorted[first.index] ? sorted[first.index].key : null,
+                                     cueNo: first ? first.index + 1 : null };
+                    tlSetStatus(msg, true);
                     return false;
                 }
                 ed.saved = data.cue_list.cues.map(tlFromServer);
                 ed.errorKeys.clear();
+                ed.saveError = null;
+                tlClearGoError();
                 if ((ed.rev || 0) !== rev || ed.dragging) {
                     // Edited during the save: keep those edits, still unsaved.
                     tlSetStatus('Saved, but you changed it since; save again to keep the newest edits.');
@@ -7686,7 +7720,10 @@
                 tlSetStatus('Saved.');
                 return true;
             } catch (e) {
-                if (tl === ed) tlSetStatus('Save failed: ' + e.message, true);
+                if (tl === ed) {
+                    ed.saveError = { message: 'Save failed: ' + e.message, cueKey: null, cueNo: null };
+                    tlSetStatus(ed.saveError.message, true);
+                }
                 return false;
             }
         }
@@ -7700,10 +7737,56 @@
             document.getElementById('tlGo').textContent = dirty ? '▶ Save & Go' : '▶ Go';
         }
 
-        function tlSetStatus(text, isError = false) {
+        // passive: background text (scrub previews) that must not replace an
+        // error the user hasn't seen yet; anything the user does next does.
+        function tlSetStatus(text, isError = false, { passive = false } = {}) {
             const el = document.getElementById('tlStatus');
+            if (passive && !isError && el.classList.contains('error') && el.textContent) return;
             el.textContent = text;
             el.classList.toggle('error', !!isError);
+        }
+
+        // Go/save failures get their own box that stays until it's dismissed
+        // or the next save or Go works: a red status line is easy to miss,
+        // and Go looked broken when an unsaved edit wouldn't save.
+        function tlShowGoError(message, { cueKey = null, cueNo = null, goAt = null } = {}) {
+            if (!tl) return;
+            tl.goError = { message, cueKey, cueNo, goAt };
+            tlRenderGoError();
+        }
+        function tlClearGoError() {
+            if (tl) tl.goError = null;
+            tlRenderGoError();
+        }
+        function tlRenderGoError() {
+            const box = document.getElementById('tlGoError');
+            const err = tl && tl.goError;
+            box.hidden = !err;
+            if (!err) return;
+            const text = document.getElementById('tlGoErrorText');
+            const msg = /[.!?…]$/.test(err.message) ? err.message : err.message + '.';
+            text.innerHTML = `<b>${err.goAt == null ? 'Go failed.' : 'Not started: the edits didn’t save.'}</b> ${escHtml(msg)}`
+                + (err.goAt == null ? '' : ' The lights still show the previous look.');
+            const cue = err.cueKey != null && tl.cues.find(c => c.key === err.cueKey);
+            const showBtn = document.getElementById('tlGoErrorCue');
+            showBtn.hidden = !cue;
+            if (cue) showBtn.textContent = `Show cue ${err.cueNo || ''} at ${tlFormat(cue.at_ms)}`.replace('  ', ' ');
+            document.getElementById('tlGoErrorAnyway').hidden = err.goAt == null;
+        }
+        function tlGoErrorShowCue() {
+            const err = tl && tl.goError;
+            const cue = err && tl.cues.find(c => c.key === err.cueKey);
+            if (!cue) return;
+            tl.selected = new Set([cue.key]);
+            tlRender(); tlRenderInspector();
+            const sc = document.getElementById('tlScroller');
+            const x = tlX(cue.at_ms);
+            if (x < sc.scrollLeft || x > sc.scrollLeft + sc.clientWidth) sc.scrollLeft = Math.max(0, x - sc.clientWidth * 0.25);
+            sc.focus({ preventScroll: true });
+        }
+        function tlGoSaveFailed(at) {
+            const e = (tl && tl.saveError) || { message: 'Save failed.', cueKey: null, cueNo: null };
+            tlShowGoError(e.message, { cueKey: e.cueKey, cueNo: e.cueNo, goAt: at });
         }
 
         /* ── layout + drawing ── */
@@ -8678,8 +8761,8 @@
                 });
                 const data = await r.json();
                 if (!data.success) tlSetStatus('Preview failed: ' + (data.error || r.status) + (data.cue_errors ? ` (cue ${data.cue_errors[0].index + 1}: ${data.cue_errors[0].error})` : ''), true);
-                else if (!data.applied) tlSetStatus(`Previewing ${tlFormat(ms)}: no cue yet, the first is later.`);
-                else tlSetStatus(`Previewing ${tlFormat(ms)} on the rig: ${tlCueLabel(data.applied)} (from ${data.applied.at}).`);
+                else if (!data.applied) tlSetStatus(`Previewing ${tlFormat(ms)}: no cue yet, the first is later.`, false, { passive: true });
+                else tlSetStatus(`Previewing ${tlFormat(ms)} on the rig: ${tlCueLabel(data.applied)} (from ${data.applied.at}).`, false, { passive: true });
             } catch (e) { tlSetStatus('Preview failed: ' + e.message, true); }
             finally {
                 tlPreviewBusy = false;
@@ -8696,19 +8779,47 @@
         }
 
         /* ── transport + live playhead ── */
+        // POST go (from *at* ms) for the saved version on the Pi.
+        async function tlStartGo(at, note) {
+            const ed = tl;
+            const opts = { method: 'POST' };
+            if (at) { opts.headers = { 'Content-Type': 'application/json' }; opts.body = JSON.stringify({ at_ms: at }); }
+            try {
+                const r = await fetch(`/api/cue_lists/${ed.id}/go`, opts);
+                const data = await r.json();
+                if (tl !== ed) return;
+                if (!data.success) { tlMusicAbort(); tlShowGoError(data.error || 'unknown error'); tlSetStatus('Go failed: ' + (data.error || 'unknown'), true); return; }
+                tlClearGoError();
+                tl.runtime = { elapsed: at, at: performance.now(), running: true, paused: false };
+                tlSetStatus(tlMusicNote(note));
+                tlPlaceTransport(); tlAnimate();
+                kickCueListPoll(300);
+            } catch (e) {
+                if (tl !== ed) return;
+                tlMusicAbort(); tlShowGoError(e.message); tlSetStatus('Go failed: ' + e.message, true);
+            }
+        }
+
         async function timelineGo() {
             if (!tl) return;
             tlMusicKick(0);    // in the click itself: browsers play audio only from a gesture
-            if (tl.dirty) { if (!(await saveTimeline())) { tlMusicAbort(); return; } }
-            try {
-                const r = await fetch(`/api/cue_lists/${tl.id}/go`, { method: 'POST' });
-                const data = await r.json();
-                if (!data.success) { tlMusicAbort(); tlSetStatus('Go failed: ' + (data.error || 'unknown'), true); return; }
-                tl.runtime = { elapsed: 0, at: performance.now(), running: true };
-                tlSetStatus(tlMusicNote('Playing from the top.'));
-                tlPlaceTransport(); tlAnimate();
-                kickCueListPoll(300);
-            } catch (e) { tlMusicAbort(); tlSetStatus('Go failed: ' + e.message, true); }
+            if (tl.dirty) {
+                const ed = tl;
+                if (!(await saveTimeline())) { tlMusicAbort(); if (tl === ed) tlGoSaveFailed(0); return; }
+                if (tl !== ed) return;
+            }
+            await tlStartGo(0, 'Playing from the top.');
+        }
+
+        // From the Go-failed box: run what's saved on the Pi, keeping the
+        // unsaved edits in the editor.
+        async function timelineGoAnyway() {
+            const err = tl && tl.goError;
+            if (!err || err.goAt == null) return;
+            const at = err.goAt;
+            tlMusicKick(at);
+            await tlStartGo(at, at ? `Playing the last saved version from ${tlFormat(at)}. Your unsaved edits are still here.`
+                                   : 'Playing the last saved version from the top. Your unsaved edits are still here.');
         }
 
         async function timelineFromCursor() {
@@ -8726,17 +8837,12 @@
                 kickCueListPoll(300);
                 return;
             }
-            if (tl.dirty) { if (!(await saveTimeline())) { tlMusicAbort(); return; } }
-            try {
-                const r = await fetch(`/api/cue_lists/${tl.id}/go`, { method: 'POST',
-                    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ at_ms: at }) });
-                const data = await r.json();
-                if (!data.success) { tlMusicAbort(); tlSetStatus('Go failed: ' + (data.error || 'unknown'), true); return; }
-                tl.runtime = { elapsed: at, at: performance.now(), running: true, paused: false };
-                tlSetStatus(tlMusicNote(`Playing from ${tlFormat(at)}.`));
-                tlPlaceTransport(); tlAnimate();
-                kickCueListPoll(300);
-            } catch (e) { tlMusicAbort(); tlSetStatus('Go failed: ' + e.message, true); }
+            if (tl.dirty) {
+                const ed = tl;
+                if (!(await saveTimeline())) { tlMusicAbort(); if (tl === ed) tlGoSaveFailed(at); return; }
+                if (tl !== ed) return;
+            }
+            await tlStartGo(at, `Playing from ${tlFormat(at)}.`);
         }
 
         async function timelinePauseResume() {
@@ -13333,8 +13439,13 @@
             const label = document.getElementById('audioStatusLabel');
             const bpm = document.getElementById('audioBpmDisplay');
             if (label) label.textContent = state.available
-                ? (state.enabled ? 'Listening…' : 'Ready · not enabled')
+                ? (state.enabled ? 'Listening…' : (state.device_missing ? 'Mic not found' : 'Ready · not enabled'))
                 : 'Unavailable (install aubio)';
+            const alertEl = document.getElementById('audioDeviceAlert');
+            if (alertEl && 'device_missing' in state) {
+                alertEl.hidden = !(state.device_missing && !state.enabled);
+                alertEl.textContent = state.device_missing ? (state.error || 'The mic isn’t plugged in.') : '';
+            }
             if (bpm && state.bpm > 0) bpm.textContent = state.bpm.toFixed(1) + ' BPM';
             const slider = document.getElementById('audioSensSlider');
             const sensVal = document.getElementById('audioSensValue');
@@ -13428,7 +13539,7 @@
         }
 
         async function setAudioSensitivity(value) {
-            if (!_audioEnabled) return;   // used the next time the mic is enabled
+            // Saved on the Pi even with the mic off, and used when it's enabled.
             try {
                 await fetch('/api/audio/sensitivity', {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
