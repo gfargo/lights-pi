@@ -11132,6 +11132,7 @@ def _cue_list_audio_info(cl: dict) -> dict:
     if song is not None:
         info["format"] = song.suffix.lstrip(".")
         info["bytes"] = song.stat().st_size
+        info["version"] = _audio_version(cl)      # for /audio?v=…, so a replaced song isn't cached
     if wave_data is not None:
         info["resolution_ms"] = wave_data["resolution_ms"]
         info["waveform_buckets"] = len(wave_data["peaks"])

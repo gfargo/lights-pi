@@ -85,6 +85,11 @@
         .chip.ok .dot { background: var(--signal-green); }
         .chip.bad { color: var(--signal-red); border-color: var(--signal-red); }
         .chip.bad .dot { background: var(--signal-red); }
+        /* Music in this browser: off on every load; opt in per device. */
+        .chip.music { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; min-height: 32px; }
+        .chip.music input { width: 16px; height: 16px; margin: 0; accent-color: var(--amber-tungsten); }
+        .chip.music.on { color: var(--text); border-color: var(--amber-tungsten); }
+        .chip.music.blocked { color: var(--signal-red); border-color: var(--signal-red); }
 
         /* Hold-to-act buttons fill from the left while held. */
         .hold { position: relative; overflow: hidden; }
@@ -277,6 +282,8 @@
 <div class="show">
     <div class="bar">
         <div class="bar-title" id="title">Show mode</div>
+        <label class="chip music" id="musicChip" title="Play each timeline's song in this browser, in step with the lights. Off unless you tick it here, in case the music comes from another device.">
+            <input type="checkbox" id="musicToggle" aria-describedby="musicChip"> <span id="musicText">♪ Music</span></label>
         <span class="chip wake" id="wakeChip" title="">Screen</span>
         <span class="chip" id="connChip"><span class="dot"></span><span id="connText">Connecting…</span></span>
         <button class="hold hold-btn" id="changeBtn" hidden><span class="hold-pre">Hold to </span><span class="hold-word">change stack</span></button>
@@ -333,6 +340,7 @@
 <video class="keepawake" id="keepAwake" src="/static/show/keepawake.mp4" muted playsinline loop preload="auto" aria-hidden="true"></video>
 
 <script src="/static/js/show_upcoming.js"></script>
+<script src="/static/js/music_sync.js"></script>
 <script src="/static/js/rehearsal_marks.js"></script>
 <script>
 (() => {
@@ -491,7 +499,8 @@
         chosen.name = cl.name;
         const before = listSig();
         listState = { cues: [...cl.cues].sort((a, b) => a.at_ms - b.at_ms), runtime: cl.runtime || { running: false },
-                      duration_ms: cl.duration_ms || 0, at: performance.now(), marks: cl.marks || [] };
+                      duration_ms: cl.duration_ms || 0, at: performance.now(), marks: cl.marks || [],
+                      audio: cl.audio || null };
         if (listSig() !== before) render();
         renderMarks();
     }
@@ -632,10 +641,151 @@
             const r = await api(`/api/cue_lists/${encodeURIComponent(id)}`, {}, 3000);
             if (r.ok && tlRun && String(tlRun.id) === String(id)) {
                 tlRun.cues = [...r.body.cue_list.cues].sort((a, b) => a.at_ms - b.at_ms);
+                tlRun.audio = r.body.cue_list.audio || null;
                 render();
             }
         } catch { if (tlRun && String(tlRun.id) === String(id)) tlRun = null; }   // the next render retries
     }
+
+
+    // ── Music in this browser (opt-in) ──
+    // Off on every load: the song may be running through another device.
+    // Ticked, the song attached to whichever timeline is running (a stack
+    // cue's or the picked cue list) plays here, following the lights' clock
+    // with MusicSync (play, pause, small rate nudges, a seek on a jump). The
+    // Pi never plays it.
+    const music = { on: false, el: null, key: '', lastSeek: -Infinity, blocked: false };
+
+    function musicSource() {
+        // {id, name, version, lightsMs, paused} for what's running now, else null.
+        if (isList()) {
+            const ls = listState;
+            if (!ls || !ls.audio || !ls.runtime.running) return null;
+            return { id: chosen.id, audio: ls.audio, lightsMs: listElapsed(), paused: !!ls.runtime.paused };
+        }
+        const t = curTimeline();
+        if (!t || !tlRun || String(tlRun.id) !== String(t.cue_list_id) || !tlRun.audio) return null;
+        if (!t.running) return null;
+        return { id: t.cue_list_id, audio: tlRun.audio, lightsMs: tlElapsed(t), paused: !!t.paused };
+    }
+
+    function musicUrl(id, audio) {
+        if (!audio || !audio.song_on_pi) return '';
+        return `/api/cue_lists/${encodeURIComponent(id)}/audio` + (audio.version ? `?v=${encodeURIComponent(audio.version)}` : '');
+    }
+
+    function musicLabel(note) {
+        const chip = $('musicChip');
+        chip.classList.toggle('on', music.on && !music.blocked);
+        chip.classList.toggle('blocked', music.on && music.blocked);
+        $('musicText').textContent = !music.on ? '♪ Music' : music.blocked ? '♪ Tap to allow' : note || '♪ Music on';
+    }
+
+    function musicPlay(el) {
+        const p = el.play();
+        if (!p || !p.then) return;
+        p.then(() => { if (music.blocked) { music.blocked = false; musicLabel(); } })
+         .catch((e) => {
+            if (music.el !== el || (e && e.name === 'AbortError')) return;
+            music.blocked = true;
+            musicLabel();
+        });
+    }
+
+    // The element for this song, (re)loading it when the song changes.
+    function musicElement(id, audio) {
+        const url = musicUrl(id, audio);
+        if (!url) return null;
+        if (!music.el) {
+            music.el = new Audio();
+            music.el.preload = 'auto';
+        }
+        if (music.key !== url) {
+            music.key = url;
+            music.el.pause();
+            music.el.playbackRate = 1;
+            music.el.src = url;
+            music.lastSeek = -Infinity;
+        }
+        return music.el;
+    }
+
+    function musicStop() {
+        if (music.el) { music.el.pause(); music.el.playbackRate = 1; }
+    }
+
+    // From a click (the toggle, GO): start or unlock playback inside the gesture.
+    function musicKick() {
+        if (!music.on) return;
+        const src = musicSource();
+        const el = src ? musicElement(src.id, src.audio) : music.el;
+        if (!el) return;
+        music.blocked = false;
+        if (src && !src.paused && el.readyState >= 1) {
+            const at = MusicSync.startAt(src.lightsMs, el.duration * 1000);
+            if (at != null) { el.currentTime = at; music.lastSeek = performance.now(); }
+        }
+        if (src && !src.paused) musicPlay(el);
+        else if (el.src) musicSilentUnlock(el);
+        musicLabel();
+    }
+
+    function musicUnlock() {
+        if (!music.on || !music.el || !music.el.src || !music.el.paused) return;
+        musicSilentUnlock(music.el);
+    }
+
+    // Play muted and stop at once: the browser then lets this element play
+    // later without a press. Left playing if the sync took it over meanwhile.
+    function musicSilentUnlock(el) {
+        const key = music.key;
+        el.muted = true;
+        el.play().then(() => { el.muted = false; if (music.key === key && !musicSource()) el.pause(); })
+                 .catch(() => { el.muted = false; });
+    }
+
+    function musicSync() {
+        if (!music.on) return;
+        const src = musicSource();
+        if (!src) {
+            musicStop();
+            const t = !isList() && curTimeline();
+            const noSong = (t && tlRun && tlRun.audio && !tlRun.audio.song_on_pi) || (isList() && listState && listState.audio && !listState.audio.song_on_pi);
+            musicLabel(noSong ? '♪ No song on the Pi' : '');
+            return;
+        }
+        const el = musicElement(src.id, src.audio);
+        if (!el) { musicStop(); musicLabel('♪ No song on the Pi'); return; }
+        musicLabel('');
+        const now = performance.now();
+        const r = MusicSync.plan({
+            enabled: !music.blocked,
+            lightsMs: src.lightsMs, lightsPaused: src.paused,
+            audioMs: el.currentTime * 1000, audioPaused: el.paused,
+            seeking: el.seeking, ready: el.readyState >= 1,
+            durationMs: el.duration * 1000, rate: el.playbackRate,
+            sinceSeekMs: now - music.lastSeek, other: false,
+        });
+        if (r.action === 'pause') { el.pause(); el.playbackRate = 1; }
+        else if (r.action === 'rate') el.playbackRate = r.rate;
+        else if (r.action === 'seek' || r.action === 'play') {
+            el.playbackRate = r.rate;
+            el.currentTime = r.at;
+            music.lastSeek = now;
+            if (r.action === 'play') musicPlay(el);
+        }
+    }
+
+    $('musicToggle').checked = false;      // never remembered: opt in each time
+    $('musicToggle').onchange = (e) => {
+        music.on = e.target.checked;
+        if (music.on) musicKick();
+        else { music.blocked = false; musicStop(); }
+        musicLabel();
+        e.target.blur();
+    };
+    $('musicChip').addEventListener('click', () => { if (music.on && music.blocked) musicKick(); });
+    setInterval(musicSync, 100);
 
     // ── State ──
     const sig = (s) => JSON.stringify([s.active, s.stack && s.stack.id, s.current && s.current.id,
@@ -868,6 +1018,10 @@
         const now = Date.now();
         if (now - lastGo < GO_LOCKOUT_MS || $('goBtn').disabled) return;
         lastGo = now;
+        // Inside the press, so the browser lets the song play. A cue list
+        // resumes its own song; a stack GO only unlocks audio, and the sync
+        // loads the next song once the Pi says it's running.
+        if (isList()) musicKick(); else musicUnlock();
         if (isList()) {
             const rt = listState ? listState.runtime : { running: false };
             send(!rt.running ? 'go' : rt.paused ? 'resume' : 'pause');
