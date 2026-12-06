@@ -3041,7 +3041,7 @@
                     <span>10000 · sky</span>
                 </div>
                 <div class="tool-actions">
-                    <select id="kelvinGroup" class="field-input" style="flex:1;">
+                    <select id="kelvinGroup" class="field-input" data-swatch aria-label="Fixtures to set the white balance on" style="flex:1;">
                         <option value="">All fixtures</option>
                     </select>
                     <button class="btn-primary" onclick="applyKelvin()">Apply</button>
@@ -3061,7 +3061,7 @@
                     <span>20 · pulse</span>
                 </div>
                 <div class="tool-actions">
-                    <select id="strobeGroup" class="field-input" style="flex:1;">
+                    <select id="strobeGroup" class="field-input" data-swatch aria-label="Fixtures to strobe" style="flex:1;">
                         <option value="">All fixtures</option>
                     </select>
                     <button class="btn-secondary" onclick="stopStrobe()">Stop</button>
@@ -10148,6 +10148,7 @@
                 });
                 const data = await r.json();
                 renderHistoryItem(`${kelvin}K → ${group || 'all'}`, data, new Date().toLocaleTimeString());
+                toolsGroupColorsRefresh(400);
             } catch (e) { console.error(e); }
         }
         async function applyStrobe() {
@@ -10177,6 +10178,7 @@
                 });
                 const data = await r.json();
                 renderHistoryItem(`Strobe off → ${group || 'all'}`, data, new Date().toLocaleTimeString());
+                toolsGroupColorsRefresh(400);
             } catch (e) { console.error(e); }
         }
         function renderPaletteRows() {
@@ -10210,14 +10212,51 @@
             } catch (e) { console.error(e); }
         }
 
+        // The Kelvin and strobe group pickers show each group's fixtures in
+        // their live colours (/api/stage/colors, as the Stage tab draws them),
+        // so you see which lights a change hits and what they show now.
+        // Refreshed when the Tools tab opens and after Apply / strobe Stop
+        // (not after Strobe: mid-flash colours mean nothing).
+        let toolsLiveColors = null;
+        let toolsLiveOrder = [];
+        function toolsGroupOptions(withColors) {
+            const live = withColors ? toolsLiveColors : null;
+            const colors = ids => live ? swOptColors(SwatchPicker.groupColors(ids, live)) : '';
+            return `<option value=""${colors(toolsLiveOrder)}>All fixtures</option>` +
+                allGroupsData.map(g => `<option value="${escHtml(g.name)}"${colors(g.fixtures)}>${escHtml(g.name)}</option>`).join('');
+        }
         function populateToolsGroupSelects() {
-            const opts = '<option value="">All fixtures</option>' +
-                allGroupsData.map(g => `<option value="${escHtml(g.name)}">${escHtml(g.name)}</option>`).join('');
             ['kelvinGroup', 'strobeGroup', 'testDmxGroup'].forEach(id => {
                 const el = document.getElementById(id);
-                if (el) el.innerHTML = opts;
+                if (!el) return;
+                const keep = el.value;
+                el.innerHTML = toolsGroupOptions(id !== 'testDmxGroup');
+                if ([...el.options].some(o => o.value === keep)) el.value = keep;
+                swatchPickerRefresh(el);
             });
             renderPaletteRows();
+            toolsGroupColorsRefresh(0);
+        }
+        let toolsColorsTimer = null;
+        function toolsGroupColorsRefresh(delay) {
+            if (!window.SwatchPicker) return;
+            clearTimeout(toolsColorsTimer);
+            toolsColorsTimer = setTimeout(async () => {
+                try {
+                    const d = await fetch('/api/stage/colors').then(r => r.json());
+                    toolsLiveColors = SwatchPicker.liveColors(d.fixtures);
+                    toolsLiveOrder = (d.fixtures || []).map(f => f.id);
+                } catch (e) { return; }
+                ['kelvinGroup', 'strobeGroup'].forEach(id => {
+                    const el = document.getElementById(id);
+                    // Leave a list that's open alone: its rows point at these options.
+                    if (!el || (swState && swState.sel === el)) return;
+                    const keep = el.value;
+                    el.innerHTML = toolsGroupOptions(true);
+                    if ([...el.options].some(o => o.value === keep)) el.value = keep;
+                    swatchPickerRefresh(el);
+                });
+            }, delay || 0);
         }
 
         /* ══════════════════════════════════════
