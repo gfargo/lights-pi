@@ -769,6 +769,43 @@
         }
         .identify-btn:hover { border-color: var(--paper-40); color: var(--paper); }
         .identify-btn.flashing { border-color: var(--signal-amber); color: var(--signal-amber); }
+        .fixture-swatch { flex: 0 0 auto; width: 14px; height: 14px; border: 1px solid var(--rule-strong); background: var(--ink); }
+
+        /* Grand master: one fader for the whole rig (QLC+'s own master). */
+        .gm-bar {
+            display: grid; grid-template-columns: auto minmax(0, 1fr) 3.5rem auto; align-items: center;
+            gap: 0.25rem 0.85rem; margin-bottom: 0.75rem; padding: 0.35rem 1rem;
+            background: var(--ink-1); border: 1px solid var(--rule-strong);
+        }
+        .gm-label { font-weight: 600; color: var(--paper); font-size: var(--fs-base); }
+        .gm-slider { width: 100%; }
+        .gm-value { font-family: var(--font-mono); font-variant-numeric: tabular-nums; text-align: right; color: var(--paper); }
+        .gm-bar.is-down { border-color: var(--signal-amber); }
+        .gm-bar.is-down .gm-value { color: var(--signal-amber); }
+        .gm-hint { grid-column: 1 / -1; margin: 0; font-size: var(--fs-meta); color: var(--paper-60); }
+        .gm-full[hidden] { display: none; }
+        .rp-seg.console-layout button[aria-pressed="true"] { background: var(--amber-tungsten); color: var(--on-accent); }
+
+        /* Compact Console: every fixture on one desktop screen. Narrower
+           cards, shorter rows; the 44px touch target shrinks to 28px, so
+           phones default to the roomy cards. */
+        #fixturesList.is-compact { grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr)); gap: 0.5rem; }
+        #fixturesList.is-compact .fixture-control { padding: 0.4rem 0.6rem 0.3rem; }
+        #fixturesList.is-compact .fixture-name { font-size: var(--fs-small); min-height: 28px; margin-bottom: 0.15rem; padding-right: 2.5rem; }
+        #fixturesList.is-compact .fixture-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        #fixturesList.is-compact .fixture-actions { top: 0.4rem; right: 0.45rem; }
+        #fixturesList.is-compact .identify-btn { min-height: 28px; padding: 0 0.45rem; font-size: var(--fs-meta); }
+        #fixturesList.is-compact .identify-btn .id-long { display: none; }
+        #fixturesList .identify-btn .id-short { display: none; }
+        #fixturesList.is-compact .identify-btn .id-short { display: inline; }
+        #fixturesList.is-compact .channel-control { min-height: 26px; gap: 0.5rem; }
+        #fixturesList.is-compact .channel-label { flex-basis: 70px; font-size: var(--fs-meta); }
+        #fixturesList.is-compact .channel-value { flex-basis: 2rem; font-size: var(--fs-meta); }
+        #fixturesList.is-compact input[type="range"] { height: 26px; }
+        #fixturesList.is-compact input[type="range"]::-webkit-slider-thumb { width: 26px; height: 26px; margin-top: -11px; border-width: 4px 8px; }
+        #fixturesList.is-compact input[type="range"]::-moz-range-thumb { width: 26px; height: 26px; border-width: 4px 8px; }
+        /* The intensity row leads each compact card. */
+        #fixturesList.is-compact .channel-control[data-role="dimmer"] .channel-label { color: var(--paper); font-weight: 600; }
 
         /* ══════════════════════════════════════
            Cue lists + chases
@@ -1536,7 +1573,8 @@
             .scene-menu { right: 0; left: auto; }
 
             /* Console: one column, wider label column off. */
-            #fixturesList { grid-template-columns: minmax(0, 1fr); }
+            #fixturesList, #fixturesList.is-compact { grid-template-columns: minmax(0, 1fr); }
+            .gm-bar { grid-template-columns: auto minmax(0, 1fr) 2.75rem auto; gap: 0.25rem 0.5rem; padding: 0.35rem 0.75rem; }
             .channel-label { flex-basis: 84px; }
 
             /* Headers + rows stack. */
@@ -2422,9 +2460,21 @@
             <div class="scenes-head">
                 <div class="section-title">Console</div>
                 <div class="scenes-tools">
+                    <div class="rp-seg console-layout" role="group" aria-label="Layout">
+                        <button type="button" data-layout="cards" aria-pressed="true" onclick="setConsoleLayout('cards')" title="Roomy cards, one fixture each">Cards</button>
+                        <button type="button" data-layout="compact" aria-pressed="false" onclick="setConsoleLayout('compact')" title="Every fixture on one screen">Compact</button>
+                    </div>
                     <label class="blind-toggle" title="Edit levels without changing the rig"><input type="checkbox" id="consoleBlind" onchange="setConsoleBlind(this.checked)"> Blind</label>
                     <button class="btn-secondary btn-tiny" onclick="saveLookAsScene()">Save as scene</button>
                 </div>
+            </div>
+            <div class="gm-bar" id="gmBar">
+                <label class="gm-label" for="gmSlider">Master</label>
+                <input type="range" id="gmSlider" class="gm-slider" min="0" max="255" value="255"
+                       oninput="setGrandMaster(this.value)" aria-describedby="gmHint">
+                <output class="gm-value" id="gmValue" for="gmSlider">100%</output>
+                <button type="button" class="btn-ghost btn-tiny gm-full" id="gmFull" onclick="setGrandMaster(255, true)" hidden>Full</button>
+                <p class="gm-hint" id="gmHint">QLC+’s grand master: it scales the output, never the stored scenes, palettes or cues.</p>
             </div>
             <div id="blindBar" class="blind-bar" hidden>
                 <span><strong>Blind.</strong> The faders edit a copy; the rig isn't changing. Save it as a scene or record it into a cue stack, or show it on the rig.</span>
@@ -3491,6 +3541,7 @@
     <script src="/static/js/timeline_edges.js"></script>
     <script src="/static/js/undo_history.js"></script>
     <script src="/static/js/swatch_picker.js"></script>
+    <script src="/static/js/console_view.js"></script>
     <script>
         /* ── DOM refs ── */
         const commandInput = document.getElementById('commandInput');
@@ -4729,7 +4780,8 @@
 
         async function loadFixtures() {
             try {
-                const r = await fetch('/api/fixtures');
+                // Left to right as placed on the Stage plan; unplaced ones after.
+                const r = await fetch('/api/fixtures?order=stage');
                 const data = await r.json();
                 const list = document.getElementById('fixturesList');
                 if (!data.fixtures || !data.fixtures.length) {
@@ -4754,23 +4806,110 @@
                             <div class="channel-label"${titleAttr}>${escHtml(ch.name)}</div>
                             <input type="range" class="channel-slider" min="0" max="255" value="0"
                                    id="ch-${f.id}-${i}" data-fixture="${f.id}" data-channel="${i}"
-                                   oninput="updateChannel(${f.id},${i},this.value);document.getElementById('cv-${f.id}-${i}').textContent=this.value"
+                                   oninput="updateChannel(${f.id},${i},this.value);document.getElementById('cv-${f.id}-${i}').textContent=this.value;queueConsoleSwatches()"
                                    aria-label="${escHtml(ch.name)} for ${escHtml(f.name)}">
                             <div class="channel-value" id="cv-${f.id}-${i}">0</div>
                         </div>`;
                     }).join('');
-                    return `<div class="fixture-control">
-                        <div class="fixture-name">${escHtml(f.name)}</div>
+                    return `<div class="fixture-control" data-fixture="${f.id}">
+                        <div class="fixture-name"><i class="fixture-swatch" id="sw-${f.id}" aria-hidden="true"></i><span>${escHtml(f.name)}</span></div>
                         <div class="fixture-actions">
-                            <button class="identify-btn" onclick="identifyFixture(${f.id}, this)" title="Pulse this fixture so you can locate it physically">Identify</button>
+                            <button class="identify-btn" onclick="identifyFixture(${f.id}, this)" title="Pulse this fixture so you can locate it physically" aria-label="Identify ${escHtml(f.name)}"><span class="id-long">Identify</span><span class="id-short">ID</span></button>
                         </div>
                         <div class="channel-controls">${sliders}</div>
                     </div>`;
                 }).join('');
+                applyConsoleLayout();
+                document.getElementById('gmHint').textContent =
+                    'QLC+’s grand master. ' + ConsoleView.masterHint(fixtureData)
+                    + ' Stored scenes, palettes and cues don’t change.';
 
-                await refreshChannelValues();
+                await Promise.all([refreshChannelValues(), refreshGrandMaster()]);
                 startConsolePolling();
             } catch (e) { console.error('Error loading fixtures:', e); }
+        }
+
+        /* Console layout: roomy cards, or compact so every fixture fits one
+           desktop screen. Phones default to cards (bigger touch targets). */
+        const CONSOLE_LAYOUT_KEY = 'lights.consoleLayout';
+        function consoleLayout() {
+            let v = null;
+            try { v = localStorage.getItem(CONSOLE_LAYOUT_KEY); } catch (e) {}
+            if (v === 'cards' || v === 'compact') return v;
+            return window.matchMedia('(min-width: 1024px)').matches ? 'compact' : 'cards';
+        }
+        function applyConsoleLayout() {
+            const layout = consoleLayout();
+            document.getElementById('fixturesList').classList.toggle('is-compact', layout === 'compact');
+            document.querySelectorAll('.console-layout button').forEach(b =>
+                b.setAttribute('aria-pressed', String(b.dataset.layout === layout)));
+        }
+        function setConsoleLayout(layout) {
+            try { localStorage.setItem(CONSOLE_LAYOUT_KEY, layout); } catch (e) {}
+            applyConsoleLayout();
+        }
+
+        // Header swatch per fixture, from what its faders show.
+        let swatchQueued = false;
+        function queueConsoleSwatches() {
+            if (swatchQueued) return;
+            swatchQueued = true;
+            requestAnimationFrame(() => { swatchQueued = false; refreshConsoleSwatches(); });
+        }
+        function refreshConsoleSwatches() {
+            fixtureData.forEach(f => {
+                const sw = document.getElementById(`sw-${f.id}`);
+                if (!sw) return;
+                const values = {};
+                const base = (f.universe || 0) * 512 + f.address;
+                for (let ch = 0; ch < f.channels; ch++) {
+                    const s = document.getElementById(`ch-${f.id}-${ch}`);
+                    if (s) values[String(base + ch + 1)] = +s.value;
+                }
+                const roles = ConsoleView.roleValues(f, values);
+                let rgb = ConsoleView.swatchRgb(roles);
+                if (!rgb) { const l = roles.dimmer != null ? roles.dimmer : Math.max(0, ...Object.values(values)); rgb = [l, l, l]; }
+                sw.style.background = `rgb(${rgb.join(',')})`;
+            });
+        }
+
+        /* Grand master (QLC+'s own; /api/grand_master). One POST in flight;
+           while it's out only the latest level is kept. */
+        const gmSend = { busy: false, next: null, at: 0 };
+        function showGrandMaster(value) {
+            const v = Math.max(0, Math.min(255, +value || 0));
+            const pct = Math.round(v * 100 / 255);
+            document.getElementById('gmValue').textContent = pct + '%';
+            document.getElementById('gmBar').classList.toggle('is-down', v < 255);
+            document.getElementById('gmFull').hidden = v >= 255;
+            document.getElementById('gmSlider').setAttribute('aria-valuetext', pct + '%');
+        }
+        async function refreshGrandMaster() {
+            if (gmSend.busy || Date.now() - gmSend.at < 1500) return;   // don't fight a drag
+            try {
+                const d = await (await fetch('/api/grand_master')).json();
+                if (gmSend.busy || Date.now() - gmSend.at < 1500) return;
+                document.getElementById('gmSlider').value = d.value;
+                showGrandMaster(d.value);
+            } catch (e) {}
+        }
+        async function setGrandMaster(value, moveSlider) {
+            if (moveSlider) document.getElementById('gmSlider').value = value;
+            showGrandMaster(value);
+            gmSend.at = Date.now();
+            if (gmSend.busy) { gmSend.next = value; return; }
+            gmSend.busy = true;
+            let v = value;
+            while (v != null) {
+                try {
+                    const r = await fetch('/api/grand_master', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ value: parseInt(v, 10) }) });
+                    if (!r.ok) console.error('grand master:', (await r.json().catch(() => ({}))).error || r.status);
+                } catch (e) { console.error('Error setting grand master:', e); }
+                v = gmSend.next; gmSend.next = null;
+            }
+            gmSend.busy = false;
+            gmSend.at = Date.now();
         }
 
         async function refreshChannelValues(seedBlind) {
@@ -4789,7 +4928,7 @@
             stopConsolePolling();
             // Poll every 2s to catch changes made in SimpleDesk or other clients.
             // QLC+ doesn't broadcast CH| pushes for SimpleDesk changes to other WS clients.
-            consolePollInterval = makePoller(() => consoleActive ? refreshChannelValues() : null, 2000);
+            consolePollInterval = makePoller(() => consoleActive ? Promise.all([refreshChannelValues(), refreshGrandMaster()]) : null, 2000);
         }
 
         function stopConsolePolling() {
@@ -4810,6 +4949,7 @@
                     }
                 }
             });
+            refreshConsoleSwatches();
         }
 
         // Map 1-based QLC+ channel number → fixture+channel slider
@@ -4977,7 +5117,7 @@
             finally {
                 setTimeout(() => {
                     btn.classList.remove('flashing');
-                    btn.textContent = 'Identify';
+                    btn.innerHTML = '<span class="id-long">Identify</span><span class="id-short">ID</span>';
                 }, 2200);
             }
         }

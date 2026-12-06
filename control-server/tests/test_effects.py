@@ -37,6 +37,16 @@ def test_stage_order_left_to_right_then_unplaced():
     assert [f["id"] for f in fx.order_fixtures(fixtures, {}, "fixtures", False)] == [1, 2, 3, 4]
 
 
+def test_stage_order_keeps_unplaced_in_given_order():
+    # Console: unplaced fixtures follow the placed ones in their current order.
+    fixtures = [{"id": 7}, {"id": 3}, {"id": 5}, {"id": 1}]
+    positions = {"5": {"x": 2, "y": 0}, "1": {"x": 0.5, "y": 1}, "9": {"x": 0, "y": 0}}
+    assert [f["id"] for f in fx.order_fixtures(fixtures, positions, "stage", False)] == [1, 5, 7, 3]
+    # Same x: the one further back (smaller y) first.
+    tie = {"7": {"x": 1, "y": 3}, "3": {"x": 1, "y": 1}}
+    assert [f["id"] for f in fx.order_fixtures(fixtures, tie, "stage", False)] == [3, 7, 5, 1]
+
+
 def test_speed_and_tap_tempo():
     e = _effect(speed={"mode": "audio", "bpm": 80})
     assert fx.bpm_for(e, None, 128) == 128 and fx.bpm_for(e, None, 0) == 80
