@@ -49,3 +49,21 @@ test('clampBoundary: no room between neighbours → null', () => {
     assert.equal(TE.clampBoundary(1005, 1000, 1010, 10), null);
     assert.equal(TE.clampBoundary(1005, 1000, 1020, 10), 1010);   // exactly one spot
 });
+
+test('clampFade: never negative, never longer than the cue', () => {
+    assert.equal(TE.clampFade(1500, 4000), 1500);
+    assert.equal(TE.clampFade(-200, 4000), 0);
+    assert.equal(TE.clampFade(9000, 4000), 4000);
+});
+
+test('clampFade: the last cue only has the overall cap', () => {
+    assert.equal(TE.clampFade(90000, null), 90000);
+    assert.equal(TE.clampFade(TE.MAX_FADE_MS + 1, null), TE.MAX_FADE_MS);
+});
+
+test('fadeable: scene and palette cues fade, others do not', () => {
+    assert.equal(TE.fadeable('scene'), true);
+    assert.equal(TE.fadeable('palette'), true);
+    assert.equal(TE.fadeable('chase'), false);
+    assert.equal(TE.fadeable('action'), false);
+});

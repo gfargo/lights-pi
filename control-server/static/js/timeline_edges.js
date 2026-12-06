@@ -5,7 +5,8 @@
  * the right edge of one block and the left edge of the next are the same
  * line, a boundary, and both are the later cue's at_ms. Dragging either edge
  * moves that boundary. The last cue's right edge isn't a boundary (nothing
- * starts there), so it can't be dragged.
+ * starts there), so it can't be dragged. Alt/Option-dragging a boundary
+ * sets the fade of the cue that starts there instead (clampFade).
  *
  * Pure: no DOM, no network. Loaded by templates/index.html as
  * window.TimelineEdges, and by tests/js/timeline_edges.test.js under node.
@@ -52,5 +53,23 @@
         return Math.min(hi, Math.max(lo, ms));
     }
 
-    return { TOLERANCE_PX, toleranceFor, edgeAt, clampBoundary };
+    // Longest fade the cue editor accepts (the inspector's 0 to 3600 s).
+    const MAX_FADE_MS = 3600 * 1000;
+
+    /**
+     * Alt-drag on a boundary sets the fade of the cue that starts there. The
+     * fade can't be negative, nor outlast the cue (lengthMs: up to the next
+     * cue's start; null for the last cue, which only has the overall cap).
+     */
+    function clampFade(ms, lengthMs) {
+        const max = lengthMs == null ? MAX_FADE_MS : Math.min(MAX_FADE_MS, Math.max(0, lengthMs));
+        return Math.min(max, Math.max(0, ms));
+    }
+
+    /** The kinds of cue that take a fade (the inspector's Fade field). */
+    function fadeable(kind) {
+        return kind === 'scene' || kind === 'palette';
+    }
+
+    return { TOLERANCE_PX, MAX_FADE_MS, toleranceFor, edgeAt, clampBoundary, clampFade, fadeable };
 });

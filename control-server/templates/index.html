@@ -921,6 +921,13 @@
             cursor: inherit; touch-action: none;
         }
         .tl-cue > .tl-grip.end { left: auto; right: 0; }
+        /* Fade-in ramp at the start of a scene / palette cue: dark to clear, with the rising edge drawn. */
+        .tl-cue > .tl-fade {
+            position: absolute; left: 0; top: 0; bottom: 0; z-index: 0; padding: 0; pointer-events: none;
+            background:
+                linear-gradient(to top left, transparent calc(50% - 1px), var(--paper-60) 50%, transparent calc(50% + 1px)),
+                linear-gradient(to right, rgba(10,10,10,0.7), rgba(10,10,10,0));
+        }
         .tl-lane.edge-hover, .tl-lane.edge-hover .tl-cue, .tl-lane.edge-drag, .tl-lane.edge-drag .tl-cue { cursor: ew-resize; }
         /* The boundary being hovered or dragged: a bar across the lane with a grip mark and, while dragging, the time. */
         .tl-edge {
@@ -2591,7 +2598,7 @@
                 </div>
                 <div id="tlSuggestBar" class="tl-suggest-bar" hidden></div>
                 <p id="tlStatus" class="tl-status" role="status"></p>
-                <p class="hint">Click or drag along the ruler or waveform to move the cursor. Tick <b>Preview on the rig</b> to see that moment on the lights too. Drag a cue to re-time it; Shift-click to select several and move them together. Drag the edge between two cues to move just that change (on a touch screen, use the strip at either end of a cue). Right-click or long-press a cue for more. Zoom with Ctrl/⌘ + scroll or a pinch.</p>
+                <p class="hint">Click or drag along the ruler or waveform to move the cursor. Tick <b>Preview on the rig</b> to see that moment on the lights too. Drag a cue to re-time it; Shift-click to select several and move them together. Drag the edge between two cues to move just that change (on a touch screen, use the strip at either end of a cue); Alt/Option-drag it to set how long the scene or palette starting there fades in. Right-click or long-press a cue for more. Zoom with Ctrl/⌘ + scroll or a pinch.</p>
                 <details id="tlKeys" class="tl-keys">
                     <summary><kbd>Space</kbd> plays or pauses · <kbd>[</kbd> <kbd>]</kbd> step through cues · <kbd>?</kbd> all keyboard shortcuts</summary>
                     <dl id="tlKeysList"></dl>
@@ -7124,6 +7131,18 @@
         // Edge drags keep this much clear of a neighbouring cue, so cues never cross or stack.
         const TL_EDGE_GAP_MS = 10;
 
+        // A cue's fade-in as it will play: its own fade_ms, else (scene cues) the scene's own fade.
+        function tlCueFadeMs(cue, sceneByName) {
+            const kind = tlCueKind(cue);
+            if (!TimelineEdges.fadeable(kind)) return 0;
+            if (cue.parameters.fade_ms != null) return Math.max(0, +cue.parameters.fade_ms || 0);
+            if (kind !== 'scene') return 0;
+            const name = String(cue.parameters.scene || '').toLowerCase();
+            const scene = sceneByName ? sceneByName.get(name) : allScenesData.find(s => String(s.name).toLowerCase() === name);
+            return scene && scene.fade_ms ? scene.fade_ms : 0;
+        }
+        function tlFadeText(ms) { return `${+(ms / 1000).toFixed(3)} s`; }
+
         // The cue boundary under the pointer, if it's close enough to grab: { cue, index, sorted } or null.
         function tlEdgeHit(e) {
             const lane = document.getElementById('tlLane');
@@ -7336,9 +7355,13 @@
                 if (cue.action === 'blackout') cls.push('kind-blackout');
                 if (tl.selected.has(cue.key)) cls.push('selected');
                 if (tl.errorKeys.has(cue.key)) cls.push('error');
-                const aria = `Cue ${i + 1} at ${tlFormat(cue.at_ms)}: ${label}`;
+                const fadeMs = tlCueFadeMs(cue, sceneByName);
+                const fadePx = Math.min(width, fadeMs * tl.k);
+                const fadeSpan = fadePx >= 2 ? `<span class="tl-fade" style="width:${fadePx}px" aria-hidden="true"></span>` : '';
+                const aria = `Cue ${i + 1} at ${tlFormat(cue.at_ms)}: ${label}${fadeMs ? `, fades in over ${tlFadeText(fadeMs)}` : ''}`;
                 return `<button type="button" class="${cls.join(' ')}" style="${style}" data-key="${cue.key}"
                             aria-pressed="${tl.selected.has(cue.key)}" aria-label="${escHtml(aria)}" title="${escHtml(aria)}">
+                        ${fadeSpan}
                         <span class="tl-grip" data-grip="start" aria-hidden="true"></span>
                         ${next ? '<span class="tl-grip end" data-grip="end" aria-hidden="true"></span>' : ''}
                         <span class="tl-cue-name">${escHtml(label)}</span>
@@ -9077,11 +9100,23 @@
                         longPress = setTimeout(() => { longPress = null; drag = null; hideEdge(); tlOpenMenu(clickKey, e.clientX, e.clientY); }, 550);
                     }
                     const prev = hit.sorted[hit.index - 1], next = hit.sorted[hit.index + 1];
+                    // Alt/Option-drag sets the fade of the cue that starts at this boundary.
+                    if (e.altKey && !TimelineEdges.fadeable(tlCueKind(hit.cue))) {
+                        if (longPress) { clearTimeout(longPress); longPress = null; }
+                        tlSetStatus('Alt-drag sets a fade, and only scene and palette cues fade.');
+                        return;
+                    }
                     drag = {
                         edge: true, key: hit.cue.key, clickKey, x0: e.clientX, pending: true, pointerId: e.pointerId,
                         orig: new Map([[hit.cue.key, hit.cue.at_ms]]),
                         prevMs: prev ? prev.at_ms : null, nextMs: next ? next.at_ms : null,
                     };
+                    if (e.altKey) {
+                        drag.fade = true;
+                        drag.origParams = { ...hit.cue.parameters };
+                        drag.origFade = tlCueFadeMs(hit.cue);
+                        drag.lengthMs = next ? next.at_ms - hit.cue.at_ms : null;
+                    }
                     lane.setPointerCapture(e.pointerId);
                     return;
                 }
@@ -9104,7 +9139,8 @@
                     if (!tl || e.pointerType === 'touch') return;
                     const hit = tlEdgeHit(e);
                     lane.classList.toggle('edge-hover', !!hit);
-                    if (hit) showEdge(hit.cue.at_ms); else edgeEl.hidden = true;
+                    if (hit) showEdge(hit.cue.at_ms, e.altKey && TimelineEdges.fadeable(tlCueKind(hit.cue)) ? 'Fade' : '');
+                    else edgeEl.hidden = true;
                     return;
                 }
                 const dx = e.clientX - drag.x0;
@@ -9114,6 +9150,16 @@
                     drag.pending = false;
                     tl.dragging = true;
                     lane.classList.add('edge-drag');
+                    if (drag.fade) {
+                        const cue = tl.cues.find(c => c.key === drag.key);
+                        if (!cue) return;
+                        const fade = TimelineEdges.clampFade(tlSnap(drag.origFade + dx / tl.k), drag.lengthMs);
+                        cue.parameters = { ...drag.origParams, fade_ms: fade };
+                        tlRender();
+                        showEdge(cue.at_ms + fade, `Fade ${tlFadeText(fade)}`);
+                        tlSetStatus(`Fade → ${tlFadeText(fade)}`);
+                        return;
+                    }
                     const orig = drag.orig.get(drag.key);
                     let ms = TimelineEdges.clampBoundary(tlSnap(orig + dx / tl.k), drag.prevMs, drag.nextMs, TL_EDGE_GAP_MS);
                     if (ms == null) ms = orig;   // boxed in by its neighbours
@@ -9151,7 +9197,8 @@
                     if (d.pending) { edgeEl.hidden = true; if (d.clickKey) tlSelect(d.clickKey, false); return; }   // a plain click
                     tl.dragging = false;
                     const c = tl.cues.find(x => x.key === d.key);
-                    if (c && c.at_ms !== d.orig.get(d.key)) { tlSetDirty(true); tlCommit(); }
+                    const changed = c && (d.fade ? c.parameters.fade_ms !== d.origParams.fade_ms : c.at_ms !== d.orig.get(d.key));
+                    if (changed) { tlSetDirty(true); tlCommit(); }
                     tlRender(); tlRenderInspector();
                     // The pointer may have stopped short of where the boundary was clamped.
                     const hit = e.pointerType === 'touch' ? null : tlEdgeHit(e);
@@ -9170,7 +9217,8 @@
             };
             lane.addEventListener('pointerup', endDrag);
             lane.addEventListener('pointerleave', () => { if (!drag) hideEdge(); });
-            lane.addEventListener('pointercancel', () => { if (longPress) clearTimeout(longPress); longPress = null; hideEdge(); if (drag && !drag.pending) { for (const c of tl.cues) if (drag.orig && drag.orig.has(c.key)) c.at_ms = drag.orig.get(c.key); tl.dragging = false; tlRender(); } drag = null; });
+            lane.addEventListener('pointercancel', () => { if (longPress) clearTimeout(longPress); longPress = null; hideEdge(); if (drag && !drag.pending) {
+                if (drag.origParams) { const c = tl.cues.find(x => x.key === drag.key); if (c) c.parameters = drag.origParams; } for (const c of tl.cues) if (drag.orig && drag.orig.has(c.key)) c.at_ms = drag.orig.get(c.key); tl.dragging = false; tlRender(); } drag = null; });
             lane.addEventListener('contextmenu', (e) => {
                 const block = e.target.closest('.tl-cue');
                 if (!block || !tl) return;
