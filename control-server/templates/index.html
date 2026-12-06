@@ -1987,6 +1987,10 @@
         .rp-drawer.open { transform: none; }
 
         /* Look editor: a scene's or palette's levels, fixture by fixture. */
+        .tl-ins-value { flex: 1 1 14rem; min-width: 0; }
+        .tl-ins-value-row { display: flex; gap: 0.4rem; align-items: stretch; }
+        .tl-ins-value-row > select, .tl-ins-value-row > .sw-trigger, .tl-ins-value-row > input { flex: 1; min-width: 0; }
+        .tl-peek { display: inline-flex; align-items: center; justify-content: center; min-width: var(--hit); padding: 0 0.5rem; }
         .look-ed { width: 440px; z-index: 111; }
         .look-ed[hidden] { display: none; }
         .look-ed .drawer-body { display: flex; flex-direction: column; gap: 0.75rem; }
@@ -7454,7 +7458,10 @@
                             <option value="audio_stop" ${kind === 'audio_stop' ? 'selected' : ''}>Stop audio react</option>
                             <option value="action" ${kind === 'action' ? 'selected' : ''}>Action</option>
                         </select></div>
-                    <div><label class="field-label" for="tlInsValue">${valueLabel}</label>${value}</div>
+                    <div class="tl-ins-value"><label class="field-label" for="tlInsValue">${valueLabel}</label>
+                        <div class="tl-ins-value-row">${value}${tlCueLook(cue) ? `<button class="btn-secondary btn-tiny tl-peek" onclick="timelinePeekLook()"
+                            title="Show this ${kind} on the real lights now, with no fade. The timeline doesn't change." aria-label="Show this ${kind} on the lights">
+                            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>` : ''}</div></div>
                     ${fadeField}
                 </div>${groups}
                 <div class="tl-inspector-actions">
@@ -7721,6 +7728,22 @@
         function timelineEditLook() {
             const look = tlCueLook(tlSelectedOne());
             if (look) lookEdOpen(look.kind, look.name);
+        }
+
+        // The eye beside the scene/palette picker: put that look on the lights
+        // now, snapped, without touching the timeline.
+        async function timelinePeekLook() {
+            const look = tlCueLook(tlSelectedOne()); if (!look) return;
+            const url = look.kind === 'scene'
+                ? `/api/scenes/${encodeURIComponent(look.name)}/activate`
+                : `/api/palettes/${encodeURIComponent(look.name)}/apply`;
+            let d;
+            try {
+                const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fade_ms: 0 }) });
+                d = await r.json().catch(() => ({ success: false, error: `HTTP ${r.status}` }));
+            } catch (e) { d = { success: false, error: e.message }; }
+            if (d.success) tlSetStatus(`${look.name} is on the lights. The timeline is unchanged.`);
+            else tlSetStatus(`Couldn't show ${look.name}: ${d.error || (d.action && d.action.explanation) || 'unknown error'}`, true);
         }
 
         function lookEdAbs(f, offset) { return f.universe * 512 + f.address + offset + 1; }
