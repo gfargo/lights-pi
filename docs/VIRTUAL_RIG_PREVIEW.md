@@ -125,9 +125,16 @@ doesn't move.
 When the timeline has cues suggested from its audio (**Suggest cues…**, PR
 #200), the drawer adds the ones you're keeping (`tl.suggest` entries not
 skipped) and shows **+ N suggested** with a box to leave them out. If the
-analysis found a tempo, it's sent as `bpm`, and the tempo of each section as
-`tempo_map`, so effects set to tap or audio speed follow the song section
-by section (as they follow the live tempo at the show).
+analysis found a tempo, it's sent as `bpm`, the tempo of each section as
+`tempo_map`, and the tracked beats themselves as `beat_map`. Effects set to
+tap or audio speed then count whole beats from the beat they start on, so
+they pulse on the song's beats, as they follow the mic's beat clock at the
+show; an effect whose cycle is whole bars starts on the bar. Before, they
+ran at the section's tempo from whenever their cue fired, so their pulses
+sat wherever that put them.
+
+A colour cycle's cycle is every colour in turn, as on the rig (the preview
+used to run it once per step).
 
 ## How it works
 
@@ -173,6 +180,9 @@ POST /api/preview/frames
  "tempo_map": [{"at_ms": 0, "bpm": 132}, {"at_ms": 208500, "bpm": 111}],
                                 # optional, wins over bpm for those effects:
                                 # the tempo from each time on (at most 64)
+ "beat_map": {"beats": [312, 790, ...], "downbeats": [312, ...]},
+                                # optional, wins over both: the tracked beats
+                                # (ms, at most 20000) and the bars' first beats
  "initial": "live"}             # optional: start from the rig's levels now (read only)
 ```
 

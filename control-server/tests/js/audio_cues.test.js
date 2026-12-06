@@ -676,3 +676,142 @@ test('dip: offered as a place to land and to snap to', () => {
     assert.equal(s.ms, 32300);
     assert.equal(AC.snapToHint(fakeA, 34500).kind, 'drop');
 });
+
+/* ── beats, bars and phrases ── */
+
+// A novelty curve (10 ms hops) with an impulse on each beat time (ms).
+function impulses(beatsMs, ms) {
+    const n = Math.round(ms / 10), o = new Float32Array(n);
+    for (const b of beatsMs) { const i = Math.round(b / 10); if (i < n) { o[i] = 1; if (i + 1 < n) o[i + 1] = 0.4; } }
+    return o;
+}
+
+test('trackSectionBeats: one chain through a tempo push, no stutter at the seam', () => {
+    // 120 BPM for 20 s, then 132 BPM (10% faster) for 20 s.
+    const beats = [];
+    for (let t = 250; t < 20000; t += 500) beats.push(t);
+    for (let t = beats[beats.length - 1] + 60000 / 132; t < 40000; t += 60000 / 132) beats.push(Math.round(t));
+    const curve = impulses(beats, 40000);
+    const secs = [{ startMs: 0, endMs: 20000, periodMs: 500 }, { startMs: 20000, endMs: 40000, periodMs: 60000 / 132 }];
+    const out = AC.trackSectionBeats(curve, 10, secs);
+    const onBeat = out.filter(b => beats.some(x => Math.abs(x - b.ms) <= 20)).length;
+    assert.ok(onBeat >= out.length - 1, `${onBeat}/${out.length} on the beats`);
+    const ibi = out.slice(1).map((b, i) => b.ms - out[i].ms);
+    assert.ok(ibi.every(v => v > 400 && v < 560), JSON.stringify(ibi.filter(v => v <= 400 || v >= 560)));
+    assert.deepEqual([...new Set(out.map(b => b.section))], [0, 1]);
+});
+
+test('trackSectionBeats: a big tempo change starts afresh without a doubled beat', () => {
+    const beats = [];
+    for (let t = 100; t < 20000; t += 500) beats.push(t);
+    for (let t = 20300; t < 40000; t += 750) beats.push(t);                 // 120 → 80 BPM
+    const out = AC.trackSectionBeats(impulses(beats, 40000), 10,
+        [{ startMs: 0, endMs: 20000, periodMs: 500 }, { startMs: 20000, endMs: 40000, periodMs: 750 }]);
+    const ibi = out.slice(1).map((b, i) => b.ms - out[i].ms);
+    assert.ok(ibi.every(v => v >= 250), 'no two beats closer than half a beat');
+    assert.ok(out.filter(b => beats.some(x => Math.abs(x - b.ms) <= 20)).length >= out.length - 2);
+});
+
+test('trackBeats: a stretch with nothing in it does not cut the beats before it loose', () => {
+    // Clicks for 10 s, 4 s of silence, clicks again: the first stretch's
+    // beats still sit on its clicks (not on a grid counted back from later).
+    const beats = [];
+    for (let t = 130; t < 10000; t += 500) beats.push(t);
+    for (let t = 14130 + 170; t < 30000; t += 500) beats.push(t);             // the phase moves by 170 ms
+    const out = AC.trackBeats(impulses(beats, 30000), 10, 500);
+    const early = out.filter(ms => ms < 9800);
+    const on = early.filter(ms => beats.some(x => Math.abs(x - ms) <= 20)).length;
+    assert.ok(on >= early.length - 1, `${on}/${early.length} early beats on the clicks`);
+});
+
+test('barPhase: the beat of four with the most low-band hits and colour change starts the bar', () => {
+    const n = 32;
+    const low = Array.from({ length: n }, (_, k) => (k % 4 === 1 || k % 4 === 3 ? 1 : 0.2));   // kick on 1 and 3 ...
+    const change = Array.from({ length: n }, (_, k) => (k % 4 === 1 ? 1 : 0.1));             // ... the chord moves on 1
+    assert.deepEqual(AC.barPhase({ low, change }, 0, n).phase, 1);
+    assert.deepEqual(AC.barPhase({ low, change }, 0, n, { change: 0 }).phase % 2, 1, 'kick alone: 1 or 3');
+});
+
+test('analyse: bars start where the kick lands and the chord changes, not on the pickup', () => {
+    // 120 BPM, a pickup beat at 0 s, bars from 0.5 s. Kick (60 Hz) on beats
+    // 1 and 3, a hat (a noise burst) on 2 and 4, and a pad that changes chord (low
+    // and high) at each bar.
+    const sr = 16000, secs = 40, n = secs * sr, x = new Float32Array(n), r = rng(3);
+    const barMs = (k) => 500 + 2000 * k;
+    for (let i = 0; i < n; i++) {
+        const t = i / sr, bar = Math.floor((t - 0.5) / 2);
+        const pad = bar < 0 || bar % 2 === 0 ? [220, 277] : [880, 1109];
+        x[i] = 0.05 * (Math.sin(2 * Math.PI * pad[0] * t) + Math.sin(2 * Math.PI * pad[1] * t)) + 0.005 * r();
+    }
+    for (let k = 0; k * 0.5 < secs - 0.3; k++) {
+        const s0 = Math.round(k * 0.5 * sr), kick = (k - 1) % 2 === 0 || k === 0;
+        for (let j = 0; j < 2400 && s0 + j < n; j++) {
+            const tt = j / sr;
+            x[s0 + j] += kick ? 0.6 * Math.exp(-tt * 18) * Math.sin(2 * Math.PI * 60 * tt) : 0.3 * Math.exp(-tt * 60) * r();
+        }
+    }
+    const a = analyseX(x, sr);
+    assert.ok(a.beats.length > 60, `${a.beats.length} beats`);
+    const bars = [];
+    for (let k = 0; barMs(k) < secs * 1000 - 1000; k++) bars.push(barMs(k));
+    const inner = a.downbeats.filter(ms => ms > 3000 && ms < secs * 1000 - 3000);
+    const onBar = inner.filter(ms => bars.some(b => Math.abs(b - ms) <= 40)).length;
+    assert.ok(onBar >= inner.length * 0.9, `${onBar}/${inner.length} downbeats on the bars: ${inner.slice(0, 6)}`);
+    // Phrases are four bars.
+    const p = a.phrases.filter(ph => ph.bars === 4);
+    assert.ok(p.length >= 3, JSON.stringify(a.phrases));
+    assert.ok(Math.abs(p[1].startMs - p[0].startMs - 8000) <= 60);
+});
+
+// Beats with a bar phase given by low-band spikes (no timbre), for bars and phrases.
+function meterFixture(nBeats, phase, periodMs = 500) {
+    const beats = Array.from({ length: nBeats }, (_, k) => ({ ms: 200 + k * periodMs, index: k, section: 0 }));
+    const n = Math.round((200 + nBeats * periodMs) / 10) + 10;
+    const low = new Float32Array(n);
+    beats.forEach((b, k) => { low[Math.round(b.ms / 10)] = k % 4 === phase ? 1 : 0.2; });
+    const env = { hopMs: 10, rms: new Float32Array(n), flux: { low, mid: low, high: low }, timbre: null };
+    return { beats, env, secs: [{ startMs: 0, endMs: n * 10, periodMs }] };
+}
+
+test('barsAndPhrases: bars from the accents, phrases of four bars, numbered', () => {
+    const { beats, env, secs } = meterFixture(40, 2);
+    const m = AC.barsAndPhrases(beats, env, secs);
+    assert.deepEqual(beats.slice(0, 7).map(b => b.beatInBar), [2, 3, 0, 1, 2, 3, 0]);
+    assert.equal(m.downbeats[0], beats[2].ms);
+    assert.deepEqual(m.phrases.map(p => p.bars), [4, 4, 2]);
+    assert.equal(m.phrases[1].startMs, beats[18].ms);
+    assert.ok(beats[18].phraseStart && !beats[22].phraseStart);
+    assert.equal(beats[26].barInPhrase, 2);
+});
+
+test('barsAndPhrases: a section moment on a beat starts a bar and a phrase there', () => {
+    const { beats, env, secs } = meterFixture(40, 0);
+    const m = AC.barsAndPhrases(beats, env, secs, { restartAt: [beats[10].ms + 30] });
+    assert.ok(beats[10].downbeat && beats[10].phraseStart, 'the moment is a one');
+    assert.ok(beats[8].downbeat && beats[14].downbeat && !beats[12].downbeat, 'bars count on from it');
+    assert.equal(m.phrases[0].bars, 3);
+    assert.equal(m.phrases[1].startMs, beats[10].ms);
+});
+
+test('beatMap and onLevel: beats, downbeats and phrase starts', () => {
+    const { beats, env, secs } = meterFixture(40, 0);
+    AC.barsAndPhrases(beats, env, secs);
+    const map = AC.beatMap({ beats });
+    assert.equal(map.beats.length, 40);
+    assert.deepEqual(map.downbeats.slice(0, 3), [beats[0].ms, beats[4].ms, beats[8].ms]);
+    assert.deepEqual(map.phrases.slice(0, 2), [beats[0].ms, beats[16].ms]);
+    const at = (every) => beats.filter(b => AC.onLevel(b, every)).map(b => b.index);
+    assert.deepEqual(at(2).slice(0, 4), [0, 2, 4, 6]);
+    assert.deepEqual(at(4).slice(0, 3), [0, 4, 8]);
+    assert.deepEqual(at(8).slice(0, 3), [0, 8, 16]);
+    assert.deepEqual(at(16).slice(0, 2), [0, 16]);
+    // Older analyses without bar numbers count by index.
+    assert.ok(AC.onLevel({ index: 6 }, 2) && !AC.onLevel({ index: 6, downbeat: false }, 4));
+});
+
+test('tempoMap: each stretch at the tempo its beats run', () => {
+    const a = analyseX(partsTrack([{ until: 60, hz: [110, 220], bpm: 123 }]));
+    const m = AC.tempoMap(a);
+    assert.equal(m.length, 1);
+    assert.ok(Math.abs(m[0].bpm - 123) <= 0.3, JSON.stringify(m));
+});

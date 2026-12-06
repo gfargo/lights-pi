@@ -31,7 +31,7 @@ Nothing goes to the rig and nothing is saved until you add the cues and press
    | **Kick / bass** | Onsets in the lows (30–150 Hz), moved onto the beat. |
    | **Snare / mids** | Onsets in the mids (150 Hz–2 kHz): snares, claps, stabs, vocal entries. |
    | **Hats / highs** | Onsets in the highs (2–8 kHz): hi-hats, cymbals, shakers. |
-   | **Beats** | The tracked beat in the louder parts: every beat, 2, 4 (bar) or 8. |
+   | **Beats** | The tracked beat in the louder parts, at the level you pick: every beat, the 1 and 3 of each bar, each bar, every 2 bars, or each phrase (4 bars). |
 
    Hits and the three bands have **How many**: Few (the biggest, 4 s apart),
    Some (2 s), Many (1 s) or Nearly all (¼ s). Changes have **How many**
@@ -117,12 +117,35 @@ weaker suggests half time. Either marks the tempo "could be half or double"
 in the hover, and when the other reading matches a neighbouring stretch,
 that neighbour's tempo is taken.
 
+### Beats, bars and phrases
+
+Neighbouring stretches whose tempos are within 30% of each other share one
+chain of beats, each part at its own tempo, so a tempo change doesn't
+leave a short or doubled beat at the seam; a bigger change (a new piece)
+starts afresh. Each beat then gets its place in the bar (4/4 is assumed)
+and in the phrase:
+
+- **Bars.** In each stretch, the beat of four with the most accent starts
+  the bar: how hard the bass hits on it, and how much the sound's colour
+  (the octave-band shape, a stand-in for the chord) changes across it. The
+  kick alone often can't tell the 1 from the 3; the chord changing on the 1
+  can.
+- **Phrases** are four bars, counted from the start of a stretch. A drop,
+  pull-back or change that lands on a beat starts a new bar and phrase
+  there, since a new section starts on its first bar.
+
+`analyse` gives each beat `beatInBar` (0 is the downbeat), `bar`,
+`barInPhrase`, `phrase` and `phraseStart`, plus `downbeats` and `phrases`
+({ startMs, endMs, bars }); `AudioCues.beatMap(analysis)` gives the times
+of each level.
+
 Where the tempos go:
 
-- **Virtual rig.** The preview sends them as `tempo_map`, so effects set to
-  tap or audio speed follow the song section by section.
-- **The show.** Effects set to audio speed follow the live tempo from the
-  Pi's microphone, which changes with the music by itself; the analysis
+- **Virtual rig.** The preview sends them as `tempo_map` (each stretch at
+  the tempo its tracked beats run), and the beats and bars as `beat_map`,
+  so effects set to tap or audio speed pulse on the song's beats.
+- **The show.** Effects set to audio speed follow the beat the Pi's
+  microphone hears, which changes with the music by itself; the analysis
   is not needed there. A timeline cue cannot set a tempo.
 - **Code.** `AudioCues.tempoSections`, `tempoAt(analysis, ms)` and
   `tempoMap(analysis)` give them to anything else that wants them.
@@ -160,8 +183,9 @@ there's nothing to install or build:
 | Bands | Low 30–150 Hz, mid 150–2000 Hz, high 2–8 kHz, the same edges as the Pi's live audio engine (`audio_react.py`) | |
 | Onsets | Log-magnitude spectral flux per band, against 20 ms back with a 3-bin max filter (SuperFlux, Böck & Widmer 2013), peaks above a moving mean + 1.5 sd | `onsetNovelty`, `pickOnsets` |
 | Tempo | Autocorrelation of the onset curve (weighted to the kick), with a prior around 120 BPM against half/double picks, refined by a comb over the whole track | `estimateTempo` |
-| Beats | Dynamic-programming beat tracking (Ellis 2007, as in librosa's `beat_track`): beats sit on onsets but keep a steady pulse, and follow small tempo drifts | `trackBeats` |
-| Downbeats | The beat of four with the most kick energy | `analyse` |
+| Beats | Dynamic-programming beat tracking (Ellis 2007, as in librosa's `beat_track`): beats sit on onsets but keep a steady pulse, and follow small tempo drifts. One chain through neighbouring stretches within 30% of each other's tempo, each frame at its stretch's period; where the chain breaks in a quiet stretch it carries on from the best beat a period earlier | `trackBeats`, `trackSectionBeats` |
+| Downbeats | Per stretch, the beat of four with the most accent: the low band's flux on the beat plus the octave-band shape's change between the two beats before and the two after, each z-scored | `barPhase`, `beatAccents` |
+| Phrases | Four bars from each stretch's start; a drop, pull-back or change within ¼ beat of a beat starts a bar and a phrase there | `barsAndPhrases` |
 | Drops, pull-backs | ±6 dB between the 3 s before and after, in 100 ms blocks; a drop also needs a sharp ½ s jump and lands on the nearest strong onset; each says how much each band changed | `findSections` |
 | Drop after a build | Where a build ends (from 1.5 s before to 2 s after), the low band jumping ≥ 6 dB in ½ s and staying up over the next 3 s, into a loud part. Only at a build's end, so an ordinary chorus bringing the bass in isn't called a drop; the build then runs up to it. Needs the decoded audio | `findSections` |
 | Builds | The slow (2 s) loudness climbing ≥ 6 dB over ≥ 4 s without falling back 1.5 dB, cut at the next drop, ending where it got within 0.25 dB of its top; a climb, not a step (halfway it has done at most 80% of it); or the high band climbing ≥ 8 dB over a steadier level (a riser) | `findSections` |
@@ -177,8 +201,9 @@ there's nothing to install or build:
 | Cues | Analysis + mapping → suggestions, de-duplicated and capped at 400 | `proposeCues` |
 
 Tests: `node --test control-server/tests/js/*.test.js` (synthetic click
-tracks, tones in each band, kicks against hats, a drifting tempo, a
-song-shaped signal, a riser, and a riser into a kick-and-bass drop; tones
+tracks, a tempo push kept in one chain and a jump started afresh, bars
+from a kick on 1 and 3 with the chord moving on the 1, phrases, tones in
+each band, kicks against hats, a drifting tempo, a song-shaped signal, a riser, and a riser into a kick-and-bass drop; tones
 that change colour at a steady level, a sweep, 120 BPM into 90 BPM, a
 choppy passage, a fade-out, snapping, plus the mapping rules; CI runs them
 in the JS job).
@@ -205,6 +230,17 @@ A second check used 25 song switches placed by hand in six of the tracks
 
 The four left are 3.5–5 s off, not missing. The songs are not in the
 repository.
+
+The beats were checked on the same eleven tracks (with no hand-marked
+beats to compare against, so against the music's own onsets):
+
+| | Beats on the onsets' best phase (8 s windows) | Short or doubled beats at tempo changes | Tempo map against the beats | Drops and changes on a downbeat (chance 25%) |
+|---|---|---|---|---|
+| Before | 88% | 13 of 22 | 0.25 beat a minute adrift (worst 4.3) | 48% (26 / 50) |
+| After | 89% | 7 of 22 | none | 74% (37 / 50) |
+
+The downbeat count leaves out the moments' own restart of the bar count,
+which would put every one of them on a downbeat by construction.
 
 ## Libraries considered
 
