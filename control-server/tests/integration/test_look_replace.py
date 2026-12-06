@@ -84,3 +84,21 @@ class TestErrors:
                         {"kind": "scene", "name": "SW Finale"}, 404)["error"] == "Scene not found: Gone"
         assert _replace(client, {"kind": "palette", "name": "Gone"},
                         {"kind": "scene", "name": "SW Finale"}, 404)["success"] is False
+
+
+class TestSceneLevels:
+    def test_put_levels_rewrites_the_scene(self, flask_client):
+        client, _ = flask_client
+        _scene(client, "SW Finale", PINK, fade=800)
+        out = _ok(client.put("/api/scenes/SW%20Finale/levels", json={"values": {"2": 10, "3": 250, "4": 0}}))
+        assert out["fixtures"] == 1
+        assert _levels("SW Finale") == {2: 10, 3: 250, 4: 0}               # fixture 1 dropped out
+        finale = next(s for s in _ok(client.get("/api/scenes"))["scenes"] if s["name"] == "SW Finale")
+        assert finale["fade_ms"] == 800
+
+    def test_errors(self, flask_client):
+        client, _ = flask_client
+        _scene(client, "SW Finale", PINK)
+        assert client.put("/api/scenes/SW%20Finale/levels", json={"values": {}}).status_code == 400
+        assert client.put("/api/scenes/SW%20Finale/levels", json={"values": {"99": 5}}).status_code == 400
+        assert client.put("/api/scenes/Gone/levels", json={"values": {"1": 5}}).status_code == 404
