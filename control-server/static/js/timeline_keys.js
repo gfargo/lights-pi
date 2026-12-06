@@ -153,7 +153,9 @@
         ['⌘/Ctrl S', 'Save'],
         ['+ − F', 'Zoom in, out, fit'],
         ['V', 'Open or close the virtual rig'],
-        ['Esc', 'Clear the selection, then close the virtual rig, then the timeline'],
+        ['Enter', 'Select the focused cue (Shift: add it to the selection)'],
+        ['Esc', 'Close the menu, then clear the selection, then close the virtual rig, then the timeline'],
+        ['?', 'Show or hide this list'],
     ];
 
     return { isTypingTarget, routeKey, neighbourCue, stepCursor, SHORTCUTS };

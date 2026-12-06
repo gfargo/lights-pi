@@ -845,7 +845,9 @@
         .tl-keys dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 0.75rem; margin: 0.5rem 0 0; }
         .tl-keys dt { white-space: nowrap; }
         .tl-keys dd { margin: 0; }
-        .tl-keys kbd { font: inherit; font-size: 0.85em; padding: 0 0.35em; border: 1px solid var(--rule-strong); border-radius: 3px; color: var(--paper); }
+        .tl-keys kbd, .tl-inspector kbd, .tl-menu kbd { font: inherit; font-size: 0.85em; padding: 0 0.35em; border: 1px solid var(--rule-strong); border-radius: 3px; color: var(--paper); }
+        .tl-menu button:has(kbd) { display: flex; align-items: center; justify-content: space-between; gap: 1.5rem; }
+        .tl-menu kbd { color: var(--paper-60); }
         .tl-inspector {
             margin-top: 1rem; background: var(--ink-1); border: 1px solid var(--rule-strong); padding: 0.85rem 1rem;
         }
@@ -2335,7 +2337,7 @@
             <!-- Timeline editor (#29): replaces the list while a cue list is open -->
             <section id="cuelistEditor" class="tl-editor" hidden aria-labelledby="tlName">
                 <div class="tl-head">
-                    <button class="btn-ghost btn-tiny" onclick="closeTimeline()">‹ Show</button>
+                    <button class="btn-ghost btn-tiny" onclick="closeTimeline()" title="Back to the cue lists (Esc)" aria-keyshortcuts="Escape">‹ Show</button>
                     <div class="tl-title">
                         <div id="tlName" class="section-title"></div>
                         <div id="tlMeta" class="hint"></div>
@@ -2344,13 +2346,13 @@
                         <span id="tlDirty" class="tl-dirty" hidden>Unsaved changes</span>
                         <button class="btn-ghost btn-tiny" onclick="timelineToStack()" title="Copy this timeline's scenes, in order, into a cue stack you run with GO. The timeline stays as it is.">Make a cue stack</button>
                         <button id="tlRevert" class="btn-ghost btn-tiny" onclick="revertTimeline()" disabled>Revert</button>
-                        <button id="tlSave" class="btn-primary btn-tiny" onclick="saveTimeline()" disabled>Save</button>
+                        <button id="tlSave" class="btn-primary btn-tiny" onclick="saveTimeline()" disabled title="Save (⌘/Ctrl S)" aria-keyshortcuts="Control+S Meta+S">Save</button>
                     </div>
                 </div>
 
                 <div class="tl-toolbar">
                     <div class="tl-group">
-                        <button id="tlGo" class="btn-go btn-tiny" onclick="timelineGo()">▶ Go</button>
+                        <button id="tlGo" class="btn-go btn-tiny" onclick="timelineGo()" title="Run the cue list on the rig from the top. Space doesn't do this: it plays the virtual rig.">▶ Go</button>
                         <button id="tlFrom" class="btn-secondary btn-tiny" onclick="timelineFromCursor()" hidden title="Click the ruler to set the point">▶ From 0:00</button>
                         <button id="tlPause" class="btn-secondary btn-tiny" onclick="timelinePauseResume()" hidden title="Pause or resume the cue list on the rig (Space)">❚❚ Pause</button>
                         <button id="tlStop" class="btn-stop btn-tiny" onclick="timelineStop()" hidden>■ Stop</button>
@@ -2409,8 +2411,8 @@
 
                 <div id="tlMenu" class="tl-menu" role="menu" hidden>
                     <button role="menuitem" onclick="timelineMenu('edit')">Edit</button>
-                    <button role="menuitem" onclick="timelineMenu('duplicate')">Duplicate</button>
-                    <button role="menuitem" class="danger" onclick="timelineMenu('delete')">Delete</button>
+                    <button role="menuitem" onclick="timelineMenu('duplicate')" aria-keyshortcuts="Control+D Meta+D">Duplicate <kbd aria-hidden="true">⌘/Ctrl D</kbd></button>
+                    <button role="menuitem" class="danger" onclick="timelineMenu('delete')" aria-keyshortcuts="Delete">Delete <kbd aria-hidden="true">Del</kbd></button>
                 </div>
             </section>
 
@@ -3199,7 +3201,7 @@
                 <button type="button" id="rpView2d" aria-pressed="true" onclick="rigPreviewSetView('2d')">2D</button>
                 <button type="button" id="rpView3d" aria-pressed="false" onclick="rigPreviewSetView('3d')">3D</button>
             </div>
-            <button class="btn-ghost btn-tiny" onclick="rigPreviewClose()" aria-label="Close the virtual rig">✕</button>
+            <button class="btn-ghost btn-tiny" onclick="rigPreviewClose()" aria-label="Close the virtual rig" title="Close the virtual rig (Esc)" aria-keyshortcuts="Escape">✕</button>
         </div>
         <div class="rp-body" id="rpBody">
             <div class="rp-info" id="rpInfo" hidden role="status" aria-live="polite">
@@ -6750,15 +6752,15 @@
             if (!tl) { box.innerHTML = ''; return; }
             const sel = tl.cues.filter(c => tl.selected.has(c.key));
             if (!sel.length) {
-                box.innerHTML = `<p class="hint" style="margin:0;">Select a cue to edit it. <strong>+ Cue at cursor</strong> adds one at the cursor; click the ruler to move it.</p>`;
+                box.innerHTML = `<p class="hint" style="margin:0;">Select a cue to edit it. <strong>+ Cue at cursor</strong> (<kbd>N</kbd>) adds one at the cursor; click the ruler or use <kbd>←</kbd> <kbd>→</kbd> to move it, and <kbd>[</kbd> <kbd>]</kbd> to step through the cues.</p>`;
                 return;
             }
             if (sel.length > 1) {
                 box.innerHTML = `<p class="hint" style="margin:0 0 0.5rem;">${sel.length} cues selected. Drag any of them, or use ← → (Shift for ×10), to move them together.</p>
                     <div class="tl-inspector-actions">
-                        <button class="btn-secondary btn-tiny" onclick="timelineDuplicate()">Duplicate</button>
-                        <button class="btn-danger btn-tiny" onclick="timelineDelete()">Delete ${sel.length} cues</button>
-                        <button class="btn-ghost btn-tiny" onclick="timelineSelectNone()">Clear selection</button>
+                        <button class="btn-secondary btn-tiny" onclick="timelineDuplicate()" title="Duplicate (⌘/Ctrl D)">Duplicate</button>
+                        <button class="btn-danger btn-tiny" onclick="timelineDelete()" title="Delete (Delete or Backspace)">Delete ${sel.length} cues</button>
+                        <button class="btn-ghost btn-tiny" onclick="timelineSelectNone()" title="Clear the selection (Esc)">Clear selection</button>
                     </div>`;
                 return;
             }
@@ -6807,9 +6809,9 @@
                     ${fadeField}
                 </div>${groups}
                 <div class="tl-inspector-actions">
-                    <button class="btn-secondary btn-tiny" onclick="timelinePreviewCue()">Preview this cue</button>
-                    <button class="btn-secondary btn-tiny" onclick="timelineDuplicate()">Duplicate</button>
-                    <button class="btn-danger btn-tiny" onclick="timelineDelete()">Delete</button>
+                    <button class="btn-secondary btn-tiny" onclick="timelinePreviewCue()" title="Preview this cue (P)">Preview this cue</button>
+                    <button class="btn-secondary btn-tiny" onclick="timelineDuplicate()" title="Duplicate (⌘/Ctrl D)">Duplicate</button>
+                    <button class="btn-danger btn-tiny" onclick="timelineDelete()" title="Delete (Delete or Backspace)">Delete</button>
                 </div>`;
             if (kind === 'chase') populateChaseDropdown('tlInsValue', cue.parameters.chase || '');
         }
