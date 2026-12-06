@@ -8913,7 +8913,7 @@ def _normalize_cue(raw_cue) -> dict:
 
     Returns a dict with one of:
         {"error": "..."}           — couldn't parse
-        {"at_ms", "action", "parameters", "groups"}
+        {"at_ms", "action", "parameters", "groups"} (+ "note" when the cue has one)
 
     Accepted shapes for the action portion:
         {"scene": "Name"}                  → activate_scene
@@ -8924,6 +8924,23 @@ def _normalize_cue(raw_cue) -> dict:
     if not isinstance(raw_cue, dict):
         return {"error": f"Cue must be an object, got {type(raw_cue).__name__}"}
 
+    norm = _normalize_cue_action(raw_cue)
+    if "error" in norm:
+        return norm
+    note_raw = raw_cue.get("note")
+    if note_raw not in (None, ""):
+        if not isinstance(note_raw, str):
+            return {"error": "Cue 'note' must be text"}
+        note = " ".join(note_raw.split())
+        if len(note) > cue_stack.MAX_TEXT:
+            return {"error": f"Cue 'note' is longer than {cue_stack.MAX_TEXT} characters"}
+        if note:
+            norm["note"] = note
+    return norm
+
+
+def _normalize_cue_action(raw_cue: dict) -> dict:
+    """_normalize_cue without the note: time, action and groups."""
     at_input = raw_cue.get("at") if "at" in raw_cue else raw_cue.get("at_ms")
     if at_input is None:
         return {"error": "Cue missing 'at' or 'at_ms'"}
@@ -9039,6 +9056,7 @@ def _serialize_cue(cue: dict) -> dict:
         "action": cue["action"],
         "parameters": cue["parameters"],
         "groups": cue.get("groups"),
+        **({"note": cue["note"]} if cue.get("note") else {}),
     }
 
 
@@ -10186,8 +10204,9 @@ def _preview_run(body: dict, cues: list, cue_errors: list, default_end: float, s
 
     resolve = _preview_resolver(fixtures)
     sim = preview_sim.Sim(resolve, initial=levels, bpm=bpm, tempo_map=tempo_map, beat_map=beat_map)
-    if stack is not None:
-        sim.set_stack([_preview_stack_cue(c, resolve) for c in stack])
+    stack_cues = [_preview_stack_cue(c, resolve) for c in stack] if stack is not None else None
+    if stack_cues is not None:
+        sim.set_stack(stack_cues)
     frames = []
     for _t, out in sim.run(cues, start_ms=start_ms, end_ms=end_ms, step_ms=step_ms):
         colours = _live_fixture_colors(fixtures, out, lambda f: info[str(f["id"])])
@@ -10210,8 +10229,11 @@ def _preview_run(body: dict, cues: list, cue_errors: list, default_end: float, s
         "cue_errors": cue_errors,
         "initial": initial,
         "initial_note": initial_note,
+        # "colors": each cue's look per fixture, for the Jump to… swatch picker.
         **({"stack": [{"id": c["id"], "number_text": cue_stack.format_cue_number(c["number"]),
-                       "label": c.get("label") or ""} for c in stack]} if stack is not None else {}),
+                       "label": c.get("label") or "",
+                       "colors": _look_colors(r["pairs"], fixtures)}
+                      for c, r in zip(stack, stack_cues, strict=True)]} if stack is not None else {}),
     })
 
 
@@ -10998,6 +11020,23 @@ def _cue_look_values(cue: dict) -> dict:
     return {int(ch): max(0, min(255, int(v))) for ch, v in scene_to_channel_values(scene) if int(ch) > 0}
 
 
+def _look_colors(pairs: dict, fixtures: list) -> list:
+    """The colour {absolute channel: level} gives each fixture it sets
+    ("#rrggbb" or None), as _palette_colors; [] when it can't be read."""
+    try:
+        return _palette_colors(pairs, fixtures, _fixture_channels_info)
+    except Exception:       # noqa: BLE001 - a swatch must never break a listing
+        return []
+
+
+def _cue_colors(cue: dict, fixtures: list) -> list:
+    """A cue's look per fixture, resolved now, for the swatch pickers."""
+    try:
+        return _look_colors(_cue_look_values(cue), fixtures)
+    except Exception:       # noqa: BLE001
+        return []
+
+
 def _cue_look_label(cue: dict) -> str:
     look = cue.get("look") or {}
     if "values" in look:
@@ -11255,11 +11294,19 @@ def _cue_stack_body_cues(body, existing=None):
 
 @app.route("/api/cue_stacks", methods=["GET"])
 def list_cue_stacks():
+    """All cue stacks, without their cues. ?colors=1 adds "colors" to each:
+    the main colour of each cue's look, in cue order (null for a dark cue),
+    for the swatch pickers."""
     data = _load_cue_stacks()
-    return jsonify({
-        "cue_stacks": [{k: v for k, v in _serialize_cue_stack(s).items() if k != "cues"} for s in data["stacks"]],
-        "state": _cue_stack_state(),
-    })
+    out = [{k: v for k, v in _serialize_cue_stack(s).items() if k != "cues"} for s in data["stacks"]]
+    if request.args.get("colors"):
+        try:
+            fixtures = get_workspace_fixtures()
+        except Exception:       # noqa: BLE001
+            fixtures = []
+        for row, stack in zip(out, data["stacks"], strict=True):
+            row["colors"] = [_dominant_color(_cue_colors(c, fixtures)) for c in stack.get("cues", [])]
+    return jsonify({"cue_stacks": out, "state": _cue_stack_state()})
 
 
 @app.route("/api/cue_stacks/active", methods=["GET"])

@@ -303,7 +303,7 @@ def from_cue_list(cues: list, format_time, scene_fade=None) -> tuple[list, list]
 
     Returns (raw stack cues numbered 1, 2, 3…, notes on anything left out).
     The cues still go through normalize_cues. A scene or palette cue becomes
-    a cue; its time becomes the note ("was at 0:16"). Effect starts and stops
+    a cue; its time becomes the note ("was at 0:16", after the cue's own note). Effect starts and stops
     and audio react at the same moment as a look cue ride along on that cue; anything else
     (chases, effects on their own, other actions) has no place in a stack and
     is listed in the notes. *scene_fade(ref)* gives a scene's own fade-in for
@@ -337,7 +337,7 @@ def from_cue_list(cues: list, format_time, scene_fade=None) -> tuple[list, list]
             out.append({
                 "number": len(out) + 1,
                 "label": ref[:MAX_TEXT],
-                "note": f"was at {when}",
+                "note": (f"{cue['note']} · was at {when}" if cue.get("note") else f"was at {when}")[:MAX_TEXT],
                 "look": look,
                 "fade_ms": fade if isinstance(fade, int) and not isinstance(fade, bool) else 0,
             })

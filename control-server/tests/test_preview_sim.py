@@ -762,6 +762,10 @@ class TestStackEndpoint:
                                    "end_ms": 3000, "step_ms": 100})
         assert code == 200, data
         assert [c["id"] for c in data["stack"]] == ["c1", "c2", "c3"]
+        # Each cue's look per fixture, for the Jump to… swatch picker.
+        colors = [c["colors"] for c in data["stack"]]
+        assert colors[0] and colors[0][0] == "#ff0000"
+        assert colors[2] == []                                    # missing scene: nothing to show
         assert 120 < frame_at(data, 500)[0][0] < 136              # halfway into the 1 s fade
         assert frame_at(data, 1400)[0][:3] == [255, 0, 0]
         assert frame_at(data, 1500)[0][:3] == [0, 0, 0]          # cue 2 followed at 1 s + 0.5 s
