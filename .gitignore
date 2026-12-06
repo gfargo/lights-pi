@@ -27,3 +27,5 @@ landing/logo.*
 .claude
 
 .venv
+# Written by scripts/deploy.sh on the Pi
+control-server/.deployed.json

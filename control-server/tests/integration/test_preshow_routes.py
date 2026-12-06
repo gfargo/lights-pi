@@ -27,6 +27,9 @@ def client(flask_client, monkeypatch):
     monkeypatch.setattr(app_module, "_preshow_system_facts",
                         lambda: {"power": None, "temp_c": None, "disk": None, "services": None, "wifi": None})
     monkeypatch.setattr(app_module, "_restart_qlc", lambda: {"success": True})
+    # Clock, SD card and snapshot lines have their own tests (test_diagnostics_probes.py).
+    for name in ("_clock_check", "_storage_check", "_snapshot_check"):
+        monkeypatch.setattr(app_module, name, lambda: {"status": "ok", "detail": "stubbed"})
     monkeypatch.setattr(app_module, "_local_ipv4_addresses", lambda: ["10.0.0.5"])
     monkeypatch.setattr(app_module, "_preshow_walk", {"results": {}, "updated": None})
     return client

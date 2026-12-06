@@ -75,6 +75,7 @@ import probes
 import qlc_watchdog
 import show_snapshot
 import show_state
+import system_checks
 from audio_engine import _engine as _audio_engine
 from audio_engine import bpm_to_interval_ms
 from event_bus import EventBus, format_sse, parse_filter
@@ -4149,6 +4150,9 @@ def sse_events():
     def _generate():
         q = EVENT_BUS.subscribe()
         try:
+            # An SSE comment straight away, so the headers go out and the
+            # client knows it's connected before the first event or heartbeat.
+            yield ": connected\n\n"
             while True:
                 try:
                     envelope = q.get(timeout=15)
@@ -11404,6 +11408,9 @@ def _preshow_report() -> dict:
         _qlc_probe_once()  # a fresh QLC+ timing, so the line isn't empty right after a restart
     facts["integrity"] = _integrity_report()
     facts["response_times"] = _response_times()
+    facts["clock"] = _clock_check()
+    facts["storage"] = _storage_check()
+    facts["snapshot"] = _snapshot_check()
     report = preshow.evaluate(facts)
     return {
         **report,
@@ -11612,6 +11619,131 @@ def diagnostics_integrity():
     """Every reference between timelines, cue stacks, palettes, effects,
     groups and the workspace, plus files that don't parse. Read-only."""
     return jsonify({"success": True, **_integrity_report()})
+
+
+# ----------------------------------------------------------------------------
+# Clock, SD card, snapshot age and deployed version — see system_checks.py
+# ----------------------------------------------------------------------------
+
+DEPLOY_STAMP_FILE = Path(__file__).parent / ".deployed.json"   # written by scripts/deploy.sh
+SNAPSHOT_MATCH_LOOKBACK = 5
+# Where the browser looks up the latest release ("" turns the lookup off).
+RELEASES_REPO = os.getenv("RELEASES_REPO", "gfargo/lights-pi").strip()
+STORAGE_LOG_CMD = "journalctl -k -b --no-pager -o short-unix -p warning"
+
+
+def _uptime_s() -> float | None:
+    try:
+        return float(_read_first_line("/proc/uptime").split()[0])
+    except Exception:
+        return None
+
+
+def _clock_check() -> dict:
+    result = execute_command("timedatectl show")
+    info = system_checks.parse_timedatectl(result["output"]) if result["success"] else None
+    return {**system_checks.clock_verdict(info, _uptime_s()), "info": info}
+
+
+def _storage_write_test() -> dict:
+    """Write, sync, read back and delete a small file in the show's folder."""
+    path = WORKSPACE_DIR / f".selftest-{os.getpid()}.tmp"
+    payload = os.urandom(4096)
+    t0 = time.perf_counter()
+    try:
+        WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        ok = path.read_bytes() == payload
+        return {"ok": ok, "ms": round((time.perf_counter() - t0) * 1000, 1),
+                "error": None if ok else "what was read back didn't match"}
+    except OSError as e:
+        return {"ok": False, "ms": None, "error": e.strerror or str(e)}
+    finally:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def _storage_check() -> dict:
+    log = execute_command(STORAGE_LOG_CMD) if IS_LOCAL and not MOCK_DMX else {"success": False}
+    errors = system_checks.parse_storage_errors(log.get("output") or "") if log.get("success") else None
+    try:
+        read_only = system_checks.root_read_only(Path("/proc/mounts").read_text())
+    except OSError:
+        read_only = None
+    write = _storage_write_test()
+    return {**system_checks.storage_verdict(errors, read_only, write),
+            "errors": errors, "read_only": read_only, "write_test": write}
+
+
+def _snapshot_check(now: float | None = None) -> dict:
+    """Is the show as it is now saved in a snapshot? Compares the files'
+    contents with the newest few snapshots (a restore leaves the show matching
+    an older one, with the automatic pre-restore snapshot newest)."""
+    now = time.time() if now is None else now
+    names = sorted((p.name for p in SNAPSHOT_DIR.glob("*.zip") if show_snapshot.safe_file(p.name)),
+                   reverse=True) if SNAPSHOT_DIR.is_dir() else []
+    current = _snapshot_collect()
+    labels = {m: label for m, (label, _json) in show_snapshot.MEMBERS.items()}
+    newest = matched = None
+    changed: list = []
+    for file in names[:SNAPSHOT_MATCH_LOOKBACK]:
+        try:
+            manifest, files, err = show_snapshot.unpack((SNAPSHOT_DIR / file).read_bytes())
+        except OSError:
+            continue
+        if err:
+            continue
+        info = {"file": file, "name": manifest.get("name"), "created": manifest.get("created"),
+                "note": manifest.get("note")}
+        diff = system_checks.changed_members(current, files, labels)
+        if newest is None:
+            newest, changed = info, diff
+        if not diff:
+            matched = info
+            break
+    verdict = system_checks.snapshot_verdict(newest, matched, changed, now)
+    return {**verdict, "newest": newest, "matched": matched, "changed": [] if matched else changed}
+
+
+def _deploy_stamp() -> dict | None:
+    try:
+        return system_checks.parse_deploy_stamp(DEPLOY_STAMP_FILE.read_text())
+    except OSError:
+        pass
+    # A git checkout (a workstation): describe it the way deploy.sh would.
+    if not (SCRIPT_DIR / ".git").exists():
+        return None
+    describe = execute_command(f"git -C '{SCRIPT_DIR}' describe --tags --always --dirty")
+    commit = execute_command(f"git -C '{SCRIPT_DIR}' rev-parse HEAD")
+    branch = execute_command(f"git -C '{SCRIPT_DIR}' rev-parse --abbrev-ref HEAD")
+    if not describe["success"]:
+        return None
+    return system_checks.parse_deploy_stamp(json.dumps({
+        "describe": describe["output"].strip(), "commit": commit["output"].strip(),
+        "branch": branch["output"].strip(), "deployed_at": None}))
+
+
+@app.route("/api/diagnostics/version", methods=["GET"])
+def diagnostics_version():
+    """What's deployed. ?latest=v2.27.0 (the browser asks GitHub; the Pi may
+    be offline) compares it with the newest release."""
+    stamp = _deploy_stamp()
+    latest = (request.args.get("latest") or "").strip()[:20] or None
+    return jsonify({"success": True, "deployed": stamp, "latest": latest, "releases_repo": RELEASES_REPO,
+                    **system_checks.version_verdict(stamp, latest)})
+
+
+@app.route("/api/diagnostics/system_checks", methods=["GET"])
+def diagnostics_system_checks():
+    """Clock, SD card and snapshot checks (the card check writes and deletes
+    one 4 KB file in ~/.qlcplus)."""
+    return jsonify({"success": True, "clock": _clock_check(), "storage": _storage_check(),
+                    "snapshot": _snapshot_check()})
 
 
 @app.route("/api/preshow", methods=["GET"])
