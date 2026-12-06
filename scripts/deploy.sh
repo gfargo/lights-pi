@@ -49,7 +49,17 @@ rsync -avz --delete -e "$RSYNC_RSH" \
   --exclude='.ruff_cache' \
   --exclude='static/logo.*' \
   --exclude='static/theme.css' \
+  --exclude='.deployed.json' \
   control-server/ "${PI_USER}@${PI_HOST}:${PI_HOME}/control-server/"
+
+# What was deployed, for Diagnostics → Self-test (the Pi has no git checkout).
+DEPLOY_DESCRIBE="$(git describe --tags --always --dirty 2>/dev/null || echo unknown)"
+DEPLOY_COMMIT="$(git rev-parse HEAD 2>/dev/null || true)"
+DEPLOY_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+printf '{"describe": "%s", "commit": "%s", "branch": "%s", "deployed_at": %s}\n' \
+  "$DEPLOY_DESCRIBE" "$DEPLOY_COMMIT" "$DEPLOY_BRANCH" "$(date +%s)" \
+  | "${SSH_CMD[@]}" "${PI_USER}@${PI_HOST}" "cat > '${PI_HOME}/control-server/.deployed.json'"
+echo "Deployed version: ${DEPLOY_DESCRIBE} (${DEPLOY_BRANCH})"
 
 rsync -avz --delete -e "$RSYNC_RSH" \
   --exclude='__pycache__' \

@@ -22,8 +22,11 @@ and every check behind it:
 | Power | Under-voltage or throttling right now | Brown-outs in the last day (with counts for the hour and the day, and the longest), or under-voltage since boot |
 | Temperature | 80 °C or more | 70 °C or more |
 | Disk space | 97% full | 90% full |
+| SD card | The card is mounted read-only, or a small test file can't be saved | Card errors in the kernel log since boot, or saving took a second or more |
+| Clock | | Not yet set from the network, or network time is off |
 | Services | `qlcplus-web` or `lighting-control` isn't running | `lighting-mcp` is installed but stopped |
 | Network | Wi-Fi signal under 25% | Under 45%, or not on Wi-Fi |
+| Snapshot | | No snapshot saved, or the show differs from every one of the last five |
 | Fixture walk | A fixture was marked as not responding | Not every fixture has been checked |
 
 Power, temperature, services and Wi-Fi are only measured on the Pi; on a
@@ -70,6 +73,30 @@ the **Self-test** panel further down the Diagnostics tab, with more detail:
   workspace's DMX addresses. It also lists files that were found unreadable
   earlier and moved aside (`*.corrupt-*` in `~/.qlcplus`), and, as
   information only, fixtures not placed on the Stage plan.
+
+The Self-test panel has three more rows:
+
+- **SD card, clock and snapshot.** The card check looks for card and
+  filesystem errors in the kernel log since boot, checks `/` isn't mounted
+  read-only (the kernel does that after card errors), and writes, reads
+  back and deletes a 4 KB file in `~/.qlcplus`. The clock check reads
+  `timedatectl`: the Pi 3 has no clock battery, so until it reaches the
+  internet after a cold boot, log and snapshot times are wrong. The
+  snapshot check compares the show's files, byte for byte, with the five
+  newest snapshots. After a restore, the show matches the restored snapshot
+  even though the automatic one made before the restore is newer.
+- **Version** shows what `scripts/deploy.sh` last put on the Pi (it writes
+  `control-server/.deployed.json`: `git describe`, commit, branch, time),
+  and the browser compares it with the latest GitHub release. The Pi never
+  goes to the internet for this. Set `RELEASES_REPO` in `.env` for a fork,
+  or to empty to skip the lookup. Uncommitted changes or a branch other
+  than main show as a warning.
+- **This device** runs only in the browser: whether it can keep the screen
+  on, start audio (the virtual rig's song), draw 3D, connect to the live
+  event stream, and how long the Pi takes to answer five requests. Run it
+  on the iPad you'll use for the show. The screen wake lock needs HTTPS
+  (the Tailscale `https://` address) and a tap; without it, show mode uses
+  a silent video instead.
 
 **Fixture walk:** press **Flash** on a fixture (it pulses, then goes back to
 its level), look at the stage, and mark **Works** or **Doesn't**. Results

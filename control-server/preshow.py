@@ -219,6 +219,13 @@ def check_response_times(times: dict | None) -> dict:
     return _check("response_times", "Response times", verdict["status"], verdict["detail"])
 
 
+def check_verdict(cid: str, label: str, verdict: dict | None) -> dict:
+    """A line from a {"status", "detail"} verdict (system_checks.py)."""
+    if not verdict:
+        return _check(cid, label, "skip", "Not checked")
+    return _check(cid, label, verdict.get("status") or "skip", verdict.get("detail") or "")
+
+
 def check_walk(fixtures: list, walk: dict) -> dict:
     """*fixtures*: [{id, name}]; *walk*: {fixture_id(str): "pass"|"fail"}."""
     if not fixtures:
@@ -235,7 +242,7 @@ def check_walk(fixtures: list, walk: dict) -> dict:
 def evaluate(facts: dict) -> dict:
     """The whole check. *facts* keys: health, fixtures, walk, power, temp_c,
     disk, services, wifi, addresses, power_events, qlc_web, readback, integrity,
-    response_times (missing ones are treated as unknown; the last three add
+    response_times, storage, clock, snapshot (missing ones are treated as unknown; the last three add
     their lines only when the key is present; readback None means "not run")."""
     health = facts.get("health") or {}
     fixtures = facts.get("fixtures") or []
@@ -250,8 +257,11 @@ def evaluate(facts: dict) -> dict:
         check_power(facts.get("power"), facts.get("power_events")),
         check_temperature(facts.get("temp_c")),
         check_disk(facts.get("disk")),
+        *([check_verdict("sd_card", "SD card", facts["storage"])] if "storage" in facts else []),
+        *([check_verdict("clock", "Clock", facts["clock"])] if "clock" in facts else []),
         check_services(facts.get("services")),
         check_wifi(facts.get("wifi"), facts.get("addresses") or []),
+        *([check_verdict("snapshot", "Snapshot", facts["snapshot"])] if "snapshot" in facts else []),
         check_walk(fixtures, facts.get("walk") or {}),
     ]
     failing = [c for c in checks if c["status"] == "fail"]

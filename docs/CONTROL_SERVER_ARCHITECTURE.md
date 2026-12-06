@@ -336,6 +336,8 @@ on the SlimPAR Pro W when asked for "soft warm light".
 | POST | `/api/preshow/walk` | Record a fixture walk result (`fixture_id`, `result`), or `{"reset": true}` |
 | POST | `/api/diagnostics/dmx_readback` | Write test levels to an unused channel, read QLC+'s output back, restore it (`probes.py`) |
 | GET | `/api/diagnostics/response_times` | QLC+ round trips and server pauses over 10 min; `?probe=N` (≤10) times N round trips first |
+| GET | `/api/diagnostics/system_checks` | SD card (kernel log, read-only root, a 4 KB save test), clock (`timedatectl`) and snapshot freshness (`system_checks.py`) |
+| GET | `/api/diagnostics/version` | What `deploy.sh` deployed (`.deployed.json`); `?latest=vX.Y.Z` compares it with a release |
 | GET | `/api/diagnostics/integrity` | Broken references and unreadable files across the show's stores (`integrity.py`, read-only) |
 | GET/POST | `/api/snapshots` | List / save show snapshots (`name`, `note`) |
 | POST | `/api/snapshots/upload` | Add a snapshot file (multipart `file`, up to 40 MB) |

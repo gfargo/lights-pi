@@ -128,3 +128,52 @@ class TestPreshowLines:
         report = _ok(client.get("/api/preshow"))
         assert not report["ready"]
         assert any(p.startswith("Show data: 1 problem") for p in report["problems"])
+
+
+class TestSystemChecks:
+    def test_storage_write_test_and_snapshot(self, client):
+        import app as app_module
+        d = _ok(client.get("/api/diagnostics/system_checks"))
+        assert d["storage"]["write_test"]["ok"] is True
+        assert not list(app_module.WORKSPACE_DIR.glob(".selftest-*"))
+        assert d["snapshot"]["status"] == "warn" and "No show snapshot" in d["snapshot"]["detail"]
+
+        _ok(client.post("/api/snapshots", json={"name": "Opening night"}))
+        d = _ok(client.get("/api/diagnostics/system_checks"))
+        assert d["snapshot"]["status"] == "ok" and "Opening night" in d["snapshot"]["detail"]
+
+        app_module.CUE_STACKS_FILE.write_text('{"stacks": [], "next_id": 2}')
+        d = _ok(client.get("/api/diagnostics/system_checks"))
+        assert d["snapshot"]["status"] == "warn" and d["snapshot"]["changed"] == ["Cue stacks"]
+
+    def test_snapshot_matches_an_older_one_after_restore(self, client, monkeypatch):
+        import app as app_module
+        _ok(client.post("/api/snapshots", json={"name": "Show"}))
+        app_module.CUE_STACKS_FILE.write_text('{"stacks": [], "next_id": 9}')
+        # The automatic snapshot a restore makes holds the edit; the show
+        # then matches the older "Show" again.
+        app_module._snapshot_save("Before restore", auto=True)
+        app_module.CUE_STACKS_FILE.unlink()
+        d = app_module._snapshot_check()
+        assert d["status"] == "ok" and d["matched"]["name"] == "Show"
+
+    def test_version_from_stamp(self, client, monkeypatch, tmp_path):
+        import app as app_module
+        stamp = tmp_path / ".deployed.json"
+        stamp.write_text('{"describe": "v2.27.0", "commit": "abc", "branch": "main", "deployed_at": 1}')
+        monkeypatch.setattr(app_module, "DEPLOY_STAMP_FILE", stamp)
+        d = _ok(client.get("/api/diagnostics/version?latest=v2.28.0"))
+        assert d["deployed"]["tag"] == "v2.27.0" and d["status"] == "warn"
+        assert d["releases_repo"]
+        assert _ok(client.get("/api/diagnostics/version?latest=v2.27.0"))["status"] == "ok"
+
+    def test_preshow_lines(self, client, monkeypatch):
+        import app as app_module
+        monkeypatch.setattr(app_module, "_healthz_status", lambda: ({
+            "dmx_device": "usb:0403:6001", "qlc_ws": True, "qlc_bridge_ok": True,
+            "workspace_loaded": True, "last_dmx_write_age_s": 1.0}, True))
+        monkeypatch.setattr(app_module, "_clock_check", lambda: {"status": "warn", "detail": "Not set"})
+        ids = {c["id"]: c for c in _ok(client.get("/api/preshow"))["checks"]}
+        assert ids["sd_card"]["status"] == "ok"
+        assert ids["clock"]["status"] == "warn"
+        assert ids["snapshot"]["status"] == "warn"
