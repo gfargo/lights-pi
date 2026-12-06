@@ -174,3 +174,16 @@ def test_changing_audio_file_drops_the_old_waveform(flask_client):
     _ok(client.patch(f"/api/cue_lists/{cl_id}", json={"audio_file": "encore.wav"}))
     assert not app_module._waveform_sidecar_path(cl_id).exists()
     assert _ok(client.get(f"/api/cue_lists/{cl_id}/waveform"))["peaks"] == []
+
+
+class TestActiveFastPath:
+    def test_nothing_playing_answers_without_reading_the_file(self, flask_client, monkeypatch):
+        client, _ = flask_client
+        import app as app_module
+
+        def boom():
+            raise AssertionError("read the cue list file with nothing playing")
+
+        monkeypatch.setattr(app_module, "_active_cue_lists", {})
+        monkeypatch.setattr(app_module, "_load_cue_lists", boom)
+        assert _ok(client.get("/api/cue_lists/active")) == {"active": []}
