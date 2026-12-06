@@ -80,7 +80,7 @@ for i in $(seq 1 60); do curl -s -o /dev/null --max-time 5 -w '%{http_code} ' ht
 PI_HOST=lights-test.local PI_USER=pi ./lightsctl.sh control-install
 ```
 
-Open `http://lights-test.local:5000`, go to **Diagnostics → Pi health**.
+Open `http://lights-test.local:5000`, go to **Check → Pi health**.
 
 **Pass:** a **QLC+** card showing `4.14.4` and "Connection fix included".
 

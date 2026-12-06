@@ -42,15 +42,17 @@ def check_qlc(health: dict, qlc_web: dict | None = None) -> dict:
         if qlc_web and qlc_web.get("wedged"):
             return _check("qlc_link", "QLC+ link", "fail",
                           "Not connected: QLC+ has stopped taking new connections. The server restarts it "
-                          "within a couple of minutes (the lights blink), or restart QLC+ from Diagnostics.")
-        return _check("qlc_link", "QLC+ link", "fail", "Not connected to QLC+. Restart QLC+ from Diagnostics.")
+                          "within a couple of minutes (the lights blink), or restart QLC+ now with "
+                          "./lightsctl.sh restart.")
+        return _check("qlc_link", "QLC+ link", "fail",
+                      "Not connected to QLC+. Restart QLC+ with ./lightsctl.sh restart.")
     if not health.get("qlc_bridge_ok", True):
         return _check("qlc_link", "QLC+ link", "fail",
                       "Connected but not answering. Restart the control server.")
     if qlc_web and qlc_web.get("wedged"):
         return _check("qlc_link", "QLC+ link", "warn",
                       "Connected, but QLC+ has stopped taking new connections, so a reconnect would fail. "
-                      "Restart QLC+ from Diagnostics before the show (the lights blink).")
+                      "Restart QLC+ with ./lightsctl.sh restart before the show (the lights blink).")
     return _check("qlc_link", "QLC+ link", "ok", "Connected and answering")
 
 
