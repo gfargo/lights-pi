@@ -1366,7 +1366,7 @@ def _look_fade(channel_values, fade_ms: int) -> bool:
     pairs = sorted(target.items())
     _note_audio_react_base(pairs)
     _note_cue_stack_external_write(pairs)
-    state = {"run": _look_state["run"], "overridden": set(), "fading": True}
+    state = {"run": _look_state["run"], "overridden": set(), "fading": True, "target": set(target)}
     _look_state = state
     _look_task = _qlc_submit(_run_look_fade_async(state, target, int(fade_ms)))
     return True
@@ -1384,18 +1384,25 @@ async def _run_look_fade_async(state: dict, target: dict, fade_ms: int) -> None:
             start, fade_ms = dict(target), 0
         t0 = loop.time()
         sent: dict = {}
+        beneath: set = set()   # channels whose level went under an effect, not out
         while _look_state is state:
             elapsed = (loop.time() - t0) * 1000
+            base = _fx_base  # one snapshot: the hub swaps the dict, never pops (#169)
+            # An effect stopped part-way through: its channels are ours again,
+            # so write them out even if the level hasn't moved since.
+            for ch in [ch for ch in beneath if ch not in base]:
+                beneath.discard(ch)
+                sent.pop(ch, None)
             frame = cue_stack.fade_frame(start, target, fade_ms, None, elapsed)
             changed = [(ch, v) for ch, v in sorted(frame.items())
                        if sent.get(ch) != v and ch not in state["overridden"]]
-            base = _fx_base  # one snapshot: the hub swaps the dict, never pops (#169)
             if base:
                 # Channels under a running effect: move the look beneath it.
                 under = [(ch, v) for ch, v in changed if ch in base]
                 for ch, v in under:
                     base[ch] = v
                 sent.update(under)
+                beneath.update(ch for ch, _ in under)
                 changed = [(ch, v) for ch, v in changed if ch not in base]
             if changed:
                 await _qlc_send_commands(_channel_commands(changed))
@@ -9241,6 +9248,12 @@ async def _run_cue_list_async(
             pos = cue_transport.position(clock, t)
             if clock["gen"] != gen:
                 gen = clock["gen"]
+                if pos > cue_transport.EPSILON_MS:
+                    # A jump or a start part-way in: the replay window opens at
+                    # the last base cue, so stops before it never fire. Stop
+                    # effects this point wouldn't have running (on the hub,
+                    # ahead of the replayed cues).
+                    _call_on_hub(_fx_reconcile, cue_transport.effects_at(ordered, pos))
                 for i in cue_transport.replay_indexes(ordered, pos):
                     fire(i)
                 nxt = cue_transport.next_index(ordered, pos)
@@ -9896,24 +9909,44 @@ def preview_cue_list(cl_id_or_name):
             return jsonify({"success": False, "error": "cues must be an array"}), 400
         cues, _ = _normalize_cues(body["cues"], check_refs=False)
 
+    # Show the rig what a run would have done by now, like a jump does: stop
+    # effects that would have been stopped, then replay from the last base
+    # cue with fades snapped. Applying only the latest cue left an effect
+    # started earlier running over the look (a stop just before a palette
+    # never fired).
+    ordered = sorted(cues, key=lambda c: c["at_ms"])
+    replay = [ordered[i] for i in cue_transport.replay_indexes(ordered, at_ms)]
+    if "cues" in body:
+        for cue in replay:
+            ref_err = _validate_cue_action(cue)
+            if ref_err:
+                return jsonify({"success": False, "error": ref_err, "at_ms": cue["at_ms"]}), 400
+    _fx_reconcile(cue_transport.effects_at(ordered, at_ms))
     cue = _cue_active_at(cues, at_ms)
     if cue is None:
         return jsonify({"success": True, "at_ms": at_ms, "applied": None})
-    if "cues" in body:
-        ref_err = _validate_cue_action(cue)
-        if ref_err:
-            return jsonify({"success": False, "error": ref_err, "at_ms": cue["at_ms"]}), 400
 
     try:
-        execute_lighting_action(
-            {"action": cue["action"], "parameters": cue["parameters"]},
-            target_groups=cue.get("groups"),
-        )
+        for step in replay:
+            execute_lighting_action(
+                {"action": step["action"], "parameters": _preview_params(step)},
+                target_groups=step.get("groups"),
+            )
     except Exception as e:
         log.warning("cue_preview_failed", cue_list_id=cl["id"], action=cue["action"], error=str(e))
         return jsonify({"success": False, "error": f"Failed to apply cue: {e}"}), 500
 
     return jsonify({"success": True, "at_ms": at_ms, "applied": _serialize_cue(cue)})
+
+
+def _preview_params(cue: dict) -> dict:
+    """A cue's parameters for a preview: scene and palette fades snap, so the
+    rig shows that moment straight away."""
+    params = dict(cue.get("parameters") or {})
+    if cue["action"] in ("apply_palette", "activate_scene"):
+        params.pop("fade", None)
+        params["fade_ms"] = 0
+    return params
 
 
 # ----------------------------------------------------------------------------
@@ -11887,12 +11920,37 @@ def _fx_stop(ref=None, *, restore: bool = True) -> list:
     # writing a fade's level into the old one, and a pop between its "is this
     # channel under an effect" check and its write would put the key back (#169).
     base = _fx_base
-    restore_values = [(ch, base.get(ch, 0)) for ch in freed]
+    # A look fade still running owns its channels: it carries on from the
+    # level it put beneath the effect. Restoring them here would count as a
+    # hand on the fader and the fade would let go of them, leaving the
+    # effect's colours on the lights.
+    look = _look_state
+    fading = (look.get("target", set()) - look["overridden"]) if look.get("fading") else set()
+    restore_values = [(ch, base.get(ch, 0)) for ch in freed if ch not in fading]
     _fx_base = {ch: v for ch, v in base.items() if ch not in set(freed)}
     if restore and restore_values:
         set_channel_values(restore_values)
     _emit("effects", {"running": sorted(_fx_running)})
     return [r["effect"]["name"] for r in stopping]
+
+
+def _fx_reconcile(expected: list) -> list:
+    """Stop running effects a cue list wouldn't have going at this point.
+
+    *expected* holds effect refs (names or ids) from
+    cue_transport.effects_at. Effects it names are left alone, so a jump
+    doesn't restart them; their start cue, if replayed, does that."""
+    running = [r["effect"] for r in _fx_running.values()]
+    keep = set()
+    for ref in expected:
+        effect = effects.find(running, ref)
+        if effect is not None:
+            keep.add(effect["id"])
+    stopped: list = []
+    for effect in running:
+        if effect["id"] not in keep:
+            stopped += _fx_stop(effect["id"])
+    return stopped
 
 
 def _note_effect_base(channel_values) -> None:

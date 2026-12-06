@@ -278,3 +278,58 @@ def test_list_colors_for_swatch_pickers(rig):
     assert by_name["Fade"]["swatch"] == ["#ff3000", "#0040ff"]
     assert by_name["Pals"]["swatch"] == ["#0028ff", "#00ff3c"]
     assert by_name["Wave"]["swatch"] == []
+
+
+def test_preview_stops_an_effect_a_stop_before_the_palette_would_have(rig):
+    # SW Review 7: effect on, stop it, palette a few ms later. Preview on the
+    # rig used to apply only the palette, so the effect kept running over it.
+    client, recorded, _, app_module = rig
+    _ok(client.post("/api/effects", json={"name": "Party", "type": "rainbow", "fixtures": [2]}))
+    _ok(client.post("/api/palettes", json={"name": "Playful", "kind": "look",
+                                            "values": {"2": 10, "3": 20, "4": 30}}))
+    cl_id = _ok(client.post("/api/cue_lists", json={"name": "Frog", "cues": [
+        {"at_ms": 1000, "action": "start_effect", "parameters": {"effect": "Party"}},
+        {"at_ms": 2000, "action": "stop_effect", "parameters": {"effect": "Party"}},
+        {"at_ms": 2005, "action": "apply_palette", "parameters": {"palette": "Playful", "fade_ms": 2000}},
+    ]}))["cue_list"]["id"]
+
+    _ok(client.post(f"/api/cue_lists/{cl_id}/preview", json={"at_ms": 1500}))
+    assert list(app_module._fx_running) == [1]
+
+    recorded.clear()
+    body = _ok(client.post(f"/api/cue_lists/{cl_id}/preview", json={"at_ms": 2500}))
+    assert body["applied"]["action"] == "apply_palette"
+    assert app_module._fx_running == {}
+    writes = _writes(recorded)
+    assert writes[2][-1] == 10 and writes[3][-1] == 20 and writes[4][-1] == 30   # snapped, not faded
+
+
+def test_preview_backwards_stops_an_effect_started_later(rig):
+    client, _, _, app_module = rig
+    _ok(client.post("/api/effects", json={"name": "Party", "type": "rainbow", "fixtures": [2]}))
+    cl_id = _ok(client.post("/api/cue_lists", json={"name": "Back", "cues": [
+        {"at_ms": 0, "action": "blackout"},
+        {"at_ms": 5000, "action": "start_effect", "parameters": {"effect": "Party"}},
+    ]}))["cue_list"]["id"]
+    _ok(client.post(f"/api/cue_lists/{cl_id}/preview", json={"at_ms": 6000}))
+    assert list(app_module._fx_running) == [1]
+    _ok(client.post(f"/api/cue_lists/{cl_id}/preview", json={"at_ms": 1000}))
+    assert app_module._fx_running == {}
+
+
+def test_stopping_an_effect_leaves_a_running_palette_fade_its_channels(rig):
+    # The stop's restore used to count as a hand on the fader, so the fade
+    # let go and the lights kept the effect's colours.
+    client, recorded, _, app_module = rig
+    _ok(client.post("/api/effects", json={"name": "Party", "type": "rainbow", "fixtures": [2], "start": True}))
+    assert set(app_module._fx_base) == {2, 3, 4}
+    fade = {"run": 1, "overridden": set(), "fading": True, "target": {2, 3, 4}}
+    app_module._look_state = fade
+    try:
+        recorded.clear()
+        _ok(client.post("/api/effects/stop"))
+        assert app_module._fx_running == {}
+        assert not ({2, 3, 4} & set(_writes(recorded)))      # no restore over the fade
+        assert fade["overridden"] == set()                    # the fade still owns them
+    finally:
+        app_module._look_state = {"run": 0, "overridden": set(), "fading": False}

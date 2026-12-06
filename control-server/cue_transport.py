@@ -79,6 +79,32 @@ def replay_indexes(cues: list, pos_ms: float) -> list:
     return picked[-MAX_REPLAY:]
 
 
+def effects_at(cues: list, pos_ms: float) -> list:
+    """Effect refs a run would have going at *pos_ms*, from every
+    start_effect / stop_effect at or before it (cues sorted by at_ms).
+
+    The replay window starts at the last base cue, so a stop that came
+    before it is never replayed; jumping or previewing uses this instead to
+    stop effects that shouldn't be running any more. A stop with no effect
+    (or "all") stops every effect."""
+    on: list = []
+    for cue in cues[:next_index(cues, pos_ms)]:
+        action = cue.get("action")
+        if action not in ("start_effect", "stop_effect"):
+            continue
+        params = cue.get("parameters") or {}
+        ref = params.get("effect") or params.get("name") or params.get("id")
+        key = str(ref).strip().lower() if ref not in (None, "") else ""
+        if action == "start_effect":
+            if key and key not in on:
+                on.append(key)
+        elif not key or key == "all":
+            on = []
+        elif key in on:
+            on.remove(key)
+    return on
+
+
 def due_indexes(cues: list, start: int, pos_ms: float) -> list:
     """Cues from *start* whose time has come."""
     out = []
