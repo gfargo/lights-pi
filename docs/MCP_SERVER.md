@@ -200,8 +200,8 @@ Decoding anything but WAV needs **ffmpeg on the Pi**. Provisioning
 install it; on a Pi set up before this, re-run `control-install` or
 `sudo apt install --no-install-recommends ffmpeg`. Without it, WAV still
 works and other formats get a 501 saying so. The decode runs
-inside the call, about 15–25 s for a 20-minute song on a Pi 3 (the Python
-bucketing alone measured 13.5 s), and yields to other requests every ~25 ms.
+inside the call: about 25 s for a 20-minute MP3 on a Pi 3, yielding to
+other requests between chunks (25 ms of work each at p99, 42 ms at most).
 One song decodes at a time; a second attach gets 409 until it finishes. The
 MCP call waits up to 15 minutes. While it runs, the bucketing shares the CPU
 with the live cue runner, so attach songs while building a show rather than

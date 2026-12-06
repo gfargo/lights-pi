@@ -30,7 +30,7 @@ TARGET_BUCKETS = 15000       # the browser's TL.WAVE_MAX_BUCKETS
 MIN_RESOLUTION_MS = 50       # the browser never goes finer than this
 FFMPEG_RATE = 8000           # Hz; plenty for 10 ms buckets, cheap on a Pi 3
 WAV_TARGET_RATE = 8000       # WAV samples are strided down to about this rate
-CHUNK_BYTES = 32 * 1024         # about 25 ms of bucketing on a Pi 3 between yields
+CHUNK_BYTES = 16 * 1024         # Pi 3: p99 25 ms of bucketing between yields
 
 
 class DecodeError(Exception):

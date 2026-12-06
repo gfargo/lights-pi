@@ -10021,7 +10021,7 @@ def delete_cue_list_waveform(cl_id_or_name):
 #
 # The decode runs inside the request, not as a background job: ffmpeg's
 # output is read through eventlet's green pipe and the bucketing yields to
-# the hub between 32 KB chunks (about 25 ms each on a Pi 3), so other requests keep being served while it
+# the hub between 16 KB chunks (p99 25 ms each on a Pi 3), so other requests keep being served while it
 # runs. One decode at a time; a second attach gets 409 until the first ends.
 CUE_AUDIO_BASE64_MAX_BYTES = int(float(os.environ.get("CUE_AUDIO_BASE64_MAX_MB", "10")) * 1024 * 1024)
 CUE_AUDIO_DECODE_TIMEOUT_S = float(os.environ.get("CUE_AUDIO_DECODE_TIMEOUT_S", "600"))
