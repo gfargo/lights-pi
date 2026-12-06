@@ -4028,41 +4028,55 @@
 
         /* ── Sub-view in the URL (static/js/view_url.js) ──
            ?tab=cuelists&timeline=12 / &stack=3 while a timeline or cue stack
-           is open. Opening one pushes a history entry, so Back closes it;
-           a refresh reopens it. Built from what's open (tl / stk), never
-           tracked separately. */
+           is open, and &look=palette:<name> / scene:<name> while the look
+           editor drawer is (on any tab). Opening one pushes a history entry,
+           so Back closes it; a refresh reopens it. Built from what's open
+           (tl / stk / lookEdTarget), never tracked separately. */
         function viewOpenSub() {
             if (typeof tl !== 'undefined' && tl) return { kind: 'timeline', id: tl.id };
             if (typeof stk !== 'undefined' && stk) return { kind: 'stack', id: stk.id };
             return null;
         }
+        function viewOpenLook() {
+            return typeof lookEdTarget !== 'undefined' && lookEdTarget ? { ...lookEdTarget } : null;
+        }
+        function viewUrlFor(view) {
+            return location.pathname + ViewUrl.build(location.search, view) + location.hash;
+        }
 
         let viewPopBusy = false;   // following Back / Forward
         // mode: 'replace' (default), 'push' (a new Back step) or 'none'.
+        // what: whose opening a push records ('sub' or 'look'), so that
+        // closing it from its own button can go Back over the entry.
         // While Back / Forward is being followed the URL is already right.
-        function viewUrlSync(mode = 'replace', { force = false } = {}) {
+        function viewUrlSync(mode = 'replace', { force = false, what = 'sub' } = {}) {
             if (mode === 'none' || !window.ViewUrl || (viewPopBusy && !force)) return;
             try {
-                const search = ViewUrl.build(location.search, { tab: currentTab, sub: viewOpenSub() });
-                if (search === location.search) return;
-                const url = location.pathname + search + location.hash;
-                if (mode === 'push') history.pushState({ lpSub: true }, '', url);
+                const url = viewUrlFor({ tab: currentTab, sub: viewOpenSub(), look: viewOpenLook() });
+                if (url === location.pathname + location.search + location.hash) return;
+                if (mode === 'push') history.pushState({ lpPush: what }, '', url);
                 else history.replaceState(history.state, '', url);
             } catch (e) { /* old browsers — silently skip */ }
         }
 
-        // After a sub-view closes from its own button: go Back over the entry
-        // its opening pushed, so Back doesn't land on the same list twice.
-        function viewUrlClosed(mode) {
-            if (mode === 'none') return;
-            if (history.state && history.state.lpSub) {
-                const sub = window.ViewUrl && ViewUrl.parse(location.search, VALID_TABS).sub;
-                if (sub) { history.back(); return; }
+        // After a sub-view or the drawer closes from its own button: go Back
+        // over the entry its opening pushed, so Back doesn't land on the same
+        // view twice. When that entry isn't the current one (the drawer was
+        // opened on top of the timeline being closed), rewrite this entry
+        // instead and stop treating it as anyone's.
+        function viewUrlClosed(mode, what = 'sub') {
+            if (mode === 'none' || !window.ViewUrl) return;
+            if (history.state && history.state.lpPush === what) {
+                const want = ViewUrl.parse(location.search, VALID_TABS);
+                if (what === 'sub' ? want.sub : want.look) { history.back(); return; }
             }
-            viewUrlSync('replace');
+            try {
+                history.replaceState(null, '', viewUrlFor({ tab: currentTab, sub: viewOpenSub(), look: viewOpenLook() }));
+            } catch (e) { /* old browsers — silently skip */ }
         }
 
-        // Back / Forward: open or close sub-views to match the URL.
+        // Back / Forward: open or close the sub-view, then the drawer, to
+        // match the URL.
         window.addEventListener('popstate', async () => {
             if (!window.ViewUrl || viewPopBusy) return;
             const want = ViewUrl.parse(location.search, VALID_TABS);
@@ -4070,19 +4084,38 @@
             try {
                 if (want.tab && want.tab !== currentTab) switchTab(want.tab);
                 const step = ViewUrl.transition(viewOpenSub(), want.sub);
-                if (!step.close && !step.open) return;
                 if (step.close) {
                     const open = viewOpenSub();
                     const closed = open.kind === 'timeline' ? closeTimeline({ url: 'none' }) : closeCueStack({ url: 'none' });
                     if (!closed) {
                         // Kept open (unsaved changes): put its entry back.
-                        history.pushState({ lpSub: true }, '', location.pathname + ViewUrl.build(location.search, { tab: 'cuelists', sub: open }) + location.hash);
+                        history.pushState({ lpPush: 'sub' }, '', viewUrlFor({ tab: 'cuelists', sub: open, look: viewOpenLook() }));
                         return;
                     }
                 }
                 if (step.open) await viewOpenFromUrl(step.open, 'none');
+                const lookStep = ViewUrl.lookTransition(viewOpenLook(), want.look);
+                if (lookStep.close) {
+                    const open = viewOpenLook();
+                    if (!lookEdClose({ url: 'none' })) {
+                        history.pushState({ lpPush: 'look' }, '', viewUrlFor({ tab: currentTab, sub: viewOpenSub(), look: open }));
+                        return;
+                    }
+                }
+                if (lookStep.open) await viewOpenLookFromUrl(lookStep.open, 'none');
             } finally { viewPopBusy = false; }
         });
+
+        // Open the look editor drawer on the palette or scene a URL names; one
+        // that's gone closes the drawer, says so, and drops it from the URL.
+        async function viewOpenLookFromUrl(look, mode = 'replace') {
+            const ok = await lookEdOpen(look.kind, look.name, { url: mode, quiet: true });
+            if (!ok) {
+                toast(`The ${look.kind} “${look.name}” isn’t there any more, so its levels can’t be edited.`, 'info');
+                viewUrlSync('replace', { force: true });
+            }
+            return ok;
+        }
 
         // Open the sub-view a URL names. A timeline or stack that's gone
         // falls back to the list, says so, and drops it from the URL.
@@ -8823,8 +8856,19 @@
 
         function lookEdAbs(f, offset) { return f.universe * 512 + f.address + offset + 1; }
 
-        async function lookEdOpen(kind, name) {
-            if (lookEd && lookEd.dirty() && !confirm(`Discard your changes to ${lookEd.name}?`)) return;
+        // What the drawer is open on, from the moment it opens (lookEd is
+        // only set once the levels have loaded); the URL's &look= follows it.
+        let lookEdTarget = null;
+
+        // opts.url: how the URL follows: 'push' a Back step (the default when
+        // the drawer is closed), 'replace' (the default when it's already
+        // open on another look) or 'none'. opts.quiet: a look that won't load
+        // closes the drawer instead of showing the error in it. True when open.
+        async function lookEdOpen(kind, name, { url, quiet = false } = {}) {
+            if (lookEd && lookEd.dirty() && !confirm(`Discard your changes to ${lookEd.name}?`)) return false;
+            if (url === undefined) url = lookEdTarget ? 'replace' : 'push';
+            lookEdTarget = { kind, name };
+            viewUrlSync(url, { what: 'look' });
             const drawer = document.getElementById('lookEd');
             drawer.hidden = false;
             requestAnimationFrame(() => drawer.classList.add('open'));
@@ -8855,17 +8899,26 @@
                 lookEdRender();
                 if (lookEdLive()) lookEdPush();
                 swLiveRefresh(lookEdLive() ? 400 : 0);   // after the push lands on the rig
+                return true;
             } catch (e) {
+                if (quiet) { lookEd = null; lookEdClose({ url: 'none' }); return false; }
                 document.getElementById('lookEdBody').innerHTML = `<p class="tl-ask-error" role="alert">Couldn't load ${escHtml(name)}: ${escHtml(e.message)}</p>`;
+                return false;
             }
         }
 
-        function lookEdClose() {
-            if (lookEd && lookEd.dirty() && !confirm(`Discard your changes to ${lookEd.name}?`)) return;
+        // opts.url: 'back' (default: undo the entry opening pushed) or 'none'.
+        // Returns false when the user keeps it open (unsaved changes).
+        function lookEdClose({ url = 'back' } = {}) {
+            if (lookEd && lookEd.dirty() && !confirm(`Discard your changes to ${lookEd.name}?`)) return false;
             const drawer = document.getElementById('lookEd');
             drawer.classList.remove('open');
             setTimeout(() => { if (!drawer.classList.contains('open')) drawer.hidden = true; }, 300);
             lookEd = null;
+            const wasOpen = !!lookEdTarget;
+            lookEdTarget = null;
+            if (wasOpen) viewUrlClosed(url, 'look');
+            return true;
         }
 
         function lookEdLive() { try { return localStorage.getItem('lookEdLive') === '1'; } catch (e) { return false; } }
@@ -14324,11 +14377,13 @@
             // active tab (Quick Commands) is set in the HTML, so we only
             // need to switch when the URL asks for something else.
             // A timeline or cue stack in the URL (&timeline=12, &stack=3) opens
-            // again on top of the Show tab.
+            // again on top of the Show tab; &look= reopens the level editor.
             try {
                 const want = ViewUrl.parse(window.location.search, VALID_TABS);
                 if (want.tab && want.tab !== 'ai') switchTab(want.tab);
-                if (want.sub) viewOpenFromUrl(want.sub, 'replace');
+                // The look editor drawer (&look=) opens after it, on top.
+                (want.sub ? viewOpenFromUrl(want.sub, 'replace') : Promise.resolve())
+                    .then(() => { if (want.look) viewOpenLookFromUrl(want.look, 'replace'); });
             } catch (e) { /* malformed URL — leave default */ }
         })();
     </script>

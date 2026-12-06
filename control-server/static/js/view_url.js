@@ -6,6 +6,8 @@
  *   ?tab=cuelists                  the Show tab's lists
  *   ?tab=cuelists&timeline=12      timeline (cue list) 12 open in its editor
  *   ?tab=cuelists&stack=3          cue stack 3 open in its editor
+ *   &look=palette:SW%20Red         the look editor drawer open on a palette
+ *   &look=scene:Lights%20ON        ... or on a scene (any tab: it's a drawer)
  *
  * Old links (?tab=<name> alone) mean what they always did. A sub-view
  * without a tab implies the tab it lives on. Other query parameters are
@@ -27,6 +29,23 @@
         stack: { key: 'stack', tab: 'cuelists' },
     };
     const KINDS = Object.keys(SUB_VIEWS);
+    const LOOK_KINDS = ['palette', 'scene'];
+    const LOOK_NAME_MAX = 200;
+
+    /* "palette:SW Red" → { kind: 'palette', name: 'SW Red' }, or null. */
+    function parseLook(text) {
+        const s = String(text == null ? '' : text);
+        const i = s.indexOf(':');
+        if (i < 0) return null;
+        const kind = s.slice(0, i), name = s.slice(i + 1).trim();
+        if (LOOK_KINDS.indexOf(kind) === -1 || !name || name.length > LOOK_NAME_MAX) return null;
+        return { kind, name };
+    }
+
+    function lookText(look) {
+        const l = look && parseLook(`${look.kind}:${look.name}`);
+        return l ? `${l.kind}:${l.name}` : null;
+    }
 
     function toParams(search) {
         if (search && typeof search === 'object' && typeof search.get === 'function') return new URLSearchParams(search.toString());
@@ -42,10 +61,10 @@
     }
 
     /*
-     * { tab, sub } from a query string. tab is null when missing or not in
-     * validTabs (when given); sub is { kind, id } or null. With two sub-view
-     * keys the first in KINDS order wins. A sub-view on a tab other than its
-     * own is ignored.
+     * { tab, sub, look } from a query string. tab is null when missing or
+     * not in validTabs (when given); sub is { kind, id } or null. With two
+     * sub-view keys the first in KINDS order wins. A sub-view on a tab other
+     * than its own is ignored. look is { kind, name } or null, on any tab.
      */
     function parse(search, validTabs) {
         const p = toParams(search);
@@ -61,24 +80,28 @@
             if (tab == null) tab = home;
             else if (tab !== home) sub = null;
         }
-        return { tab: tab || null, sub };
+        return { tab: tab || null, sub, look: parseLook(p.get('look')) };
     }
 
     /*
      * The query string (with its leading "?", or "" when empty) for
-     * view = { tab, sub }, keeping every unrelated parameter in *search*.
-     * The sub-view is written only when tab is the tab it lives on.
+     * view = { tab, sub, look }, keeping every unrelated parameter in
+     * *search*. The sub-view is written only when tab is the tab it lives on.
      */
     function build(search, view) {
         const p = toParams(search);
         const v = view || {};
         for (const kind of KINDS) p.delete(SUB_VIEWS[kind].key);
+        p.delete('look');
         if (v.tab) p.set('tab', v.tab);
         const sub = v.sub;
         if (sub && SUB_VIEWS[sub.kind] && parseId(sub.id) != null && (!v.tab || v.tab === SUB_VIEWS[sub.kind].tab)) {
             p.set(SUB_VIEWS[sub.kind].key, String(parseId(sub.id)));
         }
-        const s = p.toString();
+        const look = lookText(v.look);
+        if (look) p.set('look', look);
+        // Names keep spaces readable as %20 rather than +.
+        const s = p.toString().replace(/\+/g, '%20');
         return s ? '?' + s : '';
     }
 
@@ -97,5 +120,16 @@
         return { close: !!openSub, open: urlSub ? { kind: urlSub.kind, id: Number(urlSub.id) } : null };
     }
 
-    return { SUB_VIEWS, parse, build, parseId, sameSub, transition };
+    function sameLook(a, b) {
+        if (!a || !b) return !a && !b;
+        return a.kind === b.kind && a.name === b.name;
+    }
+
+    /* The look drawer's version of transition: { close, open: { kind, name } | null }. */
+    function lookTransition(openLook, urlLook) {
+        if (sameLook(openLook, urlLook)) return { close: false, open: null };
+        return { close: !!openLook, open: urlLook ? { kind: urlLook.kind, name: urlLook.name } : null };
+    }
+
+    return { SUB_VIEWS, LOOK_KINDS, parse, build, parseId, parseLook, sameSub, sameLook, transition, lookTransition };
 });
