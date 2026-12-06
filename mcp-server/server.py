@@ -354,6 +354,10 @@ def create_cue_list(
         "action": "start_effect", "parameters": {"effect": "Sea drift"}
         "action": "stop_effect",  "parameters": {"effect": "Sea drift"}   # no effect: stop all
         "action": "apply_palette", "parameters": {"palette": "Warm wash", "fade": "2s"}
+        "action": "audio_react", "parameters": {"effect": "flash", "react_to": "kick",
+                                                "decay_ms": 150, "groups": ["Pars"]}
+                                                # same settings as enable_audio_react
+        "action": "audio_react_stop"            # stop it and put the look underneath back
 
       Optional:
         "groups": ["key-lights"]                # restrict to these groups
@@ -496,7 +500,14 @@ def create_cue_stack(name: str, cues: list[dict] | None = None, description: str
                "delay": "0s",                # optional: wait after GO before fading
                "follow": "2s",               # optional: auto-GO the next cue this long after
                "effects_start": ["Sea drift"],   # optional: start saved effects on GO
-               "effects_stop": ["Front wave"]}   # optional: stop some, or "all"
+               "effects_stop": ["Front wave"],   # optional: stop some, or "all"
+               "audio_react": {"effect": "flash", "react_to": "kick", "decay_ms": 150,
+                               "groups": ["Pars"]},  # optional: start audio react on GO
+               "audio_react_stop": true}         # optional: stop audio react on GO
+    "audio_react" takes the same settings as enable_audio_react (effect
+    "flash", "amplitude" or "spectrum"; react_to, decay_ms, groups, bands) and
+    turns the microphone on if it's off. The cue's look becomes the look the
+    flash falls back to.
     Instead of "scene"/"look", "palette": "Warm wash" or "palettes": [...]
     layers saved palettes (read at GO time, so editing one updates the cue).
     Numbers can have decimals (2.5) to slot cues in between.

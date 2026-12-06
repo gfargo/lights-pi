@@ -186,3 +186,43 @@ class TestFromCueList:
 
     def test_empty(self):
         assert cs.from_cue_list([], self._fmt) == ([], [])
+
+
+class TestAudioReact:
+    def test_start_and_stop_fields(self):
+        cue, err = cs.normalize_cue(_cue(1, audio_react={"effect": "flash", "react_to": "kick", "decay_ms": 150,
+                                                          "groups": ["Pars"]}, audio_react_stop=True), _ms)
+        assert err is None
+        assert cue["audio_react"] == {"effect": "flash", "react_to": "kick", "decay_ms": 150, "groups": ["Pars"]}
+        assert cue["audio_react_stop"] is True
+        cue, _ = cs.normalize_cue(_cue(1, audio_react={"react_to": "snare"}), _ms)
+        assert cue["audio_react"]["effect"] == "flash" and cue["audio_react"]["decay_ms"] == 250
+        cue, _ = cs.normalize_cue(_cue(1, audio_react=None, audio_react_stop=False), _ms)
+        assert "audio_react" not in cue and "audio_react_stop" not in cue
+
+    @pytest.mark.parametrize("raw, fragment", [
+        ({"audio_react": {"effect": "strobe"}}, "audio_react: effect must be one of"),
+        ({"audio_react": {"effect": None}}, "audio_react: effect must be one of"),
+        ({"audio_react": "flash"}, "audio_react: audio react settings must be an object"),
+        ({"audio_react": {"effect": "flash", "react_to": "hat"}}, "react_to must be one of"),
+        ({"audio_react_stop": "yes"}, "audio_react_stop must be true or false"),
+    ])
+    def test_rejections(self, raw, fragment):
+        _cue_out, err = cs.normalize_cue(_cue(1, **raw), _ms)
+        assert err and fragment in err, err
+
+    def test_timeline_audio_react_rides_on_the_cue(self):
+        cues = [
+            {"at_ms": 0, "action": "activate_scene", "parameters": {"scene": "Blue"}},
+            {"at_ms": 0, "action": "audio_react", "parameters": {"effect": "flash", "react_to": "kick"},
+             "groups": ["Pars"]},
+            {"at_ms": 5000, "action": "activate_scene", "parameters": {"scene": "Red"}},
+            {"at_ms": 5000, "action": "audio_react_stop", "parameters": {}},
+            {"at_ms": 9000, "action": "audio_react", "parameters": {"effect": "amplitude"}},
+        ]
+        out, notes = cs.from_cue_list(cues, lambda ms: f"0:{ms // 1000:02d}")
+        assert out[0]["audio_react"] == {"effect": "flash", "react_to": "kick", "decay_ms": 250, "groups": ["Pars"]}
+        assert out[1]["audio_react_stop"] is True
+        assert len(notes) == 1 and "audio react" in notes[0]
+        stack, errors = cs.normalize_cues(out, _ms)
+        assert not errors and stack[0]["audio_react"]["react_to"] == "kick"

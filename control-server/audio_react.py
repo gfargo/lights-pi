@@ -100,6 +100,88 @@ def hit_matches(react_to: str | None, kind: str | None) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# Settings
+# ---------------------------------------------------------------------------
+
+DEFAULT_DECAY_MS = 250
+
+
+def parse_settings(body: dict, require_effect: bool = False):
+    """Validate effect settings. Returns (settings, error).
+
+    Used by /api/audio/enable and by cues that start the effect. ``effect``
+    is "flash", "amplitude", "spectrum" or null (no effect). For older
+    callers, ``react_to`` alone means the flash effect. ``bands`` (spectrum
+    only) maps "low" / "mid" / "high" to group names or fixture IDs; without
+    it the fixtures are split automatically. With *require_effect*, a null
+    effect is an error (a cue that only stops the effect says so instead).
+    """
+    if not isinstance(body, dict):
+        return None, "audio react settings must be an object like {\"effect\": \"flash\", \"react_to\": \"kick\"}"
+    effect = body.get("effect")
+    react_to = body.get("react_to")
+    if effect is None and react_to:
+        effect = "flash"
+    if effect in ("", "off", "none"):
+        effect = None
+    if effect is not None and effect not in EFFECTS:
+        return None, f"effect must be one of: {', '.join(EFFECTS)}, or null"
+    if effect is None and require_effect:
+        return None, f"effect must be one of: {', '.join(EFFECTS)}"
+    react_to = react_to or "any"
+    if react_to not in REACT_TO:
+        return None, f"react_to must be one of: {', '.join(REACT_TO)}"
+    decay = body.get("decay_ms", DEFAULT_DECAY_MS)
+    if isinstance(decay, bool):
+        return None, "decay_ms must be a number"
+    try:
+        decay_ms = int(decay)
+    except (TypeError, ValueError):
+        return None, "decay_ms must be a number"
+    decay_ms = max(50, min(2000, decay_ms))
+    groups = [g for g in (body.get("groups") or []) if isinstance(g, str)] or None
+    bands, err = parse_bands(body.get("bands"))
+    if err:
+        return None, err
+    return {"effect": effect, "react_to": react_to, "decay_ms": decay_ms,
+            "groups": groups, "bands": bands}, None
+
+
+def parse_bands(raw):
+    """Validate a spectrum ``bands`` mapping. Returns (mapping or None, error)."""
+    if raw in (None, {}, ""):
+        return None, None
+    if not isinstance(raw, dict):
+        return None, "bands must be an object like {\"low\": [\"left\"], \"high\": [3, 4]}"
+    unknown = sorted(set(raw) - set(BANDS))
+    if unknown:
+        return None, f"bands keys must be {', '.join(BANDS)}; got {', '.join(unknown)}"
+    clean = {}
+    for band, targets in raw.items():
+        if not isinstance(targets, list) or not all(
+            isinstance(x, str) or (isinstance(x, int) and not isinstance(x, bool)) for x in targets
+        ):
+            return None, f"bands.{band} must be a list of group names or fixture IDs"
+        if targets:
+            clean[band] = list(targets)
+    return (clean or None), None
+
+
+def describe(settings: dict | None) -> str:
+    """Short words for a cue row: "flash on kick", "spectrum", "amplitude"."""
+    if not settings:
+        return ""
+    effect = settings.get("effect") or "flash"
+    words = effect
+    if effect == "flash":
+        react_to = settings.get("react_to") or "any"
+        words += " on every hit" if react_to == "any" else f" on {react_to}"
+    if settings.get("groups"):
+        words += f" ({', '.join(settings['groups'])})"
+    return words
+
+
+# ---------------------------------------------------------------------------
 # Loudness
 # ---------------------------------------------------------------------------
 

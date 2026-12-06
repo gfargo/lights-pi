@@ -3692,6 +3692,19 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
         stopped = _fx_stop(ref if ref not in (None, "", "all") else None)
         return {"success": True, "output": f"Stopped {', '.join(stopped) or 'nothing'}", "error": ""}
 
+    elif action == "audio_react":
+        err = _cue_audio_react({**params, "groups": params.get("groups") or target_groups or None})
+        if err:
+            return {"success": False, "output": "", "error": err}
+        return {"success": True, "output": f"Audio react: {audio_react.describe(_audio_react_state())}",
+                "error": ""}
+
+    elif action == "audio_react_stop":
+        running = _audio_react is not None
+        _stop_audio_react()
+        return {"success": True, "output": "Stopped audio react" if running else "Audio react wasn't on",
+                "error": ""}
+
     else:
         return {
             "success": False,
@@ -8485,6 +8498,10 @@ def _validate_cue_action(cue: dict) -> str | None:
         ref = params.get("effect") or params.get("name") or params.get("id")
         if effects.find(_load_effects()["effects"], ref) is None:
             return f"Effect not found: {ref!r}"
+    elif action == "audio_react":
+        _settings, err = audio_react.parse_settings(params, require_effect=True)
+        if err:
+            return f"audio_react: {err}"
     return None
 
 
@@ -9247,6 +9264,8 @@ PREVIEW_DEFAULT_STEP_MS = 100
 PREVIEW_DEFAULT_TAIL_MS = 5000            # shown after the last cue
 PREVIEW_DEFAULT_HEIGHT_M = 3.0            # fixtures hang this high in 3D unless set
 PREVIEW_UNSIMULATED = {
+    "audio_react": "follows the live microphone, so the preview can't show it",
+    "audio_react_stop": "stops audio react, which the preview doesn't show",
     "generate_scene": "makes a new scene with the AI when it fires, so there's nothing to show yet",
     "apply_template": "builds its scene with lightsctl when it fires, so there's nothing to show yet",
 }
@@ -10227,10 +10246,12 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
             frame = cue_stack.fade_frame(start, target, cue["fade_ms"], cue["fade_out_ms"], elapsed)
             changed = [(ch, v) for ch, v in frame.items()
                        if sent.get(ch) != v and ch not in rt["overridden"]]
-            base = _fx_base  # one snapshot: the hub swaps the dict, never pops (#169)
-            if base:
-                # Channels under a running effect: change the look beneath it
-                # (a single-key dict write) and let the effect draw them.
+            for base in (_fx_base, (_audio_react or {}).get("base")):
+                # One snapshot each: the hub swaps these dicts, never pops (#169).
+                if not base:
+                    continue
+                # Channels under a running effect or audio react: change the
+                # look beneath it (a single-key dict write) and let it draw them.
                 under = [(ch, v) for ch, v in changed if ch in base]
                 for ch, v in under:
                     base[ch] = v
@@ -10336,6 +10357,14 @@ def _cue_stack_effects(cue: dict) -> None:
             _fx_start(ref)
         except EffectError as e:
             print(f"[cue-stack] cue {cue.get('number')}: {e}")
+    # Audio react (stop, then start, as effects): the look underneath comes
+    # back before the cue fades to its own.
+    if cue.get("audio_react_stop") and _audio_react:
+        _stop_audio_react()
+    if cue.get("audio_react"):
+        err = _cue_audio_react(cue["audio_react"])
+        if err:
+            print(f"[cue-stack] cue {cue.get('number')}: audio react: {err}")
 
 
 def _cue_stack_release() -> dict:
@@ -12107,7 +12136,7 @@ def restore_snapshot(file):
 # mid-show becomes what the flash fades back to, and what disable restores.
 
 AUDIO_REACT_FRAME_S = 0.03          # ~33 frames a second
-AUDIO_REACT_DEFAULT_DECAY_MS = 250
+AUDIO_REACT_DEFAULT_DECAY_MS = audio_react.DEFAULT_DECAY_MS
 _audio_react: dict | None = None
 _audio_react_task = None
 
@@ -12128,55 +12157,8 @@ def _note_audio_react_base(channel_values) -> None:
 
 
 def _audio_react_config(body: dict):
-    """Validate an enable body's effect settings. Returns (settings, error).
-
-    ``effect`` is "flash", "amplitude", "spectrum" or null (no effect). For
-    older callers, ``react_to`` alone means the flash effect. ``bands``
-    (spectrum only) maps "low" / "mid" / "high" to group names or fixture
-    IDs; without it the fixtures are split automatically.
-    """
-    effect = body.get("effect")
-    react_to = body.get("react_to")
-    if effect is None and react_to:
-        effect = "flash"
-    if effect in ("", "off", "none"):
-        effect = None
-    if effect is not None and effect not in audio_react.EFFECTS:
-        return None, f"effect must be one of: {', '.join(audio_react.EFFECTS)}, or null"
-    react_to = react_to or "any"
-    if react_to not in audio_react.REACT_TO:
-        return None, f"react_to must be one of: {', '.join(audio_react.REACT_TO)}"
-    try:
-        decay_ms = int(body.get("decay_ms", AUDIO_REACT_DEFAULT_DECAY_MS))
-    except (TypeError, ValueError):
-        return None, "decay_ms must be a number"
-    decay_ms = max(50, min(2000, decay_ms))
-    groups = [g for g in (body.get("groups") or []) if isinstance(g, str)] or None
-    bands, err = _audio_bands_config(body.get("bands"))
-    if err:
-        return None, err
-    return {"effect": effect, "react_to": react_to, "decay_ms": decay_ms,
-            "groups": groups, "bands": bands}, None
-
-
-def _audio_bands_config(raw):
-    """Validate a spectrum ``bands`` mapping. Returns (mapping or None, error)."""
-    if raw in (None, {}, ""):
-        return None, None
-    if not isinstance(raw, dict):
-        return None, "bands must be an object like {\"low\": [\"left\"], \"high\": [3, 4]}"
-    unknown = sorted(set(raw) - set(audio_react.BANDS))
-    if unknown:
-        return None, f"bands keys must be {', '.join(audio_react.BANDS)}; got {', '.join(unknown)}"
-    clean = {}
-    for band, targets in raw.items():
-        if not isinstance(targets, list) or not all(
-            isinstance(x, str) or (isinstance(x, int) and not isinstance(x, bool)) for x in targets
-        ):
-            return None, f"bands.{band} must be a list of group names or fixture IDs"
-        if targets:
-            clean[band] = list(targets)
-    return (clean or None), None
+    """Validate an enable body's effect settings: see audio_react.parse_settings."""
+    return audio_react.parse_settings(body)
 
 
 def _spectrum_band_of(fixtures: list, bands) -> dict:
@@ -12447,6 +12429,38 @@ def get_audio_state():
     return jsonify({**_audio_engine.get_state(), "react": _audio_react_state()})
 
 
+AUDIO_UNAVAILABLE = ("Audio engine unavailable — install aubio, sounddevice, and numpy on the Pi. "
+                     "See scripts/provisioning/setup.sh for the apt packages.")
+
+
+def _audio_capture_on(device=None, sensitivity=None) -> bool:
+    """Start capture unless it is already running. Capture restarts only when
+    *device* or *sensitivity* is given. False when the engine can't run."""
+    # Wire SocketIO subscriber (idempotent)
+    _audio_engine.unsubscribe(_audio_socketio_subscriber)
+    _audio_engine.subscribe(_audio_socketio_subscriber)
+    if _audio_engine.get_state()["enabled"] and device is None and sensitivity is None:
+        return True
+    return bool(_audio_engine.start(device=device, sensitivity=sensitivity))
+
+
+def _cue_audio_react(settings: dict) -> str | None:
+    """Start audio-reactive lighting from a cue (stack or timeline), turning
+    capture on first with the last device and sensitivity. Returns an error,
+    or None once the effect is running. *settings* may be a stored cue's
+    (keys left out when empty); they're checked and completed here."""
+    settings, err = audio_react.parse_settings(settings, require_effect=True)
+    if err:
+        return err
+    if not _audio_capture_on():
+        return AUDIO_UNAVAILABLE
+    try:
+        _start_audio_react(settings)
+    except AudioReactTargetError as exc:
+        return str(exc)
+    return None
+
+
 @app.route("/api/audio/enable", methods=["POST"])
 def enable_audio():
     """Start the audio engine and, optionally, an effect.
@@ -12471,27 +12485,8 @@ def enable_audio():
     settings, err = _audio_react_config(body)
     if err:
         return jsonify({"success": False, "error": err}), 400
-    device = body.get("device")
-    sensitivity = body.get("sensitivity")
-
-    # Wire SocketIO subscriber (idempotent)
-    _audio_engine.unsubscribe(_audio_socketio_subscriber)
-    _audio_engine.subscribe(_audio_socketio_subscriber)
-
-    running = _audio_engine.get_state()["enabled"]
-    if running and device is None and sensitivity is None:
-        ok = True
-    else:
-        ok = _audio_engine.start(device=device, sensitivity=sensitivity)
-    if not ok:
-        return jsonify({
-            "success": False,
-            "error": (
-                "Audio engine unavailable — install aubio, sounddevice, and numpy on the Pi. "
-                "See scripts/provisioning/setup.sh for the apt packages."
-            ),
-            "available": False,
-        }), 503
+    if not _audio_capture_on(body.get("device"), body.get("sensitivity")):
+        return jsonify({"success": False, "error": AUDIO_UNAVAILABLE, "available": False}), 503
 
     if settings["effect"]:
         try:

@@ -334,3 +334,73 @@ class TestFromCueList:
         body = _ok(client.post(f"/api/cue_lists/{cl['id']}/to_cue_stack"), status=400)
         assert body["left_out"]
         assert client.post("/api/cue_lists/9999/to_cue_stack").status_code == 404
+
+
+class TestAudioReactCues:
+    @pytest.fixture
+    def react(self, rig, monkeypatch):
+        import app as app_module
+        monkeypatch.setattr(app_module, "_audio_react", None)
+        monkeypatch.setattr(app_module, "_audio_react_task", None)
+        monkeypatch.setattr(app_module, "_audio_capture_on", lambda *a, **k: True)
+        return app_module
+
+    def test_go_starts_and_a_later_cue_stops_it(self, rig, react):
+        client, _, handles, _ = rig
+        stack = _make(client, [
+            {"number": 1, "look": {"values": {"1": 100}}, "audio_react": {"effect": "flash", "react_to": "kick",
+                                                                          "decay_ms": 150}},
+            {"number": 2, "look": {"values": {"1": 40}}, "audio_react_stop": True},
+        ])
+        assert stack["cues"][0]["audio_react"]["react_to"] == "kick"
+        _ok(client.post(f"/api/cue_stacks/{stack['id']}/go"))
+        state = react._audio_react_state()
+        assert state["effect"] == "flash" and state["react_to"] == "kick" and state["decay_ms"] == 150
+        _run(handles[-1])
+        _ok(client.post(f"/api/cue_stacks/{stack['id']}/go"))
+        assert react._audio_react is None
+
+    def test_the_fade_goes_under_audio_react(self, rig, react):
+        client, recorded, handles, live = rig
+        stack = _make(client, [{"number": 1, "look": {"values": {"1": 200, "2": 50}}, "fade_ms": 0,
+                                "audio_react": {"effect": "flash"}}])
+        _ok(client.post(f"/api/cue_stacks/{stack['id']}/go"))
+        base = react._audio_react["base"]
+        assert 1 in base
+        recorded.clear()
+        _run(handles[-1])
+        # Channels audio react drives become the look it falls back to; the
+        # fade doesn't fight it by writing them itself.
+        assert base[1] == 200
+        assert not [c for c in recorded if c.startswith("CH|1|")]
+
+    def test_no_microphone_still_goes(self, rig, react, monkeypatch):
+        client, recorded, handles, _ = rig
+        monkeypatch.setattr(react, "_audio_capture_on", lambda *a, **k: False)
+        stack = _make(client, [{"number": 1, "look": {"values": {"1": 90}}, "audio_react": {"effect": "amplitude"}}])
+        _ok(client.post(f"/api/cue_stacks/{stack['id']}/go"))
+        _run(handles[-1])
+        assert react._audio_react is None and _levels(recorded)[1] == 90
+
+    def test_bad_settings_are_refused(self, rig, react):
+        client, _, _, _ = rig
+        r = client.post("/api/cue_stacks", json={"name": "X", "cues": [
+            {"number": 1, "look": {"values": {"1": 1}}, "audio_react": {"effect": "laser"}}]})
+        assert r.status_code == 400 and "audio_react" in r.get_json()["error"]
+
+    def test_timeline_actions(self, rig, react):
+        client, _, _, _ = rig
+        r = _ok(client.post("/api/action", json={"action": "audio_react",
+                                                 "parameters": {"effect": "flash", "react_to": "snare"}}))
+        assert r["success"] and react._audio_react_state()["react_to"] == "snare"
+        r = _ok(client.post("/api/action", json={"action": "audio_react_stop"}))
+        assert r["success"] and react._audio_react is None
+        r = client.post("/api/action", json={"action": "audio_react", "parameters": {}})
+        assert not r.get_json()["success"]
+        bad = client.post("/api/cue_lists", json={"name": "T", "cues": [
+            {"at": "0s", "action": "audio_react", "parameters": {"effect": "laser"}}]})
+        assert bad.status_code == 400
+        good = client.post("/api/cue_lists", json={"name": "T", "cues": [
+            {"at": "0s", "action": "audio_react", "parameters": {"effect": "flash", "react_to": "kick"}},
+            {"at": "4s", "action": "audio_react_stop"}]})
+        assert good.status_code in (200, 201), good.get_data(as_text=True)[:300]
