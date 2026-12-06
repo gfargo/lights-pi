@@ -914,11 +914,35 @@
         .tl-cue.dragging { cursor: grabbing; z-index: 3; }
         .tl-cue.error { border-color: var(--signal-red); border-left-color: var(--signal-red); }
         .tl-cue:focus-visible { outline: 2px solid var(--amber-tungsten); outline-offset: 1px; }
-        .tl-grip {
-            position: absolute; left: -3px; top: 0; bottom: 0; width: 14px; z-index: 2;
-            cursor: ew-resize; touch-action: none;
+        /* Grips at each end of a block: touch starts edge drags here (touch-action: none),
+           a mouse uses the 6 px band around the boundary instead (TimelineEdges.edgeAt). */
+        .tl-cue > .tl-grip {
+            position: absolute; left: 0; top: 0; bottom: 0; width: 11px; z-index: 2;
+            cursor: inherit; touch-action: none;
         }
-        .tl-grip::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: transparent; }
+        .tl-cue > .tl-grip.end { left: auto; right: 0; }
+        .tl-lane.edge-hover, .tl-lane.edge-hover .tl-cue, .tl-lane.edge-drag, .tl-lane.edge-drag .tl-cue { cursor: ew-resize; }
+        /* The boundary being hovered or dragged: a bar across the lane with a grip mark and, while dragging, the time. */
+        .tl-edge {
+            position: absolute; top: 100px; height: 72px; width: 0; z-index: 5; pointer-events: none;
+        }
+        .tl-edge[hidden] { display: none; }
+        .tl-edge::before {
+            content: ""; position: absolute; left: -2px; top: 0; bottom: 0; width: 4px;
+            background: var(--amber-tungsten); box-shadow: 0 0 0 1px rgba(10,10,10,0.6);
+        }
+        .tl-edge::after {
+            content: ""; position: absolute; left: -5px; top: 50%; width: 10px; height: 22px; margin-top: -11px;
+            border-radius: 3px; background: var(--amber-tungsten);
+            background-image: repeating-linear-gradient(to right, transparent 0 2px, rgba(10,10,10,0.7) 2px 3px);
+            background-clip: content-box; padding: 5px 2px; box-sizing: border-box; border: 1px solid rgba(10,10,10,0.6);
+        }
+        .tl-edge-tip {
+            position: absolute; left: 8px; top: 4px; padding: 0.1rem 0.35rem; white-space: nowrap;
+            font-family: var(--font-mono); font-size: var(--fs-meta); color: var(--ink);
+            background: var(--amber-tungsten); border-radius: 2px;
+        }
+        .tl-edge-tip:empty { display: none; }
         .tl-cursor, .tl-playhead { position: absolute; top: 0; bottom: 0; width: 0; pointer-events: none; z-index: 4; }
         .tl-cursor { border-left: 1px dashed var(--paper-80); }
         .tl-playhead { border-left: 2px solid var(--signal-green); }
@@ -1541,7 +1565,7 @@
             .tl-inspector-row { grid-template-columns: 1fr 1fr; }
             .sug-layer .sug-type, .sug-layer .sug-value { width: 100%; max-width: none; }
             .tl-inspector-row > :last-child { grid-column: 1 / -1; }
-            .tl-grip { width: 28px; left: -8px; }
+            .tl-cue > .tl-grip { width: 20px; }
             .cue-row {
                 grid-template-columns: 1fr auto;
                 grid-template-areas: "time remove" "kind remove" "value remove";
@@ -2559,6 +2583,7 @@
                             <div id="tlScrub" class="tl-scrub" title="Click or drag to move the cursor"></div>
                             <div id="tlLane" class="tl-lane"></div>
                             <div id="tlSuggest" class="tl-suggest" hidden aria-label="Suggested cues"></div>
+                            <div id="tlEdge" class="tl-edge" hidden aria-hidden="true"><span class="tl-edge-tip"></span></div>
                             <div id="tlCursor" class="tl-cursor" hidden></div>
                             <div id="tlPlayhead" class="tl-playhead" hidden></div>
                         </div>
@@ -2566,7 +2591,7 @@
                 </div>
                 <div id="tlSuggestBar" class="tl-suggest-bar" hidden></div>
                 <p id="tlStatus" class="tl-status" role="status"></p>
-                <p class="hint">Click or drag along the ruler or waveform to move the cursor. Tick <b>Preview on the rig</b> to see that moment on the lights too. Drag a cue to re-time it; Shift-click to select several and move them together. Right-click or long-press a cue for more. Zoom with Ctrl/⌘ + scroll or a pinch.</p>
+                <p class="hint">Click or drag along the ruler or waveform to move the cursor. Tick <b>Preview on the rig</b> to see that moment on the lights too. Drag a cue to re-time it; Shift-click to select several and move them together. Drag the edge between two cues to move just that change (on a touch screen, use the strip at either end of a cue). Right-click or long-press a cue for more. Zoom with Ctrl/⌘ + scroll or a pinch.</p>
                 <details id="tlKeys" class="tl-keys">
                     <summary><kbd>Space</kbd> plays or pauses · <kbd>[</kbd> <kbd>]</kbd> step through cues · <kbd>?</kbd> all keyboard shortcuts</summary>
                     <dl id="tlKeysList"></dl>
@@ -3457,6 +3482,7 @@
     <script src="/socket.io/socket.io.js"></script>
     <script src="/static/js/audio_cues.js"></script>
     <script src="/static/js/timeline_keys.js"></script>
+    <script src="/static/js/timeline_edges.js"></script>
     <script src="/static/js/undo_history.js"></script>
     <script src="/static/js/swatch_picker.js"></script>
     <script>
@@ -7095,6 +7121,18 @@
 
         function tlFormat(ms) { return formatMs(Math.round(ms)); }
 
+        // Edge drags keep this much clear of a neighbouring cue, so cues never cross or stack.
+        const TL_EDGE_GAP_MS = 10;
+
+        // The cue boundary under the pointer, if it's close enough to grab: { cue, index, sorted } or null.
+        function tlEdgeHit(e) {
+            const lane = document.getElementById('tlLane');
+            const x = e.clientX - lane.getBoundingClientRect().left;
+            const sorted = tlSorted();
+            const index = TimelineEdges.edgeAt(x, sorted.map(c => tlX(c.at_ms)), TimelineEdges.toleranceFor(e.pointerType));
+            return index < 0 ? null : { cue: sorted[index], index, sorted };
+        }
+
         /* ── open / close ── */
         async function openTimeline(cueListId) {
             try {
@@ -7301,7 +7339,8 @@
                 const aria = `Cue ${i + 1} at ${tlFormat(cue.at_ms)}: ${label}`;
                 return `<button type="button" class="${cls.join(' ')}" style="${style}" data-key="${cue.key}"
                             aria-pressed="${tl.selected.has(cue.key)}" aria-label="${escHtml(aria)}" title="${escHtml(aria)}">
-                        <span class="tl-grip" data-grip="1" aria-hidden="true"></span>
+                        <span class="tl-grip" data-grip="start" aria-hidden="true"></span>
+                        ${next ? '<span class="tl-grip end" data-grip="end" aria-hidden="true"></span>' : ''}
                         <span class="tl-cue-name">${escHtml(label)}</span>
                         <span class="tl-cue-time">${tlFormat(cue.at_ms)}</span>
                     </button>`;
@@ -9012,12 +9051,42 @@
             scrub.addEventListener('pointercancel', endScrub);
 
             // Cue blocks: select, drag to re-time (mouse anywhere; touch on the grip), long-press for the menu.
+            // Near a boundary between two cues (TimelineEdges.edgeAt) a drag moves just that boundary:
+            // the later cue's start, which is also the earlier cue's end. See tlEdgeHit.
             let drag = null, longPress = null;
+            const edgeEl = document.getElementById('tlEdge');
+            const showEdge = (ms, tip) => {
+                edgeEl.hidden = false;
+                edgeEl.style.left = `${tlX(ms)}px`;
+                edgeEl.firstElementChild.textContent = tip || '';
+            };
+            const hideEdge = () => { edgeEl.hidden = true; lane.classList.remove('edge-hover', 'edge-drag'); };
             lane.addEventListener('pointerdown', (e) => {
+                if (!tl || e.button > 0) return;
                 const block = e.target.closest('.tl-cue');
-                if (!block || !tl || e.button > 0) return;
-                const key = block.dataset.key;
                 const onGrip = !!e.target.closest('[data-grip]');
+                // Edge drag: a mouse anywhere within a few px of a boundary, a finger only on a grip
+                // (the rest of a block pans the lane). Modifier-clicks still add to the selection.
+                const hit = (e.shiftKey || e.metaKey || e.ctrlKey || (e.pointerType === 'touch' && !onGrip)) ? null : tlEdgeHit(e);
+                // A finger on the start grip of a cue in a multi-selection still moves the whole selection.
+                const moveSelection = e.pointerType === 'touch' && block && tl.selected.size > 1 && tl.selected.has(block.dataset.key)
+                    && e.target.closest('[data-grip="start"]');
+                if (hit && !moveSelection) {
+                    const clickKey = block ? block.dataset.key : null;
+                    if (e.pointerType === 'touch' && clickKey) {
+                        longPress = setTimeout(() => { longPress = null; drag = null; hideEdge(); tlOpenMenu(clickKey, e.clientX, e.clientY); }, 550);
+                    }
+                    const prev = hit.sorted[hit.index - 1], next = hit.sorted[hit.index + 1];
+                    drag = {
+                        edge: true, key: hit.cue.key, clickKey, x0: e.clientX, pending: true, pointerId: e.pointerId,
+                        orig: new Map([[hit.cue.key, hit.cue.at_ms]]),
+                        prevMs: prev ? prev.at_ms : null, nextMs: next ? next.at_ms : null,
+                    };
+                    lane.setPointerCapture(e.pointerId);
+                    return;
+                }
+                if (!block) return;
+                const key = block.dataset.key;
                 if (e.pointerType === 'touch') {
                     longPress = setTimeout(() => { longPress = null; drag = null; tlOpenMenu(key, e.clientX, e.clientY); }, 550);
                     if (!onGrip) { drag = { key, pending: true, touchTap: true, x0: e.clientX }; return; }
@@ -9030,9 +9099,33 @@
                 lane.setPointerCapture(e.pointerId);
             });
             lane.addEventListener('pointermove', (e) => {
-                if (!drag) return;
+                if (!drag) {
+                    // Hover: show the resize cursor and the boundary grip near an edge.
+                    if (!tl || e.pointerType === 'touch') return;
+                    const hit = tlEdgeHit(e);
+                    lane.classList.toggle('edge-hover', !!hit);
+                    if (hit) showEdge(hit.cue.at_ms); else edgeEl.hidden = true;
+                    return;
+                }
                 const dx = e.clientX - drag.x0;
                 if (Math.abs(dx) > 8 && longPress) { clearTimeout(longPress); longPress = null; }
+                if (drag.edge) {
+                    if (drag.pending && Math.abs(dx) < 3) return;
+                    drag.pending = false;
+                    tl.dragging = true;
+                    lane.classList.add('edge-drag');
+                    const orig = drag.orig.get(drag.key);
+                    let ms = TimelineEdges.clampBoundary(tlSnap(orig + dx / tl.k), drag.prevMs, drag.nextMs, TL_EDGE_GAP_MS);
+                    if (ms == null) ms = orig;   // boxed in by its neighbours
+                    const cue = tl.cues.find(c => c.key === drag.key);
+                    if (cue) cue.at_ms = ms;
+                    tlRender();
+                    const delta = ms - orig;
+                    const sign = delta >= 0 ? '+' : '−';
+                    showEdge(ms, tlFormat(ms));
+                    tlSetStatus(`${drag.prevMs == null ? 'Start' : 'Boundary'} → ${tlFormat(ms)} (${sign}${tlFormat(Math.abs(delta))})`);
+                    return;
+                }
                 if (drag.touchTap) { if (Math.abs(dx) > 8) drag = null; return; }   // let the lane scroll
                 if (drag.pending && Math.abs(dx) < 3) return;
                 drag.pending = false;
@@ -9047,11 +9140,25 @@
                 if (el) el.classList.add('dragging');
                 tlSetStatus(`${drag.orig.size > 1 ? drag.orig.size + ' cues' : 'Cue'} → ${tlFormat(anchorOrig + delta)} (${delta >= 0 ? '+' : '−'}${tlFormat(Math.abs(delta))})`);
             });
-            const endDrag = () => {
+            const endDrag = (e) => {
                 if (longPress) { clearTimeout(longPress); longPress = null; }
                 if (!drag) return;
                 const d = drag; drag = null;
                 if (d.touchTap) { tlSelect(d.key, false); return; }
+                if (d.edge) {
+                    lane.classList.remove('edge-drag');
+                    edgeEl.firstElementChild.textContent = '';
+                    if (d.pending) { edgeEl.hidden = true; if (d.clickKey) tlSelect(d.clickKey, false); return; }   // a plain click
+                    tl.dragging = false;
+                    const c = tl.cues.find(x => x.key === d.key);
+                    if (c && c.at_ms !== d.orig.get(d.key)) { tlSetDirty(true); tlCommit(); }
+                    tlRender(); tlRenderInspector();
+                    // The pointer may have stopped short of where the boundary was clamped.
+                    const hit = e.pointerType === 'touch' ? null : tlEdgeHit(e);
+                    lane.classList.toggle('edge-hover', !!hit);
+                    if (hit) showEdge(hit.cue.at_ms); else edgeEl.hidden = true;
+                    return;
+                }
                 if (!d.pending) {
                     tl.dragging = false;
                     const moved = [...d.orig.entries()].some(([k, v]) => { const c = tl.cues.find(x => x.key === k); return c && c.at_ms !== v; });
@@ -9062,7 +9169,8 @@
                 }
             };
             lane.addEventListener('pointerup', endDrag);
-            lane.addEventListener('pointercancel', () => { if (longPress) clearTimeout(longPress); longPress = null; if (drag && !drag.pending) { for (const c of tl.cues) if (drag.orig && drag.orig.has(c.key)) c.at_ms = drag.orig.get(c.key); tl.dragging = false; tlRender(); } drag = null; });
+            lane.addEventListener('pointerleave', () => { if (!drag) hideEdge(); });
+            lane.addEventListener('pointercancel', () => { if (longPress) clearTimeout(longPress); longPress = null; hideEdge(); if (drag && !drag.pending) { for (const c of tl.cues) if (drag.orig && drag.orig.has(c.key)) c.at_ms = drag.orig.get(c.key); tl.dragging = false; tlRender(); } drag = null; });
             lane.addEventListener('contextmenu', (e) => {
                 const block = e.target.closest('.tl-cue');
                 if (!block || !tl) return;
