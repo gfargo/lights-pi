@@ -1270,6 +1270,12 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.33.0 — Jump links, and the transmitter setting moves to Settings.**
+Check and Settings have a row of jump links at the top, one per panel, that
+stays in view while you scroll. The RF transmitter channel is now set under
+**Settings → Wireless DMX transmitter**; Check's RF scan shows the saved
+channel with a link to change it.
+
 **v2.32.0 — Check and Settings.** Workspaces, OSC, AI models and Chat tools
 moved to a new **Settings** tab, and Diagnostics is now **Check**. The
 Self-test panel is gone: each pre-show tile opens its own deeper test. Effect,
