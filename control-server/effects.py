@@ -225,13 +225,15 @@ def slug(name: str) -> str:
 
 def order_fixtures(fixtures: list, positions: dict, order: str, reverse: bool) -> list:
     """Fixtures in the order the spread runs. "stage" goes left to right on
-    the Stage plan (fixtures without a position go after, by id)."""
+    the Stage plan (fixtures without a position go after, in the order given;
+    the workspace lists them by id). The Console uses this order too."""
     if order == "stage":
-        def key(f):
+        def key(item):
+            i, f = item
             pos = positions.get(str(f["id"])) or {}
             x = pos.get("x")
-            return (0, float(x), float(pos.get("y", 0))) if isinstance(x, (int, float)) else (1, f["id"], 0)
-        ordered = sorted(fixtures, key=key)
+            return (0, float(x), float(pos.get("y", 0))) if isinstance(x, (int, float)) else (1, i, 0)
+        ordered = [f for _, f in sorted(enumerate(fixtures), key=key)]
     else:
         ordered = sorted(fixtures, key=lambda f: f["id"])
     return list(reversed(ordered)) if reverse else ordered
