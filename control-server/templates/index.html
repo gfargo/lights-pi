@@ -1107,12 +1107,9 @@
         .result-bar.ok { color: var(--signal-green); border-left-color: var(--signal-green-deep); }
         .result-bar.err { color: var(--signal-red); border-left-color: var(--signal-red-deep); }
         .result-bar.warn { color: var(--signal-amber); border-left-color: var(--signal-amber); }
-        .st-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.25rem 0.75rem; align-items: start; padding: 0.75rem 0; border-top: 1px solid var(--rule); }
-        .st-row:first-of-type { border-top: 0; padding-top: 0.25rem; }
-        .st-row .result-bar { grid-column: 1 / -1; margin-top: 0.35rem; }
-        .st-findings { grid-column: 1 / -1; display: grid; gap: 0.4rem; margin-top: 0.5rem; }
+        .st-findings { display: grid; gap: 0.4rem; margin-top: 0.5rem; }
         .st-findings .pre-check.info .pc-mark { color: var(--paper-40); }
-        .st-times { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 0.5rem; margin-top: 0.5rem; }
+        .st-times { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 0.5rem; margin-top: 0.5rem; }
 
         /* ── Pre-show check and snapshots (#143) ── */
         .pre-verdict {
@@ -1133,6 +1130,19 @@
         .pre-check.fail { border-color: var(--signal-red-deep); }
         .pre-check.fail .pc-mark { color: var(--signal-red); }
         .pre-check.skip .pc-mark, .pre-check.skip .pc-label { color: var(--paper-40); }
+        /* A tile with a deeper test opens it in a full-width row right below
+           (the self-test, folded in). dense lets later tiles fill the gap. */
+        #preshowChecks { grid-auto-flow: row dense; }
+        .pre-check.has-detail { position: relative; padding-right: 2rem; cursor: pointer; }
+        .pre-check.has-detail:hover { border-color: var(--rule-strong); }
+        .pre-check.has-detail:focus-visible { outline: 2px solid var(--amber-tungsten); outline-offset: 1px; }
+        .pre-check .pc-more { position: absolute; top: 0.8rem; right: 0.8rem; width: 0.45rem; height: 0.45rem; border-right: 1.5px solid var(--paper-60); border-bottom: 1.5px solid var(--paper-60); transform: rotate(45deg); transition: transform 0.15s; }
+        .pre-check.open { border-color: var(--amber-tungsten); }
+        .pre-check.open .pc-more { top: 1rem; transform: rotate(225deg); border-color: var(--amber-tungsten); }
+        .pre-detail { grid-column: 1 / -1; padding: 0.75rem; background: var(--ink); border: 1px solid var(--amber-tungsten); border-top-width: 2px; }
+        .pre-detail-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.75rem; align-items: start; }
+        .pre-detail .result-bar { margin-top: 0.5rem; }
+        .pre-detail-holder { display: none; }
         .pre-walk-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem; margin: 1.25rem 0 0.5rem; }
         .pre-walk { display: grid; gap: 0.35rem; }
         .pre-fx { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 0.4rem; align-items: center; padding: 0.35rem 0.5rem 0.35rem 0.75rem; background: var(--ink); border: 1px solid var(--rule); }
@@ -3049,6 +3059,54 @@
                 </div>
                 <div id="preshowVerdict" class="pre-verdict" aria-live="polite">Run the check to see if the rig is ready.</div>
                 <div id="preshowChecks" class="pre-checks"></div>
+                <!-- The deeper test behind each tile (was the Self-test panel). openPreDetail()
+                     moves one into the tile grid below its tile; the ids stay the same. -->
+                <div id="preshowDetailHolder" class="pre-detail-holder">
+                    <div class="pre-detail" id="preDetail-readback">
+                        <div class="pre-detail-head">
+                            <div class="field-hint">Writes two test levels to a channel no fixture uses, reads QLC+'s output back and puts the channel back. Nothing on stage moves. It can't see past QLC+: the fixture walk checks the cable and the fixtures.</div>
+                            <button class="btn-secondary btn-tiny" id="readbackBtn" onclick="runReadback()">Run</button>
+                        </div>
+                        <div id="readbackResult" class="result-bar"></div>
+                    </div>
+                    <div class="pre-detail" id="preDetail-times">
+                        <div class="pre-detail-head">
+                            <div class="field-hint">Over the last 10 minutes: how fast QLC+ answers (checked every 15 s), and the longest the server paused. A long pause is the early sign of the kind of freeze where every QLC+ call times out.</div>
+                            <button class="btn-secondary btn-tiny" id="respTimesBtn" onclick="loadResponseTimes(5)">Test now</button>
+                        </div>
+                        <div id="respTimes" class="st-times"></div>
+                        <div id="respTimesResult" class="result-bar"></div>
+                    </div>
+                    <div class="pre-detail" id="preDetail-data">
+                        <div class="pre-detail-head">
+                            <div class="field-hint">Checks every saved file still reads, and that every cue's scene, palette, effect and group still exists. Read-only.</div>
+                            <button class="btn-secondary btn-tiny" onclick="loadIntegrity()">Scan</button>
+                        </div>
+                        <div id="integrityResult" class="result-bar"></div>
+                        <div id="integrityFindings" class="st-findings"></div>
+                    </div>
+                    <div class="pre-detail" id="preDetail-system">
+                        <div class="pre-detail-head">
+                            <div class="field-hint">Card errors in the kernel log and a small save test, whether the clock has been set from the network (the Pi has no clock battery), and whether the show as it is now is saved in a snapshot.</div>
+                            <button class="btn-secondary btn-tiny" onclick="loadSystemChecks()">Check</button>
+                        </div>
+                        <div id="systemChecks" class="pre-checks st-findings"></div>
+                    </div>
+                    <div class="pre-detail" id="preDetail-version">
+                        <div class="pre-detail-head">
+                            <div class="field-hint">What scripts/deploy.sh last put on the Pi, compared with the latest release on GitHub (this browser asks GitHub; the Pi doesn't need the internet).</div>
+                            <button class="btn-secondary btn-tiny" onclick="loadVersion()">Check</button>
+                        </div>
+                        <div id="versionResult" class="result-bar"></div>
+                    </div>
+                    <div class="pre-detail" id="preDetail-device">
+                        <div class="pre-detail-head">
+                            <div class="field-hint">Run it on the iPad you'll use for the show: keeping the screen on, playing sound, 3D, live updates from the Pi, and how long the Pi takes to answer.</div>
+                            <button class="btn-secondary btn-tiny" id="deviceCheckBtn" onclick="runDeviceCheck()">Run</button>
+                        </div>
+                        <div id="deviceChecks" class="pre-checks st-findings"></div>
+                    </div>
+                </div>
                 <div class="pre-walk-head">
                     <div>
                         <div class="tool-title" style="font-size:var(--fs-base)">Fixture walk</div>
@@ -3083,62 +3141,6 @@
                 </div>
                 <div id="systemInfoGrid" class="system-grid">
                     <p class="empty-state">Loading…</p>
-                </div>
-            </div>
-
-            <div class="tool-panel span-2" data-eyebrow="Health, integrity, function">
-                <div class="tool-header">
-                    <span class="tool-title">Self-test</span>
-                </div>
-                <div class="st-row">
-                    <div>
-                        <div class="tool-title" style="font-size:var(--fs-base)">DMX read-back</div>
-                        <div class="field-hint">Writes two test levels to a channel no fixture uses, reads QLC+'s output back and puts the channel back. Nothing on stage moves. It can't see past QLC+: the fixture walk checks the cable and the fixtures.</div>
-                    </div>
-                    <button class="btn-secondary btn-tiny" id="readbackBtn" onclick="runReadback()">Run</button>
-                    <div id="readbackResult" class="result-bar"></div>
-                </div>
-                <div class="st-row">
-                    <div>
-                        <div class="tool-title" style="font-size:var(--fs-base)">Response times</div>
-                        <div class="field-hint">Over the last 10 minutes: how fast QLC+ answers (checked every 15 s), and the longest the server paused. A long pause is the early sign of the kind of freeze where every QLC+ call times out.</div>
-                    </div>
-                    <button class="btn-secondary btn-tiny" id="respTimesBtn" onclick="loadResponseTimes(5)">Test now</button>
-                    <div id="respTimes" class="st-times"></div>
-                    <div id="respTimesResult" class="result-bar"></div>
-                </div>
-                <div class="st-row">
-                    <div>
-                        <div class="tool-title" style="font-size:var(--fs-base)">Show data</div>
-                        <div class="field-hint">Checks every saved file still reads, and that every cue's scene, palette, effect and group still exists. Read-only.</div>
-                    </div>
-                    <button class="btn-secondary btn-tiny" onclick="loadIntegrity()">Scan</button>
-                    <div id="integrityResult" class="result-bar"></div>
-                    <div id="integrityFindings" class="st-findings"></div>
-                </div>
-                <div class="st-row">
-                    <div>
-                        <div class="tool-title" style="font-size:var(--fs-base)">SD card, clock and snapshot</div>
-                        <div class="field-hint">Card errors in the kernel log and a small save test, whether the clock has been set from the network (the Pi has no clock battery), and whether the show as it is now is saved in a snapshot.</div>
-                    </div>
-                    <button class="btn-secondary btn-tiny" onclick="loadSystemChecks()">Check</button>
-                    <div id="systemChecks" class="pre-checks st-findings"></div>
-                </div>
-                <div class="st-row">
-                    <div>
-                        <div class="tool-title" style="font-size:var(--fs-base)">Version</div>
-                        <div class="field-hint">What scripts/deploy.sh last put on the Pi, compared with the latest release on GitHub (this browser asks GitHub; the Pi doesn't need the internet).</div>
-                    </div>
-                    <button class="btn-secondary btn-tiny" onclick="loadVersion()">Check</button>
-                    <div id="versionResult" class="result-bar"></div>
-                </div>
-                <div class="st-row">
-                    <div>
-                        <div class="tool-title" style="font-size:var(--fs-base)">This device</div>
-                        <div class="field-hint">Run it on the iPad you'll use for the show: keeping the screen on, playing sound, 3D, live updates from the Pi, and how long the Pi takes to answer.</div>
-                    </div>
-                    <button class="btn-secondary btn-tiny" id="deviceCheckBtn" onclick="runDeviceCheck()">Run</button>
-                    <div id="deviceChecks" class="pre-checks st-findings"></div>
                 </div>
             </div>
 
@@ -3782,9 +3784,7 @@
                 verdict.className = 'pre-verdict ' + (!d.ready ? 'err' : warns ? 'warn' : 'ok');
                 const first = d.problems && d.problems.length ? `<small>${escHtml(d.problems[0])}${d.problems.length > 1 ? ` (and ${d.problems.length - 1} more)` : ''}</small>` : '';
                 verdict.innerHTML = escHtml(d.summary) + first;
-                document.getElementById('preshowChecks').innerHTML = d.checks.map(c =>
-                    `<div class="pre-check ${c.status}"><span class="pc-mark" aria-label="${c.status}">${PRE_MARK[c.status] || '?'}</span>` +
-                    `<span class="pc-label">${escHtml(c.label)}</span><span class="pc-detail">${escHtml(c.detail)}</span></div>`).join('');
+                renderPreshowTiles(d.checks);
                 renderPreshowWalk(d.fixtures || []);
             } catch (e) {
                 verdict.className = 'pre-verdict err';
@@ -3793,6 +3793,85 @@
                 preshowLoading = false;
             }
         }
+
+        // Tiles that open a deeper test (the old Self-test panel) below them.
+        // Several tiles can share one: SD card, Clock and Snapshot are one test.
+        const PRE_DETAIL = {
+            dmx_readback: 'readback', response_times: 'times', show_data: 'data',
+            sd_card: 'system', clock: 'system', snapshot: 'system',
+            version: 'version', device: 'device',
+        };
+        // Tiles only this browser can fill in; kept so a re-render doesn't lose them.
+        const preshowLocal = {
+            version: { id: 'version', label: 'Version', status: 'skip', detail: 'Checking…' },
+            device: { id: 'device', label: 'This device', status: 'skip', detail: 'Not run yet. Open it and run it on the iPad you’ll use.' },
+        };
+        let preshowOpen = '';   // the open tile's check id
+
+        function preTileHtml(c) {
+            const det = PRE_DETAIL[c.id];
+            const more = det ? ` has-detail${c.id === preshowOpen ? ' open' : ''}" role="button" tabindex="0" aria-expanded="${c.id === preshowOpen}" aria-controls="preDetail-${det}` : '';
+            return `<div class="pre-check ${c.status}${more}" data-check="${escHtml(c.id || '')}">` +
+                `<span class="pc-mark" aria-label="${c.status}">${PRE_MARK[c.status] || '?'}</span>` +
+                `<span class="pc-label">${escHtml(c.label)}</span><span class="pc-detail">${escHtml(c.detail)}</span>` +
+                (det ? '<span class="pc-more" aria-hidden="true"></span>' : '') + '</div>';
+        }
+
+        function parkPreDetails() {
+            const holder = document.getElementById('preshowDetailHolder');
+            document.querySelectorAll('#preshowChecks > .pre-detail').forEach(n => holder.appendChild(n));
+        }
+
+        function renderPreshowTiles(checks) {
+            parkPreDetails();
+            const list = checks.slice();
+            // This browser's own tiles go before the fixture walk, which leads into the walk below.
+            const walk = list.findIndex(c => c.id === 'fixture_walk');
+            list.splice(walk < 0 ? list.length : walk, 0, preshowLocal.version, preshowLocal.device);
+            document.getElementById('preshowChecks').innerHTML = list.map(preTileHtml).join('');
+            if (preshowOpen) openPreDetail(preshowOpen, true);
+        }
+
+        // Update one tile in place after its deeper test ran.
+        function setPreTile(id, status, detail) {
+            if (preshowLocal[id]) Object.assign(preshowLocal[id], { status, detail });
+            const tile = document.querySelector(`#preshowChecks .pre-check[data-check="${id}"]`);
+            if (!tile) return;
+            const label = tile.querySelector('.pc-label').textContent;
+            const open = tile.classList.contains('open');
+            tile.outerHTML = preTileHtml({ id, label, status, detail });
+            if (open) openPreDetail(id, true);
+        }
+
+        function openPreDetail(id, keepOpen) {
+            const tiles = document.getElementById('preshowChecks');
+            const was = preshowOpen;
+            parkPreDetails();
+            tiles.querySelectorAll('.pre-check.open').forEach(t => {
+                t.classList.remove('open'); t.setAttribute('aria-expanded', 'false');
+            });
+            preshowOpen = '';
+            if (!keepOpen && was === id) return;   // a second click closes it
+            const tile = tiles.querySelector(`.pre-check[data-check="${id}"]`);
+            const panel = document.getElementById('preDetail-' + PRE_DETAIL[id]);
+            if (!tile || !panel) return;
+            tile.after(panel);
+            tile.classList.add('open');
+            tile.setAttribute('aria-expanded', 'true');
+            preshowOpen = id;
+        }
+
+        document.addEventListener('click', e => {
+            const tile = e.target.closest('#preshowChecks > .pre-check.has-detail');
+            if (tile) openPreDetail(tile.dataset.check);
+        });
+        document.addEventListener('keydown', e => {
+            if (e.key !== 'Enter' && e.key !== ' ') return;
+            const tile = e.target.closest && e.target.closest('#preshowChecks > .pre-check.has-detail');
+            if (!tile || e.target !== tile) return;
+            e.preventDefault();
+            openPreDetail(tile.dataset.check);
+        });
 
         function renderPreshowWalk(fixtures) {
             const el = document.getElementById('preshowWalk');
@@ -10984,6 +11063,7 @@
                 const d = await r.json();
                 const where = d.channel ? `Channel ${d.channel}: ` : '';
                 stBar(el, d.status, `${PRE_MARK[d.status] || ''} ${where}${d.detail || d.error || ''}`.trim());
+                setPreTile('dmx_readback', d.status || 'skip', `${where}${d.detail || d.error || ''}`);
             } catch (e) {
                 stBar(el, 'fail', '✕ ' + e.message);
             } finally {
@@ -11009,6 +11089,7 @@
                     tile('QLC+ failures', String(d.qlc_failures || 0), d.loop_restarts ? `${d.loop_restarts} link restarts since start` : 'no link restarts');
                 const v = d.verdict || { status: 'skip', detail: '' };
                 stBar(el, v.status, `${PRE_MARK[v.status] || ''} ${v.detail}`.trim());
+                if (v.detail) setPreTile('response_times', v.status, v.detail);
             } catch (e) {
                 stBar(el, 'fail', '✕ ' + e.message);
             } finally {
@@ -11023,6 +11104,7 @@
             try {
                 const d = await (await fetch('/api/diagnostics/integrity')).json();
                 stBar(el, d.status, `${PRE_MARK[d.status] || ''} ${d.summary}`);
+                setPreTile('show_data', d.status || 'skip', d.summary || '');
                 const order = { fail: 0, warn: 1, info: 2 };
                 const mark = { fail: '✕', warn: '!', info: 'i' };
                 list.innerHTML = (d.findings || []).slice().sort((a, b) => order[a.severity] - order[b.severity]).map(f =>
@@ -11046,6 +11128,8 @@
                 const d = await (await fetch('/api/diagnostics/system_checks')).json();
                 el.innerHTML = [['storage', 'SD card'], ['clock', 'Clock'], ['snapshot', 'Snapshot']]
                     .map(([k, label]) => stCheckCard(d[k].status, label, d[k].detail)).join('');
+                [['storage', 'sd_card'], ['clock', 'clock'], ['snapshot', 'snapshot']]
+                    .forEach(([k, id]) => setPreTile(id, d[k].status, d[k].detail));
             } catch (e) {
                 el.innerHTML = stCheckCard('fail', 'Check', e.message);
             }
@@ -11074,8 +11158,10 @@
                     text += ' · deployed ' + new Date(d.deployed.deployed_at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
                 }
                 stBar(el, d.status, `${PRE_MARK[d.status] || ''} ${text}${note}`.trim());
+                setPreTile('version', d.status || 'skip', d.detail + note);
             } catch (e) {
                 stBar(el, 'fail', '✕ ' + e.message);
+                setPreTile('version', 'fail', e.message);
             }
         }
 
@@ -11086,7 +11172,8 @@
             btn.disabled = true;
             el.innerHTML = '<p class="empty-state">Checking this device…</p>';
             const rows = [];
-            const add = (status, label, detail) => rows.push(stCheckCard(status, label, detail));
+            const found = [];   // [status, label] for the pre-show tile
+            const add = (status, label, detail) => { rows.push(stCheckCard(status, label, detail)); found.push([status, label]); };
             // Browsers can leave these promises pending (no tap yet, tab in the background).
             const within = (promise, ms) => Promise.race([promise, new Promise((_, no) => setTimeout(() => no(new Error('no answer')), ms))]);
 
@@ -11162,6 +11249,9 @@
             add('skip', 'This device', `${window.screen.width}×${window.screen.height}, ${navigator.onLine ? 'online' : 'offline'}` +
                 (location.protocol === 'https:' ? ', HTTPS' : ', plain HTTP'));
             el.innerHTML = rows.join('');
+            const bad = found.filter(([st]) => st === 'fail' || st === 'warn');
+            const worst = found.some(([st]) => st === 'fail') ? 'fail' : bad.length ? 'warn' : 'ok';
+            setPreTile('device', worst, bad.length ? 'Check: ' + bad.map(([, label]) => label).join(', ') : 'Ready for the show');
             btn.disabled = false;
         }
 

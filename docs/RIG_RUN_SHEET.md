@@ -48,7 +48,7 @@ each fixture, look at the stage, and mark **Works** or **Doesn't**.
   fails with "QLC+ output 0", note it: QLC+ may not report unpatched
   channels, and the test needs another channel.
 - **Show data** has no problems (✕). Note any warnings.
-- On the iPad, **Self-test → This device → Run** shows ✓ for everything,
+- On the iPad, **Pre-show check → This device tile → Run** shows ✓ for everything,
   using the Tailscale `https://` address (the screen check needs HTTPS).
 - **Version** says up to date, and **Clock** is set from the network.
 
