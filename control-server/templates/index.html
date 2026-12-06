@@ -398,6 +398,13 @@
         .tab.active::after { left: 0.5rem; right: 0.5rem; }
         .tab-icon { display: none; width: 22px; height: 22px; flex-shrink: 0; }
         .tab-more { display: none; }
+        /* Tablet widths: eleven tabs fit from about 700px if they sit closer.
+           Below that the row scrolls, and switchTab keeps the active one in view. */
+        @media (min-width: 601px) and (max-width: 960px) {
+            .tabs { gap: 0; }
+            .tab { padding: 0 0.55rem; }
+            .tab.active::after { left: 0.3rem; right: 0.3rem; }
+        }
         .tab-content { display: none; }
         .tab-content.active { display: block; }
 
@@ -3520,6 +3527,14 @@
             btn.classList.add('active');
             btn.setAttribute('aria-selected','true');
             currentTab = tabName;
+            // When the top row scrolls sideways, bring the active tab into view
+            // (only the row moves; scrollIntoView could scroll the page too).
+            const row = btn.parentElement;
+            if (row && row.scrollWidth > row.clientWidth) {
+                const b = btn.getBoundingClientRect(), r = row.getBoundingClientRect();
+                if (b.left < r.left) row.scrollLeft -= r.left - b.left;
+                else if (b.right > r.right) row.scrollLeft += b.right - r.right;
+            }
 
             // Phone bottom bar: More lights up for the tabs that live in its
             // sheet; the sheet marks the current one and closes.
