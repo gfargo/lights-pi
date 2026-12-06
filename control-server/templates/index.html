@@ -2025,6 +2025,15 @@
         .stage-groupmake { display: flex; gap: 0.5rem; flex-wrap: wrap; }
         .stage-groupmake input { width: 11rem; }
         .stage-tray { margin-bottom: 0.75rem; }
+        .stage-names { margin-top: 1rem; }
+        .stage-names-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+        .stage-names-head .field-label { margin-right: auto; }
+        .stage-names-list { list-style: none; margin: 0.5rem 0 0; padding: 0; display: grid; gap: 0.25rem; }
+        .stage-names-list li { display: grid; grid-template-columns: 2rem minmax(5rem, 9rem) 1fr auto; align-items: center; gap: 0.5rem; }
+        .stage-names-list .stage-name-pos { color: var(--paper-60); font-variant-numeric: tabular-nums; text-align: right; }
+        .stage-names-list .stage-name-qlc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .stage-names-list .stage-name-qlc small { color: var(--paper-60); margin-left: 0.35rem; }
+        .stage-names-list .stage-name-off { color: var(--paper-60); font-size: var(--fs-small); }
         .stage-tray-list { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
         .stage-tray .stage-fx {
             width: auto; height: auto; min-height: var(--hit); display: flex; gap: 0.6rem;
@@ -2907,6 +2916,15 @@
                 </div>
             </div>
             <p class="hint stage-status" id="stageStatus" role="status" aria-live="polite"></p>
+            <section class="stage-names" aria-labelledby="stageNamesTitle">
+                <div class="stage-names-head">
+                    <div class="field-label" id="stageNamesTitle">Stage names, left to right</div>
+                    <button class="btn-secondary btn-tiny" id="stageNumberBtn" onclick="numberStageLeftToRight()" title="Name the fixtures on the plan L1, L2, … from left to right">Number left to right</button>
+                    <button class="btn-ghost btn-tiny" id="stageNamesClearBtn" onclick="clearStageNames()">Clear names</button>
+                </div>
+                <p class="hint">Every fixture list follows this order. A short name (L1, Stage left wash) shows before the QLC+ name wherever fixtures are listed; QLC+ keeps its own numbers and names.</p>
+                <ol class="stage-names-list" id="stageNamesList"></ol>
+            </section>
         </div>
 
         <div id="audio-tab" class="tab-content">
@@ -3552,6 +3570,7 @@
     <script src="/static/js/undo_history.js"></script>
     <script src="/static/js/swatch_picker.js"></script>
     <script src="/static/js/console_view.js"></script>
+    <script src="/static/js/stage_names.js"></script>
     <script>
         /* ── DOM refs ── */
         const commandInput = document.getElementById('commandInput');
@@ -4150,7 +4169,7 @@
             if (!fixtures.length) { el.innerHTML = '<p class="empty-state">No fixtures in the workspace.</p>'; return; }
             el.innerHTML = fixtures.map(f => `
                 <div class="pre-fx">
-                    <span class="pre-fx-name">${escHtml(f.name)}<small>#${f.id}</small></span>
+                    <span class="pre-fx-name">${escHtml(fxName(f))}<small>#${f.id}</small></span>
                     <button class="btn-secondary btn-tiny pre-fx-flash" onclick="preshowFlash(${f.id}, this)">Flash</button>
                     <button class="btn-ghost btn-tiny pass" aria-pressed="${f.walk === 'pass'}" onclick="preshowMark(${f.id}, '${f.walk === 'pass' ? '' : 'pass'}')">Works</button>
                     <button class="btn-ghost btn-tiny fail" aria-pressed="${f.walk === 'fail'}" onclick="preshowMark(${f.id}, '${f.walk === 'fail' ? '' : 'fail'}')">Doesn’t</button>
@@ -4601,6 +4620,7 @@
                 const data = await r.json();
                 groupsLoaded = true;
                 allGroupsData = data.groups || [];
+                await ensureStageFixtures();
 
                 const templates = ['youtube-studio','party','ambient','warm-white','cool-white'];
 
@@ -4610,8 +4630,8 @@
                     drawerBody.innerHTML = '<p class="empty-state-inline">No fixture groups found.</p>';
                 } else {
                     drawerBody.innerHTML = allGroupsData.map((g, idx) => {
-                        const fixtureItems = (g.fixtures || []).map(f =>
-                            `<div class="drawer-fixture-item"><span class="drawer-fixture-dot"></span>${escHtml(String(f))}</div>`
+                        const fixtureItems = stageSortIds(g.fixtures || []).map(f =>
+                            `<div class="drawer-fixture-item"><span class="drawer-fixture-dot"></span>${escHtml(fxNameById(f))}</div>`
                         ).join('');
                         const sceneBtns = templates.map(t =>
                             `<button class="drawer-scene-btn" onclick="applyGroupTemplate('${escJsAttr(g.name)}','${t}')">${t.replace(/-/g,' ')}</button>`
@@ -4770,6 +4790,36 @@
            ══════════════════════════════════════ */
         let qlcWs = null;
         let fixtureData = [];
+
+        /* ── Stage order and stage names (static/js/stage_names.js) ──
+           Every fixture list follows the Stage plan left to right, and a
+           fixture's stage label ("L1") comes before its QLC+ name. The server
+           sends stage-ordered lists with stage_label (/api/fixtures?order=stage,
+           /api/stage/colors); each one we read refreshes this index, which the
+           lists that only hold ids (a group's members) use for names and order. */
+        const stageIndex = { order: [], byId: new Map(), loaded: null };
+        function noteStageFixtures(list) {
+            if (!Array.isArray(list)) return;
+            stageIndex.order = list.map(f => String(f.id));
+            const byId = new Map();
+            list.forEach(f => byId.set(String(f.id), { ...(stageIndex.byId.get(String(f.id)) || {}), ...f }));
+            stageIndex.byId = byId;
+        }
+        function ensureStageFixtures() {
+            if (stageIndex.order.length) return Promise.resolve();
+            if (!stageIndex.loaded) {
+                stageIndex.loaded = fetch('/api/fixtures?order=stage').then(r => r.json())
+                    .then(d => noteStageFixtures(d.fixtures || []))
+                    .catch(() => { stageIndex.loaded = null; });
+            }
+            return stageIndex.loaded;
+        }
+        function fxName(f) { return StageNames.displayName(f); }
+        function fxNameById(id) {
+            const f = stageIndex.byId.get(String(id));
+            return f ? fxName(f) : `Fixture ${id}`;
+        }
+        function stageSortIds(ids) { return StageNames.sortIds(ids, stageIndex.order); }
         // Self-scheduling poller: one request in flight at a time, skips the
         // fetch while the tab is hidden, and the next tick is only queued once
         // the previous one finished (so a slow Pi can't pile requests up).
@@ -4799,6 +4849,7 @@
                     return;
                 }
                 fixtureData = data.fixtures;
+                noteStageFixtures(fixtureData);
                 list.innerHTML = data.fixtures.map(f => {
                     // Prefer authoritative .qxf-derived channel info from the API.
                     // Fall back to the JS heuristic for older deployments.
@@ -4817,14 +4868,14 @@
                             <input type="range" class="channel-slider" min="0" max="255" value="0"
                                    id="ch-${f.id}-${i}" data-fixture="${f.id}" data-channel="${i}"
                                    oninput="updateChannel(${f.id},${i},this.value);document.getElementById('cv-${f.id}-${i}').textContent=this.value;queueConsoleSwatches()"
-                                   aria-label="${escHtml(ch.name)} for ${escHtml(f.name)}">
+                                   aria-label="${escHtml(ch.name)} for ${escHtml(fxName(f))}">
                             <div class="channel-value" id="cv-${f.id}-${i}">0</div>
                         </div>`;
                     }).join('');
                     return `<div class="fixture-control" data-fixture="${f.id}">
-                        <div class="fixture-name"><i class="fixture-swatch" id="sw-${f.id}" aria-hidden="true"></i><span>${escHtml(f.name)}</span></div>
+                        <div class="fixture-name"><i class="fixture-swatch" id="sw-${f.id}" aria-hidden="true"></i><span>${escHtml(fxName(f))}</span></div>
                         <div class="fixture-actions">
-                            <button class="identify-btn" onclick="identifyFixture(${f.id}, this)" title="Pulse this fixture so you can locate it physically" aria-label="Identify ${escHtml(f.name)}"><span class="id-long">Identify</span><span class="id-short">ID</span></button>
+                            <button class="identify-btn" onclick="identifyFixture(${f.id}, this)" title="Pulse this fixture so you can locate it physically" aria-label="Identify ${escHtml(fxName(f))}"><span class="id-long">Identify</span><span class="id-short">ID</span></button>
                         </div>
                         <div class="channel-controls">${sliders}</div>
                     </div>`;
@@ -5149,7 +5200,7 @@
            corner. Live colour comes from /api/stage/colors, polled every 2 s
            while the tab is open. Pointer events cover mouse and touch alike.
            ══════════════════════════════════════ */
-        const stage = { room: { width: 10, height: 6 }, positions: {}, fixtures: [], selected: new Set(), plan: null };
+        const stage = { room: { width: 10, height: 6 }, positions: {}, labels: {}, fixtures: [], selected: new Set(), plan: null };
         let stagePollTimer = null;
         let stageSaveTimer = null;
         let stageDrag = null;
@@ -5172,6 +5223,7 @@
                 const room = layout.room || {};
                 stage.room = { width: stagePosNum(room.width, 10), height: stagePosNum(room.height, 6) };
                 stage.positions = layout.positions || {};
+                stage.labels = layout.labels || {};
                 stage.plan = layout.background || null;
                 stage.fixtures = colors.fixtures || [];
                 status.textContent = colors.error ? 'Could not read the fixtures: ' + colors.error : '';
@@ -5249,6 +5301,87 @@
             const known = new Set(stage.fixtures.map(f => String(f.id)));
             stage.selected.forEach(id => { if (!known.has(id)) stage.selected.delete(id); });
             updateStageSelection();
+            renderStageNames(true);
+        }
+
+        /* ── Stage names: a short label per fixture, kept with the plan ── */
+        function stageFxName(f) { return StageNames.displayName(f, stage.labels); }
+
+        // Fixtures in plan order (left to right, unplaced after), with labels,
+        // for the rest of the page (stageIndex) and the list under the plan.
+        function stageOrderedFixtures() {
+            const ids = StageNames.orderIds(stage.fixtures, stage.positions);
+            return StageNames.sortFixtures(stage.fixtures, ids)
+                .map(f => ({ ...f, stage_label: stage.labels[String(f.id)] || '' }));
+        }
+
+        // *force* redraws even while a name is being typed (otherwise the
+        // list is left alone so the field keeps focus).
+        function renderStageNames(force) {
+            const list = document.getElementById('stageNamesList');
+            if (!list) return;
+            const ordered = stageOrderedFixtures();
+            if (ordered.length) noteStageFixtures(ordered);
+            if (!force && list.contains(document.activeElement)) return;
+            if (list.contains(document.activeElement) && document.activeElement.dataset.fid) {
+                // Keep typing where you were after a redraw.
+                const fid = document.activeElement.dataset.fid;
+                requestAnimationFrame(() => list.querySelector(`input[data-fid="${CSS.escape(fid)}"]`)?.focus());
+            }
+            let n = 0;
+            list.innerHTML = ordered.map(f => {
+                const placed = !!stage.positions[String(f.id)];
+                const pos = placed ? String(++n) : '';
+                return `<li><span class="stage-name-pos">${pos}</span>
+                    <input type="text" class="field-input" maxlength="${StageNames.LABEL_MAX}" value="${escHtml(f.stage_label)}"
+                           data-fid="${escHtml(String(f.id))}" placeholder="Name" autocomplete="off"
+                           aria-label="Stage name for ${escHtml(f.name || ('Fixture ' + f.id))}"
+                           oninput="setStageLabel(this.dataset.fid, this.value)">
+                    <span class="stage-name-qlc" title="${escHtml(f.name || '')}">${escHtml(f.name || ('Fixture ' + f.id))}<small>#${escHtml(String(f.id))}</small></span>
+                    <span class="stage-name-off">${placed ? '' : 'not on the plan'}</span></li>`;
+            }).join('');
+            const anyPlaced = ordered.some(f => stage.positions[String(f.id)]);
+            document.getElementById('stageNumberBtn').disabled = !anyPlaced;
+            document.getElementById('stageNamesClearBtn').disabled = !Object.keys(stage.labels).length;
+        }
+
+        // Redraw the names on the plan and in the tray without rebuilding them.
+        function refreshStageFxNames() {
+            const byId = new Map(stage.fixtures.map(f => [String(f.id), f]));
+            document.querySelectorAll('#stage-tab .stage-fx').forEach(el => {
+                const f = byId.get(el.dataset.fid);
+                const span = el.querySelector('.stage-fx-name');
+                if (f && span) { span.textContent = StageNames.shortName(f, stage.labels); span.title = stageFxName(f); }
+            });
+            applyStageColors(stage.fixtures);
+            updateStageSelection();
+        }
+
+        function setStageLabel(fid, text) {
+            const label = StageNames.cleanLabel(text);
+            if (label) stage.labels[String(fid)] = label; else delete stage.labels[String(fid)];
+            refreshStageFxNames();
+            document.getElementById('stageNamesClearBtn').disabled = !Object.keys(stage.labels).length;
+            saveStageLayout();
+        }
+
+        function numberStageLeftToRight() {
+            const next = StageNames.numberLeftToRight(stage.fixtures, stage.positions, stage.labels);
+            const overwritten = Object.keys(next).filter(id => stage.labels[id] && stage.labels[id] !== next[id]);
+            if (overwritten.length && !confirm(`Replace ${overwritten.length} stage name${overwritten.length === 1 ? '' : 's'} with L1, L2, … from left to right?`)) return;
+            stage.labels = next;
+            refreshStageFxNames();
+            renderStageNames(true);
+            saveStageLayout();
+        }
+
+        function clearStageNames() {
+            if (!Object.keys(stage.labels).length) return;
+            if (!confirm('Clear every stage name? Fixtures go back to their QLC+ names.')) return;
+            stage.labels = {};
+            refreshStageFxNames();
+            renderStageNames(true);
+            saveStageLayout();
         }
 
         function stageFxEl(f, placed) {
@@ -5256,7 +5389,7 @@
             el.type = 'button';
             el.className = 'stage-fx' + (placed ? ' placed' : '');
             el.dataset.fid = String(f.id);
-            el.innerHTML = `${placed ? '<span class="stage-fx-aim"></span>' : ''}<span class="stage-fx-dot off"></span><span class="stage-fx-name">${escHtml(f.name || ('Fixture ' + f.id))}</span>`;
+            el.innerHTML = `${placed ? '<span class="stage-fx-aim"></span>' : ''}<span class="stage-fx-dot off"></span><span class="stage-fx-name" title="${escHtml(stageFxName(f))}">${escHtml(StageNames.shortName(f, stage.labels))}</span>`;
             el.addEventListener('pointerdown', stageFxPointerDown);
             el.addEventListener('keydown', stageFxKey);
             // Pointer taps are handled in pointerup; this catches Enter/Space.
@@ -5282,7 +5415,7 @@
             document.querySelectorAll('#stage-tab .stage-fx').forEach(el => {
                 const c = byId.get(el.dataset.fid);
                 const dot = el.querySelector('.stage-fx-dot');
-                const name = c ? (c.name || ('Fixture ' + c.id)) : '';
+                const name = c ? stageFxName(c) : '';
                 let rgb = c && c.rgb;
                 // No colour role (a fog machine, a hazer): show its level as grey.
                 if (c && !rgb && c.level) rgb = [c.level, c.level, c.level];
@@ -5474,7 +5607,7 @@
                 el.setAttribute('aria-pressed', on ? 'true' : 'false');
             });
             const n = stage.selected.size;
-            const names = stage.fixtures.filter(f => stage.selected.has(String(f.id))).map(f => f.name);
+            const names = stage.fixtures.filter(f => stage.selected.has(String(f.id))).map(stageFxName);
             document.getElementById('stageSelCount').textContent = n === 0
                 ? 'Tap fixtures to select them, or drag across the floor.'
                 : (n <= 3 ? names.join(', ') : `${n} fixtures selected`);
@@ -5517,6 +5650,7 @@
         }
 
         function saveStageLayout() {
+            renderStageNames(false);   // a move can change the order
             clearTimeout(stageSaveTimer);
             stageSaveTimer = setTimeout(async () => {
                 const status = document.getElementById('stageStatus');
@@ -5524,7 +5658,7 @@
                     const r = await fetch('/api/stage_layout', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ room: stage.room, positions: stage.positions }),
+                        body: JSON.stringify({ room: stage.room, positions: stage.positions, labels: stage.labels }),
                     });
                     if (!r.ok) throw new Error('HTTP ' + r.status);
                     if (status.dataset.kind === 'save-error') { status.textContent = ''; delete status.dataset.kind; }
@@ -5589,7 +5723,7 @@
             const n = stageTargetFixtures.length;
             chip.hidden = n === 0;
             if (n) {
-                const names = stage.fixtures.filter(f => stageTargetFixtures.includes(Number(f.id))).map(f => f.name);
+                const names = stage.fixtures.filter(f => stageTargetFixtures.includes(Number(f.id))).map(stageFxName);
                 document.getElementById('stageTargetLabel').textContent =
                     n <= 2 && names.length === n ? names.join(', ') : `${n} fixtures from Stage`;
             }
@@ -5713,7 +5847,7 @@
                 g.setLineDash([]);
                 g.font = `500 14px ${font}`;
                 g.fillStyle = v('--paper') || '#fff';
-                const label = f.name || ('Fixture ' + f.id);
+                const label = stageFxName(f);
                 const tw = g.measureText(label).width;
                 const lx = Math.min(cw - tw - 4, Math.max(4, x - tw / 2));
                 g.fillText(label, lx, y + (Number.isFinite(p.rotation) ? 46 : 36));
@@ -5869,9 +6003,10 @@
             const picker = document.getElementById('newGroupFixturePicker');
             if (!allFixturesData.length) {
                 try {
-                    const r = await fetch('/api/fixtures');
+                    const r = await fetch('/api/fixtures?order=stage');
                     const data = await r.json();
                     allFixturesData = data.fixtures || [];
+                    noteStageFixtures(allFixturesData);
                 } catch (e) { console.error(e); }
             }
             if (!allFixturesData.length) {
@@ -5882,7 +6017,7 @@
                 const selected = newGroupSelectedFixtures.has(f.id);
                 return `<button type="button" class="fixture-picker-chip ${selected ? 'selected' : ''}"
                                 data-fid="${f.id}" onclick="toggleNewGroupFixture(${f.id}, this)">
-                    ${escHtml(f.name)} <span style="opacity:.5;">#${f.id}</span>
+                    ${escHtml(fxName(f))} <span style="opacity:.5;">#${f.id}</span>
                 </button>`;
             }).join('');
         }
@@ -8019,7 +8154,7 @@
             lookEdStatus('');
             try {
                 const [fx, look] = await Promise.all([
-                    fetch('/api/fixtures').then(r => r.json()),
+                    fetch('/api/fixtures?order=stage').then(r => r.json()),
                     fetch(`/api/${kind === 'scene' ? 'scenes' : 'palettes'}/${encodeURIComponent(name)}`).then(r => r.json()),
                 ]);
                 if (look.success === false) throw new Error(look.error || 'not found');
@@ -8101,15 +8236,15 @@
                 const rows = lookEdChannels(f).map(ci => {
                     const ch = lookEdAbs(f, ci.offset), v = ed.values[ch];
                     return `<label class="look-ed-ch"><span title="${escHtml(ci.name)}">${escHtml(ci.name)}</span>
-                        <input type="range" min="0" max="255" value="${v}" data-ch="${ch}" oninput="lookEdSet(${ch}, this.value)" aria-label="${escHtml(f.name)} ${escHtml(ci.name)}">
+                        <input type="range" min="0" max="255" value="${v}" data-ch="${ch}" oninput="lookEdSet(${ch}, this.value)" aria-label="${escHtml(fxName(f))} ${escHtml(ci.name)}">
                         <output id="lookEdOut${ch}">${v}</output></label>`;
                 }).join('');
-                return `<section class="look-ed-fx" aria-label="${escHtml(f.name)}">
+                return `<section class="look-ed-fx" aria-label="${escHtml(fxName(f))}">
                     <div class="look-ed-fx-head">
                         <span class="look-ed-chip" id="lookEdChip${f.id}" style="background:${lookEdChipColor(f)}"></span>
-                        <strong title="${escHtml(f.name)}">${escHtml(f.name)}</strong>
-                        ${hasRgb ? `<input type="color" value="${lookEdHex(rgb)}" oninput="lookEdColor(${f.id}, this.value)" title="Colour: sets red, green and blue" aria-label="${escHtml(f.name)} colour">` : ''}
-                        <button class="btn-ghost btn-tiny" onclick="lookEdRemove(${f.id})" title="Take this fixture out of the ${ed.kind}" aria-label="Remove ${escHtml(f.name)}">✕</button>
+                        <strong title="${escHtml(fxName(f))}">${escHtml(fxName(f))}</strong>
+                        ${hasRgb ? `<input type="color" value="${lookEdHex(rgb)}" oninput="lookEdColor(${f.id}, this.value)" title="Colour: sets red, green and blue" aria-label="${escHtml(fxName(f))} colour">` : ''}
+                        <button class="btn-ghost btn-tiny" onclick="lookEdRemove(${f.id})" title="Take this fixture out of the ${ed.kind}" aria-label="Remove ${escHtml(fxName(f))}">✕</button>
                     </div>
                     ${rows}
                 </section>`;
@@ -8122,7 +8257,7 @@
                     <label><input type="checkbox" ${lookEdLive() ? 'checked' : ''} onchange="lookEdSetLive(this.checked)"> Show on the rig</label>
                     ${anyRgb ? `<label>All colours <input type="color" value="#ffffff" oninput="lookEdColorAll(this.value)" aria-label="Colour for every fixture"></label>` : ''}
                     ${outLook.length ? `<select class="field-input" style="width:auto;" onchange="lookEdAdd(this.value); this.value='';" aria-label="Add a fixture">
-                        <option value="">+ Add a fixture</option>${outLook.map(f => `<option value="${f.id}">${escHtml(f.name)}</option>`).join('')}</select>` : ''}
+                        <option value="">+ Add a fixture</option>${outLook.map(f => `<option value="${f.id}">${escHtml(fxName(f))}</option>`).join('')}</select>` : ''}
                 </div>
                 ${cards || '<p class="hint">No fixtures yet. Add one above.</p>'}`;
             lookEdDirtyUI();
@@ -8193,7 +8328,7 @@
             const want = ci => lookEd.kind === 'scene' || lookEd.palKind === 'look' ? true
                 : lookEd.palKind === 'color' ? LOOK_COLOR_ROLES.includes(ci.role) : ci.role === 'dimmer';
             const chans = (f.channel_info || []).filter(want);
-            if (!chans.length) { lookEdStatus(`${f.name} has no channels a ${lookEd.palKind} palette covers.`); return; }
+            if (!chans.length) { lookEdStatus(`${fxName(f)} has no channels a ${lookEd.palKind} palette covers.`); return; }
             for (const ci of chans) lookEd.values[lookEdAbs(f, ci.offset)] = ci.role === 'dimmer' ? 255 : 0;
             lookEdRender(); lookEdQueuePush();
         }
@@ -10032,7 +10167,7 @@
             const lit = Math.max(r, g, b) >= 10;
             const hex = '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join('');
             box.hidden = false;
-            document.getElementById('rpInfoName').textContent = f.name;
+            document.getElementById('rpInfoName').textContent = fxName(f);
             const sw = document.getElementById('rpInfoSw');
             sw.style.background = lit ? `rgb(${r},${g},${b})` : 'transparent';
             const parts = [lit ? hex : 'off', `${Math.round(level / 255 * 100)}%`];
@@ -10489,8 +10624,8 @@
                 const left = Math.min(W, Math.max(0, f.x)) / W * 100, top = Math.min(H, Math.max(0, f.y)) / H * 100;
                 return `<div class="rp-fx${f.placed ? '' : ' unplaced'}" data-n="${n}" style="left:${left}%;top:${top}%">`
                     + `<span class="rp-pool"></span><span class="stage-fx-dot off"></span>`
-                    + `<span class="stage-fx-name">${escHtml(f.name)}</span>`
-                    + `<button type="button" class="rp-hit" aria-pressed="${n === rp.sel}" aria-label="${escHtml(f.name)}: details" onclick="rigPreviewSelect(${n}, true)"></button></div>`;
+                    + `<span class="stage-fx-name" title="${escHtml(fxName(f))}">${escHtml(StageNames.shortName(f))}</span>`
+                    + `<button type="button" class="rp-hit" aria-pressed="${n === rp.sel}" aria-label="${escHtml(fxName(f))}: details" onclick="rigPreviewSelect(${n}, true)"></button></div>`;
             }).join('');
             if (!d.fixtures.length) room.innerHTML = '<div class="stage-empty">No fixtures in the workspace.</div>';
             room.querySelectorAll('.rp-fx').forEach(el => el.classList.toggle('sel', +el.dataset.n === rp.sel));
@@ -10542,7 +10677,7 @@
                 pool.style.top = (aim.dy * pxm) + 'px';
                 const alpha = lit ? Math.min(0.85, 0.25 + 0.6 * Math.max(r, g, b) / 255) : 0;
                 pool.style.background = lit ? `radial-gradient(closest-side, rgba(${r},${g},${b},${alpha}), rgba(${r},${g},${b},${alpha * 0.35}) 60%, transparent)` : 'none';
-                el.title = `${f.name}: ${lit ? `rgb(${r}, ${g}, ${b})` : 'off'}${s[4] ? `, strobe ${s[4]} Hz` : ''}`;
+                el.title = `${fxName(f)}: ${lit ? `rgb(${r}, ${g}, ${b})` : 'off'}${s[4] ? `, strobe ${s[4]} Hz` : ''}`;
             });
         }
 
@@ -11151,7 +11286,7 @@
             const live = toolsLiveColors;
             const colors = ids => live ? swOptColors(SwatchPicker.groupColors(ids, live)) : '';
             return `<option value=""${colors(toolsLiveOrder)}>All fixtures</option>` +
-                allGroupsData.map(g => `<option value="${escHtml(g.name)}"${colors(g.fixtures)}>${escHtml(g.name)}</option>`).join('');
+                allGroupsData.map(g => `<option value="${escHtml(g.name)}"${colors(StageNames.sortIds(g.fixtures, toolsLiveOrder))}>${escHtml(g.name)}</option>`).join('');
         }
         function populateToolsGroupSelects() {
             TOOLS_GROUP_PICKERS.forEach(id => {
@@ -11173,7 +11308,8 @@
                 try {
                     const d = await fetch('/api/stage/colors').then(r => r.json());
                     toolsLiveColors = SwatchPicker.liveColors(d.fixtures);
-                    toolsLiveOrder = (d.fixtures || []).map(f => f.id);
+                    toolsLiveOrder = (d.fixtures || []).map(f => f.id);   // stage order
+                    noteStageFixtures(d.fixtures || []);
                 } catch (e) { return; }
                 TOOLS_GROUP_PICKERS.forEach(id => {
                     const el = document.getElementById(id);
@@ -11249,7 +11385,7 @@
         function midiShortInput(input) {
             return midiKind(input.type) === 'cc' ? `CC ${input.number}` : `Note ${input.number}`;
         }
-        function midiFixtureName(id) { const f = midi.fixtures.find(x => String(x.id) === String(id)); return f ? f.name : `Fixture ${id}`; }
+        function midiFixtureName(id) { const f = midi.fixtures.find(x => String(x.id) === String(id)); return f ? fxName(f) : `Fixture ${id}`; }
         function midiChannelName(fid, off) {
             const f = midi.fixtures.find(x => String(x.id) === String(fid));
             const c = f && (f.channel_info || []).find(ci => ci.offset === off);
@@ -11303,7 +11439,7 @@
             try {
                 const [m, f, s, c, st] = await Promise.all([
                     fetch('/api/midi/mappings').then(r => r.json()),
-                    fetch('/api/fixtures').then(r => r.json()),
+                    fetch('/api/fixtures?order=stage').then(r => r.json()),
                     fetch('/api/scenes').then(r => r.json()),
                     fetch('/api/chases?colors=1').then(r => r.json()),
                     fetch('/api/cue_stacks').then(r => r.json()).catch(() => ({})),
@@ -11436,7 +11572,7 @@
             sel.innerHTML = MIDI_ACTIONS[midiKind(input.type)].map(([v, label]) => `<option value="${v}">${label}</option>`).join('');
             if (action.type) sel.value = action.type;
             document.getElementById('midiFixture').innerHTML = midi.fixtures.length
-                ? midi.fixtures.map(f => `<option value="${f.id}">${escHtml(f.name)}</option>`).join('')
+                ? midi.fixtures.map(f => `<option value="${f.id}">${escHtml(fxName(f))}</option>`).join('')
                 : '<option value="">No fixtures in this workspace</option>';
             if (action.fixture_id != null) document.getElementById('midiFixture').value = String(action.fixture_id);
             midiFillChannels(action.channel_offset);

@@ -265,8 +265,8 @@ on the SlimPAR Pro W when asked for "soft warm light".
 | POST | `/api/groups/<name>/fixtures` | Append fixtures to a group |
 | DELETE | `/api/groups/<name>/fixtures` | Remove fixtures from a group |
 | POST | `/api/groups/<name>/template` | Apply template to a group |
-| GET | `/api/stage_layout` | Get stored room dimensions + fixture positions (each with an optional `rotation` in degrees, 0 = toward the front), plus `background`, the floor plan's version or null. Positions are returned as-is, no workspace cross-check |
-| POST | `/api/stage_layout` | Save room dimensions + fixture positions |
+| GET | `/api/stage_layout` | Get stored room dimensions + fixture positions (each with an optional `rotation` in degrees, 0 = toward the front), plus `background`, the floor plan's version or null. Positions are returned as-is, no workspace cross-check. `labels` maps fixture ids to optional stage names ("L1") |
+| POST | `/api/stage_layout` | Save room dimensions + fixture positions, and `labels` (stage names; left out = keep the stored ones). Every fixture list in the UI follows the plan left to right and shows the stage name before the QLC+ name |
 | GET | `/api/stage/colors` | Live display colour (`rgb`, or null without colour channels) and peak `level` per fixture, for the Stage tab |
 | GET | `/api/stage/background` | The floor-plan image drawn under the Stage grid (404 when none) |
 | POST | `/api/stage/background` | Upload a floor plan (multipart field `image`; PNG, JPEG or WebP, 8 MB max), replacing any old one |
@@ -280,7 +280,7 @@ on the SlimPAR Pro W when asked for "soft warm light".
 | GET | `/api/osc/addresses` | OSC address (`/scene/<id>`, `/scene/<slug>`) of every scene and chase |
 | POST | `/api/osc/settings` | Where OSC feedback goes: `sender` (reply to the last sender), `fixed` host:port, or `off`; saved to `~/.qlcplus/osc.json` |
 | POST | `/api/osc/test` | Send `/state/test 1` to the feedback destination |
-| GET | `/api/fixtures` | List fixtures with `channel_info` |
+| GET | `/api/fixtures` | List fixtures with `channel_info` and `stage_label`; `?order=stage` lists them left to right on the Stage plan |
 | GET | `/api/fixture_channels/<id>` | Per-fixture channel breakdown |
 | POST | `/api/fixtures/<id>/identify` | Pulse a fixture so the operator can locate it |
 | POST | `/api/fixture_definitions/reload` | Rebuild `.qxf` cache |

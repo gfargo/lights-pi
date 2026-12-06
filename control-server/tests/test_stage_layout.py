@@ -80,7 +80,7 @@ class TestStageLayoutRoutes:
         assert post_resp.get_json()["success"] is True
 
         get_resp = client.get("/api/stage_layout")
-        assert get_resp.get_json() == {**body, "background": None}
+        assert get_resp.get_json() == {**body, "labels": {}, "background": None}
 
     def test_post_drops_unparseable_positions(self, monkeypatch, tmp_path):
         client = self._client(monkeypatch, tmp_path)
@@ -99,7 +99,8 @@ class TestStageLayoutRoutes:
         client = self._client(monkeypatch, tmp_path)
         resp = client.post("/api/stage_layout", json={})
         assert resp.status_code == 200
-        assert resp.get_json() == {"success": True, "room": {}, "positions": {}, "background": None}
+        assert resp.get_json() == {"success": True, "room": {}, "positions": {}, "labels": {},
+                                   "background": None}
 
 
 class TestLiveFixtureColors:

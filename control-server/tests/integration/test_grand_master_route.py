@@ -42,6 +42,29 @@ def test_fixtures_in_stage_order(flask_client):
     assert [f["id"] for f in client.get("/api/fixtures").get_json()["fixtures"]] == [1, 2]
 
 
+def test_stage_labels_round_trip_and_reach_fixture_lists(flask_client):
+    client, _ = flask_client
+    client.post("/api/stage_layout", json={"positions": {"2": {"x": 1, "y": 1}, "1": {"x": 6, "y": 1}},
+                                          "labels": {"2": " L1 ", "1": "L2", "9": ""}})
+    layout = client.get("/api/stage_layout").get_json()
+    assert layout["labels"] == {"2": "L1", "1": "L2"}
+    staged = client.get("/api/fixtures?order=stage").get_json()["fixtures"]
+    assert [(f["id"], f["stage_label"]) for f in staged] == [(2, "L1"), (1, "L2")]
+    # Labels ride along on the id-ordered list too; names stay QLC+'s own.
+    plain = client.get("/api/fixtures").get_json()["fixtures"]
+    assert [(f["id"], f["stage_label"]) for f in plain] == [(1, "L2"), (2, "L1")]
+    assert all(not f["name"].startswith("L") for f in plain)
+    colours = client.get("/api/stage/colors").get_json()["fixtures"]
+    assert [(f["id"], f["stage_label"]) for f in colours] == [(2, "L1"), (1, "L2")]
+    # A save without "labels" (an older client) keeps them.
+    client.post("/api/stage_layout", json={"positions": {"2": {"x": 7, "y": 1}, "1": {"x": 6, "y": 1}}})
+    assert client.get("/api/stage_layout").get_json()["labels"] == {"2": "L1", "1": "L2"}
+    assert [f["id"] for f in client.get("/api/stage/colors").get_json()["fixtures"]] == [1, 2]
+    # Sending empty labels clears them.
+    client.post("/api/stage_layout", json={"labels": {}})
+    assert client.get("/api/stage_layout").get_json()["labels"] == {}
+
+
 def _channels(fixture):
     # Test Dimmer: dimmer + RGB; Test RGB: colour only.
     if fixture["name"] == "Test Dimmer":
