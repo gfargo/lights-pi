@@ -1,6 +1,7 @@
 """Mic settings survive a restart: saved by the /api/audio routes, put back
 by _restore_audio_settings at startup."""
 import json
+import sys
 import threading
 import types
 
@@ -260,4 +261,93 @@ class TestDeviceWatch:
         eng._watch_thread.join(2)
         assert started == [True]
         assert not eng._watch_thread.is_alive()
+        eng._running = False
+
+
+class FakeSoundDevice(types.ModuleType):
+    """Just enough of sounddevice to watch the PortAudio lock."""
+
+    def __init__(self, engine):
+        super().__init__("sounddevice")
+        self.engine = engine
+        self.events = []      # (call, lock held?)
+        self.streams = []
+
+    def _held(self):
+        return self.engine._pa_lock.locked()
+
+    def _terminate(self):
+        self.events.append(("terminate", self._held()))
+
+    def _initialize(self):
+        self.events.append(("initialize", self._held()))
+
+    def query_devices(self):
+        self.events.append(("query", self._held()))
+        return [USB_MIC]
+
+    def check_input_settings(self, **kw):
+        return None
+
+    def InputStream(self, **kw):   # noqa: N802 (sounddevice's name)
+        self.events.append(("open", self._held()))
+        stream = types.SimpleNamespace(closed=False)
+        stream.close = lambda: setattr(stream, "closed", True)
+        self.streams.append(stream)
+        return stream
+
+
+class TestPortAudioLock:
+    """A device re-scan closes every open PortAudio stream, so the watcher's
+    re-scan and a starting mic's re-scan + stream open never overlap."""
+
+    def test_list_devices_rescans_under_the_lock(self, monkeypatch):
+        eng = AudioEngine()
+        eng.available = True
+        sd = FakeSoundDevice(eng)
+        monkeypatch.setitem(sys.modules, "sounddevice", sd)
+        assert eng.list_devices() == [USB_MIC]
+        assert sd.events == [("terminate", True), ("initialize", True), ("query", True)]
+
+    def test_no_rescan_once_the_mic_is_starting(self, monkeypatch):
+        eng = AudioEngine()
+        eng.available = True
+        eng._running = True     # start() sets this before the capture thread runs
+        sd = FakeSoundDevice(eng)
+        monkeypatch.setitem(sys.modules, "sounddevice", sd)
+        eng.list_devices()
+        assert [e for e, _ in sd.events] == ["query"]
+        eng._running = False
+
+    def test_capture_opens_its_stream_under_the_lock(self, monkeypatch):
+        eng = AudioEngine()
+        sd = FakeSoundDevice(eng)
+        aubio = types.ModuleType("aubio")
+
+        def onset(*a):
+            raise RuntimeError("stop here")
+        aubio.onset = onset
+        monkeypatch.setitem(sys.modules, "sounddevice", sd)
+        monkeypatch.setitem(sys.modules, "aubio", aubio)
+        eng._running = True
+        eng._capture_loop()
+        assert sd.events == [("terminate", True), ("initialize", True), ("open", True)]
+        assert not eng._pa_lock.locked()
+        assert sd.streams[0].closed          # setup failed: the open stream is closed
+        assert eng.get_state()["error"] == "stop here"
+        assert eng.get_state()["enabled"] is False
+
+    def test_watcher_waits_for_a_starting_mic(self, monkeypatch):
+        eng = AudioEngine()
+        eng.available = True
+        sd = FakeSoundDevice(eng)
+        monkeypatch.setitem(sys.modules, "sounddevice", sd)
+        eng._pa_lock.acquire()          # a capture thread mid re-scan/open
+        done = threading.Event()
+        threading.Thread(target=lambda: (eng.list_devices(), done.set()), daemon=True).start()
+        assert not done.wait(0.1)       # blocked: no re-scan under it
+        eng._running = True             # that capture thread's mic is on now
+        eng._pa_lock.release()
+        assert done.wait(2)
+        assert [e for e, _ in sd.events] == ["query"]
         eng._running = False
