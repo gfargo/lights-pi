@@ -1,6 +1,13 @@
 """Tests for audio_engine pure helpers (no hardware required)."""
 import pytest
-from audio_engine import bpm_to_interval_ms, clamp_bpm, noise_gate_passes, smooth_bpm
+from audio_engine import (
+    CAPTURE_RATES,
+    bpm_to_interval_ms,
+    clamp_bpm,
+    noise_gate_passes,
+    pick_samplerate,
+    smooth_bpm,
+)
 
 
 class TestBpmToIntervalMs:
@@ -128,3 +135,26 @@ class TestBeatSnapshot:
         from audio_engine import AudioEngine
         state = AudioEngine().get_state()
         assert state["beat"] == {"locked": False, "confidence": 0.0}
+
+
+class TestPickSamplerate:
+    def test_prefers_44100(self):
+        assert pick_samplerate(lambda r: True) == 44100
+
+    def test_falls_back_to_48000_when_44100_raises(self):
+        def accepts(rate):
+            if rate != 48000:
+                raise ValueError("Invalid sample rate")
+            return True
+        assert pick_samplerate(accepts) == 48000
+
+    def test_false_counts_as_refusal(self):
+        assert pick_samplerate(lambda r: r == 48000) == 48000
+
+    def test_none_accepted(self):
+        def accepts(rate):
+            raise ValueError("Invalid sample rate")
+        assert pick_samplerate(accepts) is None
+
+    def test_default_rates(self):
+        assert CAPTURE_RATES == (44100, 48000)
