@@ -1270,6 +1270,13 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.29.0 — Programming to the song.** The cue list timeline works like a
+DAW: Space plays and pauses (the virtual rig and song, or a cue list already
+running), the keyboard steps through cues and moves them, and ⌘/Ctrl Z undoes
+any edit, back past a save. Cues can start and stop audio react, and MCP
+agents can attach a song to a cue list (the Pi works out the waveform), make
+palettes in bulk, and generate a scene without applying it.
+
 **v2.28.0 — System checks.** The Self-test panel and the pre-show check
 now also cover the SD card (card errors since boot, a read-only root, a
 test save), the clock (set from the network or not), and whether the show
