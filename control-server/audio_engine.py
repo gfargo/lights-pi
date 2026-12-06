@@ -48,6 +48,25 @@ def smooth_bpm(history: list, window: int = 8) -> float:
     return float(statistics.median(recent))
 
 
+# Rates tried in order. Many USB mics (wireless lapel dongles especially)
+# only do 48 kHz; most others take 44.1 kHz.
+CAPTURE_RATES = (44100, 48000)
+
+
+def pick_samplerate(accepts, rates=CAPTURE_RATES):
+    """First rate in ``rates`` that ``accepts(rate)`` allows, else None.
+
+    ``accepts`` returns True/False or raises when the device refuses the rate.
+    """
+    for rate in rates:
+        try:
+            if accepts(rate) is not False:
+                return rate
+        except Exception:
+            continue
+    return None
+
+
 # ---------------------------------------------------------------------------
 # AudioEngine
 # ---------------------------------------------------------------------------
@@ -103,6 +122,7 @@ class AudioEngine:
         self._bands: tuple = (0.0, 0.0, 0.0)  # 0–1 low/mid/high, each auto-gained
         self._sensitivity: float = 0.02   # RMS noise-gate threshold
         self._device: str | int | None = None  # None = system default
+        self._error: str | None = None  # last capture failure, shown in the UI
         # Beat clock (beat_clock.py): a snapshot tuple replaced whole, and
         # how sure the tracker is of the beat (0–1).
         self._beat: tuple | None = None
@@ -159,6 +179,7 @@ class AudioEngine:
             self._thread.join(timeout=2)
         with self._lock:
             self._running = True
+            self._error = None
             self._bpm = 0.0
             self._bpm_history = []
             self._recent_rms = []
@@ -198,6 +219,7 @@ class AudioEngine:
                 },
                 "sensitivity": self._sensitivity,
                 "device": self._device,
+                "error": self._error,
             }
 
     def get_bpm(self) -> float:
@@ -300,7 +322,25 @@ class AudioEngine:
             import numpy as np
             import sounddevice as sd
 
-            sr = 44100
+            # PortAudio lists devices once, when it starts. Re-scan so a mic
+            # plugged in after the server started is found.
+            try:
+                sd._terminate()
+                sd._initialize()
+            except Exception as exc:
+                print(f"[audio-engine] device re-scan failed: {exc}")
+
+            def _accepts(rate):
+                sd.check_input_settings(device=self._device, channels=1,
+                                        samplerate=rate, dtype="float32")
+                return True
+
+            sr = pick_samplerate(_accepts)
+            if sr is None:
+                raise RuntimeError(
+                    "the input device accepts none of "
+                    + ", ".join(f"{r} Hz" for r in CAPTURE_RATES))
+            print(f"[audio-engine] capturing at {sr} Hz")
             hop = 512
             buf = 1024
 
@@ -431,6 +471,7 @@ class AudioEngine:
 
         except Exception as exc:
             print(f"[audio-engine] capture error: {exc}")
+            self._error = str(exc)
         finally:
             with self._lock:
                 self._running = False

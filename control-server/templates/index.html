@@ -12104,10 +12104,23 @@
                 _applyAudioState(d);
                 const label = document.getElementById('audioStatusLabel');
                 if (label) label.textContent = d.success ? 'Listening…' : ('Error: ' + (d.error || 'unknown'));
+                // The mic opens on a background thread, so a bad device or
+                // sample rate only shows up a moment later.
+                if (d.success) setTimeout(_checkAudioStarted, 1500);
             } catch (e) {
                 const label = document.getElementById('audioStatusLabel');
                 if (label) label.textContent = 'Request failed';
             }
+        }
+
+        async function _checkAudioStarted() {
+            try {
+                const d = await (await fetch('/api/audio')).json();
+                if (d.enabled || !d.error) return;
+                _applyAudioState(d);
+                const label = document.getElementById('audioStatusLabel');
+                if (label) label.textContent = 'Mic failed to start: ' + d.error;
+            } catch (e) {}
         }
 
         async function disableAudio() {
