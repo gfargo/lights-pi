@@ -2887,7 +2887,7 @@
                         </div>
                         <div data-for="chase_toggle">
                             <label class="field-label" for="midiChase">Chase</label>
-                            <select class="field-input" id="midiChase"></select>
+                            <select class="field-input" id="midiChase" data-swatch="step"></select>
                         </div>
                         <div data-for="stack_go stack_back">
                             <label class="field-label" for="midiStack">Cue stack</label>
@@ -10111,7 +10111,7 @@
                     fetch('/api/midi/mappings').then(r => r.json()),
                     fetch('/api/fixtures').then(r => r.json()),
                     fetch('/api/scenes').then(r => r.json()),
-                    fetch('/api/chases').then(r => r.json()),
+                    fetch('/api/chases?colors=1').then(r => r.json()),
                     fetch('/api/cue_stacks').then(r => r.json()).catch(() => ({})),
                 ]);
                 midi.stacks = st.cue_stacks || [];
@@ -10253,9 +10253,10 @@
                 : '<option value="">No scenes yet</option>';
             if (action.scene_id != null) document.getElementById('midiScene').value = String(action.scene_id);
             document.getElementById('midiChase').innerHTML = midi.chases.length
-                ? midi.chases.map(c => `<option value="${c.id}">${escHtml(c.name)}</option>`).join('')
+                ? midi.chases.map(c => `<option value="${c.id}"${swOptColors(c.colors)}>${escHtml(c.name)}</option>`).join('')
                 : '<option value="">No chases yet</option>';
             if (action.chase_id != null) document.getElementById('midiChase').value = String(action.chase_id);
+            swatchPickerRefresh(document.getElementById('midiChase'));
             document.getElementById('midiStack').innerHTML = '<option value="">The active cue stack</option>'
                 + midi.stacks.map(x => `<option value="${x.id}">${escHtml(x.name)}</option>`).join('');
             document.getElementById('midiStack').value = action.stack_id != null ? String(action.stack_id) : '';
