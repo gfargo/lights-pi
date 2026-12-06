@@ -1270,6 +1270,11 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.31.1 — Newer OpenAI models for Ask AI.** OpenAI's GPT-5 and GPT-6
+models (`gpt-6-luna`, `gpt-6.1-terra`) now work with Ask AI and Chat;
+before, every request to them failed. When OpenAI refuses a request, the
+error now says why.
+
 **v2.31.0 — On the beat.** Effects on audio or tap speed follow a beat
 clock locked to where the beats fall, so they pulse on the beat instead of
 drifting through it. Song analysis finds bars and 4-bar phrases, and Suggest
