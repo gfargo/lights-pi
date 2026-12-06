@@ -81,6 +81,10 @@
             --swatch-edge:   var(--rule-strong);   /* outline on black / very dim chips */
             --swatch-off:    var(--ink);           /* a fixture the look leaves dark or without colour */
 
+            /* ── Toasts (save / update confirmations) ── */
+            --toast-bg:      var(--ink-2);
+            --toast-shadow:  0 8px 24px rgba(0, 0, 0, 0.55);
+
             /* ── Audio spectrum bands (match audio_react.BAND_COLOURS) ── */
             --band-low:      #ff1800;
             --band-mid:      #ff9600;
@@ -869,6 +873,7 @@
         .resource-row.playing { border-color: var(--signal-green-deep); box-shadow: inset 3px 0 0 var(--signal-green); }
         .resource-info { min-width: 0; }
         .resource-name { font-size: var(--fs-base); font-weight: 600; color: var(--paper); margin-bottom: 0.2rem; }
+        .resource-name .sw-chips { margin-right: 0.5rem; vertical-align: -1px; }
         .resource-meta { font-size: var(--fs-small); color: var(--paper-60); }
         .resource-meta .sep { color: var(--paper-30); margin: 0 0.4rem; }
         .resource-actions { display: flex; gap: 0.4rem; align-items: center; }
@@ -1324,6 +1329,36 @@
         .result-bar.ok { color: var(--signal-green); border-left-color: var(--signal-green-deep); }
         .result-bar.err { color: var(--signal-red); border-left-color: var(--signal-red-deep); }
         .result-bar.warn { color: var(--signal-amber); border-left-color: var(--signal-amber); }
+
+        /* Toasts (toast()): bottom-right on desktop, bottom-centre above the
+           Blackout bar and tab bar on phones. Newest at the bottom. */
+        .toast-stack {
+            position: fixed; z-index: 1200; right: var(--gutter); bottom: var(--gutter);
+            display: flex; flex-direction: column; align-items: flex-end; gap: 0.5rem;
+            width: min(26rem, calc(100vw - 2 * var(--gutter))); pointer-events: none;
+        }
+        /* Clear of the look editor drawer while it is open. */
+        body:has(#lookEd.open) .toast-stack { right: calc(440px + var(--gutter)); }
+        .toast {
+            pointer-events: auto; display: flex; align-items: flex-start; gap: 0.75rem;
+            max-width: 100%; padding: 0.7rem 0.6rem 0.7rem 0.9rem;
+            font-size: var(--fs-small); line-height: 1.4; color: var(--paper);
+            background: var(--toast-bg); border: 1px solid var(--rule-strong);
+            border-left: 3px solid var(--signal-green); box-shadow: var(--toast-shadow);
+            animation: toast-in 0.18s ease-out;
+        }
+        .toast.err { border-left-color: var(--signal-red); }
+        .toast.err .toast-text { color: var(--signal-red); }
+        .toast.info { border-left-color: var(--rule-strong); }
+        .toast.leaving { opacity: 0; transform: translateY(0.4rem); transition: opacity 0.18s, transform 0.18s; }
+        .toast-text { flex: 1; min-width: 0; padding-top: 0.15rem; overflow-wrap: anywhere; }
+        .toast-close {
+            flex: none; min-width: 2rem; min-height: 2rem; margin: -0.3rem 0;
+            background: none; border: 0; color: var(--paper-60); font-size: var(--fs-base); cursor: pointer;
+        }
+        .toast-close:hover, .toast-close:focus-visible { color: var(--paper); }
+        @keyframes toast-in { from { opacity: 0; transform: translateY(0.4rem); } to { opacity: 1; transform: none; } }
+        @media (prefers-reduced-motion: reduce) { .toast, .toast.leaving { animation: none; transition: none; } }
         .st-findings { display: grid; gap: 0.4rem; margin-top: 0.5rem; }
         .st-findings .pre-check.info .pc-mark { color: var(--paper-40); }
         .st-times { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 0.5rem; margin-top: 0.5rem; }
@@ -1699,6 +1734,11 @@
             .resource-row { grid-template-columns: 1fr; gap: 0.75rem; }
             .resource-actions { justify-content: flex-start; flex-wrap: wrap; }
             .resource-actions .btn-tiny { min-height: var(--hit); }
+            /* Palette rows: Apply, Edit, Update and Rename on one line; ✕ in the corner. */
+            #palettesList .resource-row { position: relative; }
+            #palettesList .resource-name { padding-right: var(--hit); }
+            #palettesList .resource-actions { gap: 0.25rem; }
+            #palettesList .pal-del { position: absolute; top: 0.35rem; right: 0.35rem; min-width: var(--hit); }
 
             .tool-panel { padding: 0.9rem 1rem 1rem; }
             .tool-actions { flex-direction: column; align-items: stretch; }
@@ -1761,6 +1801,15 @@
 
             .drawer-create-toggle { min-height: 56px; }
             .groups-drawer { width: 100%; max-width: 100vw; }
+
+            /* Toasts: bottom-centre, above the Blackout bar and the tab bar;
+               over a full-width drawer, above its Save row. */
+            .toast-stack, body:has(#lookEd.open) .toast-stack {
+                left: 50%; right: auto; transform: translateX(-50%); align-items: stretch;
+                width: calc(100vw - 1.5rem);
+                bottom: calc(var(--tabbar-h) + var(--blackout-h) + env(safe-area-inset-bottom) + 0.75rem);
+            }
+            body:has(#lookEd.open) .toast-stack { bottom: calc(6.5rem + env(safe-area-inset-bottom)); }
 
             /* Inputs: 16px+ so iOS doesn't zoom on focus. */
             .field-input, input[type="text"], input[type="number"], select, textarea { font-size: 16px; }
@@ -2367,7 +2416,10 @@
              what waits for Resume (GET/POST /api/show/resume). -->
         <div id="resumeBanner" class="resume-banner" role="alert" style="display:none;"></div>
 
-        <!-- Look editor: a scene's or palette's levels, fixture by fixture (opened from a timeline cue). -->
+        <!-- Toasts: save / update confirmations that show wherever the page is scrolled (toast()). -->
+        <div class="toast-stack" id="toasts" aria-live="polite" aria-relevant="additions"></div>
+
+        <!-- Look editor: a scene's or palette's levels, fixture by fixture (opened from a timeline cue, or Edit on a palette or scene). -->
         <div class="groups-drawer look-ed" id="lookEd" role="dialog" aria-labelledby="lookEdTitle" aria-modal="false" hidden>
             <div class="drawer-header">
                 <span class="drawer-title" id="lookEdTitle">Edit levels</span>
@@ -3710,6 +3762,7 @@
     <script src="/static/js/swatch_picker.js"></script>
     <script src="/static/js/console_view.js"></script>
     <script src="/static/js/stage_names.js"></script>
+    <script src="/static/js/view_url.js"></script>
     <script>
         /* ── DOM refs ── */
         const commandInput = document.getElementById('commandInput');
@@ -3909,12 +3962,120 @@
             if (tabName === 'settings') startOscPolling(); else stopOscPolling();
             if (typeof syncSubnav === 'function') requestAnimationFrame(syncSubnav);
 
-            // Persist the active tab in the URL so refresh / share-link works.
+            // Persist the active tab in the URL so refresh / share-link works
+            // (with the open timeline / cue stack when it's the Show tab).
+            viewUrlSync('replace');
+        }
+
+        /* ── Toasts ──
+           toast(text, kind): a confirmation that shows wherever the page is
+           scrolled. 'ok' and 'info' go after ~4 s (paused while hovered or
+           focused); 'err' stays until closed. Inline errors next to a field
+           stay inline: this is for results whose status line is off-screen. */
+        const TOAST_MS = 4000;
+        const TOAST_MAX = 4;
+        function toast(text, kind = 'ok', { ms = TOAST_MS } = {}) {
+            const stack = document.getElementById('toasts');
+            if (!stack || !text) return null;
+            const el = document.createElement('div');
+            el.className = `toast ${kind}`;
+            if (kind === 'err') el.setAttribute('role', 'alert');
+            el.innerHTML = '<span class="toast-text"></span><button type="button" class="toast-close" aria-label="Dismiss">✕</button>';
+            el.querySelector('.toast-text').textContent = text;
+            const close = () => {
+                clearTimeout(el._timer);
+                if (el.classList.contains('leaving')) return;
+                el.classList.add('leaving');
+                setTimeout(() => el.remove(), 200);
+            };
+            el.querySelector('.toast-close').onclick = close;
+            if (kind !== 'err') {
+                let left = ms, started = Date.now();
+                const run = () => { started = Date.now(); el._timer = setTimeout(close, left); };
+                const pause = () => { clearTimeout(el._timer); left = Math.max(800, left - (Date.now() - started)); };
+                el.addEventListener('mouseenter', pause);
+                el.addEventListener('mouseleave', run);
+                el.addEventListener('focusin', pause);
+                el.addEventListener('focusout', run);
+                run();
+            }
+            stack.appendChild(el);
+            // Oldest confirmations go first when they pile up; errors stay.
+            const extra = [...stack.querySelectorAll('.toast:not(.err):not(.leaving)')].slice(0, -TOAST_MAX);
+            extra.forEach(t => t.querySelector('.toast-close').click());
+            return el;
+        }
+
+        /* ── Sub-view in the URL (static/js/view_url.js) ──
+           ?tab=cuelists&timeline=12 / &stack=3 while a timeline or cue stack
+           is open. Opening one pushes a history entry, so Back closes it;
+           a refresh reopens it. Built from what's open (tl / stk), never
+           tracked separately. */
+        function viewOpenSub() {
+            if (typeof tl !== 'undefined' && tl) return { kind: 'timeline', id: tl.id };
+            if (typeof stk !== 'undefined' && stk) return { kind: 'stack', id: stk.id };
+            return null;
+        }
+
+        let viewPopBusy = false;   // following Back / Forward
+        // mode: 'replace' (default), 'push' (a new Back step) or 'none'.
+        // While Back / Forward is being followed the URL is already right.
+        function viewUrlSync(mode = 'replace', { force = false } = {}) {
+            if (mode === 'none' || !window.ViewUrl || (viewPopBusy && !force)) return;
             try {
-                const url = new URL(window.location);
-                url.searchParams.set('tab', tabName);
-                history.replaceState({}, '', url);
+                const search = ViewUrl.build(location.search, { tab: currentTab, sub: viewOpenSub() });
+                if (search === location.search) return;
+                const url = location.pathname + search + location.hash;
+                if (mode === 'push') history.pushState({ lpSub: true }, '', url);
+                else history.replaceState(history.state, '', url);
             } catch (e) { /* old browsers — silently skip */ }
+        }
+
+        // After a sub-view closes from its own button: go Back over the entry
+        // its opening pushed, so Back doesn't land on the same list twice.
+        function viewUrlClosed(mode) {
+            if (mode === 'none') return;
+            if (history.state && history.state.lpSub) {
+                const sub = window.ViewUrl && ViewUrl.parse(location.search, VALID_TABS).sub;
+                if (sub) { history.back(); return; }
+            }
+            viewUrlSync('replace');
+        }
+
+        // Back / Forward: open or close sub-views to match the URL.
+        window.addEventListener('popstate', async () => {
+            if (!window.ViewUrl || viewPopBusy) return;
+            const want = ViewUrl.parse(location.search, VALID_TABS);
+            viewPopBusy = true;
+            try {
+                if (want.tab && want.tab !== currentTab) switchTab(want.tab);
+                const step = ViewUrl.transition(viewOpenSub(), want.sub);
+                if (!step.close && !step.open) return;
+                if (step.close) {
+                    const open = viewOpenSub();
+                    const closed = open.kind === 'timeline' ? closeTimeline({ url: 'none' }) : closeCueStack({ url: 'none' });
+                    if (!closed) {
+                        // Kept open (unsaved changes): put its entry back.
+                        history.pushState({ lpSub: true }, '', location.pathname + ViewUrl.build(location.search, { tab: 'cuelists', sub: open }) + location.hash);
+                        return;
+                    }
+                }
+                if (step.open) await viewOpenFromUrl(step.open, 'none');
+            } finally { viewPopBusy = false; }
+        });
+
+        // Open the sub-view a URL names. A timeline or stack that's gone
+        // falls back to the list, says so, and drops it from the URL.
+        async function viewOpenFromUrl(sub, mode = 'replace') {
+            if (currentTab !== 'cuelists') switchTab('cuelists');
+            const ok = sub.kind === 'timeline'
+                ? await openTimeline(sub.id, { url: mode, quiet: true })
+                : await openCueStack(sub.id, { url: mode, quiet: true });
+            if (!ok) {
+                toast(`That ${sub.kind === 'timeline' ? 'timeline' : 'cue stack'} (${sub.id}) isn’t there any more. Showing the list.`, 'info');
+                viewUrlSync('replace', { force: true });
+            }
+            return ok;
         }
 
         /* ── Jump links (Check, Settings) ──
@@ -4842,6 +5003,7 @@
                         <button class="scene-menu-btn" onclick="toggleSceneMenu(${s.id}, event)" aria-label="Scene actions" title="Actions">⋯</button>
                         <div class="scene-menu" id="scene-menu-${s.id}">
                             <button onclick="renameScene(${s.id}); toggleSceneMenu(${s.id}, event);">Rename…</button>
+                            <button onclick="lookEdOpen('scene', '${escJsAttr(s.name)}'); toggleSceneMenu(${s.id}, event);">Edit levels…</button>
                             <button onclick="recordScene(${s.id}); toggleSceneMenu(${s.id}, event);">Update from current look</button>
                             <button onclick="setSceneFade(${s.id}); toggleSceneMenu(${s.id}, event);">Fade-in time…${s.fade_ms ? ` (${s.fade_ms / 1000} s)` : ''}</button>
                             <button onclick="duplicateScene(${s.id}); toggleSceneMenu(${s.id}, event);">Duplicate…</button>
@@ -4887,7 +5049,8 @@
             if (!confirm(`Replace “${scene ? scene.name : sceneId}” with what the rig shows now?`)) return;
             const r = await fetch(`/api/scenes/${encodeURIComponent(sceneId)}/record`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
             const d = await r.json().catch(() => ({}));
-            if (!r.ok || !d.success) { alert(d.error || 'Couldn’t update the scene'); return; }
+            if (!r.ok || !d.success) { toast(d.error || 'Couldn’t update the scene', 'err'); return; }
+            toast(`Updated “${scene ? scene.name : sceneId}” from the rig.`);
             loadScenes();
         }
 
@@ -6119,11 +6282,12 @@
                 const r = await fetch(`/api/scenes/${encodeURIComponent(sceneId)}`, { method: 'DELETE' });
                 const data = await r.json();
                 if (data.success) {
+                    toast(`Deleted “${scene.name}”`);
                     await loadScenes();
                 } else {
-                    alert('Delete failed: ' + (data.error || 'unknown'));
+                    toast('Delete failed: ' + (data.error || 'unknown'), 'err');
                 }
-            } catch (e) { alert('Delete failed: ' + e.message); }
+            } catch (e) { toast('Delete failed: ' + e.message, 'err'); }
         }
 
         async function renameScene(sceneId) {
@@ -6139,11 +6303,12 @@
                 });
                 const data = await r.json();
                 if (data.success) {
+                    toast(`Renamed “${scene.name}” to “${newName.trim()}”`);
                     await loadScenes();
                 } else {
-                    alert('Rename failed: ' + (data.error || 'unknown'));
+                    toast('Rename failed: ' + (data.error || 'unknown'), 'err');
                 }
-            } catch (e) { alert('Rename failed: ' + e.message); }
+            } catch (e) { toast('Rename failed: ' + e.message, 'err'); }
         }
 
         async function duplicateScene(sceneId) {
@@ -6159,11 +6324,12 @@
                 });
                 const data = await r.json();
                 if (data.success) {
+                    toast(`Made “${newName.trim()}”, a copy of “${scene.name}”`);
                     await loadScenes();
                 } else {
-                    alert('Duplicate failed: ' + (data.error || 'unknown'));
+                    toast('Duplicate failed: ' + (data.error || 'unknown'), 'err');
                 }
-            } catch (e) { alert('Duplicate failed: ' + e.message); }
+            } catch (e) { toast('Duplicate failed: ' + e.message, 'err'); }
         }
 
         /* ══════════════════════════════════════
@@ -6657,21 +6823,24 @@
                 const usedText = users.length
                     ? `<span class="sep">·</span><span title="${escHtml(users.map(u => `${u.stack} cue ${u.cue}${u.label ? ' ' + u.label : ''}`).join('\n'))}">used by ${users.length} cue${users.length !== 1 ? 's' : ''}: ${escHtml(users.slice(0, 3).map(u => `${u.stack} ${u.cue}`).join(', '))}${users.length > 3 ? '…' : ''}</span>`
                     : '<span class="sep">·</span>not used yet';
-                return `<div class="resource-row">
+                const chips = p.colors && p.colors.length && window.SwatchPicker ? swChipsHtml(p.colors, 8) : '';
+                return `<div class="resource-row" data-palette-id="${p.id}">
                     <div class="resource-info">
-                        <div class="resource-name">${escHtml(p.name)}</div>
+                        <div class="resource-name">${chips}<span>${escHtml(p.name)}</span></div>
                         <div class="resource-meta">${escHtml(p.kind_label)}<span class="sep">·</span>${escHtml(scope)}<span class="sep">·</span>${p.channel_count} ch${usedText}</div>
                     </div>
                     <div class="resource-actions">
                         <button class="btn-primary btn-tiny" onclick="palAct(${p.id}, 'apply')">Apply</button>
+                        <button class="btn-ghost btn-tiny" onclick="lookEdOpen('palette', '${escJsAttr(p.name)}')" title="Change its levels fixture by fixture">Edit</button>
                         <button class="btn-ghost btn-tiny" onclick="palAct(${p.id}, 'record')" title="Replace its levels with what the rig shows now">Update</button>
                         <button class="btn-ghost btn-tiny" onclick="palRename(${p.id}, '${escJsAttr(p.name)}')">Rename</button>
-                        <button class="btn-ghost btn-tiny" onclick="palDelete(${p.id}, '${escJsAttr(p.name)}', ${users.length})" aria-label="Delete ${escHtml(p.name)}">✕</button>
+                        <button class="btn-ghost btn-tiny pal-del" onclick="palDelete(${p.id}, '${escJsAttr(p.name)}', ${users.length})" aria-label="Delete ${escHtml(p.name)}">✕</button>
                     </div>
                 </div>`;
             }).join('');
         }
 
+        // Next to the Save current look form: only what's about that form.
         function palSay(text, ok) {
             const el = document.getElementById('palResult');
             el.className = 'result-bar ' + (ok === undefined ? '' : ok ? 'ok' : 'err');
@@ -6688,16 +6857,17 @@
             const d = await r.json().catch(() => ({}));
             if (!r.ok) { palSay(d.error || 'Couldn’t save it', false); return; }
             document.getElementById('palName').value = '';
-            palSay(`Saved “${d.palette.name}” (${d.palette.channel_count} channels)`, true);
+            palSay('');
+            toast(`Saved “${d.palette.name}” (${d.palette.channel_count} channels)`);
             loadPalettes();
         }
 
         async function palAct(id, op) {
             const r = await fetch(`/api/palettes/${id}/${op}`, { method: 'POST' });
             const d = await r.json().catch(() => ({}));
-            if (!r.ok || d.success === false) { palSay(d.error || 'That didn’t work', false); return; }
+            if (!r.ok || d.success === false) { toast(d.error || 'That didn’t work', 'err'); return; }
             const name = d.palette ? d.palette.name : '';
-            palSay(op === 'apply' ? `Applied “${name}”` : `Updated “${name}” from the rig. Its cues play the new levels on their next GO.`, true);
+            toast(op === 'apply' ? `Applied “${name}”` : `Updated “${name}” from the rig. Its cues play the new levels on their next GO.`);
             if (op === 'record') loadPalettes();
         }
 
@@ -6706,7 +6876,8 @@
             if (!name || !name.trim() || name.trim() === current) return;
             const r = await fetch(`/api/palettes/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.trim() }) });
             const d = await r.json().catch(() => ({}));
-            if (!r.ok) { palSay(d.error || 'Couldn’t rename it', false); return; }
+            if (!r.ok) { toast(d.error || 'Couldn’t rename it', 'err'); return; }
+            toast(`Renamed “${current}” to “${name.trim()}”`);
             loadPalettes();
         }
 
@@ -6714,7 +6885,8 @@
             const warn = users ? `\n\n${users} cue${users !== 1 ? 's use' : ' uses'} it and will show it as missing.` : '';
             if (!confirm(`Delete the palette “${name}”?${warn}`)) return;
             const r = await fetch(`/api/palettes/${id}${users ? '?force=1' : ''}`, { method: 'DELETE' });
-            if (!r.ok) palSay('Couldn’t delete it', false);
+            if (!r.ok) toast(`Couldn’t delete “${name}”`, 'err');
+            else toast(`Deleted “${name}”`);
             loadPalettes();
         }
 
@@ -6875,13 +7047,15 @@
             document.getElementById('stackEditor').hidden = show;
         }
 
-        async function openCueStack(id) {
+        // opts.url: how the URL follows ('push' a Back step, 'replace', 'none');
+        // opts.quiet: no alert when it can't open (a stale link). True when open.
+        async function openCueStack(id, { url = 'push', quiet = false } = {}) {
             try {
                 if (!allScenesData.length) { try { await loadScenes(); } catch (e) { /* names still show */ } }
                 if (!allPalettes.length) await loadPalettes();
                 try { stkEffects = ((await fetch('/api/effects?colors=1').then(x => x.json())).effects) || []; } catch (e) { stkEffects = []; }
                 const d = await fetch(`/api/cue_stacks/${id}`).then(r => r.json());
-                if (!d.success) { alert(d.error || 'Could not open the cue stack'); return; }
+                if (!d.success) { if (!quiet) alert(d.error || 'Could not open the cue stack'); return false; }
                 stk = { id: d.cue_stack.id, name: d.cue_stack.name, cues: d.cue_stack.cues.map(c => ({ ...c })), dirty: false, state: d.state };
                 stkShowList(false);
                 document.getElementById('stkName').textContent = stk.name;
@@ -6890,11 +7064,14 @@
                 stkRenderState();
                 if (stkPoll) stkPoll.stop();
                 stkPoll = makePoller(stkPollState, stkPollMs);
-            } catch (e) { alert('Could not open the cue stack: ' + e.message); }
+                viewUrlSync(url);
+                return true;
+            } catch (e) { if (!quiet) alert('Could not open the cue stack: ' + e.message); return false; }
         }
 
-        function closeCueStack() {
-            if (stk && stk.dirty && !confirm('Discard unsaved changes to this cue stack?')) return;
+        // Returns false when the user keeps it open (unsaved changes).
+        function closeCueStack({ url = 'back' } = {}) {
+            if (stk && stk.dirty && !confirm('Discard unsaved changes to this cue stack?')) return false;
             rigPreviewClose();
             if (stkPoll) stkPoll.stop();
             stkPoll = null;
@@ -6902,6 +7079,8 @@
             stk = null;
             stkShowList(true);
             loadCueStacks();
+            viewUrlClosed(url);
+            return true;
         }
 
         function stkSetDirty(dirty) {
@@ -7219,12 +7398,13 @@
             stk.cues = d.cue_stack.cues.map(c => ({ ...c }));
             stk.state = d.state;
             stkSetDirty(false);
-            status.textContent = 'Saved.'; status.classList.remove('err');
+            status.textContent = ''; status.classList.remove('err');
+            toast(`Saved ${stk.name}.`);
             stkRender(); stkRenderState();
             return true;
         }
 
-        function stkRevert() { if (stk && stk.dirty && confirm('Throw away the changes since the last save?')) { const id = stk.id; stk.dirty = false; openCueStack(id); } }
+        function stkRevert() { if (stk && stk.dirty && confirm('Throw away the changes since the last save?')) { const id = stk.id; stk.dirty = false; openCueStack(id, { url: 'none' }); } }
 
         async function stkRecord() {
             if (!stk) return;
@@ -7239,7 +7419,8 @@
             const status = document.getElementById('stkStatus');
             if (!d.success) { status.textContent = d.error || 'Could not record'; status.classList.add('err'); return; }
             stk.cues = d.cue_stack.cues.map(c => ({ ...c }));
-            status.textContent = `Recorded cue ${d.cue.number_text}.`; status.classList.remove('err');
+            status.textContent = ''; status.classList.remove('err');
+            toast(`Recorded cue ${d.cue.number_text} in ${stk.name}.`);
             stkRender();
         }
 
@@ -7712,11 +7893,12 @@
         }
 
         /* ── open / close ── */
-        async function openTimeline(cueListId) {
+        // opts as openCueStack's. True when open.
+        async function openTimeline(cueListId, { url = 'push', quiet = false } = {}) {
             try {
                 const r = await fetch(`/api/cue_lists/${cueListId}`);
                 const data = await r.json();
-                if (!data.success) { alert(data.error || 'Could not open the timeline'); return; }
+                if (!data.success) { if (!quiet) alert(data.error || 'Could not open the timeline'); return false; }
                 if (!allScenesData.length) { try { await loadScenes(); } catch (e) { /* names still show */ } }
                 if (!allPalettes.length) { try { await loadPalettes(); } catch (e) { /* palettes optional */ } }
                 try { tlEffects = ((await fetch('/api/effects?colors=1').then(x => x.json())).effects) || []; } catch (e) { tlEffects = []; }
@@ -7756,7 +7938,9 @@
                 tlMarksPollStart();
                 document.getElementById('tlMarkPanel').open = tl.marks.some(m => !m.resolved);
                 document.getElementById('tlScroller').focus({ preventScroll: true });
-            } catch (e) { alert('Could not open the timeline: ' + e.message); }
+                viewUrlSync(url);
+                return true;
+            } catch (e) { if (!quiet) alert('Could not open the timeline: ' + e.message); return false; }
         }
 
         async function timelineToStack() {
@@ -7777,13 +7961,14 @@
                 msg += '\n\nOpen it now?';
                 if (!confirm(msg)) { loadCueStacks(); return; }
                 tl.dirty = false;
-                closeTimeline();
-                openCueStack(s.id);
+                closeTimeline({ url: 'none' });
+                openCueStack(s.id, { url: 'replace' });
             } catch (e) { alert('No answer from the server. No cue stack was made.'); }
         }
 
-        function closeTimeline() {
-            if (tl && tl.dirty && !confirm('Discard unsaved changes to this timeline?')) return;
+        // Returns false when the user keeps it open (unsaved changes).
+        function closeTimeline({ url = 'back' } = {}) {
+            if (tl && tl.dirty && !confirm('Discard unsaved changes to this timeline?')) return false;
             tlCloseMenu();
             tlCloseCluster();
             rigPreviewClose();
@@ -7796,6 +7981,8 @@
             document.querySelector('#cuelists-tab > .cuelists-header').hidden = false;
             document.getElementById('stacksSection').hidden = false;
             loadCueLists();
+            viewUrlClosed(url);
+            return true;
         }
 
         function revertTimeline() {
@@ -7858,7 +8045,8 @@
                 ed.hist.rebase(tlSnapshot());
                 tlSetDirty(false);
                 tlRender(); tlRenderInspector();
-                tlSetStatus('Saved.');
+                tlSetStatus('');
+                toast(`Saved ${ed.name}.`);
                 return true;
             } catch (e) {
                 if (tl === ed) {
@@ -8699,9 +8887,11 @@
                 d = await r.json().catch(() => ({ success: false, error: `HTTP ${r.status}` }));
             } catch (e) { d = { success: false, error: e.message }; }
             if (!d.success) { lookEdStatus(`Couldn't save: ${d.error || 'unknown error'}`); lookEdDirtyUI(); return; }
+            // The drawer stays open; the list rows behind it (swatch, used by) refresh below.
             ed.saved = JSON.stringify(ed.values);
             lookEdDirtyUI();
-            lookEdStatus(`Saved ${ed.name}. Every cue that uses it plays these levels.`);
+            lookEdStatus('');
+            toast(`Saved ${ed.name}. Every cue that uses it plays these levels.`);
             await Promise.all([loadScenes(), loadPalettes()]).catch(() => {});
             if (tl) tlRenderInspector();
             if (typeof rp !== 'undefined' && rp.open) rigPreviewRefresh(true);
@@ -13977,11 +14167,12 @@
             // (or a shared URL) lands the user where they were. The default
             // active tab (Quick Commands) is set in the HTML, so we only
             // need to switch when the URL asks for something else.
+            // A timeline or cue stack in the URL (&timeline=12, &stack=3) opens
+            // again on top of the Show tab.
             try {
-                const requested = new URLSearchParams(window.location.search).get('tab');
-                if (requested && VALID_TABS.includes(requested) && requested !== 'ai') {
-                    switchTab(requested);
-                }
+                const want = ViewUrl.parse(window.location.search, VALID_TABS);
+                if (want.tab && want.tab !== 'ai') switchTab(want.tab);
+                if (want.sub) viewOpenFromUrl(want.sub, 'replace');
             } catch (e) { /* malformed URL — leave default */ }
         })();
     </script>
