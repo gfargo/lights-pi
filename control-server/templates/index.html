@@ -1019,15 +1019,26 @@
         }
         .tl-cue.tl-stop > span { padding: 0; }
         .tl-cue.tl-stop.selected { border-color: var(--amber-tungsten); color: var(--amber-tungsten); }
-        /* A stop with a fade-out: the post, then the effect falling away to the look for as long as the fade. */
-        .tl-cue.tl-stop.has-tail { align-items: flex-start; justify-content: center; }
-        .tl-cue.tl-stop.has-tail > .tl-stop-post { flex: none; text-align: center; }
-        .tl-cue.tl-stop > .tl-fadeout {
-            position: absolute; top: 0; bottom: 0; right: 0; z-index: 0; padding: 0; pointer-events: none;
-            background:
-                linear-gradient(to top right, transparent calc(50% - 1px), var(--paper-60) 50%, transparent calc(50% + 1px)),
-                linear-gradient(to right, color-mix(in srgb, var(--arc-cyan) 22%, var(--ink-2)), transparent);
+        /* A stop with a fade-out: a line at the moment it stops, then a wedge falling to nothing where the
+           fade ends, so it spans exactly the fade and reads even when the whole song is on screen. */
+        .tl-cue.tl-stop.has-tail { background: transparent; border: 0; align-items: flex-start; justify-content: flex-end; }
+        .tl-cue.tl-stop.has-tail > .tl-stop-post {
+            position: absolute; left: 0; top: 0; bottom: 0; width: 3px; z-index: 2; padding: 0; background: var(--paper-80);
         }
+        .tl-cue.tl-stop > .tl-fadeout {
+            position: absolute; left: 0; top: 0; bottom: 0; z-index: 0; padding: 0; pointer-events: none;
+            clip-path: polygon(0 0, 100% 100%, 0 100%);
+            background: linear-gradient(to right, color-mix(in srgb, var(--arc-cyan) 55%, var(--ink-2)), color-mix(in srgb, var(--arc-cyan) 30%, var(--ink-2)));
+        }
+        .tl-cue.tl-stop.has-tail > .tl-stop-len {
+            position: relative; z-index: 1; padding: 0 0 0.15rem 0.4rem; font-family: var(--font-mono); font-size: 0.6rem; color: var(--paper);
+        }
+        .tl-cue.tl-stop.has-tail.selected { box-shadow: none; }
+        .tl-cue.tl-stop.has-tail.selected > .tl-stop-post { background: var(--amber-tungsten); }
+        .tl-cue.tl-stop.has-tail.selected > .tl-fadeout {
+            background: linear-gradient(to right, color-mix(in srgb, var(--amber-tungsten) 55%, var(--ink-2)), color-mix(in srgb, var(--amber-tungsten) 30%, var(--ink-2)));
+        }
+        .tl-cue.tl-stop.has-tail.error > .tl-stop-post { background: var(--signal-red); }
         /* Cues too close together to draw one by one: a count on the block that lists them all. */
         .tl-cluster {
             position: absolute; z-index: 3; min-height: 0; min-width: 20px; height: 20px; margin: -10px 0 0 5px; padding: 0 0.35rem;
@@ -8653,7 +8664,8 @@
                 const left = tlX(many ? itemByKey.get(g.keys[0]).startMs : it.startMs);
                 const endMs = Math.max(...g.keys.map(k => itemByKey.get(k).endMs));
                 const tailPx = it.marker && !many ? it.tailMs * tl.k : 0;      // a stop's fade-out
-                const width = it.marker ? TL.STOP_W + (tailPx >= 2 ? tailPx : 0) : Math.max(6, tlX(endMs) - left);
+                // A stop with a fade spans the fade itself, from the stop to where the look is back.
+                const width = it.marker ? Math.max(TL.STOP_W, tailPx >= 2 ? tailPx : 0) : Math.max(6, tlX(endMs) - left);
                 const kind = tlCueKind(cue);
                 const label = tlCueLabel(cue);
                 // A cluster's badge sits at the block's left; the label starts after it.
@@ -8683,8 +8695,9 @@
                 const endGrip = !fx && !g.keys.includes(lastBaseKey);   // a later look starts at the right edge
                 const body = it.marker
                     ? (tailPx >= 2
-                        ? `<span class="tl-stop-post" style="width:${TL.STOP_W - 2}px" aria-hidden="true">■</span>
-                           <span class="tl-fadeout" style="left:${TL.STOP_W - 1}px" aria-hidden="true"></span>`
+                        ? `<span class="tl-fadeout" style="width:${tailPx}px" aria-hidden="true"></span>
+                           <span class="tl-stop-post" aria-hidden="true"></span>
+                           ${tailPx >= 44 ? `<span class="tl-stop-len" aria-hidden="true">${+(it.tailMs / 1000).toFixed(1)}s</span>` : ''}`
                         : `<span aria-hidden="true">■</span>`)
                     : `<span class="tl-cue-name">${escHtml(label)}</span>
                         <span class="tl-cue-time">${tlFormat(cue.at_ms)}</span>`;
