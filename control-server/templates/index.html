@@ -2027,8 +2027,8 @@
         .stk-head-actions a.btn-ghost { text-decoration: none; display: inline-flex; align-items: center; }
         a.more-item { text-decoration: none; color: inherit; }
         .stk-row {
-            display: grid; align-items: end; gap: 0.5rem;
-            grid-template-columns: 2rem 4.5rem minmax(7rem, 1.3fr) minmax(8rem, 1.4fr) repeat(4, 4.2rem) minmax(7rem, 1.4fr) auto;
+            display: grid; align-items: start; gap: 0.5rem;
+            grid-template-columns: 2rem 4.5rem minmax(7rem, 1.2fr) minmax(8rem, 1.3fr) repeat(4, 4.2rem) minmax(10rem, 2.2fr) auto;
             padding: 0.5rem 0.5rem; border-bottom: 1px solid var(--rule);
         }
         .stk-fx { grid-column: 1 / -1; display: flex; gap: 0.5rem; flex-wrap: wrap; }
@@ -2039,6 +2039,11 @@
         .stk-f > span { font-size: var(--fs-meta); color: var(--paper-50); }
         .stk-row:not(:first-child) .stk-f > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
         .stk-f .field-input { min-height: 40px; padding: 0 0.5rem; font-size: var(--fs-small); }
+        /* The note wraps and grows to show all of it (up to 200 characters). */
+        .stk-f textarea.field-input { display: block; padding: 0.6rem 0.5rem; line-height: 1.3; resize: none; overflow: hidden; field-sizing: content; }
+        /* Level with the inputs (under their labels on the first row), not the bottom of a long note. */
+        .stk-row > .stk-row-actions { min-height: 40px; align-items: center; }
+        .stk-row:first-child > .stk-row-actions { margin-top: calc(var(--fs-meta) * 1.45 + 0.2rem); }
         .stk-f select.field-input { padding-right: 1.75rem; background-position: calc(100% - 0.95rem) 52%, calc(100% - 0.6rem) 52%; }
         .stk-f .field-input.invalid { border-color: var(--signal-red); }
         .stk-num .field-input, .stk-t .field-input { font-family: var(--font-mono); }
@@ -2096,6 +2101,7 @@
             .stk-row .stk-t { grid-column: span 1; }
             .stk-row:not(:first-child) .stk-f > span { position: static; width: auto; height: auto; clip: auto; }
             .stk-row-actions { grid-column: 1 / -1; justify-content: flex-end; }
+            .stk-row:first-child > .stk-row-actions { margin-top: 0; }
             .stk-row .stk-grip { position: absolute; right: 0.5rem; top: 0.5rem; }
             .stk-row .stk-label { margin-right: 2.5rem; }
         }
@@ -7398,7 +7404,7 @@
                     <label class="stk-f stk-t"><span>Out s</span><input class="field-input" inputmode="decimal" value="${stkSec(c.fade_out_ms)}" data-k="fade_out_ms" placeholder="same"></label>
                     <label class="stk-f stk-t"><span>Delay s</span><input class="field-input" inputmode="decimal" value="${c.delay_ms ? stkSec(c.delay_ms) : ''}" data-k="delay_ms" placeholder="0"></label>
                     <label class="stk-f stk-t"><span>Follow s</span><input class="field-input" inputmode="decimal" value="${stkSec(c.follow_ms)}" data-k="follow_ms" placeholder="off"></label>`}
-                    <label class="stk-f stk-note"><span>Note</span><input class="field-input" value="${escHtml(c.note || '')}" data-k="note" maxlength="200" placeholder="Operator note"></label>
+                    <label class="stk-f stk-note"><span>Note</span><textarea class="field-input" rows="1" data-k="note" maxlength="200" placeholder="Operator note">${escHtml(c.note || '')}</textarea></label>
                     <span class="stk-row-actions">
                         <button class="btn-ghost btn-tiny" onclick="stkJump(${i})" title="${stkIsTimeline(c) ? 'Run this timeline now, from the top' : 'Fade to this cue now'}">Go to</button>
                         <button class="btn-ghost btn-tiny" onclick="stkDuplicateCue(${i})" title="Copy this cue, numbered between it and the next">Copy</button>
@@ -7407,6 +7413,14 @@
                     ${stkEffectFields(c)}
                 </div>`).join('');
             swatchPickersUpgrade(body);
+            body.querySelectorAll('textarea[data-k="note"]').forEach(stkNoteFit);
+        }
+
+        // Grow a note to fit its text where the browser can't (no field-sizing: content).
+        function stkNoteFit(el) {
+            if (CSS.supports('field-sizing', 'content')) return;
+            el.style.height = 'auto';
+            el.style.height = el.scrollHeight + 2 + 'px';
         }
 
         let stkEffects = [];
@@ -7496,7 +7510,7 @@
             const cue = stk.cues[+row.dataset.i];
             const k = el.dataset.k;
             if (k === 'number') { cue.number = el.value.trim(); if (e.type === 'change') { stkSetDirty(true); stkResort(cue); return; } }
-            else if (k === 'label' || k === 'note') cue[k] = el.value;
+            else if (k === 'label' || k === 'note') { cue[k] = el.value; if (k === 'note') stkNoteFit(el); }
             else if (k === 'effects_start') { if (el.value !== '__keep') { if (el.value) cue.effects_start = [el.value]; else delete cue.effects_start; } }
             else if (k === 'audio_react') stkSetAudio(cue, el.value);
             else if (k === 'effects_stop') { if (el.value !== '__keep') { if (el.value === 'all') cue.effects_stop = 'all'; else if (el.value) cue.effects_stop = [el.value]; else delete cue.effects_stop; } }
