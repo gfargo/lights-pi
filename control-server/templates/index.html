@@ -925,6 +925,16 @@
             padding: 0.85rem 1.25rem; border-top: 1px solid var(--rule); flex-shrink: 0;
         }
 
+        .modal-confirm .modal-panel { max-width: 460px; }
+        .modal-confirm .modal-body { padding: 1rem 1.25rem 1.25rem; color: var(--paper-80); line-height: 1.45; }
+        .modal-confirm .modal-body p { margin: 0 0 0.75rem; }
+        .modal-confirm .modal-body p:last-child { margin-bottom: 0; }
+        .confirm-uses { margin: 0 0 0.75rem; padding: 0; list-style: none; border-top: 1px solid var(--rule); }
+        .confirm-uses li { display: flex; justify-content: space-between; gap: 1rem; padding: 0.45rem 0; border-bottom: 1px solid var(--rule); }
+        .confirm-uses .kind { color: var(--paper-60); font-size: var(--fs-small); white-space: nowrap; }
+        .btn-danger-solid { color: var(--paper); border-color: var(--signal-red-deep); background: var(--signal-red-deep); }
+        .btn-danger-solid:hover { color: var(--paper); border-color: var(--signal-red); background: var(--signal-red); }
+
         /* ── Cue builder rows ── */
         .cue-builder { display: flex; flex-direction: column; gap: 0.4rem; margin: 0.5rem 0; }
         .cue-row {
@@ -1763,6 +1773,8 @@
             .modal-body { padding: 0.5rem 1rem 1rem; }
             .modal-footer { padding: 0.75rem 1rem; flex-direction: column-reverse; }
             .modal-footer .btn-primary, .modal-footer .btn-ghost { width: 100%; }
+            .modal-confirm .modal-panel { width: calc(100vw - 32px); height: auto; max-height: 88dvh; border: 1px solid var(--rule-strong); padding: 0; }
+            .modal-confirm .modal-footer .btn-danger { width: 100%; }
 
             .tl-head { grid-template-columns: 1fr; }
             .tl-head > .btn-ghost { justify-self: start; }
@@ -1921,6 +1933,7 @@
             border: 1px solid var(--rule-strong); font-family: var(--font-sans); font-size: var(--fs-small); cursor: pointer;
         }
         .stage-chip:hover { border-color: var(--paper-40); color: var(--paper); }
+        .stage-chip[aria-pressed="true"] { border-color: var(--amber-tungsten); color: var(--paper); }
         .stage-plan { padding: 14px 24px 8px; }
         .stage-room {
             position: relative; margin: 0 auto;
@@ -2403,6 +2416,22 @@
     {% if has_theme_css %}<link rel="stylesheet" href="/theme.css">{% endif %}
 </head>
 <body>
+    <!-- Confirm a destructive action (askConfirm): a small panel, also on phones -->
+    <div id="confirmModal" class="modal modal-confirm" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmBody">
+        <div class="modal-overlay" onclick="confirmClose(false)"></div>
+        <div class="modal-panel">
+            <div class="modal-header">
+                <span id="confirmTitle" class="modal-title"></span>
+                <button class="modal-close" onclick="confirmClose(false)" aria-label="Cancel" title="Cancel">✕</button>
+            </div>
+            <div class="modal-body" id="confirmBody"></div>
+            <div class="modal-footer">
+                <button class="btn-ghost" id="confirmCancel" onclick="confirmClose(false)">Cancel</button>
+                <button class="btn-danger btn-danger-solid" id="confirmOk" onclick="confirmClose(true)">Delete</button>
+            </div>
+        </div>
+    </div>
+
     <div class="container">
         <div class="header">
             <div class="brand">
@@ -5632,7 +5661,7 @@
            corner. Live colour comes from /api/stage/colors, polled every 2 s
            while the tab is open. Pointer events cover mouse and touch alike.
            ══════════════════════════════════════ */
-        const stage = { room: { width: 10, height: 6 }, positions: {}, labels: {}, fixtures: [], selected: new Set(), plan: null };
+        const stage = { room: { width: 10, height: 6 }, positions: {}, labels: {}, fixtures: [], selected: new Set(), plan: null, group: null };
         let stagePollTimer = null;
         let stageSaveTimer = null;
         let stageDrag = null;
@@ -6051,6 +6080,7 @@
             document.getElementById('stageLightBtn').disabled = n === 0;
             document.getElementById('stageAimL').disabled = !anyPlaced;
             document.getElementById('stageAimR').disabled = !anyPlaced;
+            markStageGroup();
         }
 
         function renderStageGroupChips() {
@@ -6058,15 +6088,42 @@
             const groups = (allGroupsData || []).filter(g => (g.fixtures || []).length);
             if (!groups.length) { box.innerHTML = ''; return; }
             box.innerHTML = '<span class="stage-chips-label">Select a group</span>' + groups.map((g, i) =>
-                `<button type="button" class="stage-chip" onclick="selectStageGroup(${i})">${escHtml(g.name)}</button>`
-            ).join('');
-            box.dataset.groups = JSON.stringify(groups.map(g => (g.fixtures || []).map(String)));
+                `<button type="button" class="stage-chip" aria-pressed="false" onclick="selectStageGroup(${i})">${escHtml(g.name)}</button>`
+            ).join('') + '<button type="button" class="btn-danger btn-tiny" id="stageGroupDelete" hidden onclick="deleteStageGroup()"></button>';
+            box.dataset.groups = JSON.stringify(groups.map(g => ({ name: g.name, ids: (g.fixtures || []).map(String) })));
+            stage.group = null;
+            markStageGroup();
         }
 
         function selectStageGroup(i) {
             const all = JSON.parse(document.getElementById('stageGroupChips').dataset.groups || '[]');
-            stage.selected = new Set(all[i] || []);
+            if (!all[i]) return;
+            stage.selected = new Set(all[i].ids);
+            stage.group = all[i];
             updateStageSelection();
+        }
+
+        // The chip stays lit, with "Delete group" beside it, until the
+        // selection stops being exactly that group.
+        function markStageGroup() {
+            const g = stage.group;
+            if (g && (g.ids.length !== stage.selected.size || !g.ids.every(id => stage.selected.has(id)))) stage.group = null;
+            const box = document.getElementById('stageGroupChips');
+            const all = JSON.parse(box.dataset.groups || '[]');
+            box.querySelectorAll('.stage-chip').forEach((el, i) =>
+                el.setAttribute('aria-pressed', String(!!stage.group && all[i] && all[i].name === stage.group.name)));
+            const del = document.getElementById('stageGroupDelete');
+            if (!del) return;
+            del.hidden = !stage.group;
+            if (stage.group) del.textContent = `Delete “${stage.group.name}”…`;
+        }
+
+        async function deleteStageGroup() {
+            if (!stage.group) return;
+            if (await deleteGroup(stage.group.name)) {
+                stage.selected = new Set();
+                updateStageSelection();
+            }
         }
 
         function setStageRoom() {
@@ -6492,18 +6549,68 @@
             } catch (e) { alert('Create failed: ' + e.message); }
         }
 
+        // Ask before something can't be undone. Resolves true for the
+        // confirm button, false for Cancel, ✕, Escape or the backdrop.
+        let confirmResolve = null;
+        function askConfirm({ title, html, ok = 'Delete' }) {
+            if (confirmResolve) confirmResolve(false);
+            document.getElementById('confirmTitle').textContent = title;
+            document.getElementById('confirmBody').innerHTML = html;
+            document.getElementById('confirmOk').textContent = ok;
+            const modal = document.getElementById('confirmModal');
+            modal.classList.add('open');
+            document.getElementById('confirmCancel').focus();
+            return new Promise(resolve => { confirmResolve = resolve; });
+        }
+
+        function confirmClose(ok) {
+            document.getElementById('confirmModal').classList.remove('open');
+            const resolve = confirmResolve;
+            confirmResolve = null;
+            if (resolve) resolve(ok);
+        }
+
+        document.getElementById('confirmModal').addEventListener('keydown', e => {
+            if (e.key === 'Escape') { e.stopPropagation(); confirmClose(false); }
+        });
+
+        const GROUP_USE_KINDS = { timeline: 'Timeline', effect: 'Effect', palette: 'Palette', stack: 'Cue stack' };
+
+        // Confirm, then delete. Returns true once the group is gone.
         async function deleteGroup(name) {
-            if (!confirm(`Delete group "${name}"?`)) return;
+            const enc = encodeURIComponent(name);
+            const group = (allGroupsData || []).find(g => g.name === name);
+            const n = group ? (group.fixtures || []).length : 0;
+            let users = [];
             try {
-                const r = await fetch(`/api/groups/${encodeURIComponent(name)}`, { method: 'DELETE' });
+                const r = await fetch(`/api/groups/${enc}/usage`);
                 const data = await r.json();
-                if (data.success) {
-                    selectedGroups.delete(name);
-                    await loadGroups();
-                } else {
+                if (r.ok && data.success) users = data.used_by || [];
+            } catch (e) { /* the delete itself reports a problem */ }
+            const holds = `<p>“${escHtml(name)}” holds ${n} fixture${n === 1 ? '' : 's'}. The fixtures themselves stay.</p>`;
+            const uses = users.length ? `<p>${users.length === 1 ? 'This still uses' : 'These still use'} the group, and will stop reaching its fixtures through it:</p>
+                <ul class="confirm-uses">${users.map(u => `<li><span>${escHtml(u.name)}</span><span class="kind">${GROUP_USE_KINDS[u.kind] || u.kind}${u.cues ? `, ${u.cues} cue${u.cues === 1 ? '' : 's'}` : ''}</span></li>`).join('')}</ul>` : '';
+            const ok = await askConfirm({
+                title: `Delete group “${name}”?`,
+                html: holds + uses + '<p>This can\'t be undone.</p>',
+                ok: 'Delete group',
+            });
+            if (!ok) return false;
+            try {
+                const r = await fetch(`/api/groups/${enc}${users.length ? '?force=1' : ''}`, { method: 'DELETE' });
+                const data = await r.json();
+                if (!data.success) {
                     alert('Delete failed: ' + (data.error || 'unknown'));
+                    return false;
                 }
-            } catch (e) { alert('Delete failed: ' + e.message); }
+                selectedGroups.delete(name);
+                await loadGroups();
+                renderStageGroupChips();
+                return true;
+            } catch (e) {
+                alert('Delete failed: ' + e.message);
+                return false;
+            }
         }
 
         async function renameGroup(currentName) {
