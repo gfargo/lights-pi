@@ -55,6 +55,14 @@ def test_go_from_a_point(rig):
     assert client.post(f"/api/cue_lists/{cl_id}/go", json={"at": "soon"}).status_code == 400
 
 
+def test_go_answers_with_its_clock(rig):
+    """The browser starts the song from the clock in Go's answer."""
+    client, _, cl_id, _ = rig
+    rt = _ok(client.post(f"/api/cue_lists/{cl_id}/go", json={"at_ms": 30_000}))["runtime"]
+    assert rt["running"] and not rt["paused"]
+    assert 30_000 <= rt["elapsed_ms"] < 31_000
+
+
 def test_pause_resume_seek(rig):
     client, app_module, cl_id, handles = rig
     assert client.post(f"/api/cue_lists/{cl_id}/pause").status_code == 409     # not running

@@ -9958,24 +9958,25 @@
                 const r = await fetch(`/api/cue_lists/${ed.id}/go`, opts);
                 const data = await r.json();
                 if (tl !== ed) return;
-                if (!data.success) { tlMusicAbort(); tlShowGoError(data.error || 'unknown error'); tlSetStatus('Go failed: ' + (data.error || 'unknown'), true); return; }
+                if (!data.success) { tlPressFailed(); tlShowGoError(data.error || 'unknown error'); tlSetStatus('Go failed: ' + (data.error || 'unknown'), true); return; }
                 tlClearGoError();
-                tl.runtime = { elapsed: at, at: performance.now(), running: true, paused: false };
+                const rt = data.runtime && data.runtime.running ? data.runtime : null;
+                tl.runtime = { elapsed: rt ? rt.elapsed_ms : at, at: performance.now(), running: true, paused: false };
                 tlSetStatus(tlMusicNote(note));
                 tlPlaceTransport(); tlAnimate();
-                kickCueListPoll(300);
+                tlPressDone();
             } catch (e) {
                 if (tl !== ed) return;
-                tlMusicAbort(); tlShowGoError(e.message); tlSetStatus('Go failed: ' + e.message, true);
+                tlPressFailed(); tlShowGoError(e.message); tlSetStatus('Go failed: ' + e.message, true);
             }
         }
 
         async function timelineGo() {
             if (!tl) return;
-            tlMusicKick(0);    // in the click itself: browsers play audio only from a gesture
+            tlPress(0);
             if (tl.dirty) {
                 const ed = tl;
-                if (!(await saveTimeline())) { tlMusicAbort(); if (tl === ed) tlGoSaveFailed(0); return; }
+                if (!(await saveTimeline())) { tlPressFailed(); if (tl === ed) tlGoSaveFailed(0); return; }
                 if (tl !== ed) return;
             }
             await tlStartGo(0, 'Playing from the top.');
@@ -9987,7 +9988,7 @@
             const err = tl && tl.goError;
             if (!err || err.goAt == null) return;
             const at = err.goAt;
-            tlMusicKick(at);
+            tlPress(at);
             await tlStartGo(at, at ? `Playing the last saved version from ${tlFormat(at)}. Your unsaved edits are still here.`
                                    : 'Playing the last saved version from the top. Your unsaved edits are still here.');
         }
@@ -9995,21 +9996,26 @@
         async function timelineFromCursor() {
             if (!tl || !(tl.cursorMs >= 0)) return;
             const at = Math.round(tl.cursorMs);
-            tlMusicKick(at);
+            tlPress(at);
             if (tl.runtime) {
-                const r = await fetch(`/api/cue_lists/${tl.id}/seek`, { method: 'POST',
-                    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ at_ms: at }) });
-                const data = await r.json().catch(() => ({}));
-                if (!data.success) { tlMusicAbort(); tlSetStatus('Jump failed: ' + (data.error || 'unknown'), true); return; }
+                const ed = tl;
+                let data = {};
+                try {
+                    const r = await fetch(`/api/cue_lists/${tl.id}/seek`, { method: 'POST',
+                        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ at_ms: at }) });
+                    data = await r.json().catch(() => ({}));
+                } catch (e) { data = { error: e.message }; }
+                if (tl !== ed) return;
+                if (!data.success) { tlPressDone(0); tlSetStatus('Jump failed: ' + (data.error || 'unknown'), true); return; }
                 tl.runtime = { elapsed: data.runtime.elapsed_ms, at: performance.now(), running: true, paused: data.runtime.paused };
                 tlSetStatus(`Jumped to ${tlFormat(at)}.`);
                 tlPlaceTransport(); tlAnimate();
-                kickCueListPoll(300);
+                tlPressDone();
                 return;
             }
             if (tl.dirty) {
                 const ed = tl;
-                if (!(await saveTimeline())) { tlMusicAbort(); if (tl === ed) tlGoSaveFailed(at); return; }
+                if (!(await saveTimeline())) { tlPressFailed(); if (tl === ed) tlGoSaveFailed(at); return; }
                 if (tl !== ed) return;
             }
             await tlStartGo(at, `Playing from ${tlFormat(at)}.`);
@@ -10018,33 +10024,27 @@
         async function timelinePauseResume() {
             if (!tl || !tl.runtime) return;
             const op = tl.runtime.paused ? 'resume' : 'pause';
-            const held = tl.runtime;
-            if (op === 'resume') {
-                // The song starts in this press, so the clock moves from here too:
-                // waiting for the Pi's answer left the lights "paused" for a moment,
-                // and the sync paused the song again, then sought and replayed it (a stutter).
-                tlMusicKick(held.elapsed);
-                tl.runtime = { ...held, at: performance.now(), paused: false };
-                tl.resumedAt = performance.now();
-                tlPlaceTransport(); tlAnimate();
-            } else tl.resumedAt = 0;
+            const ed = tl;
+            // Pause stops the song in the press; Resume readies it there and
+            // starts it with the lights when the Pi answers.
+            tlPress(tlElapsed());
+            tl.resumedAt = 0;
             let data = {};
             try {
                 const r = await fetch(`/api/cue_lists/${tl.id}/${op}`, { method: 'POST' });
                 data = await r.json().catch(() => ({}));
             } catch (e) { data = { error: e.message }; }
+            if (tl !== ed) return;
             if (!data.success) {
-                if (op === 'resume' && tl.runtime && !tl.runtime.paused) { tl.runtime = held; tl.resumedAt = 0; tlPlaceTransport(); }
+                tlPressDone(0);
                 tlSetStatus(`${op === 'pause' ? 'Pause' : 'Resume'} failed: ` + (data.error || 'unknown'), true);
                 return;
             }
-            // Keep the clock started in the press while it agrees with the Pi's.
-            const keep = op === 'resume' && tl.runtime && !tl.runtime.paused && !data.runtime.paused
-                && MusicSync.keepAnchor(tlElapsed(), data.runtime.elapsed_ms);
-            if (!keep) tl.runtime = { elapsed: data.runtime.elapsed_ms, at: performance.now(), running: true, paused: data.runtime.paused };
+            tl.runtime = { elapsed: data.runtime.elapsed_ms, at: performance.now(), running: true, paused: data.runtime.paused };
+            if (op === 'resume') tl.resumedAt = performance.now();
             tlSetStatus(op === 'pause' ? `Paused at ${tlFormat(data.runtime.elapsed_ms)}. The lights hold.` : 'Playing.');
             tlPlaceTransport(); tlAnimate();
-            kickCueListPoll(300);
+            tlPressDone();
         }
 
         async function timelineStop() {
@@ -11896,7 +11896,7 @@
            play, pause, or a seek on a jump. Always at normal speed: a rate
            change time-stretches the audio, and on music that crunches. Same
            <audio> element as the virtual rig (songAcquire). */
-        const tlMusic = { el: null, key: '', lastSeek: -Infinity, blocked: false, pendingUntil: 0, noted: '' };
+        const tlMusic = { el: null, key: '', lastSeek: -Infinity, blocked: false, pendingUntil: 0, holdUntil: 0, noted: '' };
 
         function tlMusicWanted() {
             try { return localStorage.getItem('lightsPi.tlMusic') === '1'; } catch (e) { return false; }
@@ -11940,7 +11940,7 @@
 
         function tlMusicRelease() {
             const el = tlMusic.el;
-            tlMusic.el = null; tlMusic.key = ''; tlMusic.pendingUntil = 0;
+            tlMusic.el = null; tlMusic.key = ''; tlMusic.pendingUntil = 0; tlMusic.holdUntil = 0;
             if (!el) return;
             if (!(rp.open && rp.playing)) el.pause();
             el.playbackRate = 1;
@@ -11972,9 +11972,8 @@
                 : 'Play the song in this browser while the cues run on the rig (Go, From, Resume), kept in step with the lights. The Pi never plays it.';
         }
 
-        /* Called from a click (Go, From, Resume, the toggle): start the song at
-           atMs now, inside the gesture, before the server answers. The sync
-           corrects it once the lights' clock is known. */
+        /* Start the song at atMs (the lights' time) now: from the "With music"
+           toggle's click, and when the Pi answers a press (tlMusicGo). */
         function tlMusicKick(atMs) {
             if (!tlMusicOn()) return;
             const el = tlMusicEnsure();
@@ -12000,9 +11999,57 @@
             tlMusicPlay(el);
         }
 
-        // Go/From failed: nothing runs on the rig, so stop the song the click started.
+        /* A transport press (Go, From, Jump, Pause, Resume), in its click.
+           The song doesn't start here: the lights start when the Pi takes the
+           press, a round trip later (more when unsaved edits are saved first),
+           and a song started in the click ran ahead of them until the sync
+           pulled it back, heard as a stutter. So the click only readies the
+           song (tlMusicPrime) and holds the status poll, which could still
+           report the clock from before the press; the Pi's answer starts both
+           together (tlPressDone). */
+        const TL_PRESS_HOLD_MS = 15000;      // a lost answer doesn't hold the song for good
+        function tlPress(atMs) {
+            kickCueListPoll(TL_PRESS_HOLD_MS);
+            tlMusicPrime(atMs);
+        }
+        // The Pi answered (or the press failed and the old clock stands).
+        function tlPressDone(pollMs = 300) {
+            tlMusicGo();
+            kickCueListPoll(pollMs);
+        }
+        // Go/From failed: nothing runs on the rig.
+        function tlPressFailed() {
+            tlMusicAbort();
+            kickCueListPoll(0);
+        }
+
+        /* In the click: stop the song if it plays, else unlock it (browsers
+           play audio only from a gesture; tlMusicGo starts it later), and put
+           it where it will start. The sync leaves it alone until tlMusicGo. */
+        function tlMusicPrime(atMs) {
+            if (!tlMusicOn()) return;
+            const el = tlMusicEnsure();
+            if (!el) return;
+            if (rp.open && rp.playing) { rp.playing = false; rigPreviewPlayLabel(); rigPreviewDraw(); }
+            tlMusic.blocked = false; tlMusicLabel();
+            tlMusic.holdUntil = performance.now() + TL_PRESS_HOLD_MS;
+            if (el.unlocking) { /* already being unlocked */ }
+            else if (el.paused) songUnlock(el);
+            else el.pause();
+            const at = MusicSync.startAt(Math.max(0, (atMs || 0) - tlOffset()), el.duration * 1000);
+            if (at != null && el.readyState >= 1 && !MusicSync.closeEnough(el.currentTime * 1000, at * 1000)) el.currentTime = at;
+        }
+
+        // The press is answered: start the song at the lights' clock if they run.
+        function tlMusicGo() {
+            tlMusic.holdUntil = 0;
+            if (tl && tl.runtime && !tl.runtime.paused && tlMusicOn()) tlMusicKick(tlElapsed());
+            else tlMusicSync();
+        }
+
+        // Go/From failed: nothing runs on the rig, so the song stays stopped.
         function tlMusicAbort() {
-            tlMusic.pendingUntil = 0;
+            tlMusic.pendingUntil = 0; tlMusic.holdUntil = 0;
             if (tlMusic.el && !(rp.open && rp.playing)) tlMusic.el.pause();
         }
 
@@ -12049,6 +12096,7 @@
                 durationMs: el.duration * 1000, rate: el.playbackRate,
                 sinceSeekMs: now - tlMusic.lastSeek,
                 other: rp.open && rp.playing,
+                held: now < tlMusic.holdUntil,
             });
             if (r.action === 'pause') { el.pause(); el.playbackRate = 1; }
             else if (r.action === 'rate') el.playbackRate = r.rate;
