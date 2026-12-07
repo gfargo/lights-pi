@@ -33,6 +33,15 @@ In random mode every fixture runs its own loop: its own shuffled order of
 the same colours, its own pace (within ±PACE_VARIATION of the time per
 colour) and its own starting point, all drawn from the effect's seed and
 the fixture's id, so a restart or a save doesn't change them.
+
+A waterfall rolls a band of light across the fixtures in order (left to
+right on the Stage plan; "reverse" for right to left). Each fixture fades
+up quickly as the band reaches it and trails off as it passes, in the
+colours of the look underneath; a fixture that's dark underneath stays
+dark, so a look fading the sides out takes the waterfall with it. "width"
+is the share of each cycle a fixture is lit (0.05-1); "size" how far the
+others dip (1: right out):
+    {"type": "waterfall", "width": 0.35, "size": 0.9, "spread": 1.0, "reverse": False}
 """
 import colorsys
 import math
@@ -44,8 +53,9 @@ TYPES = {
     "rainbow": "Rainbow",
     "two_color": "Two-colour fade",
     "color_cycle": "Colour cycle",
+    "waterfall": "Waterfall",
 }
-DIMMER_TYPES = ("dimmer_wave", "dimmer_pulse")
+DIMMER_TYPES = ("dimmer_wave", "dimmer_pulse", "waterfall")
 COLOR_TYPES = ("rainbow", "two_color", "color_cycle")
 SPEED_MODES = ("bpm", "tap", "audio")
 CYCLE_SPEED_MODES = SPEED_MODES + ("time",)   # a colour cycle can also run on seconds
@@ -58,6 +68,8 @@ MAX_SEED = 2 ** 31 - 1
 ORDERS = ("stage", "fixtures")
 MIN_BPM, MAX_BPM = 10.0, 300.0
 MAX_EFFECTS = 200
+MIN_WIDTH, DEFAULT_WIDTH = 0.05, 0.35          # waterfall: share of a cycle each fixture is lit
+WATERFALL_ATTACK = 0.3                        # share of the band spent fading up; the rest trails off
 
 
 def _num(value, default, lo, hi):
@@ -116,7 +128,8 @@ def normalize(raw, *, existing: dict | None = None) -> tuple[dict | None, str | 
     beats = _num(merged.get("beats"), 4, 0.25, 64)
     size = _num(merged.get("size"), 1.0, 0, 1)
     spread = _num(merged.get("spread"), 0.0 if etype == "color_cycle" else 1.0, 0, 4)
-    for key, val in (("beats", beats), ("size", size), ("spread", spread)):
+    width = _num(merged.get("width"), DEFAULT_WIDTH, MIN_WIDTH, 1)
+    for key, val in (("beats", beats), ("size", size), ("spread", spread), ("width", width)):
         if val is None:
             return None, f"{key} is out of range"
     order = merged.get("order", "stage")
@@ -144,6 +157,8 @@ def normalize(raw, *, existing: dict | None = None) -> tuple[dict | None, str | 
         "order": order, "reverse": bool(merged.get("reverse", False)),
         "colors": ["#{:02x}{:02x}{:02x}".format(*_hex(c)) for c in colors] if etype == "two_color" else [],
     }
+    if etype == "waterfall":
+        out["width"] = width
     if cycle:
         out["speed"]["seconds"] = cycle.pop("seconds")
         out.update(cycle)
@@ -432,6 +447,18 @@ def pulse(p: float) -> float:
     return max(0.0, 1.0 - p * 3.0) ** 2
 
 
+def waterfall(p: float, width: float = DEFAULT_WIDTH) -> float:
+    """A band passing: 0 until the cycle starts, up fast over the first
+    WATERFALL_ATTACK of *width*, trailing back to 0 by *width*."""
+    width = max(MIN_WIDTH, min(1.0, width))
+    if p >= width:
+        return 0.0
+    x = p / width
+    if x < WATERFALL_ATTACK:
+        return ease(x / WATERFALL_ATTACK)
+    return ease((1.0 - x) / (1.0 - WATERFALL_ATTACK))
+
+
 def frame(effect: dict, plan: list, base: dict, cycles: float) -> dict:
     """{channel: level} for one effect after *cycles* cycles.
 
@@ -446,14 +473,16 @@ def frame(effect: dict, plan: list, base: dict, cycles: float) -> dict:
         p = phase(cycles, effect["spread"], i, count)
         etype = effect["type"]
         if etype in DIMMER_TYPES:
-            shape = wave(p) if etype == "dimmer_wave" else pulse(p)
+            shape = (wave(p) if etype == "dimmer_wave" else pulse(p) if etype == "dimmer_pulse"
+                     else waterfall(p, effect.get("width", DEFAULT_WIDTH)))
             chans = [fx["dimmer"]] if fx.get("dimmer") else list(fx.get("brightness") or [])
             if not chans:
                 continue
             # Scale every channel by the same factor so a colour mix keeps its
             # hue. A fixture that's dark underneath moves from full instead,
-            # so the effect still shows.
-            dark = max(int(base.get(ch, 0)) for ch in chans) == 0
+            # so the effect still shows; a waterfall's stays dark (it follows
+            # the look, so a fade-out underneath takes it out too).
+            dark = etype != "waterfall" and max(int(base.get(ch, 0)) for ch in chans) == 0
             factor = (1.0 - size) + size * shape
             for ch in chans:
                 level = 255 if dark else int(base.get(ch, 0))
