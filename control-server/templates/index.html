@@ -9727,6 +9727,9 @@
             if (!tl) return;
             const a = active.find(x => x.id === tl.id);
             const was = tl.runtime;
+            // A poll that agrees with the running clock keeps it: re-anchoring on
+            // every poll would jitter it by the poll's latency (and the song with it).
+            if (was && a && !was.paused && !a.paused && MusicSync.keepAnchor(tlElapsed(), a.elapsed_ms)) return;
             tl.runtime = a ? { elapsed: a.elapsed_ms, at: performance.now(), running: true, paused: !!a.paused } : null;
             if (!was && !tl.runtime) return;
             tlPlaceTransport();
@@ -11313,8 +11316,9 @@
            The lights are the clock: tlElapsed() (the server's elapsed time from
            the status poll, run on between polls) is where the song should be,
            and MusicSync.plan (static/js/music_sync.js) says how to get it there:
-           play, pause, a small rate nudge, or a seek on a jump. Same <audio>
-           element as the virtual rig (songAcquire). */
+           play, pause, or a seek on a jump. Always at normal speed: a rate
+           change time-stretches the audio, and on music that crunches. Same
+           <audio> element as the virtual rig (songAcquire). */
         const tlMusic = { el: null, key: '', lastSeek: -Infinity, blocked: false, pendingUntil: 0, noted: '' };
 
         function tlMusicWanted() {
@@ -11595,7 +11599,7 @@
             const s = rp.t / 1000;
             if (!(s < el.duration)) return;          // past the song's end: carry on silently
             el.muted = localStorage.getItem('lightsPi.rpMute') === '1';
-            el.playbackRate = 1;                     // "With music" may have left it nudged
+            el.playbackRate = 1;
             el.currentTime = s;
             rp.audioAt = -1;
             const p = el.play();

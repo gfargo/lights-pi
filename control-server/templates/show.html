@@ -498,8 +498,18 @@
         const cl = r.body.cue_list;
         chosen.name = cl.name;
         const before = listSig();
-        listState = { cues: [...cl.cues].sort((a, b) => a.at_ms - b.at_ms), runtime: cl.runtime || { running: false },
-                      duration_ms: cl.duration_ms || 0, at: performance.now(), marks: cl.marks || [],
+        const runtime = cl.runtime || { running: false };
+        let at = performance.now();
+        // A poll that agrees with the running clock keeps its anchor, so the
+        // clock (and the music following it) doesn't jitter by the poll's latency.
+        const prev = listState && listState.runtime;
+        if (prev && prev.running && !prev.paused && runtime.running && !runtime.paused
+            && MusicSync.keepAnchor(listElapsed(), runtime.elapsed_ms)) {
+            runtime.elapsed_ms = prev.elapsed_ms;
+            at = listState.at;
+        }
+        listState = { cues: [...cl.cues].sort((a, b) => a.at_ms - b.at_ms), runtime,
+                      duration_ms: cl.duration_ms || 0, at, marks: cl.marks || [],
                       audio: cl.audio || null };
         if (listSig() !== before) render();
         renderMarks();
@@ -652,8 +662,8 @@
     // Off on every load: the song may be running through another device.
     // Ticked, the song attached to whichever timeline is running (a stack
     // cue's or the picked cue list) plays here, following the lights' clock
-    // with MusicSync (play, pause, small rate nudges, a seek on a jump). The
-    // Pi never plays it.
+    // with MusicSync (play, pause, a seek on a jump; always at normal speed,
+    // since a rate change time-stretches the audio). The Pi never plays it.
     const music = { on: false, el: null, key: '', lastSeek: -Infinity, blocked: false };
 
     function musicSource() {
@@ -797,8 +807,12 @@
     function apply(s) {
         const changed = sig(s) !== lastSig;
         const blackoutChanged = !state || state.blackout !== s.blackout;
+        const was = state && state.timeline, now = s.timeline;
+        if (was && now && was.cue_id === now.cue_id && was.running && !was.paused && now.running && !now.paused
+            && MusicSync.keepAnchor(tlElapsed(was), now.elapsed_ms)) {
+            now.elapsed_ms = was.elapsed_ms;     // keep the anchor: see pollList
+        } else tlAt = performance.now();
         state = s;
-        tlAt = performance.now();
         if (chosen && !isList() && s.stack && sameId(chosen.id, s.stack.id)) pickedHere = false;   // GO caught up with the pick
         if (s.active && s.stack && !isList() && !pickedHere) {
             // Follow the running stack, unless someone here picked another
