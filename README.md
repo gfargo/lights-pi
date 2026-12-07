@@ -326,6 +326,12 @@ Long-form guides also live on the [wiki](https://github.com/gfargo/lights-pi/wik
 The [releases page](https://github.com/gfargo/lights-pi/releases) has every
 release with full notes.
 
+**v2.35.5: Music at full quality.** The timeline's ♪ With music and Show
+mode's ♪ Music play the song at normal speed, exactly as uploaded. They used
+to nudge its speed many times a second to stay in step with the lights, which
+made the browser time-stretch the audio and crunch the music. A real gap now
+gets one seek instead.
+
 **v2.35.4: Quieter logs while QLC+ is down.** The effect, audio and cue stack
 loops log one line when QLC+ writes start failing, a reminder every 30 seconds,
 and one line when they work again. A 7-second QLC+ restart used to write about
