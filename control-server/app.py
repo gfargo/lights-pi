@@ -9349,13 +9349,16 @@ async def _run_cue_list_async(
     ordered = [cue for _, cue in pairs]
     original = [idx for idx, _ in pairs]
 
-    def fire(i):
+    def fire(i, pos=None):
         cue = ordered[i]
         action_data = {"action": cue["action"], "parameters": cue["parameters"]}
+        # A replay (a start or a jump part-way in) fires cues after their
+        # time: their fades only run for what's left of them.
+        late = pos - cue["at_ms"] if pos is not None else 0
         # execute_lighting_action is sync and waits on this same loop for
         # its channel writes, so on the loop thread it must run on the hub
         # instead (deferred, fire-and-forget). Elsewhere it runs inline.
-        _call_on_hub(_fire_cue, cue_list_id, original[i], cue["action"], action_data, cue.get("groups"))
+        _call_on_hub(_fire_cue, cue_list_id, original[i], cue["action"], action_data, cue.get("groups"), late)
         fired_indexes.append(original[i])
 
     gen = None
@@ -9378,7 +9381,7 @@ async def _run_cue_list_async(
                     # ahead of the replayed cues).
                     _call_on_hub(_fx_reconcile, cue_transport.effects_at(ordered, pos))
                 for i in cue_transport.replay_indexes(ordered, pos):
-                    fire(i)
+                    fire(i, pos)
                 nxt = cue_transport.next_index(ordered, pos)
             elif not clock["paused"]:
                 due = cue_transport.due_indexes(ordered, nxt, pos)
@@ -9407,10 +9410,13 @@ async def _run_cue_list_async(
             _active_cue_lists.pop(cue_list_id, None)
 
 
-def _fire_cue(cue_list_id, idx, action, action_data, groups) -> None:
+def _fire_cue(cue_list_id, idx, action, action_data, groups, late_ms: float = 0) -> None:
     """Run one cue's action, reporting (not raising) failures so one bad cue
-    doesn't stop the rest of the list."""
+    doesn't stop the rest of the list. *late_ms*: replayed this long after
+    its time, so only the rest of its fade runs (see _late_action)."""
     try:
+        if late_ms > 0:
+            action_data = _late_action(action_data, late_ms, _scene_fade_lookup())
         result = execute_lighting_action(action_data, target_groups=groups, from_cue_list=True)
         if isinstance(result, dict) and not result.get("success", True):
             print(f"[cue-list {cue_list_id}] cue #{idx} ({action}) failed: {result.get('error')}")
@@ -11696,11 +11702,90 @@ def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None) -> tuple[dic
 
 
 def _cue_list_length_ms(cl: dict) -> int:
-    """How long a timeline runs: its last cue or its song, whichever is later."""
+    """How long a timeline runs: its last cue, its song or its last fade,
+    whichever ends later."""
     wave = _load_waveform_sidecar(cl["id"]) if cl.get("audio_file") else None
     song_ms = wave and wave.get("audio_duration_ms")
     return cue_stack.timeline_length_ms(cl.get("duration_ms", 0),
-                                        song_ms and song_ms + _cue_list_audio_offset(cl))
+                                        song_ms and song_ms + _cue_list_audio_offset(cl),
+                                        _cue_fades_end_ms(cl.get("cues") or [], _scene_fade_lookup()))
+
+
+# A scene cue with no fade of its own fades for the scene's QLC+ fade-in.
+# Only scene cues this close to the end are looked up for the run's length:
+# an earlier one would need a fade longer than this to matter.
+SCENE_FADE_LOOKUP_WINDOW_MS = 60_000
+
+
+def _scene_fade_lookup():
+    """ref -> the scene's own fade-in (ms), cached for one use."""
+    cache: dict = {}
+
+    def lookup(ref):
+        key = str(ref)
+        if key not in cache:
+            try:
+                scene = _find_scene_element(ref) if ref not in (None, "") else None
+                cache[key] = _scene_fade_in_ms(scene) if scene is not None else 0
+            except Exception as exc:          # no workspace yet: no fade to count, the cue still fires
+                print(f"[cue-list] couldn't read scene {ref!r}'s fade: {type(exc).__name__}: {exc}")
+                cache[key] = 0
+        return cache[key]
+    return lookup
+
+
+def _cue_fade_ms(cue: dict, scene_fade=None) -> int:
+    """How long a cue takes to land after it fires (ms): a scene's or
+    palette's fade (a scene with none of its own fades for the scene's
+    fade-in, via *scene_fade(ref)*), or a brightness fade's duration. 0 for
+    everything else, or a fade that can't be read."""
+    action = cue.get("action")
+    params = cue.get("parameters") or {}
+    if action in ("apply_palette", "activate_scene"):
+        raw = params.get("fade_ms", params.get("fade"))
+        if raw not in (None, ""):
+            return min(_parse_time_ms(raw) or 0, cue_stack.MAX_TIME_MS)
+        if action == "activate_scene" and scene_fade is not None:
+            return scene_fade(params.get("scene") or params.get("name") or params.get("id"))
+        return 0
+    if action == "fade":
+        try:
+            seconds = float(params.get("duration", "3"))
+        except (TypeError, ValueError):
+            seconds = 3.0
+        if not math.isfinite(seconds):
+            seconds = 3.0
+        return int(min(FADE_MAX_S, max(0.0, seconds)) * 1000)
+    return 0
+
+
+def _cue_fades_end_ms(cues: list, scene_fade=None) -> int:
+    """When the last fade in a timeline lands: the latest at_ms + fade."""
+    last = max((c.get("at_ms") or 0 for c in cues), default=0)
+    out = 0
+    for cue in cues:
+        at = cue.get("at_ms") or 0
+        near_end = at >= last - SCENE_FADE_LOOKUP_WINDOW_MS
+        out = max(out, at + _cue_fade_ms(cue, scene_fade if near_end else None))
+    return out
+
+
+def _late_action(action_data: dict, late_ms: float, scene_fade=None) -> dict:
+    """A cue fired *late_ms* after its time (a start or a jump part-way in):
+    its fade runs only for what's left of it, so the look lands when it
+    would have, and a fade that would be over by now is a snap."""
+    action = action_data.get("action")
+    if late_ms <= 0 or action not in ("apply_palette", "activate_scene", "fade"):
+        return action_data
+    fade = _cue_fade_ms(action_data, scene_fade)
+    left = max(0, int(fade - late_ms))
+    params = dict(action_data.get("parameters") or {})
+    if action == "fade":
+        params["duration"] = left / 1000
+    else:
+        params.pop("fade", None)
+        params["fade_ms"] = left
+    return {**action_data, "parameters": params}
 
 
 def _cue_stack_go_timeline(stack: dict, index: int, cue: dict, *, resume: bool = False):
