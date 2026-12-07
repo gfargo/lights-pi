@@ -934,6 +934,12 @@
         .confirm-uses .kind { color: var(--paper-60); font-size: var(--fs-small); white-space: nowrap; }
         .btn-danger-solid { color: var(--paper); border-color: var(--signal-red-deep); background: var(--signal-red-deep); }
         .btn-danger-solid:hover { color: var(--paper); border-color: var(--signal-red); background: var(--signal-red); }
+        .modal-name .modal-panel { max-width: 460px; }
+        .modal-name .modal-body { padding: 1rem 1.25rem 1.25rem; }
+        .modal-name .field-label:first-child { margin-top: 0; }
+        .name-modal-check { display: flex; align-items: center; gap: 0.5rem; min-height: var(--hit); margin-top: 0.5rem; color: var(--paper-80); cursor: pointer; }
+        .modal-name .hint { margin: 0.25rem 0 0; }
+        .modal-name .tl-ask-error { margin: 0.5rem 0 0; }
 
         /* ── Cue builder rows ── */
         .cue-builder { display: flex; flex-direction: column; gap: 0.4rem; margin: 0.5rem 0; }
@@ -1085,7 +1091,7 @@
             background: var(--signal-red-deep); color: var(--paper);
         }
         .audio-alert[hidden] { display: none; }
-        .tl-keys { margin: 0.25rem 0 0; font-size: var(--fs-small); color: var(--paper-60); }
+        .tl-keys { margin: 0.75rem 0 0; font-size: var(--fs-small); color: var(--paper-60); }
         .tl-keys summary { cursor: pointer; }
         .tl-keys dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 0.75rem; margin: 0.5rem 0 0; }
         .tl-keys dt { white-space: nowrap; }
@@ -1775,6 +1781,7 @@
             .modal-footer .btn-primary, .modal-footer .btn-ghost { width: 100%; }
             .modal-confirm .modal-panel { width: calc(100vw - 32px); height: auto; max-height: 88dvh; border: 1px solid var(--rule-strong); padding: 0; }
             .modal-confirm .modal-footer .btn-danger { width: 100%; }
+            .modal-name .modal-panel { width: calc(100vw - 32px); height: auto; max-height: 88dvh; border: 1px solid var(--rule-strong); padding: 0; }
 
             .tl-head { grid-template-columns: 1fr; }
             .tl-head > .btn-ghost { justify-self: start; }
@@ -2432,6 +2439,27 @@
         </div>
     </div>
 
+    <!-- Ask for a name (askName): Save as new in the level editor -->
+    <div id="nameModal" class="modal modal-name" role="dialog" aria-modal="true" aria-labelledby="nameModalTitle">
+        <div class="modal-overlay" onclick="nameModalClose(null)"></div>
+        <div class="modal-panel">
+            <div class="modal-header">
+                <span id="nameModalTitle" class="modal-title"></span>
+                <button class="modal-close" onclick="nameModalClose(null)" aria-label="Cancel" title="Cancel">✕</button>
+            </div>
+            <form class="modal-body" id="nameModalForm" onsubmit="event.preventDefault(); nameModalSubmit()">
+                <label class="field-label" for="nameModalInput" id="nameModalLabel">Name</label>
+                <input type="text" id="nameModalInput" class="field-input" maxlength="80" autocomplete="off" required>
+                <label class="name-modal-check" id="nameModalCheckRow" hidden><input type="checkbox" id="nameModalCheck"> <span id="nameModalCheckText"></span></label>
+                <p class="hint" id="nameModalHint"></p>
+                <p class="tl-ask-error" id="nameModalError" role="alert" hidden></p>
+            </form>
+            <div class="modal-footer">
+                <button class="btn-ghost" onclick="nameModalClose(null)">Cancel</button>
+                <button class="btn-primary" id="nameModalOk" onclick="nameModalSubmit()">Save</button>
+            </div>
+        </div>
+    </div>
     <div class="container">
         <div class="header">
             <div class="brand">
@@ -2491,6 +2519,7 @@
             <div class="drawer-body" id="lookEdBody"></div>
             <div class="look-ed-foot">
                 <button class="btn-primary btn-tiny" id="lookEdSave" onclick="lookEdSave()" disabled>Save</button>
+                <button class="btn-secondary btn-tiny" id="lookEdSaveNew" onclick="lookEdSaveAsNew()" disabled title="Keep the original as it was and save these levels under a new name">Save as new…</button>
                 <button class="btn-ghost btn-tiny" id="lookEdRevert" onclick="lookEdRevert()" disabled>Revert</button>
                 <p class="hint" id="lookEdStatus" aria-live="polite"></p>
             </div>
@@ -2924,12 +2953,11 @@
                     <ul id="tlMarkList" class="tl-marklist"></ul>
                 </details>
                 <p class="hint">Click or drag along the ruler or waveform to move the cursor. Tick <b>Preview on the rig</b> to see that moment on the lights too, and <b>♪ With music</b> to hear the song in this browser while the cues run on the rig. Drag a cue to re-time it; Shift-click to select several and move them together. Drag the edge between two cues to move just that change (on a touch screen, use the strip at either end of a cue); Alt/Option-drag it to set how long the scene or palette starting there fades in. Right-click or long-press a cue for more. Zoom with Ctrl/⌘ + scroll or a pinch.</p>
+                <div id="tlInspector" class="tl-inspector"></div>
                 <details id="tlKeys" class="tl-keys">
                     <summary><kbd>Space</kbd> plays or pauses · <kbd>[</kbd> <kbd>]</kbd> step through cues · <kbd>?</kbd> all keyboard shortcuts</summary>
                     <dl id="tlKeysList"></dl>
                 </details>
-
-                <div id="tlInspector" class="tl-inspector"></div>
 
                 <div id="tlClusterList" class="tl-menu tl-cluster-list" role="menu" hidden></div>
                 <div id="tlMenu" class="tl-menu" role="menu" hidden>
@@ -9093,8 +9121,8 @@
         let lookEd = null;
 
         function timelineEditLook() {
-            const look = tlCueLook(tlSelectedOne());
-            if (look) lookEdOpen(look.kind, look.name);
+            const cue = tlSelectedOne(), look = tlCueLook(cue);
+            if (look) lookEdOpen(look.kind, look.name, { cueKey: cue.key });
         }
 
         // The eye beside the scene/palette picker: put that look on the lights
@@ -9123,7 +9151,9 @@
         // the drawer is closed), 'replace' (the default when it's already
         // open on another look) or 'none'. opts.quiet: a look that won't load
         // closes the drawer instead of showing the error in it. True when open.
-        async function lookEdOpen(kind, name, { url, quiet = false } = {}) {
+        // opts.cueKey: the timeline cue it was opened from (Save as new can
+        // point that cue at the copy).
+        async function lookEdOpen(kind, name, { url, quiet = false, cueKey = null } = {}) {
             if (lookEd && lookEd.dirty() && !confirm(`Discard your changes to ${lookEd.name}?`)) return false;
             if (url === undefined) url = lookEdTarget ? 'replace' : 'push';
             lookEdTarget = { kind, name };
@@ -9152,6 +9182,7 @@
                 }
                 lookEd = {
                     kind, name, fixtures, values, palKind: kind === 'palette' ? look.palette.kind : 'look',
+                    palette: kind === 'palette' ? look.palette : null, cueKey,
                     saved: JSON.stringify(values),
                     dirty() { return JSON.stringify(this.values) !== this.saved; },
                 };
@@ -9278,6 +9309,7 @@
             const dirty = !!(lookEd && lookEd.dirty());
             document.getElementById('lookEdSave').disabled = !dirty;
             document.getElementById('lookEdRevert').disabled = !dirty;
+            document.getElementById('lookEdSaveNew').disabled = !(lookEd && Object.keys(lookEd.values).length);
         }
 
         let lookEdPushTimer = null;
@@ -9379,6 +9411,119 @@
             await Promise.all([loadScenes(), loadPalettes()]).catch(() => {});
             if (tl) tlRenderInspector();
             if (typeof rp !== 'undefined' && rp.open) rigPreviewRefresh(true);
+        }
+
+        // Ask for a name. Resolves {name, checked} or null for Cancel.
+        // opts.check: label for an optional checkbox (ticked by default).
+        // opts.validate(name): an error message, or '' when the name is fine.
+        let nameModalState = null;
+        function askName({ title, label = 'Name', value = '', ok = 'Save', hint = '', check = '', validate = () => '' }) {
+            if (nameModalState) nameModalState.resolve(null);
+            document.getElementById('nameModalTitle').textContent = title;
+            document.getElementById('nameModalLabel').textContent = label;
+            document.getElementById('nameModalHint').textContent = hint;
+            document.getElementById('nameModalOk').textContent = ok;
+            document.getElementById('nameModalError').hidden = true;
+            document.getElementById('nameModalCheckRow').hidden = !check;
+            document.getElementById('nameModalCheckText').textContent = check;
+            document.getElementById('nameModalCheck').checked = !!check;
+            const input = document.getElementById('nameModalInput');
+            input.value = value;
+            document.getElementById('nameModal').classList.add('open');
+            input.focus(); input.select();
+            return new Promise(resolve => { nameModalState = { resolve, validate }; });
+        }
+
+        function nameModalSubmit() {
+            if (!nameModalState) return;
+            const name = document.getElementById('nameModalInput').value.trim();
+            const err = !name ? 'Give it a name.' : nameModalState.validate(name);
+            const box = document.getElementById('nameModalError');
+            if (err) { box.textContent = err; box.hidden = false; return; }
+            nameModalClose({ name, checked: !document.getElementById('nameModalCheckRow').hidden && document.getElementById('nameModalCheck').checked });
+        }
+
+        function nameModalClose(result) {
+            document.getElementById('nameModal').classList.remove('open');
+            const st = nameModalState;
+            nameModalState = null;
+            if (st) st.resolve(result);
+        }
+
+        document.getElementById('nameModal').addEventListener('keydown', e => {
+            if (e.key === 'Escape') { e.stopPropagation(); nameModalClose(null); }
+            else e.stopPropagation();          // typing a name isn't a timeline shortcut
+        });
+
+        // "<name> Copy", or "<name> Copy 2" ... when that's taken.
+        function lookCopyName(name, taken) {
+            const has = n => taken.some(t => t.toLowerCase() === n.toLowerCase());
+            let out = `${name} Copy`;
+            for (let i = 2; has(out); i++) out = `${name} Copy ${i}`;
+            return out;
+        }
+
+        // Save the levels in the editor under a new name; the original
+        // keeps its saved levels. The editor carries on with the copy.
+        async function lookEdSaveAsNew() {
+            const ed = lookEd; if (!ed) return;
+            if (!Object.keys(ed.values).length) { lookEdStatus('Add at least one fixture before saving.'); return; }
+            const isScene = ed.kind === 'scene';
+            const noun = isScene ? 'scene' : 'palette';
+            await (isScene ? loadScenes() : loadPalettes()).catch(() => {});      // names made elsewhere since
+            if (lookEd !== ed) return;
+            const taken = (isScene ? allScenesData : allPalettes).map(x => x.name);
+            const cue = ed.cueKey && tl ? tl.cues.find(c => c.key === ed.cueKey) : null;
+            const look = cue ? tlCueLook(cue) : null;
+            const onCue = look && look.kind === ed.kind && look.name === ed.name;
+            const answer = await askName({
+                title: `Save as a new ${noun}`,
+                label: `New ${noun} name`,
+                value: lookCopyName(ed.name, taken),
+                ok: `Save new ${noun}`,
+                hint: ed.dirty() ? `Your changes go into the new ${noun}. ${ed.name} keeps its saved levels.` : `A copy of ${ed.name}, to change without touching the original.`,
+                check: onCue ? `Use it on this cue (at ${tlFormat(cue.at_ms)})` : '',
+                validate: n => n.includes('/') ? 'A name can\'t contain "/".'
+                    : taken.some(t => t.toLowerCase() === n.toLowerCase()) ? `There's already a ${noun} called ${n}.` : '',
+            });
+            if (!answer || lookEd !== ed) return;
+            const { name } = answer;
+            const btns = ['lookEdSave', 'lookEdSaveNew'].map(id => document.getElementById(id));
+            btns.forEach(b => { b.disabled = true; });
+            const post = (url, body, method = 'POST') => fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+                .then(r => r.json().catch(() => ({ success: false, error: `HTTP ${r.status}` })))
+                .catch(e => ({ success: false, error: e.message }));
+            let d;
+            if (isScene) {
+                d = await post(`/api/scenes/${encodeURIComponent(ed.name)}/duplicate`, { name });
+                if (d.success) {
+                    d = await post(`/api/scenes/${encodeURIComponent(name)}/levels`, { values: ed.values }, 'PUT');
+                    if (!d.success) d.error = `${name} was made with the old levels, but these didn't save: ${d.error || 'unknown error'}`;
+                }
+            } else {
+                const p = ed.palette || {};
+                d = await post('/api/palettes', { name, kind: p.kind || ed.palKind, note: p.note || '',
+                    groups: (p.scope && p.scope.groups) || [], fixtures: (p.scope && p.scope.fixtures) || [], values: ed.values });
+            }
+            if (!d.success) { lookEdStatus(`Couldn't save: ${d.error || 'unknown error'}`); lookEdDirtyUI(); return; }
+            const from = ed.name;
+            ed.name = name;
+            ed.saved = JSON.stringify(ed.values);
+            if (!isScene && d.palette) ed.palette = d.palette;
+            if (lookEdTarget) lookEdTarget.name = name;
+            viewUrlSync('replace', { what: 'look' });
+            document.getElementById('lookEdTitle').textContent = name;
+            lookEdDirtyUI();
+            lookEdStatus('');
+            let note = `${from} is unchanged.`;
+            if (answer.checked && cue && tl && tl.cues.includes(cue)) {
+                cue.parameters = { ...cue.parameters, [look.key]: name };
+                tlChanged();
+                note = `This cue now uses it; save the timeline to keep that. ${from} is unchanged.`;
+            }
+            toast(`Saved ${name}. ${note}`);
+            await Promise.all([loadScenes(), loadPalettes()]).catch(() => {});
+            if (tl) tlRenderInspector();
         }
 
         document.addEventListener('keydown', (e) => {
