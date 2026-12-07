@@ -1270,6 +1270,17 @@ See [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) for complete docu
 The [GitHub releases page](https://github.com/gfargo/lights-pi/releases) is
 the source of truth. Recent highlights:
 
+**v2.35.3 — Fixes.** Audio react no longer blocks the restore after a QLC+
+restart. Palette row actions get icons, and icon-only buttons show tooltips on
+hover.
+
+**v2.35.2 — Level editor follows a rename.** Renaming the palette or scene the
+level editor has open keeps the editor, its Save and the URL on the new name.
+
+**v2.35.1 — Timelines run to the end of their song.** A run lasts until its last
+cue or the end of its song, whichever is later, instead of stopping at the last
+cue.
+
 **v2.35.0 — Running a show.** A cue stack can run whole timelines, so one
 stack holds the show's running order, and **♪ Music** in Show mode plays each
 song in step with the lights. The Show tab gets toasts and URLs that reopen the
