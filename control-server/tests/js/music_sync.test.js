@@ -86,3 +86,11 @@ test('plan: in a lead-in (before the song starts) the song waits, then starts at
     assert.deepEqual(MS.plan(state({ lightsMs: -4000, audioMs: 3000 })), { action: 'pause' });   // jumped back into it
     assert.deepEqual(MS.plan(state({ lightsMs: 20, audioPaused: true, audioMs: 0 })), { action: 'play', at: 0.02, rate: 1 });
 });
+
+test('closeEnough: a paused song near its spot plays on without a seek', () => {
+    assert.equal(MS.closeEnough(61200, 61000), true);
+    assert.equal(MS.closeEnough(61000, 61300), true);
+    assert.equal(MS.closeEnough(61000, 61301), false);
+    assert.equal(MS.closeEnough(0, 5000), false);
+    assert.equal(MS.closeEnough(NaN, 0), false);
+});

@@ -9573,11 +9573,30 @@
         async function timelinePauseResume() {
             if (!tl || !tl.runtime) return;
             const op = tl.runtime.paused ? 'resume' : 'pause';
-            if (op === 'resume') tlMusicKick(tl.runtime.elapsed);
-            const r = await fetch(`/api/cue_lists/${tl.id}/${op}`, { method: 'POST' });
-            const data = await r.json().catch(() => ({}));
-            if (!data.success) { tlSetStatus(`${op === 'pause' ? 'Pause' : 'Resume'} failed: ` + (data.error || 'unknown'), true); return; }
-            tl.runtime = { elapsed: data.runtime.elapsed_ms, at: performance.now(), running: true, paused: data.runtime.paused };
+            const held = tl.runtime;
+            if (op === 'resume') {
+                // The song starts in this press, so the clock moves from here too:
+                // waiting for the Pi's answer left the lights "paused" for a moment,
+                // and the sync paused the song again, then sought and replayed it (a stutter).
+                tlMusicKick(held.elapsed);
+                tl.runtime = { ...held, at: performance.now(), paused: false };
+                tl.resumedAt = performance.now();
+                tlPlaceTransport(); tlAnimate();
+            } else tl.resumedAt = 0;
+            let data = {};
+            try {
+                const r = await fetch(`/api/cue_lists/${tl.id}/${op}`, { method: 'POST' });
+                data = await r.json().catch(() => ({}));
+            } catch (e) { data = { error: e.message }; }
+            if (!data.success) {
+                if (op === 'resume' && tl.runtime && !tl.runtime.paused) { tl.runtime = held; tl.resumedAt = 0; tlPlaceTransport(); }
+                tlSetStatus(`${op === 'pause' ? 'Pause' : 'Resume'} failed: ` + (data.error || 'unknown'), true);
+                return;
+            }
+            // Keep the clock started in the press while it agrees with the Pi's.
+            const keep = op === 'resume' && tl.runtime && !tl.runtime.paused && !data.runtime.paused
+                && MusicSync.keepAnchor(tlElapsed(), data.runtime.elapsed_ms);
+            if (!keep) tl.runtime = { elapsed: data.runtime.elapsed_ms, at: performance.now(), running: true, paused: data.runtime.paused };
             tlSetStatus(op === 'pause' ? `Paused at ${tlFormat(data.runtime.elapsed_ms)}. The lights hold.` : 'Playing.');
             tlPlaceTransport(); tlAnimate();
             kickCueListPoll(300);
@@ -9777,6 +9796,9 @@
             if (!tl) return;
             const a = active.find(x => x.id === tl.id);
             const was = tl.runtime;
+            // A poll sent before the Pi took the Resume still says paused: don't
+            // let it pause the clock (and the song) that the press started.
+            if (a && a.paused && was && !was.paused && tl.resumedAt && performance.now() - tl.resumedAt < 2000) return;
             // A poll that agrees with the running clock keeps it: re-anchoring on
             // every poll would jitter it by the poll's latency (and the song with it).
             if (was && a && !was.paused && !a.paused && MusicSync.keepAnchor(tlElapsed(), a.elapsed_ms)) return;
@@ -11525,7 +11547,8 @@
             }
             const at = MusicSync.startAt(songMs, el.duration * 1000);
             if (at == null) return;
-            if (el.readyState >= 1) el.currentTime = at;
+            // Already about there (a resume): play on from there, no seek and no stutter.
+            if (el.readyState >= 1 && !MusicSync.closeEnough(el.currentTime * 1000, at * 1000)) el.currentTime = at;
             el.playbackRate = 1;
             tlMusic.lastSeek = performance.now();
             tlMusic.pendingUntil = performance.now() + 5000;     // until the server says it's running
@@ -11586,8 +11609,10 @@
             else if (r.action === 'rate') el.playbackRate = r.rate;
             else if (r.action === 'seek' || r.action === 'play') {
                 el.playbackRate = r.rate;
-                el.currentTime = r.at;
-                tlMusic.lastSeek = now;
+                if (r.action === 'seek' || !MusicSync.closeEnough(el.currentTime * 1000, r.at * 1000)) {
+                    el.currentTime = r.at;
+                    tlMusic.lastSeek = now;
+                }
                 if (r.action === 'play') tlMusicPlay(el);
             }
         }
