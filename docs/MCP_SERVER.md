@@ -129,7 +129,7 @@ and spaces in a name are safe.
 | Tool                       | Effect                                              |
 |----------------------------|-----------------------------------------------------|
 | `create_group`             | New fixture group from a name + fixture IDs         |
-| `delete_group`             | Remove a group                                      |
+| `delete_group`             | Remove a group; refused while something uses it unless `force` |
 | `update_group`             | Rename, change description, or replace fixture list |
 | `add_fixtures_to_group`    | Append fixtures to an existing group                |
 | `remove_fixtures_from_group` | Remove fixtures from an existing group            |

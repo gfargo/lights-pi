@@ -1351,10 +1351,12 @@ def create_group(
 
 
 @mcp.tool()
-def delete_group(name: str) -> dict:
+def delete_group(name: str, force: bool = False) -> dict:
     """Delete a fixture group. A missing group gives success=False with
-    status_code 404."""
-    return _delete(f"/api/groups/{_q(name)}")
+    status_code 404. Refused while timelines, effects, palettes or cue
+    stacks name the group (the reply lists them in used_by) unless
+    force=True; those then target nothing through that name."""
+    return _delete(f"/api/groups/{_q(name)}" + ("?force=1" if force else ""))
 
 
 @mcp.tool()

@@ -5339,16 +5339,61 @@ def create_group():
     })
 
 
+def _group_used_by(name: str, cue_lists: list, effects_list: list, palette_list: list, stacks: list) -> list:
+    """What names the group *name*: timeline cues, effects, palettes and
+    cue stack cues (their audio react). One entry per thing, with how many
+    of its cues use the group. Pure, so it is tested without files."""
+    def names(groups):
+        return isinstance(groups, list) and name in groups
+
+    out = []
+    for cl in cue_lists:
+        n = sum(1 for c in cl.get("cues") or []
+                if names(c.get("groups")) or names((c.get("parameters") or {}).get("groups")))
+        if n:
+            out.append({"kind": "timeline", "id": cl.get("id"), "name": cl.get("name", ""), "cues": n})
+    for e in effects_list:
+        if names(e.get("groups")):
+            out.append({"kind": "effect", "id": e.get("id"), "name": e.get("name", "")})
+    for p in palette_list:
+        if names((p.get("scope") or {}).get("groups")):
+            out.append({"kind": "palette", "id": p.get("id"), "name": p.get("name", "")})
+    for s in stacks:
+        n = sum(1 for c in s.get("cues") or [] if names((c.get("audio_react") or {}).get("groups")))
+        if n:
+            out.append({"kind": "stack", "id": s.get("id"), "name": s.get("name", ""), "cues": n})
+    return out
+
+
+def _group_users(name: str) -> list:
+    return _group_used_by(name, _load_cue_lists()["cue_lists"], _load_effects()["effects"],
+                          _load_palettes()["palettes"], _load_cue_stacks()["stacks"])
+
+
+@app.route("/api/groups/<group_name>/usage", methods=["GET"])
+def group_usage(group_name):
+    """What uses a group, so the UI can say so before deleting it."""
+    if group_name not in _load_groups():
+        return jsonify({"success": False, "error": f"Group '{group_name}' not found"}), 404
+    return jsonify({"success": True, "used_by": _group_users(group_name)})
+
+
 @app.route("/api/groups/<group_name>", methods=["DELETE"])
 def delete_group(group_name):
-    """Remove a fixture group. Idempotent: returns 404 if missing."""
+    """Remove a fixture group; 404 if missing. Refused (409, with used_by)
+    while timelines, effects, palettes or cue stacks name it, unless
+    ?force=1. With force those keep the name and target nothing."""
     groups = _load_groups()
     if group_name not in groups:
         return jsonify({"success": False, "error": f"Group '{group_name}' not found"}), 404
+    users = _group_users(group_name)
+    if users and request.args.get("force") not in ("1", "true", "yes"):
+        return jsonify({"success": False, "error": f"{len(users)} item(s) use {group_name}",
+                        "used_by": users}), 409
     del groups[group_name]
     _save_groups(groups)
     _emit("group_modified", {"group_name": group_name, "action": "deleted"})
-    return jsonify({"success": True})
+    return jsonify({"success": True, "used_by": users})
 
 
 @app.route("/api/groups/<group_name>", methods=["PATCH"])
