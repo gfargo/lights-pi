@@ -293,7 +293,12 @@ Long-form guides also live on the [wiki](https://github.com/gfargo/lights-pi/wik
 The [releases page](https://github.com/gfargo/lights-pi/releases) has every
 release with full notes.
 
-**v2.35.x: Running a show.** A cue stack can run whole timelines, so one stack
+**v2.35.4: Quieter logs while QLC+ is down.** The effect, audio and cue stack
+loops log one line when QLC+ writes start failing, a reminder every 30 seconds,
+and one line when they work again. A 7-second QLC+ restart used to write about
+135 lines; now it writes two.
+
+**v2.35.0 to v2.35.3: Running a show.** A cue stack can run whole timelines, so one stack
 holds the running order, and ♪ Music in Show mode plays each song in step with
 the lights. Timelines run to the end of their song. The look comes back after a
 QLC+ restart with an effect running. Toasts, URLs that reopen what you had
