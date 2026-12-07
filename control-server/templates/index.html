@@ -8256,7 +8256,7 @@
             if (cue.action === 'activate_scene') return (cue.parameters.scene || '(no scene)') + tlFadeSuffix(cue);
             if (cue.action === 'start_chase') return '↻ ' + (cue.parameters.chase || '(no chase)');
             if (cue.action === 'apply_palette') return '◐ ' + (cue.parameters.palette || '(no palette)') + tlFadeSuffix(cue);
-            if (cue.action === 'start_effect') return '∿ ' + (cue.parameters.effect || '(no effect)');
+            if (cue.action === 'start_effect') return '∿ ' + (cue.parameters.effect || '(no effect)') + tlFadeSuffix(cue);
             if (cue.action === 'stop_effect') return '∿ stop ' + (cue.parameters.effect || 'all effects');
             if (cue.action === 'audio_react') return '♫ ' + stkAudioWords(cue.parameters || {});
             if (cue.action === 'audio_react_stop') return '♫ stop audio react';
@@ -8646,7 +8646,7 @@
                 if (cue.action === 'blackout') cls.push('kind-blackout');
                 if (tl.selected.has(cue.key)) cls.push('selected');
                 if (g.keys.some(k => tl.errorKeys.has(k))) cls.push('error');
-                const fadeMs = fx ? 0 : tlCueFadeMs(cue, sceneByName);
+                const fadeMs = it.marker ? 0 : tlCueFadeMs(cue, sceneByName);
                 const fadePx = Math.min(width, fadeMs * tl.k);
                 const fadeSpan = fadePx >= 2 ? `<span class="tl-fade" style="width:${fadePx}px" aria-hidden="true"></span>` : '';
                 let aria = `Cue ${i + 1} at ${tlFormat(cue.at_ms)}: ${label}`;
@@ -8830,8 +8830,8 @@
                                     : kind === 'audio_stop'
                                         ? `<input id="tlInsValue" class="field-input" value="Puts the look underneath back" disabled>`
                                         : `<input id="tlInsValue" class="field-input" value="${escHtml(actionText)}" placeholder="blackout  or  strobe rate=8" onchange="timelineEditValue(this.value)">`;
-            const fadeField = (kind === 'scene' || kind === 'palette')
-                ? `<div><label class="field-label" for="tlInsFade">Fade s</label>
+            const fadeField = TimelineEdges.fadeable(kind)
+                ? `<div><label class="field-label" for="tlInsFade" ${kind === 'effect_start' ? 'title="Crossfade from what the lights show into the effect, instead of switching at once"' : ''}>${kind === 'effect_start' ? 'Fade in s' : 'Fade s'}</label>
                        <input id="tlInsFade" class="field-input" inputmode="decimal" style="width:5.5em;" value="${cue.parameters.fade_ms != null ? cue.parameters.fade_ms / 1000 : ''}" placeholder="${kind === 'scene' ? 'scene' : '0'}" onchange="timelineEditFade(this)"></div>`
                 : '';
             const valueLabel = { scene: 'Scene', chase: 'Chase', palette: 'Palette', effect_start: 'Effect', effect_stop: 'Effect', audio: 'Reacts with', audio_stop: 'Audio react' }[kind] || 'Action';
@@ -9704,7 +9704,7 @@
             if (kind === 'scene') cue.parameters = { ...cue.parameters, scene: value };
             else if (kind === 'chase') cue.parameters = { chase: value };
             else if (kind === 'palette') cue.parameters = { ...cue.parameters, palette: value };
-            else if (kind === 'effect_start') cue.parameters = { effect: value };
+            else if (kind === 'effect_start') cue.parameters = { ...cue.parameters, effect: value };
             else if (kind === 'effect_stop') cue.parameters = value ? { effect: value } : {};
             else if (kind === 'audio') {
                 if (value === '__keep') return;

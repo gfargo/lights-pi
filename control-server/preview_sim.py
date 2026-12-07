@@ -22,7 +22,8 @@ An op is a tuple:
                                       alongside the look
     ("blackout", pairs, full)         pairs at 0; a full blackout also stops
                                       effects and fades, as app._do_blackout does
-    ("effect", effect, plan)          start (or restart) an effect: effects.frame
+    ("effect", effect, plan, fade_ms) start (or restart) an effect: effects.frame,
+                                      crossfaded in from the look over fade_ms
     ("effect_stop", effect_id|None)   None stops every effect
     ("chase", key, steps, order)      start a chase: steps are
                                       {"pairs", "fade_ms", "hold_ms"}, order an
@@ -192,7 +193,10 @@ class Sim:
             else:
                 bpm = effects.bpm_for(effect, self.bpm, self.bpm)
                 cycles = (t - run["t0"]) / 1000.0 / effects.cycle_seconds(effect, bpm, steps)
-            out.update(effects.frame(effect, run["plan"], base, cycles))
+            frame = effects.frame(effect, run["plan"], base, cycles)
+            if run.get("fade"):
+                frame = effects.fade_in(frame, base, (t - run["t0"]) / run["fade"])
+            out.update(frame)
         return out
 
     def _settle(self, t: float) -> None:
@@ -284,7 +288,10 @@ class Sim:
             self.levels.update(pairs)
         elif kind == "effect":
             effect = op[1]
-            self.effects[effect["id"]] = {"effect": effect, "plan": op[2], "t0": t}
+            fade = op[3] if len(op) > 3 else 0
+            if effect["id"] in self.effects:
+                fade = 0                     # a restart: the lights already show it
+            self.effects[effect["id"]] = {"effect": effect, "plan": op[2], "t0": t, "fade": fade}
         elif kind == "effect_stop":
             if op[1] is None:
                 self.effects = {}

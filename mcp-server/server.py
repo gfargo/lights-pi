@@ -844,9 +844,13 @@ def tap_tempo() -> dict:
 
 
 @mcp.tool()
-def start_effect(effect: str) -> dict:
-    """Start (or restart) a saved effect by name or id."""
-    return _post(f"/api/effects/{_q(effect)}/start", {})
+def start_effect(effect: str, fade: str | None = None) -> dict:
+    """Start (or restart) a saved effect by name or id.
+
+    fade ("2s", or ms) crossfades from what the lights show into the effect
+    instead of switching at once. A restart of a running effect doesn't
+    fade. In a cue list, give a start_effect cue "fade_ms" for the same."""
+    return _post(f"/api/effects/{_q(effect)}/start", {"fade": fade} if fade not in (None, "") else {})
 
 
 @mcp.tool()

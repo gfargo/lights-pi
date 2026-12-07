@@ -332,6 +332,17 @@ def ease(t: float) -> float:
     return 0.5 - 0.5 * math.cos(math.pi * t)
 
 
+def fade_in(frame: dict, base: dict, progress: float) -> dict:
+    """*frame* part-way in from *base* (the look underneath, {channel:
+    level}) at *progress* 0-1, eased: an effect that starts with a fade
+    crossfades from what the lights show into itself. A channel with
+    nothing underneath comes up from 0."""
+    if progress >= 1:
+        return frame
+    k = ease(progress)
+    return {ch: int(round(base.get(ch, 0) + (v - base.get(ch, 0)) * k)) for ch, v in frame.items()}
+
+
 def cycle_color(colors: list, p: float, hold: float = 0.0) -> tuple | None:
     """The colour at cycle position *p* (0-1) of a loop through *colors*
     ((r, g, b) tuples). Each colour gets an equal step: it holds for the

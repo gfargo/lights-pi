@@ -66,9 +66,10 @@
         return Math.min(max, Math.max(0, ms));
     }
 
-    /** The kinds of cue that take a fade (the inspector's Fade field). */
+    /** The kinds of cue that take a fade (the inspector's Fade field). An
+     *  effect's fade crossfades from the look into the effect. */
     function fadeable(kind) {
-        return kind === 'scene' || kind === 'palette';
+        return kind === 'scene' || kind === 'palette' || kind === 'effect_start';
     }
 
     return { TOLERANCE_PX, MAX_FADE_MS, toleranceFor, edgeAt, clampBoundary, clampFade, fadeable };
