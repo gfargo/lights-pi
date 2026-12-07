@@ -80,3 +80,9 @@ test('keepAnchor: a poll close to the estimate keeps it, a jump moves it', () =>
     assert.equal(MS.keepAnchor(null, 10000), false);
     assert.equal(MS.keepAnchor(10000, undefined), false);
 });
+
+test('plan: in a lead-in (before the song starts) the song waits, then starts at 0', () => {
+    assert.deepEqual(MS.plan(state({ lightsMs: -4000, audioPaused: true, audioMs: 0 })), { action: 'none' });
+    assert.deepEqual(MS.plan(state({ lightsMs: -4000, audioMs: 3000 })), { action: 'pause' });   // jumped back into it
+    assert.deepEqual(MS.plan(state({ lightsMs: 20, audioPaused: true, audioMs: 0 })), { action: 'play', at: 0.02, rate: 1 });
+});

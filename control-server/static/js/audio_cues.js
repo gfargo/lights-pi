@@ -1335,8 +1335,8 @@
         if (!best) {
             const nov = analysis.novelty;
             if (nov && nov.values && nov.values.length) {
-                const B = nov.blockMs;
-                const a = Math.max(0, Math.round((hintMs - windowMs) / B)), b = Math.min(nov.values.length - 1, Math.round((hintMs + windowMs) / B));
+                const B = nov.blockMs, t0 = nov.startMs || 0;
+                const a = Math.max(0, Math.round((hintMs - t0 - windowMs) / B)), b = Math.min(nov.values.length - 1, Math.round((hintMs - t0 + windowMs) / B));
                 // Only a real bump: the highest point within 1 s either side,
                 // not a slope running out of the window.
                 const r = Math.max(1, Math.round(1000 / B)), v = nov.values;
@@ -1347,7 +1347,7 @@
                     for (let j = Math.max(0, i - r); j <= Math.min(v.length - 1, i + r); j++) if (v[j] > v[i]) { peak = false; break; }
                     if (peak) { bv = v[i]; bi = i; }
                 }
-                if (bi >= 0 && bv >= (opts.minNovelty || 0.5)) best = { ms: Math.round(bi * B), kind: 'novelty', strength: bv, what: '' };
+                if (bi >= 0 && bv >= (opts.minNovelty || 0.5)) best = { ms: Math.round(t0 + bi * B), kind: 'novelty', strength: bv, what: '' };
             }
         }
         if (!best) {
@@ -1357,6 +1357,35 @@
         }
         if (!best) return null;
         return { ms: Math.round(best.ms), kind: best.kind, what: best.what, distanceMs: Math.round(best.ms - hintMs) };
+    }
+
+    /* ── a song that starts later than the timeline ── */
+
+    // The analysis of a song moved onto a timeline where the song starts at
+    // offsetMs: every moment (ms, startMs, endMs, phaseMs, the downbeats,
+    // where the novelty curve starts) and the length move by offsetMs, so
+    // suggestions, snapping, Ask AI and the preview's beats all come out in
+    // timeline time. Spans (hopMs, blockMs, periodMs…) stay. A copy: the
+    // analysis itself is left as it is.
+    const SHIFT_KEYS = new Set(['ms', 'startMs', 'endMs', 'phaseMs']);
+    function shiftAnalysis(analysis, offsetMs) {
+        const off = Math.round(offsetMs) || 0;
+        if (!analysis || !off) return analysis;
+        const walk = (v) => {
+            if (Array.isArray(v)) return v.map(walk);
+            if (!v || typeof v !== 'object' || ArrayBuffer.isView(v)) return v;
+            const out = {};
+            for (const [k, x] of Object.entries(v)) {
+                out[k] = SHIFT_KEYS.has(k) && typeof x === 'number' ? x + off : walk(x);
+            }
+            return out;
+        };
+        const out = walk(analysis);
+        out.durationMs = (analysis.durationMs || 0) + off;
+        out.downbeats = (analysis.downbeats || []).map(ms => ms + off);
+        if (out.novelty) out.novelty = { ...out.novelty, startMs: (analysis.novelty.startMs || 0) + off };
+        out.offsetMs = (analysis.offsetMs || 0) + off;
+        return out;
     }
 
     /* ── song context around a moment ── */
@@ -1637,6 +1666,7 @@
         tempoAt,
         tempoMap,
         beatMap,
+        shiftAnalysis,
         onLevel,
         trackSectionBeats,
         barPhase,

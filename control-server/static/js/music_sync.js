@@ -60,7 +60,9 @@
      *
      * s = {
      *   enabled:   the "With music" toggle,
-     *   lightsMs:  cue list elapsed time, or null when it isn't running,
+     *   lightsMs:  where the song should be (the cue list's elapsed time minus
+ *              "song starts at"; negative in a lead-in), or null when the
+ *              list isn't running,
      *   lightsPaused,
      *   audioMs:   the element's currentTime * 1000,
      *   audioPaused, seeking, ready (readyState >= 1),
@@ -84,7 +86,7 @@
         if (!s.enabled || s.lightsMs == null || s.lightsPaused) return stop();
         if (!s.ready) return { action: 'none' };            // metadata still loading
         const at = startAt(s.lightsMs, s.durationMs);
-        if (at == null) return stop();                       // the lights ran past the song
+        if (at == null) return stop();                       // a lead-in before the song, or past its end
         if (!playing) return { action: 'play', at, rate: 1 };
         if (s.rate !== 1) return { action: 'rate', rate: 1 };
         if (s.seeking || s.sinceSeekMs < SEEK_SETTLE_MS) return { action: 'none' };

@@ -327,7 +327,9 @@ def describe_cue_list(cue_list: str) -> dict:
     "audio" says whether a song is attached, its name and duration, and
     what the Pi holds of it ("on_pi"): song_and_waveform (the virtual rig
     plays it and the timeline draws it), waveform_only (drawn, silent),
-    song_only, or none.
+    song_only, or none. "offset_ms" / "starts_at" is where the song comes
+    in on the timeline (0 = with the first moment); cues before it run
+    with no music. Song time = cue time minus offset_ms.
     """
     return _get(f"/api/cue_lists/{_q(cue_list)}")
 
@@ -405,18 +407,27 @@ def update_cue_list(
     new_name: str | None = None,
     description: str | None = None,
     cues: list[dict] | None = None,
+    song_starts_at: str | int | None = None,
 ) -> dict:
-    """Update a cue list — rename, change description, or replace cues entirely.
+    """Update a cue list — rename, change description, replace cues entirely,
+    or move where its song starts.
 
     The cues array, if provided, REPLACES the existing one. To add or
     remove individual cues, read the current cues via describe_cue_list,
     modify the list, then pass the modified array here.
 
+    song_starts_at puts the attached song later on the timeline, so cues
+    before it are a lead-in on the lights with no music: "0:10", "10s" or
+    milliseconds; 0 starts the song with the timeline again. Cue times
+    stay timeline times (they don't move). describe_cue_list shows it as
+    audio.offset_ms / audio.starts_at.
+
     Args:
-        cue_list:    Current name or numeric ID.
-        new_name:    Optional new name.
-        description: Optional new description.
-        cues:        Optional replacement cue array.
+        cue_list:       Current name or numeric ID.
+        new_name:       Optional new name.
+        description:    Optional new description.
+        cues:           Optional replacement cue array.
+        song_starts_at: Optional: where the song comes in (0 to 10 minutes).
     """
     payload: dict[str, Any] = {}
     if new_name is not None:
@@ -425,6 +436,8 @@ def update_cue_list(
         payload["description"] = description
     if cues is not None:
         payload["cues"] = cues
+    if song_starts_at is not None:
+        payload["audio_offset_ms"] = song_starts_at
     return _patch(f"/api/cue_lists/{_q(cue_list)}", payload)
 
 
