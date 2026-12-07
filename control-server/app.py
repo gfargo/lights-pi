@@ -10116,6 +10116,8 @@ def go_cue_list(cl_id_or_name):
     return jsonify({
         "success": True,
         "at_ms": at_ms or 0,
+        # The clock as it stands now: the browser starts the song from it.
+        "runtime": _cue_list_runtime(_active_cue_lists.get(cl["id"])),
         "cue_list": {"id": cl["id"], "name": cl["name"]},
         "started_at": time.time(),
         "duration_ms": cl.get("duration_ms", 0),

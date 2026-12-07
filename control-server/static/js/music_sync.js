@@ -16,6 +16,12 @@
  * within SEEK_SETTLE_MS (a seek takes a moment to land, and re-seeking
  * meanwhile stutters).
  *
+ * A press (Go, From, Jump, Resume) doesn't start the song in the click: it
+ * gets it ready there (browsers play audio only from a gesture) and starts
+ * it when the Pi answers, at the lights' clock. Started in the click, it ran
+ * ahead of the lights by the round trip (more with a save first), and the
+ * sync pulled it back, heard as a stutter. Meanwhile plan() is "held".
+ *
  * keepAnchor() is the other half: a status poll only moves the lights'
  * clock when it disagrees with the running estimate by more than
  * REANCHOR_MS, so the estimate doesn't jitter by a poll's latency.
@@ -70,6 +76,8 @@
      *   rate:      current playbackRate,
      *   sinceSeekMs: time since this code last sought (Infinity if never),
      *   other:     something else (the virtual rig) is playing the song,
+     *   held:      a press (Go, From, Jump, Resume) is on its way to the Pi:
+     *              the song waits for its answer, untouched,
      * }
      *
      * Returns { action, at?, rate? }:
@@ -80,7 +88,7 @@
      *   'rate'  set playbackRate = rate (only ever back to 1).
      */
     function plan(s) {
-        if (s.other) return { action: 'none' };
+        if (s.other || s.held) return { action: 'none' };
         const playing = s.ready && !s.audioPaused;
         const stop = () => (playing ? { action: 'pause' } : { action: 'none' });
         if (!s.enabled || s.lightsMs == null || s.lightsPaused) return stop();

@@ -71,6 +71,13 @@ test('plan: leaves the song alone while the virtual rig plays it', () => {
     assert.deepEqual(MS.plan(state({ other: true, audioMs: 0 })), { action: 'none' });
 });
 
+test('plan: while a press waits for the Pi the song is left alone, not started, paused or pulled back', () => {
+    assert.deepEqual(MS.plan(state({ held: true, audioPaused: true })), { action: 'none' });          // Go: not yet
+    assert.deepEqual(MS.plan(state({ held: true, lightsMs: null })), { action: 'none' });
+    assert.deepEqual(MS.plan(state({ held: true, audioMs: 10000, lightsMs: 25000 })), { action: 'none' });   // Jump: old clock
+    assert.deepEqual(MS.plan(state({ held: false, audioPaused: true })).action, 'play');
+});
+
 test('keepAnchor: a poll close to the estimate keeps it, a jump moves it', () => {
     assert.equal(MS.keepAnchor(10000, 10000), true);
     assert.equal(MS.keepAnchor(10000, 10000 + MS.REANCHOR_MS), true);
