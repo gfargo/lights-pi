@@ -4004,8 +4004,10 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
 
     elif action == "start_effect":
         ref = params.get("effect") or params.get("name") or params.get("id")
+        fade = params.get("fade_ms", params.get("fade"))
+        fade_ms = _parse_time_ms(fade) if fade not in (None, "") else 0
         try:
-            started = _fx_start(ref)
+            started = _fx_start(ref, fade_ms or 0)
         except EffectError as e:
             return {"success": False, "output": "", "error": str(e)}
         return {"success": True, "output": f"Started effect '{started['name']}'", "error": ""}
@@ -9175,6 +9177,11 @@ def _validate_cue_action(cue: dict) -> str | None:
         ref = params.get("effect") or params.get("name") or params.get("id")
         if effects.find(_load_effects()["effects"], ref) is None:
             return f"Effect not found: {ref!r}"
+        fade = params.get("fade_ms", params.get("fade"))
+        if fade not in (None, ""):
+            fade_ms = _parse_time_ms(fade)
+            if fade_ms is None or not 0 <= fade_ms <= cue_stack.MAX_TIME_MS:
+                return f"Effect fade is not a time from 0 to 1 hour: {fade!r}"
     elif action == "audio_react":
         _settings, err = audio_react.parse_settings(params, require_effect=True)
         if err:
@@ -10428,7 +10435,8 @@ def _preview_resolver(fixtures: list):
             plan, _ = cached(("fx_plan", effect["id"]), lambda: _fx_plan(effect))
             if not plan:
                 return [("note", f"none of {effect['name']}'s fixtures can show it")]
-            return [("effect", effect, plan)]
+            fade = params.get("fade_ms", params.get("fade"))
+            return [("effect", effect, plan, (_parse_time_ms(fade) or 0) if fade not in (None, "") else 0)]
         if action == "stop_effect":
             ref = params.get("effect") or params.get("name") or params.get("id")
             if ref in (None, "", "all"):
@@ -11826,7 +11834,7 @@ def _cue_fade_ms(cue: dict, scene_fade=None) -> int:
     everything else, or a fade that can't be read."""
     action = cue.get("action")
     params = cue.get("parameters") or {}
-    if action in ("apply_palette", "activate_scene"):
+    if action in ("apply_palette", "activate_scene", "start_effect"):
         raw = params.get("fade_ms", params.get("fade"))
         if raw not in (None, ""):
             return min(_parse_time_ms(raw) or 0, cue_stack.MAX_TIME_MS)
@@ -11860,7 +11868,7 @@ def _late_action(action_data: dict, late_ms: float, scene_fade=None) -> dict:
     its fade runs only for what's left of it, so the look lands when it
     would have, and a fade that would be over by now is a snap."""
     action = action_data.get("action")
-    if late_ms <= 0 or action not in ("apply_palette", "activate_scene", "fade"):
+    if late_ms <= 0 or action not in ("apply_palette", "activate_scene", "start_effect", "fade"):
         return action_data
     fade = _cue_fade_ms(action_data, scene_fade)
     left = max(0, int(fade - late_ms))
@@ -12425,7 +12433,10 @@ async def _run_effects_async() -> None:
                     bpm = effects.bpm_for(effect, _fx_tap_bpm, _fx_audio_bpm())
                     cycle_s = effects.cycle_seconds(effect, bpm, run.get("steps", 1))
                     cycles[eid] = effects.advance_seconds(cycles.get(eid, 0.0), dt, cycle_s)
-                merged.update(effects.frame(effect, run["plan"], _fx_base, cycles[eid]))
+                frame = effects.frame(effect, run["plan"], _fx_base, cycles[eid])
+                if run.get("fade_ms"):
+                    frame = effects.fade_in(frame, _fx_base, (now - run["started"]) * 1000 / run["fade_ms"])
+                merged.update(frame)
             for gone in [k for k in cycles if k not in _fx_running]:
                 cycles.pop(gone)
                 anchors.pop(gone, None)
@@ -12456,8 +12467,11 @@ class EffectError(ValueError):
     pass
 
 
-def _fx_start(ref) -> dict:
-    """Start a saved effect (restart it if it's running). Raises EffectError."""
+def _fx_start(ref, fade_ms: int = 0) -> dict:
+    """Start a saved effect (restart it if it's running). Raises EffectError.
+    *fade_ms*: crossfade from what the lights show into the effect over this
+    long (effects.fade_in). A restart of a running effect doesn't fade: the
+    lights already show it."""
     global _fx_running
     effect = effects.find(_load_effects()["effects"], ref)
     if effect is None:
@@ -12475,9 +12489,10 @@ def _fx_start(ref) -> dict:
         current = get_current_channel_values(max(new))
         for ch in new:
             _fx_base[ch] = int(current.get(ch, 0) or 0)
+    fade_ms = 0 if effect["id"] in _fx_running else max(0, min(int(fade_ms or 0), cue_stack.MAX_TIME_MS))
     _fx_running = {**{k: v for k, v in _fx_running.items() if k != effect["id"]},
                    effect["id"]: {"effect": effect, "plan": plan, "channels": channels, "steps": steps,
-                                  "started": time.time()}}
+                                  "started": time.time(), "fade_ms": fade_ms}}
     _fx_ensure_task()
     _clear_blackout_flag()
     _emit("effects", {"running": sorted(_fx_running)})
@@ -12694,8 +12709,15 @@ def delete_effect(ref):
 
 @app.route("/api/effects/<ref>/start", methods=["POST"])
 def start_effect(ref):
+    """Start (or restart) an effect. Body {"fade_ms"?}: crossfade from what
+    the lights show into the effect over this long (also "fade": "2s")."""
+    body = request.get_json(silent=True) or {}
+    fade = body.get("fade_ms", body.get("fade"))
+    fade_ms = _parse_time_ms(fade) if fade not in (None, "") else 0
+    if fade_ms is None or not 0 <= fade_ms <= cue_stack.MAX_TIME_MS:
+        return jsonify({"success": False, "error": "fade must be a time from 0 to 1 hour"}), 400
     try:
-        started = _fx_start(ref)
+        started = _fx_start(ref, fade_ms)
     except EffectError as e:
         status = 404 if "not found" in str(e) else 400
         return jsonify({"success": False, "error": str(e)}), status

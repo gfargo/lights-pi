@@ -333,3 +333,20 @@ def test_stopping_an_effect_leaves_a_running_palette_fade_its_channels(rig):
         assert fade["overridden"] == set()                    # the fade still owns them
     finally:
         app_module._look_state = {"run": 0, "overridden": set(), "fading": False}
+
+
+def test_start_with_a_fade_crossfades_from_the_look(rig):
+    client, recorded, submitted, app_module = rig
+    _ok(client.post("/api/effects", json={"name": "Rainbow", "type": "rainbow", "fixtures": [2],
+                                           "speed": {"bpm": 240}, "beats": 1}))
+    assert client.post("/api/effects/Rainbow/start", json={"fade": "soon"}).status_code == 400
+    _ok(client.post("/api/effects/Rainbow/start", json={"fade": "30s"}))
+    assert app_module._fx_running[1]["fade_ms"] == 30000
+    _run_frames(submitted[0])
+    # A few frames into a 30 s fade the lights still show the look underneath.
+    writes = _writes(recorded)
+    base = app_module._fx_base
+    assert writes and all(abs(vals[-1] - base.get(ch, 0)) <= 2 for ch, vals in writes.items())
+    # A restart while it runs doesn't fade again.
+    _ok(client.post("/api/effects/Rainbow/start", json={"fade_ms": 5000}))
+    assert app_module._fx_running[1]["fade_ms"] == 0
