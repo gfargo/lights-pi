@@ -326,7 +326,11 @@ def suggest_cue_edit(cue_list: str, cue: int, prompt: str, source: str = "any",
         cue:      The cue's number in time order, from 1.
         prompt:   What the cue should do instead.
         source:   "existing" (only what's in the library), "new" (make a
-                  palette or effect for it) or "any" (the AI decides).
+                  palette or effect for it), "any" (the AI decides) or
+                  "tweak": keep the cue and propose new levels for the
+                  palette or scene it uses. A tweak returns "values" (the
+                  look's whole {channel: level}) and "level_changes";
+                  save a palette's with update_palette(values=...).
         song:     Optional {"tempo_bpm", "section", "moments": [{"kind",
                   "at_ms", "what"}]} describing the music around the cue.
     """

@@ -72,6 +72,7 @@ import fixture_definitions
 import grand_master
 import integrity
 import look_copy
+import look_tweak
 import mcp_tools
 import midi_engine
 import palettes
@@ -15780,6 +15781,83 @@ def _cue_edit_tools(current: dict, known_groups: list, state: dict, source: str 
     return tools
 
 
+def _look_tweak_fixtures() -> list:
+    """Workspace fixtures in stage order with what look_tweak needs."""
+    return [{**f, "roles": _fixture_roles(f), "channel_info": _fixture_channels_info(f)}
+            for f in stage_names.stage_ordered(get_workspace_fixtures(), _load_stage_layout())]
+
+
+def _suggest_look_tweak(cl: dict, cues: list, index: int, prompt: str, song, model_override):
+    """Ask AI, source "tweak": new levels for the palette or scene cue
+    *index* uses. Stores nothing and touches no lights; the browser opens
+    the answer in the level editor as unsaved changes."""
+    current = cues[index]
+    params = current.get("parameters") or {}
+    if current["action"] == "apply_palette":
+        ref = {"kind": "palette", "name": str(params.get("palette") or "")}
+    elif current["action"] == "activate_scene":
+        ref = {"kind": "scene", "name": str(params.get("scene") or "")}
+    else:
+        return jsonify({"success": False, "error": "Tweak works on a cue that applies a palette or a scene."}), 400
+    levels, pal, err = _look_levels(ref)
+    if err:
+        return jsonify({"success": False, "error": err}), 404
+    if pal:
+        ref["name"] = pal["name"]
+    kind = pal.get("kind", "look") if pal else "look"
+    fixtures = _look_tweak_fixtures()
+    covered = look_tweak.covered_channels(fixtures, kind)
+    groups = [{"name": n, "fixtures": _normalize_fixture_ids(g.get("fixtures", []))}
+              for n, g in _load_groups().items()]
+    cue_ctx = cue_edit.build_context(cl["name"], cues, index, song)
+    where = {**cue_ctx["cue"], **({"song": song} if song else {})}
+    context = look_tweak.build_context({**ref, "note": (pal or {}).get("note")}, levels, fixtures, kind,
+                                       groups, where)
+    state: dict = {"values": None, "summary": "", "errors": []}
+
+    def propose(args):
+        values, err = look_tweak.apply_changes(levels, (args or {}).get("changes"), covered)
+        if err:
+            state["errors"].append(err)
+            return {"success": False, "error": err}
+        state["values"] = values
+        state["summary"] = str((args or {}).get("summary") or "").strip()[:300]
+        return {"success": True}
+
+    started = time.monotonic()
+    result = _run_chat_with_failover(
+        [{"role": "user", "content": look_tweak.user_message(context, prompt)}],
+        [{**look_tweak.PROPOSE_TOOL, "handler": propose}],
+        purpose="cue_edit", model_override=model_override,
+        max_iters=look_tweak.MAX_ROUNDS, system=look_tweak.SYSTEM_PROMPT, tool_choice="any",
+        stop_when=lambda: state["values"] is not None,
+    )
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    served_by = result.get("served_by") or AI_PROVIDER
+    meta = {
+        "provider": served_by,
+        "model": result.get("served_model") or (_provider_config(served_by, "cue_edit")[0] if served_by else ""),
+        "source": "tweak",
+        "rounds": sum(1 for m in result.get("messages", []) if m.get("role") == "assistant"),
+        "elapsed_ms": elapsed_ms,
+    }
+    log.info("look_tweak", cue_list=cl["id"], index=index, look=ref["name"], provider=served_by,
+             rounds=meta["rounds"], elapsed_ms=elapsed_ms, proposed=state["values"] is not None)
+    if state["values"] is None:
+        why = result.get("error") or (state["errors"][-1] if state["errors"]
+                                      else "The AI didn't propose new levels.")
+        return jsonify({"success": False, "error": why, **meta}), 502 if result.get("error") else 422
+    return jsonify({
+        "success": True,
+        "index": index,
+        "look": {**ref, "palette_kind": kind if pal else None},
+        "before_values": levels,
+        "values": state["values"],
+        "level_changes": look_tweak.level_changes(levels, state["values"], fixtures),
+        "summary": state["summary"],
+        **meta,
+    })
+
 def _ai_models_view(saved: dict | None = None) -> dict:
     saved = _load_ai_models() if saved is None else saved
     return ai_models.describe(saved, os.environ, {"openai": _OPENAI_MODEL, "anthropic": _ANTHROPIC_MODEL},
@@ -15816,6 +15894,12 @@ def suggest_cue_edit(cl_id_or_name, index):
     Returns {"success", "cue" (normalized, validated), "before", "changes"
     (field-by-field), "summary", "created" ([{kind, name}] saved on the way),
     "provider", "model", "rounds", "elapsed_ms"}.
+
+    "source" picks where the change comes from: "any", "existing", "new",
+    or "tweak", which keeps the cue and changes the levels of the palette or
+    scene it uses instead (_suggest_look_tweak). That returns {"look",
+    "before_values", "values", "level_changes", "summary", ...} and saves
+    nothing. "model" overrides the provider's model.
     """
     body = request.get_json(silent=True) or {}
     _data, cl = _find_cue_list(cl_id_or_name)
@@ -15850,6 +15934,8 @@ def suggest_cue_edit(cl_id_or_name, index):
         return jsonify({"success": False, "error": f"source must be one of {', '.join(cue_edit.SOURCES)}."}), 400
 
     current = cues[index]
+    if source == "tweak":
+        return _suggest_look_tweak(cl, cues, index, prompt, cue_edit.clean_song(body.get("song")), model_override)
     rig = _cue_edit_rig()
     context = cue_edit.build_context(cl["name"], cues, index, cue_edit.clean_song(body.get("song")), rig)
     state = {"cue": None, "summary": "", "errors": [], "calls": []}

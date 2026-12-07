@@ -378,3 +378,61 @@ def test_openai_refusal_reason_reaches_the_user(flask_client, monkeypatch):
     r = client.post(f"/api/cue_lists/{cl_id}/cues/1/suggest_edit", json={"prompt": "cold"})
     assert r.status_code >= 400
     assert "Unsupported parameter: 'foo'" in r.get_json()["error"]
+
+
+# --- source "tweak": new levels for the look the cue uses --------------------
+
+def _tweak_setup(client):
+    """Test Dimmer is ch 1, Test RGB ch 2-4. "Ember" holds the dimmer only."""
+    _setup(client)
+    _ok(client.post("/api/palettes", json={"name": "Sky", "kind": "color", "values": {"2": 0, "3": 0, "4": 255}}))
+    cues = [{"at_ms": 0, "action": "blackout"}, {"at_ms": 32000, "palette": "Ember", "fade": "3s"},
+            {"at_ms": 40000, "palette": "Sky"}, {"at_ms": 50000, "action": "blackout"}]
+    return _ok(client.post("/api/cue_lists", json={"name": "Tweaks", "cues": cues}))["cue_list"]["id"]
+
+
+def test_tweak_proposes_levels_and_saves_nothing(flask_client, provider):
+    client, recorded = flask_client
+    script, sent = provider
+    cl_id = _tweak_setup(client)
+    script.append(_tool_use("propose_levels", {"changes": [{"ch": 1, "level": 140}], "summary": "Brighter."}))
+
+    body = _ok(client.post(f"/api/cue_lists/{cl_id}/cues/1/suggest_edit",
+                           json={"prompt": "a bit brighter", "source": "tweak", "song": SONG}))
+    assert body["source"] == "tweak"
+    assert body["look"] == {"kind": "palette", "name": "Ember", "palette_kind": "look"}
+    assert body["before_values"] == {"1": 90} and body["values"] == {"1": 140}
+    assert body["level_changes"] == [{"fixture_id": 1, "fixture": "Test Dimmer",
+                                      "channels": [{"ch": 1, "name": "Dimmer", "before": 90, "after": 140}]}]
+    assert body["summary"] == "Brighter."
+
+    payload = sent[0]["payload"]
+    assert [t["name"] for t in payload["tools"]] == ["propose_levels"]
+    assert payload["system"].startswith("You adjust the levels")
+    msg = payload["messages"][0]["content"]
+    assert "a bit brighter" in msg and '"level":90' in msg and "strings come in" in msg
+
+    assert _ok(client.get("/api/palettes/Ember"))["palette"]["values"] == {"1": 90}
+    assert recorded == []
+
+
+def test_tweak_keeps_a_colour_palette_to_colour(flask_client, provider):
+    client, _ = flask_client
+    script, _sent = provider
+    cl_id = _tweak_setup(client)
+    script += [
+        _tool_use("propose_levels", {"changes": [{"ch": 1, "level": 50}], "summary": "x"}, 1),
+        _tool_use("propose_levels", {"changes": [{"ch": 2, "level": 120}], "summary": "Purple."}, 2),
+    ]
+    body = _ok(client.post(f"/api/cue_lists/{cl_id}/cues/2/suggest_edit",
+                           json={"prompt": "more purple", "source": "tweak"}))
+    assert body["values"] == {"2": 120, "3": 0, "4": 255}
+    assert body["rounds"] == 2
+
+
+def test_tweak_needs_a_look_cue(flask_client, provider):
+    client, _ = flask_client
+    cl_id = _tweak_setup(client)
+    body = _ok(client.post(f"/api/cue_lists/{cl_id}/cues/0/suggest_edit",
+                           json={"prompt": "warmer", "source": "tweak"}), 400)
+    assert "palette or a scene" in body["error"]
