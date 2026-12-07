@@ -22,9 +22,10 @@
  * ahead of the lights by the round trip (more with a save first), and the
  * sync pulled it back, heard as a stutter. Meanwhile plan() is "held".
  *
- * keepAnchor() is the other half: a status poll only moves the lights'
- * clock when it disagrees with the running estimate by more than
- * REANCHOR_MS, so the estimate doesn't jitter by a poll's latency.
+ * fromPoll() is the other half: a status poll only moves the lights' clock
+ * when it disagrees with the running estimate by more than its own delay
+ * allows, so a slow answer (the Pi busy firing a cue, a Wi-Fi hiccup)
+ * doesn't pull the clock back, and the song with it.
  *
  * Loaded by templates/index.html as window.MusicSync, and by
  * tests/js/music_sync.test.js under node (module.exports).
@@ -53,12 +54,24 @@
     }
 
     /**
-     * True when a polled elapsed time agrees with the running estimate
-     * closely enough to keep the estimate (and its anchor) as it is.
+     * What a status poll says about the running lights' clock: null when it
+     * agrees with the estimate, else the elapsed time it points to at the
+     * moment the answer arrived (see pollVerdict for whether to move).
+     *
+     * The Pi read its clock somewhere between the request leaving and the
+     * answer arriving (rttMs later), so at arrival the lights are at polledMs
+     * plus 0 to rttMs. An estimate inside that window, give or take
+     * REANCHOR_MS, agrees with the poll. Taking polledMs as "now" pulled the
+     * clock back by a slow answer's delay, and the sync then pulled the song
+     * back with it: a stutter. Outside the window something really changed
+     * (a jump or pause from another device): re-anchor on its middle.
      */
-    function keepAnchor(estimateMs, polledMs) {
-        if (typeof estimateMs !== 'number' || typeof polledMs !== 'number') return false;
-        return Math.abs(polledMs - estimateMs) <= REANCHOR_MS;
+    function fromPoll(estimateMs, polledMs, rttMs) {
+        if (typeof polledMs !== 'number' || !Number.isFinite(polledMs)) return null;
+        const rtt = typeof rttMs === 'number' && rttMs > 0 ? rttMs : 0;
+        if (typeof estimateMs === 'number' && Number.isFinite(estimateMs)
+            && estimateMs >= polledMs - REANCHOR_MS && estimateMs <= polledMs + rtt + REANCHOR_MS) return null;
+        return polledMs + rtt / 2;
     }
 
     /**
@@ -112,5 +125,25 @@
         return Number.isFinite(audioMs) && Number.isFinite(songMs) && Math.abs(audioMs - songMs) <= SEEK_MS;
     }
 
-    return { plan, startAt, keepAnchor, closeEnough, SEEK_MS, SEEK_SETTLE_MS, REANCHOR_MS };
+    const JUMP_MS = 2000;
+
+    /**
+     * Whether a status poll moves the running lights' clock. Polls are only
+     * a check: Go, Jump, Pause and Resume set the clock from the Pi's answer,
+     * and both clocks then run in real time. So one disagreeing poll is
+     * taken as noise (an answer delayed somewhere we can't see) and waits
+     * for the next to confirm it; only a jump of JUMP_MS or more (someone
+     * jumped from another device, a cue stack started the list) moves it
+     * at once. missed: the previous poll disagreed too.
+     *
+     * Returns { keep: true } | { wait: true } | { to: elapsedMs }.
+     */
+    function pollVerdict(estimateMs, polledMs, rttMs, missed) {
+        const to = fromPoll(estimateMs, polledMs, rttMs);
+        if (to == null) return { keep: true };
+        const far = typeof estimateMs !== 'number' || !Number.isFinite(estimateMs) || Math.abs(to - estimateMs) >= JUMP_MS;
+        return far || missed ? { to } : { wait: true };
+    }
+
+    return { plan, startAt, fromPoll, pollVerdict, closeEnough, SEEK_MS, SEEK_SETTLE_MS, REANCHOR_MS, JUMP_MS };
 });

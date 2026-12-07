@@ -8001,9 +8001,10 @@
         async function refreshActiveCueLists() {
             const round = cuePollRound;
             try {
+                const sent = performance.now();
                 const r = await fetch('/api/cue_lists/active');
                 const data = await r.json();
-                if (round === cuePollRound) tlApplyActive(data.active || []);
+                if (round === cuePollRound) tlApplyActive(data.active || [], performance.now() - sent);
                 const banner = document.getElementById('cuelistsActive');
                 if (!data.active || !data.active.length) {
                     banner.style.display = 'none';
@@ -9976,13 +9977,13 @@
             const opts = { method: 'POST' };
             if (at) { opts.headers = { 'Content-Type': 'application/json' }; opts.body = JSON.stringify({ at_ms: at }); }
             try {
+                const sent = performance.now();
                 const r = await fetch(`/api/cue_lists/${ed.id}/go`, opts);
                 const data = await r.json();
                 if (tl !== ed) return;
                 if (!data.success) { tlPressFailed(); tlShowGoError(data.error || 'unknown error'); tlSetStatus('Go failed: ' + (data.error || 'unknown'), true); return; }
                 tlClearGoError();
-                const rt = data.runtime && data.runtime.running ? data.runtime : null;
-                tl.runtime = { elapsed: rt ? rt.elapsed_ms : at, at: performance.now(), running: true, paused: false };
+                tl.runtime = tlClockFrom(data.runtime, sent, at);
                 tlSetStatus(tlMusicNote(note));
                 tlPlaceTransport(); tlAnimate();
                 tlPressDone();
@@ -10021,6 +10022,7 @@
             if (tl.runtime) {
                 const ed = tl;
                 let data = {};
+                const sent = performance.now();
                 try {
                     const r = await fetch(`/api/cue_lists/${tl.id}/seek`, { method: 'POST',
                         headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ at_ms: at }) });
@@ -10028,7 +10030,7 @@
                 } catch (e) { data = { error: e.message }; }
                 if (tl !== ed) return;
                 if (!data.success) { tlPressDone(0); tlSetStatus('Jump failed: ' + (data.error || 'unknown'), true); return; }
-                tl.runtime = { elapsed: data.runtime.elapsed_ms, at: performance.now(), running: true, paused: data.runtime.paused };
+                tl.runtime = tlClockFrom(data.runtime, sent, at);
                 tlSetStatus(`Jumped to ${tlFormat(at)}.`);
                 tlPlaceTransport(); tlAnimate();
                 tlPressDone();
@@ -10051,6 +10053,7 @@
             tlPress(tlElapsed());
             tl.resumedAt = 0;
             let data = {};
+            const sent = performance.now();
             try {
                 const r = await fetch(`/api/cue_lists/${tl.id}/${op}`, { method: 'POST' });
                 data = await r.json().catch(() => ({}));
@@ -10061,7 +10064,7 @@
                 tlSetStatus(`${op === 'pause' ? 'Pause' : 'Resume'} failed: ` + (data.error || 'unknown'), true);
                 return;
             }
-            tl.runtime = { elapsed: data.runtime.elapsed_ms, at: performance.now(), running: true, paused: data.runtime.paused };
+            tl.runtime = tlClockFrom(data.runtime, sent, data.runtime.elapsed_ms);
             if (op === 'resume') tl.resumedAt = performance.now();
             tlSetStatus(op === 'pause' ? `Paused at ${tlFormat(data.runtime.elapsed_ms)}. The lights hold.` : 'Playing.');
             tlPlaceTransport(); tlAnimate();
@@ -10258,17 +10261,42 @@
         }
 
         function tlPollRuntime() { kickCueListPoll(0); }
-        function tlApplyActive(active) {
+        /* The lights' clock from the Pi's answer to a request sent at sentAt.
+           The Pi read its clock somewhere in the round trip, so a running
+           clock has moved on about half of it by the time the answer lands. */
+        function tlClockFrom(rt, sentAt, fallbackMs) {
+            const now = performance.now();
+            const paused = !!(rt && rt.paused);
+            const ms = rt && rt.running !== false && typeof rt.elapsed_ms === 'number' ? rt.elapsed_ms : fallbackMs;
+            if (tl) tl.pollMissed = false;
+            return { elapsed: paused ? ms : ms + (now - sentAt) / 2, at: now, running: true, paused };
+        }
+
+        /* A status poll (rttMs: its round trip). It's a check, not the clock:
+           Go, Jump, Pause and Resume set the clock, and it then runs in real
+           time like the Pi's. A poll moves it only when it disagrees beyond
+           what its own delay explains, twice running, or by a jump from
+           elsewhere (MusicSync.pollVerdict). Re-anchoring on every poll had
+           a slow answer pull the clock back, and the song with it. */
+        function tlApplyActive(active, rttMs) {
             if (!tl) return;
             const a = active.find(x => x.id === tl.id);
             const was = tl.runtime;
             // A poll sent before the Pi took the Resume still says paused: don't
             // let it pause the clock (and the song) that the press started.
             if (a && a.paused && was && !was.paused && tl.resumedAt && performance.now() - tl.resumedAt < 2000) return;
-            // A poll that agrees with the running clock keeps it: re-anchoring on
-            // every poll would jitter it by the poll's latency (and the song with it).
-            if (was && a && !was.paused && !a.paused && MusicSync.keepAnchor(tlElapsed(), a.elapsed_ms)) return;
-            tl.runtime = a ? { elapsed: a.elapsed_ms, at: performance.now(), running: true, paused: !!a.paused } : null;
+            if (was && a && !was.paused && !a.paused) {
+                const v = MusicSync.pollVerdict(tlElapsed(), a.elapsed_ms, rttMs, !!tl.pollMissed);
+                if (v.keep) { tl.pollMissed = false; return; }
+                tlMusicLogAdd('poll', { rtt: Math.round(rttMs || 0), lights: Math.round(tlElapsed()), pi: a.elapsed_ms, verdict: v.wait ? 'wait' : 'move' });
+                if (v.wait) { tl.pollMissed = true; return; }
+                tl.pollMissed = false;
+                tl.runtime = { elapsed: v.to, at: performance.now(), running: true, paused: false };
+                tlPlaceTransport(); tlAnimate();
+                return;
+            }
+            tl.pollMissed = false;
+            tl.runtime = a ? tlClockFrom(a, performance.now() - (rttMs || 0), a.elapsed_ms) : null;
             if (!was && !tl.runtime) return;
             tlPlaceTransport();
             if (tl.runtime) tlAnimate();
@@ -10337,6 +10365,7 @@
                 } : null;
                 tl.audioFile = data.audio_file || tl.audioFile;
                 tl.audioVersion = data.audio_version || null;
+                if (tlMusicOn()) songPrefetch(songPiUrl(tlMusicDesc()));      // ready before Go
             } catch (e) { if (tl && tl.id === id) tl.wave = null; }
             if (!tl || tl.id !== id) return;
             tlAudioLabel();
@@ -11917,7 +11946,25 @@
            play, pause, or a seek on a jump. Always at normal speed: a rate
            change time-stretches the audio, and on music that crunches. Same
            <audio> element as the virtual rig (songAcquire). */
-        const tlMusic = { el: null, key: '', lastSeek: -Infinity, blocked: false, pendingUntil: 0, holdUntil: 0, noted: '' };
+        const tlMusic = { el: null, key: '', url: '', lastSeek: -Infinity, blocked: false, pendingUntil: 0, holdUntil: 0, noted: '', log: [] };
+
+        /* What the sync did and why, the last 200 entries: seeks, polls that
+           disagreed, stalls. In the browser console: tlMusicLog(). */
+        function tlMusicLogAdd(what, detail) {
+            const entry = { t: Math.round(performance.now()), what, ...detail };
+            tlMusic.log.push(entry);
+            if (tlMusic.log.length > 200) tlMusic.log.shift();
+            console.debug('[music]', what, detail);
+        }
+        window.tlMusicLog = () => { console.table(tlMusic.log); return tlMusic.log.length; };
+
+        // Nothing is playing or about to: the song element can be swapped.
+        function tlMusicIdle() {
+            const now = performance.now();
+            const el = tlMusic.el;
+            return !(tl && tl.runtime && !tl.runtime.paused) && now >= tlMusic.holdUntil && now >= tlMusic.pendingUntil
+                && !(el && (!el.paused || el.unlocking)) && song.users.size <= 1;
+        }
 
         function tlMusicWanted() {
             try { return localStorage.getItem('lightsPi.tlMusic') === '1'; } catch (e) { return false; }
@@ -11936,10 +11983,12 @@
         function tlMusicEnsure() {
             const a = tlMusicDesc();
             const key = songKey(a);
-            if (tlMusic.el && tlMusic.key === key && song.el === tlMusic.el) return tlMusic.el;
+            songPrefetch(songPiUrl(a));
+            const url = a ? songUrl(a) : '';
+            if (tlMusic.el && tlMusic.key === key && song.el === tlMusic.el
+                && (url === tlMusic.url || !tlMusicIdle())) return tlMusic.el;
             tlMusicRelease();
             if (!a) return null;
-            const url = songUrl(a);
             if (!url) {
                 if (tlMusic.noted !== key) {
                     tlMusic.noted = key;
@@ -11948,8 +11997,11 @@
                 return null;
             }
             const el = songAcquire('tl', key, url);
-            tlMusic.el = el; tlMusic.key = key;
+            tlMusic.el = el; tlMusic.key = key; tlMusic.url = url;
             el.addEventListener('loadedmetadata', () => { if (tlMusic.el === el) tlMusicSync(); });
+            // A stall while playing: the song stops short and the sync then
+            // seeks it on. Logged, so a stutter can be told apart from the clock.
+            el.addEventListener('waiting', () => { if (tlMusic.el === el && !el.unlocking && performance.now() - tlMusic.lastSeek > MusicSync.SEEK_SETTLE_MS) tlMusicLogAdd('stall', { song: Math.round(el.currentTime * 1000), src: url.startsWith('blob:') ? 'downloaded' : 'streaming' }); });
             el.addEventListener('error', () => {
                 if (tlMusic.el !== el) return;
                 tlMusicRelease();
@@ -11961,7 +12013,7 @@
 
         function tlMusicRelease() {
             const el = tlMusic.el;
-            tlMusic.el = null; tlMusic.key = ''; tlMusic.pendingUntil = 0; tlMusic.holdUntil = 0;
+            tlMusic.el = null; tlMusic.key = ''; tlMusic.url = ''; tlMusic.pendingUntil = 0; tlMusic.holdUntil = 0;
             if (!el) return;
             if (!(rp.open && rp.playing)) el.pause();
             el.playbackRate = 1;
@@ -12013,7 +12065,8 @@
             const at = MusicSync.startAt(songMs, el.duration * 1000);
             if (at == null) return;
             // Already about there (a resume): play on from there, no seek and no stutter.
-            if (el.readyState >= 1 && !MusicSync.closeEnough(el.currentTime * 1000, at * 1000)) el.currentTime = at;
+            // Before its metadata (a freshly loaded copy) this sets where it will start.
+            if (el.readyState < 1 || !MusicSync.closeEnough(el.currentTime * 1000, at * 1000)) el.currentTime = at;
             el.playbackRate = 1;
             tlMusic.lastSeek = performance.now();
             tlMusic.pendingUntil = performance.now() + 5000;     // until the server says it's running
@@ -12058,7 +12111,7 @@
             else if (el.paused) songUnlock(el);
             else el.pause();
             const at = MusicSync.startAt(Math.max(0, (atMs || 0) - tlOffset()), el.duration * 1000);
-            if (at != null && el.readyState >= 1 && !MusicSync.closeEnough(el.currentTime * 1000, at * 1000)) el.currentTime = at;
+            if (at != null && (el.readyState < 1 || !MusicSync.closeEnough(el.currentTime * 1000, at * 1000))) el.currentTime = at;
         }
 
         // The press is answered: start the song at the lights' clock if they run.
@@ -12081,7 +12134,7 @@
 
         function timelineMusicToggle(on) {
             try { localStorage.setItem('lightsPi.tlMusic', on ? '1' : '0'); } catch (e) { /* private mode: this session only */ }
-            if (on) { tlMusic.noted = ''; if (tl && tl.runtime && !tl.runtime.paused) tlMusicKick(tlElapsed()); }
+            if (on) { tlMusic.noted = ''; songPrefetch(songPiUrl(tlMusicDesc())); if (tl && tl.runtime && !tl.runtime.paused) tlMusicKick(tlElapsed()); }
             else { tlMusic.blocked = false; tlMusicLabel(); tlMusicRelease(); }
         }
 
@@ -12123,6 +12176,7 @@
             else if (r.action === 'rate') el.playbackRate = r.rate;
             else if (r.action === 'seek' || r.action === 'play') {
                 el.playbackRate = r.rate;
+                if (r.action === 'seek') tlMusicLogAdd('seek', { song: Math.round(el.currentTime * 1000), lights: Math.round(r.at * 1000) });
                 if (r.action === 'seek' || !MusicSync.closeEnough(el.currentTime * 1000, r.at * 1000)) {
                     el.currentTime = r.at;
                     tlMusic.lastSeek = now;
@@ -12156,20 +12210,49 @@
             if (!a) return '';
             const local = rigPreviewAudioLocal(a);
             if (local) return local;
-            return a.version ? `/api/cue_lists/${encodeURIComponent(a.id)}/audio?v=${encodeURIComponent(a.version)}` : '';
+            const pi = songPiUrl(a);
+            const got = pi && songFiles.get(pi);
+            return got && got.url ? got.url : pi;
+        }
+        // The song's copy on the Pi ('' when there's none, or one was picked here).
+        function songPiUrl(a) {
+            if (!a || !a.version || rigPreviewAudioLocal(a)) return '';
+            return `/api/cue_lists/${encodeURIComponent(a.id)}/audio?v=${encodeURIComponent(a.version)}`;
+        }
+
+        /* The song from the Pi, downloaded whole into this browser before it
+           plays. Streamed in pieces as it played, a piece that came late (the
+           Pi busy firing a cue, a Wi-Fi drop) stalled the song, and the sync
+           then sought to catch it up: a stutter. Until the download is done
+           it streams as before; the element moves to the downloaded copy the
+           next time nothing is playing. */
+        const songFiles = new Map();      // Pi URL → { url: object URL once downloaded }
+        function songPrefetch(piUrl) {
+            if (!piUrl || songFiles.has(piUrl)) return;
+            const entry = { url: '' };
+            songFiles.set(piUrl, entry);
+            for (const [old, e] of songFiles) {          // keep the last few songs only
+                if (songFiles.size <= 3) break;
+                if (old === piUrl || (song.el && e.url && song.el.src === e.url)) continue;
+                if (e.url) URL.revokeObjectURL(e.url);
+                songFiles.delete(old);
+            }
+            fetch(piUrl).then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.blob(); })
+                .then(b => { if (songFiles.get(piUrl) === entry) entry.url = URL.createObjectURL(b); })
+                .catch(e => { entry.failed = true; console.warn('[music] download failed, streaming instead:', e && e.message); });
         }
 
         /* One <audio> element for the song, shared by the virtual rig and
            the timeline's "With music": whoever needs it acquires it by key,
            and it's unloaded when the last one lets go. */
-        const song = { el: null, key: '', users: new Set() };
+        const song = { el: null, key: '', url: '', users: new Set() };
         function songAcquire(user, key, url) {
-            if (song.el && song.key === key) { song.users.add(user); return song.el; }
+            if (song.el && song.key === key && song.url === url) { song.users.add(user); return song.el; }
             songUnload();
             const el = new Audio();
             el.preload = 'metadata';     // the rest loads on Play
             el.src = url;
-            song.el = el; song.key = key; song.users = new Set([user]);
+            song.el = el; song.key = key; song.url = url; song.users = new Set([user]);
             return el;
         }
         function songRelease(user, el) {
@@ -12179,7 +12262,7 @@
         }
         function songUnload() {
             const el = song.el;
-            song.el = null; song.key = ''; song.users = new Set();
+            song.el = null; song.key = ''; song.url = ''; song.users = new Set();
             if (!el) return;
             if (rp.audio === el) { rp.audio = null; rp.audioAt = -1; }
             if (tlMusic.el === el) tlMusic.el = null;
