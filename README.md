@@ -1,14 +1,26 @@
 # Lights Pi
 
-**A show controller for DMX lighting, running on a Raspberry Pi.** Lights Pi
-puts a fast, phone-first control surface on top of headless
-[QLC+](https://www.qlcplus.org/): program timelines against the song, run the
-show from a locked iPad with one big GO, take notes in rehearsal, and let an
-AI assistant or any MCP agent drive the rig in plain English.
+**A professional show controller for DMX lighting, running on a Raspberry Pi.**
+Lights Pi puts a fast, fully responsive control surface on top of headless
+[QLC+](https://www.qlcplus.org/). It's built touch-first for phones and iPads,
+with a full desktop editor for programming: time cues against the song, run the
+show from a locked iPad with one big GO, take notes in rehearsal, and let an AI
+assistant or any MCP agent drive the rig in plain English.
 
-[![Tests](https://github.com/gfargo/lights-pi/actions/workflows/test.yml/badge.svg)](https://github.com/gfargo/lights-pi/actions/workflows/test.yml)
-[![Release](https://img.shields.io/github/v/release/gfargo/lights-pi)](https://github.com/gfargo/lights-pi/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+<p>
+  <a href="https://github.com/gfargo/lights-pi/actions/workflows/test.yml"><img alt="Tests" src="https://github.com/gfargo/lights-pi/actions/workflows/test.yml/badge.svg"></a>
+  <a href="https://github.com/gfargo/lights-pi/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/gfargo/lights-pi"></a>
+  <a href="https://github.com/gfargo/lights-pi/commits/main"><img alt="Last commit" src="https://img.shields.io/github/last-commit/gfargo/lights-pi"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
+</p>
+<p>
+  <img alt="Runs on Raspberry Pi 3 and 4" src="https://img.shields.io/badge/Raspberry%20Pi-3%20%7C%204-C51A4A?logo=raspberrypi&logoColor=white">
+  <img alt="QLC+ 4.14" src="https://img.shields.io/badge/QLC%2B-4.14-2D6CDF">
+  <img alt="Python 3.11 to 3.13" src="https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-3776AB?logo=python&logoColor=white">
+  <img alt="MCP server with 95 tools" src="https://img.shields.io/badge/MCP-95%20tools-6E56CF">
+  <img alt="Phone, iPad and desktop" src="https://img.shields.io/badge/UI-phone%20%7C%20iPad%20%7C%20desktop-FF6A1F">
+  <img alt="ENTTEC DMX USB Pro" src="https://img.shields.io/badge/DMX-ENTTEC%20USB%20Pro-444">
+</p>
 
 [Website](https://lights.griffen.codes/) ·
 [Releases](https://github.com/gfargo/lights-pi/releases) ·
@@ -25,6 +37,10 @@ AI assistant or any MCP agent drive the rig in plain English.
 QLC+ is a capable lighting engine with a desktop-era interface. Lights Pi keeps
 QLC+ as the engine and replaces the way you work with it:
 
+- **Made for every screen.** Touch-first on phones and iPads, with large
+  targets, bottom sheets and a locked Show mode, and a full desktop editor with
+  keyboard shortcuts, drag editing and undo for programming. Use them side by
+  side on the same show.
 - **Built around a show.** Cue stacks you run by hand, timelines that run to
   the music, effects that layer on top of a look, and a Show mode made for the
   person on the board.
@@ -113,10 +129,31 @@ See [docs/AUDIO_CUE_SUGGESTIONS.md](docs/AUDIO_CUE_SUGGESTIONS.md) and
 
 See [docs/EFFECTS.md](docs/EFFECTS.md).
 
+### On every screen
+
+The whole UI is one responsive app, so every device on the network sees the same
+show, live.
+
+- **Phones.** A bottom tab bar, a full-width Blackout, thumb-sized controls, and
+  pickers that open as bottom sheets with a colour swatch for every scene,
+  palette and chase.
+- **iPads and touch screens.** Show mode locks the page to the show: a large GO,
+  Back, a Blackout you hold to restore, the screen kept awake, a loud banner if
+  the link drops, and Bluetooth page-turner pedals for hands-free GO.
+- **Desktop.** A full timeline editor with a waveform, drag and edge-drag
+  editing, keyboard control (Space, arrows, `[` `]`, N, P, V, F), ⌘Z undo, and
+  tooltips on every icon button.
+- **All at once.** Run the board from an iPad while you program on a laptop and
+  check levels from your phone. Every device talks to the same Pi, pickers
+  fetch the latest list each time they open, and a live event stream keeps
+  status current, so a palette saved on a phone shows up on the laptop.
+
+<p align="center">
+  <img src="docs/images/picker-phone.png" width="320" alt="A phone showing the scene picker as a bottom sheet, each scene with a row of colour chips, one per fixture.">
+</p>
+
 ### Control it from anywhere
 
-- **Phone-first UI.** A bottom tab bar, a full-width Blackout, colour swatches
-  in every picker, and pickers that open as bottom sheets on a phone.
 - **Chat.** A conversation tab where the assistant uses the same tools as MCP
   agents and plans multi-step changes ("set up three-point lighting and save
   it as photoshoot"). Conversations are stored on the Pi. A **Chat tools**
@@ -132,10 +169,6 @@ See [docs/EFFECTS.md](docs/EFFECTS.md).
   by loudness, split bass, mids and highs across fixtures, or lock effects to a
   beat clock.
 - **AI providers.** Anthropic, OpenAI or a local Ollama model, set in `.env`.
-
-<p align="center">
-  <img src="docs/images/picker-phone.png" width="320" alt="A phone showing the scene picker as a bottom sheet, each scene with a row of colour chips, one per fixture.">
-</p>
 
 See [docs/MCP_SERVER.md](docs/MCP_SERVER.md), [docs/MIDI.md](docs/MIDI.md),
 [docs/OSC.md](docs/OSC.md) and [docs/AUDIO_REACTIVE.md](docs/AUDIO_REACTIVE.md).
