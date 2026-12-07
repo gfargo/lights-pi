@@ -398,11 +398,12 @@ def timeline_ref(cue: dict | None) -> str | None:
     return str(ref) if ref not in (None, "") else None
 
 
-def timeline_length_ms(duration_ms, song_ms=None) -> int:
-    """How long a timeline runs: to its last cue or the end of its song,
-    whichever is later. The stack's follow counts from here."""
+def timeline_length_ms(duration_ms, song_ms=None, fades_end_ms=None) -> int:
+    """How long a timeline runs: to its last cue, the end of its song or the
+    end of its last fade, whichever is later. The stack's follow counts from
+    here, so a long fade at the end of the song plays out."""
     out = 0
-    for value in (duration_ms, song_ms):
+    for value in (duration_ms, song_ms, fades_end_ms):
         if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
             out = max(out, int(value))
     return out

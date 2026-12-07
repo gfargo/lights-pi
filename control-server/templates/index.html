@@ -8149,7 +8149,9 @@
         function tlTotalMs() {
             const last = tl.cues.reduce((mx, c) => Math.max(mx, c.at_ms), 0);
             const audio = tl.wave ? (tl.wave.audio_duration_ms || 0) + tlOffset() : 0;
-            return Math.max(10000, last + 5000, audio + 1000);
+            // Room for the last fade to land: the run (and the preview) last until it has.
+            const fades = tl.cues.reduce((mx, c) => Math.max(mx, c.at_ms + tlCueFadeMs(c)), 0);
+            return Math.max(10000, last + 5000, audio + 1000, fades + 1000);
         }
 
         function tlX(ms) { return TL.PAD + ms * tl.k; }
