@@ -675,12 +675,13 @@
         if (isList()) {
             const ls = listState;
             if (!ls || !ls.audio || !ls.runtime.running) return null;
-            return { id: chosen.id, audio: ls.audio, lightsMs: listElapsed(), paused: !!ls.runtime.paused };
+            return { id: chosen.id, audio: ls.audio, lightsMs: listElapsed() - (ls.audio.offset_ms || 0), paused: !!ls.runtime.paused };
         }
         const t = curTimeline();
         if (!t || !tlRun || String(tlRun.id) !== String(t.cue_list_id) || !tlRun.audio) return null;
         if (!t.running) return null;
-        return { id: t.cue_list_id, audio: tlRun.audio, lightsMs: tlElapsed(t), paused: !!t.paused };
+        // In song time: negative during a lead-in ("song starts at"), and the song waits.
+        return { id: t.cue_list_id, audio: tlRun.audio, lightsMs: tlElapsed(t) - (tlRun.audio.offset_ms || 0), paused: !!t.paused };
     }
 
     function musicUrl(id, audio) {
@@ -739,7 +740,8 @@
             const at = MusicSync.startAt(src.lightsMs, el.duration * 1000);
             if (at != null) { el.currentTime = at; music.lastSeek = performance.now(); }
         }
-        if (src && !src.paused) musicPlay(el);
+        // In a lead-in the song isn't due yet: unlock it, and the sync starts it on time.
+        if (src && !src.paused && src.lightsMs >= 0) musicPlay(el);
         else if (el.src) musicSilentUnlock(el);
         musicLabel();
     }
@@ -754,7 +756,11 @@
     function musicSilentUnlock(el) {
         const key = music.key;
         el.muted = true;
-        el.play().then(() => { el.muted = false; if (music.key === key && !musicSource()) el.pause(); })
+        el.play().then(() => {
+            el.muted = false;
+            const src = musicSource();
+            if (music.key === key && (!src || src.lightsMs < 0)) el.pause();    // nothing due yet (or a lead-in)
+        })
                  .catch(() => { el.muted = false; });
     }
 

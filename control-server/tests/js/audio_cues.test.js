@@ -878,3 +878,51 @@ test('songContextAt: tempo, where the moment sits, and nearby moments nearest fi
     assert.equal(AC.songContextAt(analysis, 32500, { max: 2 }).moments.length, 2);
     assert.deepEqual(AC.songContextAt({}, 1000), { tempo_bpm: null, duration_ms: null, moments: [] });
 });
+
+/* ── a song that starts later than the timeline ── */
+
+test('shiftAnalysis: every moment moves by the offset; spans and the original stay', () => {
+    const a = riserDropTrack();
+    const before = JSON.stringify(a);
+    const s = AC.shiftAnalysis(a, 10000);
+    assert.equal(JSON.stringify(a), before, 'the analysis itself is not changed');
+    assert.equal(s.durationMs, a.durationMs + 10000);
+    assert.equal(s.offsetMs, 10000);
+    assert.equal(s.hopMs, a.hopMs);
+    assert.deepEqual(s.drops.map(d => d.ms), a.drops.map(d => d.ms + 10000));
+    assert.deepEqual(s.builds.map(b => [b.startMs, b.endMs]), a.builds.map(b => [b.startMs + 10000, b.endMs + 10000]));
+    assert.deepEqual(s.beats.map(b => b.ms), a.beats.map(b => b.ms + 10000));
+    assert.deepEqual(s.onsets.map(o => o.ms), a.onsets.map(o => o.ms + 10000));
+    assert.deepEqual(s.downbeats, a.downbeats.map(ms => ms + 10000));
+    assert.deepEqual(s.tempoSections.map(x => [x.startMs, x.endMs, x.bpm]), a.tempoSections.map(x => [x.startMs + 10000, x.endMs + 10000, x.bpm]));
+    assert.equal(s.novelty.startMs, 10000);
+    assert.equal(s.novelty.blockMs, a.novelty.blockMs);
+    assert.equal(s.novelty.values, a.novelty.values, 'the curve is shared, not copied');
+    // Offset 0 (or none) is the analysis itself.
+    assert.equal(AC.shiftAnalysis(a, 0), a);
+    assert.equal(AC.shiftAnalysis(null, 5000), null);
+});
+
+test('shiftAnalysis: suggestions, snapping, context and beat maps come out in timeline time', () => {
+    const a = riserDropTrack();
+    const s = AC.shiftAnalysis(a, 10000);
+    const atMs = (r) => r.suggestions.map(x => [x.kind, x.at_ms]);
+    assert.deepEqual(atMs(AC.proposeCues(s, AC.defaultMapping())),
+        atMs(AC.proposeCues(a, AC.defaultMapping())).map(([k, ms]) => [k, ms + 10000]));
+    const hit = AC.snapToHint(a, 19000), hitS = AC.snapToHint(s, 29000);
+    assert.ok(hit, 'the drop snaps');
+    assert.deepEqual(hitS, { ...hit, ms: hit.ms + 10000 });
+    assert.deepEqual(AC.beatMap(s).beats, AC.beatMap(a).beats.map(ms => ms + 10000));
+    assert.deepEqual(AC.tempoMap(s), AC.tempoMap(a).map(x => ({ ...x, at_ms: x.at_ms + 10000 })));
+    assert.equal(AC.tempoAt(s, 25000), AC.tempoAt(a, 15000));
+    const ctx = AC.songContextAt(s, 30000), ctxA = AC.songContextAt(a, 20000);
+    assert.deepEqual(ctx.moments.map(m => m.at_ms ?? m.ms), ctxA.moments.map(m => (m.at_ms ?? m.ms) + 10000));
+});
+
+test('snapToHint: the novelty fallback honours where the curve starts', () => {
+    const values = new Float32Array(200);
+    values[50] = 1;                                     // a bump 5 s into the song
+    const base = { drops: [], pullbacks: [], builds: [], changes: [], onsets: [], novelty: { blockMs: 100, values } };
+    assert.equal(AC.snapToHint(base, 5200).ms, 5000);
+    assert.equal(AC.snapToHint(AC.shiftAnalysis({ ...base, durationMs: 20000, beats: [], downbeats: [] }, 8000), 13200).ms, 13000);
+});

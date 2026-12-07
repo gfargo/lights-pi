@@ -9167,6 +9167,39 @@ def _serialize_cue(cue: dict) -> dict:
     }
 
 
+# How far into a timeline its song starts, so the lights can run before the
+# music (a lead-in) and the song comes in at "song starts at". Song time is
+# timeline time minus this. Stored on the cue list as audio_offset_ms.
+AUDIO_OFFSET_MAX_MS = 10 * 60 * 1000
+
+
+def _parse_audio_offset_ms(value) -> tuple[int | None, str | None]:
+    """(offset in ms, None) for a valid "song starts at", else (None, error).
+    Milliseconds, or a time like "0:10" or "10s" (_parse_time_ms), 0 to
+    AUDIO_OFFSET_MAX_MS; null means 0."""
+    if value is None:
+        return 0, None
+    if isinstance(value, str):
+        text = value.strip()
+        parsed = _parse_time_ms(text) if not text.startswith("-") else -1
+        if parsed is None:
+            return None, "audio_offset_ms must be milliseconds or a time like 0:10 or 10s"
+        value = parsed
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+        return None, "audio_offset_ms must be milliseconds or a time like 0:10 or 10s"
+    if value < 0:
+        return None, "audio_offset_ms can't be negative: the song can start later than the lights, not earlier"
+    if value > AUDIO_OFFSET_MAX_MS:
+        return None, f"audio_offset_ms is at most {AUDIO_OFFSET_MAX_MS} (10 minutes)"
+    return int(round(value)), None
+
+
+def _cue_list_audio_offset(cl: dict) -> int:
+    """The stored "song starts at" (ms), 0 when unset or unreadable."""
+    v = cl.get("audio_offset_ms")
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else 0
+
+
 def _serialize_cue_list(cl: dict, include_runtime: bool = False) -> dict:
     out = {
         "id": cl["id"],
@@ -9177,6 +9210,7 @@ def _serialize_cue_list(cl: dict, include_runtime: bool = False) -> dict:
         "cue_count": len(cl.get("cues", [])),
         "cues": [_serialize_cue(c) for c in cl.get("cues", [])],
         "audio_file": cl.get("audio_file"),
+        "audio_offset_ms": _cue_list_audio_offset(cl),
     }
     if include_runtime:
         out["runtime"] = _cue_list_runtime(_active_cue_lists.get(cl["id"]))
@@ -9664,6 +9698,10 @@ def create_cue_list():
     if any(cl["name"].lower() == name.lower() for cl in data["cue_lists"]):
         return jsonify({"success": False, "error": f"Cue list '{name}' already exists"}), 409
 
+    offset, offset_err = _parse_audio_offset_ms(body.get("audio_offset_ms"))
+    if offset_err:
+        return jsonify({"success": False, "error": offset_err}), 400
+
     cl_id = data["next_id"]
     data["next_id"] = cl_id + 1
     new_cl = {
@@ -9674,6 +9712,8 @@ def create_cue_list():
         "cues": cues,
         "audio_file": (body.get("audio_file") or "").strip() or None,
     }
+    if offset:
+        new_cl["audio_offset_ms"] = offset
     data["cue_lists"].append(new_cl)
     _save_cue_lists(data)
 
@@ -9699,6 +9739,15 @@ def update_cue_list(cl_id_or_name):
     if "description" in body:
         cl["description"] = (body.get("description") or "").strip()
 
+    if "audio_offset_ms" in body:
+        offset, offset_err = _parse_audio_offset_ms(body.get("audio_offset_ms"))
+        if offset_err:
+            return jsonify({"success": False, "error": offset_err}), 400
+        if offset:
+            cl["audio_offset_ms"] = offset
+        else:
+            cl.pop("audio_offset_ms", None)
+
     if "audio_file" in body:
         new_audio = (body.get("audio_file") or "").strip() or None
         if new_audio != cl.get("audio_file"):
@@ -9706,6 +9755,8 @@ def update_cue_list(cl_id_or_name):
             _waveform_sidecar_path(cl["id"]).unlink(missing_ok=True)
             _drop_stored_audio(cl)
         cl["audio_file"] = new_audio
+        if new_audio is None:
+            cl.pop("audio_offset_ms", None)     # no song, nothing to start later
 
     if "cues" in body:
         raw_cues = body["cues"]
@@ -10664,7 +10715,7 @@ def cue_list_waveform(cl_id_or_name):
     stored = _load_waveform_sidecar(cl["id"])
     if stored is not None:
         return jsonify({"success": True, "duration_ms": cl.get("duration_ms", 0), **stored,
-                        "audio_version": _audio_version(cl)})
+                        "audio_version": _audio_version(cl), "audio_offset_ms": _cue_list_audio_offset(cl)})
 
     audio_path = _audio_file_path(cl)
     if audio_path is None or not audio_path.exists():
@@ -10693,6 +10744,7 @@ def cue_list_waveform(cl_id_or_name):
         "duration_ms": cl.get("duration_ms", 0),
         "peaks": peaks,
         "audio_version": _audio_version(cl),
+        "audio_offset_ms": _cue_list_audio_offset(cl),
     })
 
 
@@ -10970,6 +11022,7 @@ def delete_cue_list_waveform(cl_id_or_name):
     _waveform_sidecar_path(cl["id"]).unlink(missing_ok=True)
     _drop_stored_audio(cl)
     cl["audio_file"] = None
+    cl.pop("audio_offset_ms", None)
     _save_cue_lists(data)
     return jsonify({"success": True, "audio_file": None})
 
@@ -11230,6 +11283,9 @@ def _cue_list_audio_info(cl: dict) -> dict:
         "on_pi": holds,
         "song_on_pi": song is not None,
         "waveform_on_pi": wave_data is not None,
+        # The song starts this far into the timeline (a lead-in for the lights).
+        "offset_ms": _cue_list_audio_offset(cl),
+        "starts_at": _format_time_ms(_cue_list_audio_offset(cl)),
     }
     if song is not None:
         info["format"] = song.suffix.lstrip(".")
@@ -11642,7 +11698,9 @@ def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None) -> tuple[dic
 def _cue_list_length_ms(cl: dict) -> int:
     """How long a timeline runs: its last cue or its song, whichever is later."""
     wave = _load_waveform_sidecar(cl["id"]) if cl.get("audio_file") else None
-    return cue_stack.timeline_length_ms(cl.get("duration_ms", 0), wave and wave.get("audio_duration_ms"))
+    song_ms = wave and wave.get("audio_duration_ms")
+    return cue_stack.timeline_length_ms(cl.get("duration_ms", 0),
+                                        song_ms and song_ms + _cue_list_audio_offset(cl))
 
 
 def _cue_stack_go_timeline(stack: dict, index: int, cue: dict, *, resume: bool = False):

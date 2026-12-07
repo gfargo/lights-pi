@@ -187,3 +187,67 @@ class TestActiveFastPath:
         monkeypatch.setattr(app_module, "_active_cue_lists", {})
         monkeypatch.setattr(app_module, "_load_cue_lists", boom)
         assert _ok(client.get("/api/cue_lists/active")) == {"active": []}
+
+
+class TestSongStartsAt:
+    """audio_offset_ms: the song comes in later than the lights."""
+
+    def test_set_read_and_clear(self, flask_client):
+        client, _ = flask_client
+        cl_id = _make(client, "Lead-in")
+        assert _ok(client.get(f"/api/cue_lists/{cl_id}"))["cue_list"]["audio_offset_ms"] == 0
+        _ok(client.put(f"/api/cue_lists/{cl_id}/waveform", json=WAVE))
+
+        _ok(client.patch(f"/api/cue_lists/{cl_id}", json={"audio_offset_ms": 10000}))
+        got = _ok(client.get(f"/api/cue_lists/{cl_id}"))["cue_list"]
+        assert got["audio_offset_ms"] == 10000
+        assert got["audio"]["offset_ms"] == 10000 and got["audio"]["starts_at"] == "0:10.000"
+        assert _ok(client.get(f"/api/cue_lists/{cl_id}/waveform"))["audio_offset_ms"] == 10000
+
+        # Renaming or re-timing the cues keeps it.
+        _ok(client.patch(f"/api/cue_lists/{cl_id}", json={"name": "Lead-in 2"}))
+        assert _ok(client.get(f"/api/cue_lists/{cl_id}"))["cue_list"]["audio_offset_ms"] == 10000
+
+        _ok(client.patch(f"/api/cue_lists/{cl_id}", json={"audio_offset_ms": 0}))
+        assert _ok(client.get(f"/api/cue_lists/{cl_id}"))["cue_list"]["audio_offset_ms"] == 0
+
+    def test_refused_values_change_nothing(self, flask_client):
+        client, _ = flask_client
+        cl_id = _make(client, "Lead-in")
+        _ok(client.patch(f"/api/cue_lists/{cl_id}", json={"audio_offset_ms": 3000}))
+        r = client.patch(f"/api/cue_lists/{cl_id}", json={"audio_offset_ms": -1, "name": "Changed"})
+        assert r.status_code == 400 and "negative" in r.get_json()["error"]
+        got = _ok(client.get(f"/api/cue_lists/{cl_id}"))["cue_list"]
+        assert got["audio_offset_ms"] == 3000
+        assert got["name"] == "Lead-in", "a refused PATCH saves nothing"
+
+    def test_create_with_it(self, flask_client):
+        client, _ = flask_client
+        body = _ok(client.post("/api/cue_lists", json={"name": "Made with one", "audio_offset_ms": 8000,
+                                                         "cues": [{"at_ms": 0, "action": "blackout"}]}))
+        assert body["cue_list"]["audio_offset_ms"] == 8000
+        assert _ok(client.post("/api/cue_lists", json={"name": "As text", "audio_offset_ms": "0:08",
+                                                       "cues": [{"at_ms": 0, "action": "blackout"}]}))["cue_list"]["audio_offset_ms"] == 8000
+        r = client.post("/api/cue_lists", json={"name": "Bad", "audio_offset_ms": "soon",
+                                                 "cues": [{"at_ms": 0, "action": "blackout"}]})
+        assert r.status_code == 400
+
+    def test_detaching_the_song_clears_it(self, flask_client):
+        client, _ = flask_client
+        cl_id = _make(client, "Lead-in")
+        _ok(client.put(f"/api/cue_lists/{cl_id}/waveform", json=WAVE))
+        _ok(client.patch(f"/api/cue_lists/{cl_id}", json={"audio_offset_ms": 10000}))
+        _ok(client.delete(f"/api/cue_lists/{cl_id}/waveform"))
+        assert _ok(client.get(f"/api/cue_lists/{cl_id}"))["cue_list"]["audio_offset_ms"] == 0
+
+    def test_the_run_lasts_to_the_end_of_the_later_song(self, flask_client):
+        client, _ = flask_client
+        import app as app_module
+        cl_id = _make(client, "Lead-in")        # last cue at 4 s
+        wave = {**WAVE, "audio_duration_ms": 6000}
+        _ok(client.put(f"/api/cue_lists/{cl_id}/waveform", json=wave))
+        cl = app_module._find_cue_list(cl_id)[1]
+        assert app_module._cue_list_length_ms(cl) == 6000
+        _ok(client.patch(f"/api/cue_lists/{cl_id}", json={"audio_offset_ms": 10000}))
+        cl = app_module._find_cue_list(cl_id)[1]
+        assert app_module._cue_list_length_ms(cl) == 16000

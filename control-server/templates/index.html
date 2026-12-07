@@ -959,6 +959,8 @@
         .tl-clock.running { color: var(--signal-green); }
         .tl-audio-name { font-size: var(--fs-small); color: var(--paper-80); max-width: 18rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .tl-file { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+        .tl-offset { display: inline-flex; align-items: center; gap: 0.35rem; }
+        .tl-offset-input { width: 10ch; padding: 0.2rem 0.4rem; font-family: var(--font-mono); font-size: var(--fs-small); }
         .tl-frame { position: relative; background: var(--ink); border: 1px solid var(--rule-strong); }
         .tl-canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; }
         .tl-scroller {
@@ -2847,6 +2849,13 @@
                             <input id="tlAudioInput" class="tl-file" type="file" accept="audio/*" onchange="timelineAttachAudio(this)">
                         </label>
                         <button id="tlAudioRemove" class="btn-ghost btn-tiny" onclick="timelineDetachAudio()" hidden aria-label="Remove audio" title="Remove audio">✕</button>
+                        <span id="tlOffsetWrap" class="tl-offset" hidden>
+                            <label class="tl-label" for="tlOffset">Song starts at</label>
+                            <input id="tlOffset" class="field-input tl-offset-input" value="0:00.000" spellcheck="false" autocomplete="off"
+                                   onchange="timelineSetOffset(this.value)"
+                                   title="How far into the timeline the song comes in. Cues before it run on the lights with no music: a lead-in. 0:10, 10s or 10000ms.">
+                            <button class="btn-ghost btn-tiny" onclick="timelineOffsetToCursor()" title="Start the song at the cursor">↦ Cursor</button>
+                        </span>
                         <button id="tlSuggestBtn" class="btn-secondary btn-tiny" onclick="timelineOpenSuggest()" hidden
                                 title="Analyse the audio in this browser and propose cues for its hits, builds, drops and pull-backs">Suggest cues…</button>
                     </div>
@@ -8134,9 +8143,12 @@
 
         function tlSorted() { return [...tl.cues].sort((a, b) => a.at_ms - b.at_ms); }
 
+        // How far into the timeline the song starts (ms): song time is timeline time minus this.
+        function tlOffset() { return tl && tl.audioFile ? tl.audioOffset || 0 : 0; }
+
         function tlTotalMs() {
             const last = tl.cues.reduce((mx, c) => Math.max(mx, c.at_ms), 0);
-            const audio = tl.wave ? tl.wave.audio_duration_ms || 0 : 0;
+            const audio = tl.wave ? (tl.wave.audio_duration_ms || 0) + tlOffset() : 0;
             return Math.max(10000, last + 5000, audio + 1000);
         }
 
@@ -8205,6 +8217,7 @@
                     cursorMs: null,
                     wave: null,
                     audioFile: data.cue_list.audio_file || null,
+                    audioOffset: data.cue_list.audio_offset_ms || 0,
                     dirty: false,
                     runtime: null,
                     errorKeys: new Set(),
@@ -8583,19 +8596,40 @@
             const wave = tl.wave;
             if (wave && wave.peaks && wave.peaks.length) {
                 const res = wave.resolution_ms;
+                const off = tlOffset();
                 const peakCol = tlCss('--paper-30', 'rgba(241,241,238,0.3)');
                 const rmsCol = tlCss('--paper-60', 'rgba(241,241,238,0.64)');
                 for (let px = 0; px < w; px++) {
-                    const a = tlMs(scroll + px), b = tlMs(scroll + px + 1);
+                    const a = tlMs(scroll + px) - off, b = tlMs(scroll + px + 1) - off;
+                    if (b <= 0) continue;                          // the lead-in, before the song
                     let i0 = Math.floor(a / res), i1 = Math.max(i0 + 1, Math.ceil(b / res));
                     if (i0 >= wave.peaks.length) break;
                     i1 = Math.min(i1, wave.peaks.length);
                     let pk = 0, rm = 0;
                     for (let i = Math.max(0, i0); i < i1; i++) { const p = wave.peaks[i]; if (p.peak > pk) pk = p.peak; if (p.rms > rm) rm = p.rms; }
-                    if (tlX(0) - scroll > px) continue;
+                    if (tlX(off) - scroll > px + 1) continue;
                     const hp = pk * TL.WAVE_H / 2, hr = rm * TL.WAVE_H / 2;
                     g.fillStyle = peakCol; g.fillRect(px, mid - hp, 1, hp * 2 || 1);
                     g.fillStyle = rmsCol; g.fillRect(px, mid - hr, 1, hr * 2 || 0);
+                }
+                if (off > 0) {
+                    // Where the song comes in: a line and a label over the lead-in.
+                    const x = Math.round(tlX(off) - scroll) + 0.5;
+                    if (x > -40 && x < w + 40) {
+                        g.strokeStyle = tlCss('--amber-tungsten', '#ff6a1f');
+                        g.beginPath(); g.moveTo(x, TL.WAVE_TOP); g.lineTo(x, TL.WAVE_TOP + TL.WAVE_H); g.stroke();
+                        g.fillStyle = text;
+                        g.font = `11px ${tlCss('--font-sans', 'sans-serif')}`;
+                        const label = `♪ song starts ${tlFormat(off).replace(/\.000$/, '')}`;
+                        // Over the lead-in when it fits; a short lead-in puts it past the line, along the top.
+                        if (x - 6 - g.measureText(label).width >= 4) {
+                            g.textAlign = 'right';
+                            g.fillText(label, x - 6, mid + 4);
+                            g.textAlign = 'start';
+                        } else {
+                            g.fillText(label, x + 6, TL.WAVE_TOP + 12);
+                        }
+                    }
                 }
             } else {
                 g.fillStyle = text;
@@ -9828,6 +9862,8 @@
             document.getElementById('tlAudioRemove').hidden = !name;
             document.getElementById('tlMusicWrap').hidden = !name;
             document.getElementById('tlMusic').checked = tlMusicWanted();
+            document.getElementById('tlOffsetWrap').hidden = !name;
+            document.getElementById('tlOffset').value = tlFormat(tlOffset());
             document.getElementById('tlSuggestBtn').hidden = !(tl && (tl.wave || tl.audioEnv));
             document.getElementById('tlMusicSnapBtn').hidden = !(tl && (tl.wave || tl.audioEnv));
         }
@@ -9957,6 +9993,54 @@
             }
         }
 
+        /* "Song starts at": the song comes in this far into the timeline, so
+           the cues before it are a lead-in on the lights with no music. Saved
+           on the Pi at once (it's the song's place, not a cue), and every
+           player follows it: With music, the virtual rig, Show mode. */
+        async function timelineSetOffset(text) {
+            if (!tl || !tl.audioFile) return;
+            const input = document.getElementById('tlOffset');
+            const ms = tlParseTime(text);
+            if (ms == null) {
+                tlSetStatus(`Can't read "${text}" as a time. Try 0:10, 10s or 10000ms.`, true);
+                input.value = tlFormat(tlOffset());
+                return;
+            }
+            await tlSaveOffset(ms);
+        }
+
+        function timelineOffsetToCursor() {
+            if (!tl || !tl.audioFile) return;
+            if (!(tl.cursorMs >= 0)) { tlSetStatus('Click the ruler where the song should come in, then press ↦ Cursor.', true); return; }
+            tlSaveOffset(Math.round(tl.cursorMs));
+        }
+
+        async function tlSaveOffset(ms) {
+            const ed = tl, before = tlOffset();
+            if (ms === before) { document.getElementById('tlOffset').value = tlFormat(ms); return; }
+            try {
+                const r = await fetch(`/api/cue_lists/${ed.id}`, { method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ audio_offset_ms: ms }) });
+                const data = await r.json().catch(() => ({}));
+                if (!data.success) throw new Error(data.error || `HTTP ${r.status}`);
+                if (tl !== ed) return;
+                tl.audioOffset = (data.cue_list && data.cue_list.audio_offset_ms) || 0;
+                document.getElementById('tlOffset').value = tlFormat(tl.audioOffset);
+                if (!tl.userZoomed) timelineFit(); else tlRender();
+                if (tl.sugAnalysis) tlSugAnalyse();                        // its moments move with the song
+                if (tl.suggest) { tl.suggest = null; tlRender(); }         // they were placed for the old start
+                if (rp.open) rigPreviewRefresh(true);
+                tlMusicSync();
+                tlSetStatus(tl.audioOffset
+                    ? `The song now starts at ${tlFormat(tl.audioOffset)}. Cues before it run with no music. Saved on the Pi; the cues haven't moved.`
+                    : 'The song now starts at 0:00, with the first cue. Saved on the Pi.');
+            } catch (e) {
+                if (tl !== ed) return;
+                document.getElementById('tlOffset').value = tlFormat(before);
+                tlSetStatus(`Couldn't change where the song starts: ${e.message}`, true);
+            }
+        }
+
         async function timelineDetachAudio() {
             if (!tl || !confirm('Remove the audio waveform from this timeline? The cues stay.')) return;
             try {
@@ -9965,6 +10049,7 @@
                 if (!data.success) throw new Error(data.error || r.status);
                 tlAudioForget(tl.id);
                 tl.audioFile = null; tl.wave = null; tl.audioEnv = null; tl.sugAnalysis = null; tl.suggest = null;
+                tl.audioOffset = 0;
                 tlAudioLabel(); tlRender();
                 tlSetStatus('Audio removed.');
             } catch (e) { tlSetStatus('Remove failed: ' + e.message, true); }
@@ -10035,11 +10120,19 @@
             return null;
         }
 
+        // The analysis in timeline time: the song's own (analysed once per
+        // source), moved by "song starts at" so every suggestion, snap and beat
+        // lands where the song plays on the timeline.
         function tlSugAnalyse() {
             const src = tlSugSource();
             if (!src) return null;
+            const off = tlOffset();
             if (!tl.sugAnalysis || tl.sugAnalysis.key !== src.key) {
-                tl.sugAnalysis = { key: src.key, text: src.text, fine: src.fine, result: AudioCues.analyse(src.env) };
+                tl.sugAnalysis = { key: src.key, text: src.text, fine: src.fine, song: AudioCues.analyse(src.env), offset: null };
+            }
+            if (tl.sugAnalysis.offset !== off) {
+                tl.sugAnalysis.result = AudioCues.shiftAnalysis(tl.sugAnalysis.song, off);
+                tl.sugAnalysis.offset = off;
             }
             return tl.sugAnalysis;
         }
@@ -10157,7 +10250,8 @@
             const { counts, suggestions } = AudioCues.proposeCues(r, tl.sugMapping);
             const tempo = tlSugTempoText(r);
             const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-            let summary = `${tlFormat(r.durationMs)} · ${tempo} · ${plural(counts.drop, 'drop')} · ${plural(counts.build, 'build')} · ${plural(counts.pullback, 'pull-back')}`;
+            const songStart = r.offsetMs ? ` · the song starts at ${tlFormat(r.offsetMs)}` : '';
+            let summary = `${tlFormat(r.durationMs - (r.offsetMs || 0))}${songStart} · ${tempo} · ${plural(counts.drop, 'drop')} · ${plural(counts.build, 'build')} · ${plural(counts.pullback, 'pull-back')}`;
             if (counts.change != null && r.changes) summary += ` · ${plural(counts.change, 'change')}`;
             if (r.bandOnsets) summary += ` · onsets: ${r.bandOnsets.low.length} low, ${r.bandOnsets.mid.length} mid, ${r.bandOnsets.high.length} high`;
             if (r.ending) summary += ` · ends with a fade at ${tlFormat(r.ending.ms)} (not suggested)`;
@@ -10933,7 +11027,7 @@
                     return m.beats.length >= 2 && m.beats.length <= 20000 ? { beats: m.beats, downbeats: m.downbeats } : null;
                 },
                 cursor: () => (tl && tl.cursorMs >= 0 ? tl.cursorMs : null),
-                audio: () => (tl && tl.audioFile ? { id: tl.id, name: tl.audioFile, version: tl.audioVersion || null } : null),
+                audio: () => (tl && tl.audioFile ? { id: tl.id, name: tl.audioFile, version: tl.audioVersion || null, offset: tlOffset() } : null),
                 audioSaved: (id, v) => { if (tl && tl.id === id) { tl.audioVersion = v; tlAudioLabel(); } },
                 end: () => (tl ? tlTotalMs() : null),
                 onTime: (ms) => {
@@ -11385,6 +11479,7 @@
         }
 
         function tlMusicPlay(el) {
+            el.unlocking = false;
             el.muted = false;
             const p = el.play();
             if (!p || !p.then) return;
@@ -11417,7 +11512,16 @@
             if (!el) return;
             if (rp.open && rp.playing) { rp.playing = false; rigPreviewPlayLabel(); rigPreviewDraw(); }
             tlMusic.blocked = false; tlMusicLabel();
-            const at = MusicSync.startAt(atMs, el.duration * 1000);
+            const songMs = atMs - tlOffset();
+            if (songMs < 0) {
+                // In the lead-in: nothing to play yet. Unlock the element inside
+                // this click, so the sync can start it when the song comes in.
+                if (el.paused) songUnlock(el);
+                el.currentTime = 0;
+                tlMusic.pendingUntil = performance.now() + 5000;
+                return;
+            }
+            const at = MusicSync.startAt(songMs, el.duration * 1000);
             if (at == null) return;
             if (el.readyState >= 1) el.currentTime = at;
             el.playbackRate = 1;
@@ -11443,6 +11547,17 @@
             else { tlMusic.blocked = false; tlMusicLabel(); tlMusicRelease(); }
         }
 
+        /* Play muted and pause at once, inside a click: browsers then let this
+           element play later without one (iPad Safari needs it for a song that
+           starts after a lead-in). Left alone if a real play took over. */
+        function songUnlock(el) {
+            el.unlocking = true;          // not the song playing: the clocks ignore it
+            el.muted = true;
+            const p = el.play();
+            const done = () => { if (el.unlocking) { el.unlocking = false; el.pause(); el.muted = false; } };
+            if (p && p.then) p.then(done, () => { if (el.unlocking) { el.unlocking = false; el.muted = false; } }); else done();
+        }
+
         // Every frame while the cue list runs, and on every transport change.
         function tlMusicSync() {
             if (!tl) { tlMusicRelease(); return; }
@@ -11456,8 +11571,10 @@
             if (!el) return;
             const r = MusicSync.plan({
                 enabled: on && !tlMusic.blocked,
-                lightsMs, lightsPaused: !!(tl.runtime && tl.runtime.paused),
-                audioMs: el.currentTime * 1000, audioPaused: el.paused,
+                // In song time: before "song starts at" it's negative, and the song waits.
+                lightsMs: lightsMs == null ? null : lightsMs - tlOffset(),
+                lightsPaused: !!(tl.runtime && tl.runtime.paused),
+                audioMs: el.currentTime * 1000, audioPaused: el.paused || !!el.unlocking,
                 seeking: el.seeking, ready: el.readyState >= 1,
                 durationMs: el.duration * 1000, rate: el.playbackRate,
                 sinceSeekMs: now - tlMusic.lastSeek,
@@ -11607,11 +11724,25 @@
                 .catch((e) => { if (rp.src === src) rigPreviewStatus(`Couldn't save the song on the Pi (${e.message}); it plays along in this browser only.`, true); });
         }
 
+        // Where the preview's song starts on its timeline ("song starts at"), ms.
+        function rigPreviewSongOffset() {
+            const a = rp.src && rp.src.audio ? rp.src.audio() : null;
+            return (a && a.offset) || 0;
+        }
+
         function rigPreviewAudioStart() {
             const el = rp.audio;
+            rp.songWait = false;
             if (!el || el.readyState < 1) return;
-            const s = rp.t / 1000;
+            const s = (rp.t - rigPreviewSongOffset()) / 1000;
+            if (s < 0) {
+                // The lead-in: silent until the song comes in, then the tick starts it.
+                if (!el.paused) el.pause();
+                if (rp.playing) { songUnlock(el); rp.songWait = true; }
+                return;
+            }
             if (!(s < el.duration)) return;          // past the song's end: carry on silently
+            el.unlocking = false;
             el.muted = localStorage.getItem('lightsPi.rpMute') === '1';
             el.playbackRate = 1;
             el.currentTime = s;
@@ -11626,11 +11757,11 @@
            250 ms ahead of the last one). Buffering holds the preview. */
         function rigPreviewAudioClock(now) {
             const el = rp.audio;
-            if (!el || el.paused || el.ended) return null;
+            if (!el || el.paused || el.ended || el.unlocking) return null;
             if (el.readyState < 3 || el.seeking) return rp.t;
             const at = el.currentTime * 1000;
             if (at !== rp.audioAt) { rp.audioAt = at; rp.audioAtTs = now; }
-            return at + Math.min(250, now - rp.audioAtTs);
+            return rigPreviewSongOffset() + at + Math.min(250, now - rp.audioAtTs);
         }
 
         function rigPreviewMute() {
@@ -11690,6 +11821,7 @@
                 const at = rigPreviewAudioClock(now);
                 rp.t = at != null ? at : rp.t + (now - rp.lastTs);
                 rp.lastTs = now;
+                if (rp.songWait && rp.t >= rigPreviewSongOffset()) rigPreviewAudioStart();   // the song comes in
                 if (rp.t >= rp.end) { rp.t = rp.end; rp.playing = false; rigPreviewPlayLabel(); }
                 if (rp.src) rp.src.onTime(rp.t);
                 rigPreviewDraw();

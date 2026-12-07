@@ -261,7 +261,8 @@ class TestDescribe:
         cl_id = _make(client)
         audio = _ok(client.get(f"/api/cue_lists/{cl_id}"))["cue_list"]["audio"]
         assert audio == {"attached": False, "name": None, "duration_ms": None, "duration": None,
-                         "on_pi": "none", "song_on_pi": False, "waveform_on_pi": False}
+                         "on_pi": "none", "song_on_pi": False, "waveform_on_pi": False,
+                         "offset_ms": 0, "starts_at": "0:00.000"}
 
         wave = {"audio_file": "show.mp3", "resolution_ms": 100, "audio_duration_ms": 65_000,
                 "peaks": [[0.2, 0.1]] * 650}
