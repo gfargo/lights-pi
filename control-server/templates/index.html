@@ -1358,7 +1358,7 @@
             width: min(26rem, calc(100vw - 2 * var(--gutter))); pointer-events: none;
         }
         /* Clear of the look editor drawer while it is open. */
-        body:has(#lookEd.open) .toast-stack { right: calc(440px + var(--gutter)); }
+        body:has(#lookEd.open) .toast-stack, body:has(#fxEd.open) .toast-stack { right: calc(440px + var(--gutter)); }
         .toast {
             pointer-events: auto; display: flex; align-items: flex-start; gap: 0.75rem;
             max-width: 100%; padding: 0.7rem 0.6rem 0.7rem 0.9rem;
@@ -2309,6 +2309,9 @@
         .look-ed-ch input[type=range] { width: 100%; accent-color: var(--amber-tungsten); }
         .look-ed-ch output { font-family: var(--font-mono); text-align: right; color: var(--paper); }
         .look-ed-foot { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; padding: 0.75rem 1.25rem; border-top: 1px solid var(--rule); }
+        .fx-ed .drawer-body { gap: 0.25rem; }
+        .fx-ed .fx-form { grid-template-columns: 1fr 1fr; margin-top: 0; }
+        .fx-ed .tool-actions { position: sticky; bottom: 0; background: var(--ink); padding: 0.75rem 0; border-top: 1px solid var(--rule); }
         .look-ed-foot .hint { flex-basis: 100%; margin: 0; }
         .rp-grip {
             display: block; width: 100%; height: 14px; padding: 0; border: 0; background: none;
@@ -2523,6 +2526,16 @@
                 <button class="btn-ghost btn-tiny" id="lookEdRevert" onclick="lookEdRevert()" disabled>Revert</button>
                 <p class="hint" id="lookEdStatus" aria-live="polite"></p>
             </div>
+        </div>
+
+        <!-- Effect editor drawer: the Tools page's effect form, borrowed while
+             it's open from a timeline cue (fxEdOpen moves it in and back). -->
+        <div class="groups-drawer look-ed fx-ed" id="fxEd" role="dialog" aria-labelledby="fxEdTitle" aria-modal="false" hidden>
+            <div class="drawer-header">
+                <span class="drawer-title" id="fxEdTitle">Edit effect</span>
+                <button class="drawer-close" onclick="fxEdClose()" aria-label="Close the effect editor" title="Close the effect editor">✕</button>
+            </div>
+            <div class="drawer-body" id="fxEdBody"></div>
         </div>
 
         <!-- Groups slide-out drawer (now interactive: create / delete / edit) -->
@@ -3473,7 +3486,7 @@
                     <div class="tool-actions">
                         <button class="btn-primary" id="fxSaveStart" onclick="fxCreate(true)">Save and start</button>
                         <button class="btn-secondary" id="fxSaveOnly" onclick="fxCreate(false)">Save</button>
-                        <button class="btn-ghost" id="fxCancel" onclick="fxCancelEdit()" hidden>Cancel</button>
+                        <button class="btn-ghost" id="fxCancel" onclick="fxEdState ? fxEdClose() : fxCancelEdit()" hidden>Cancel</button>
                     </div>
                     <div id="fxResult" class="result-bar"></div>
                 </details>
@@ -5005,6 +5018,7 @@
             const d = await r.json().catch(() => ({}));
             if (!r.ok) { fxSay(d.error || 'Couldn’t save it', false); loadEffects(); return; }
             if (editing && start && !d.effect.running) await fetch(`/api/effects/${editing}/start`, { method: 'POST' });
+            if (fxEdState) { fxEdSaved(d.effect, start); return; }
             fxCancelEdit();
             fxSay(editing ? `Saved changes to “${d.effect.name}”` : `Saved “${d.effect.name}”${start ? ' and started it' : ''}`, true);
             loadEffects();
@@ -8863,6 +8877,8 @@
                     <button class="btn-secondary btn-tiny" onclick="timelinePreviewCue()" title="Preview this cue (P)">Preview this cue</button>
                     ${tl.wave || tl.audioEnv ? `<button class="btn-secondary btn-tiny" onclick="timelineSnapCue()"
                         title="Move this cue to the strongest moment in the music within 6 s: a drop, pull-back, build or change in the sound. Type a rough time first (about 11:25), then snap.">Snap to the music</button>` : ''}
+                    ${kind === 'effect_start' && cue.parameters.effect ? `<button class="btn-secondary btn-tiny" onclick="timelineEditEffect()"
+                        title="Change this effect's colours, speed, spread and the rest in a drawer. Every cue that starts it changes.">Edit effect</button>` : ''}
                     ${tlCueLook(cue) ? `<button class="btn-secondary btn-tiny" onclick="timelineEditLook()"
                         title="Tune this ${kind}'s levels fixture by fixture, optionally on the real lights, then save it. Every cue that uses it changes.">Edit levels</button>` : ''}
                     <button class="btn-secondary btn-tiny" onclick="timelineDuplicate()" title="Duplicate (⌘/Ctrl D)">Duplicate</button>
@@ -9215,6 +9231,67 @@
         const LOOK_COLOR_ROLES = ['red', 'green', 'blue', 'white', 'warm', 'cool', 'amber', 'uv', 'lime', 'cyan', 'magenta', 'yellow', 'indigo'];
         let lookEd = null;
 
+        /* ── effect editor drawer ──
+           The Tools page's effect form (fxEdit / fxCreate) moves into the
+           #fxEd drawer while it's open from a timeline cue, and back when it
+           closes: one editor, two places. The name is locked there, since
+           cues find their effect by name. */
+        let fxEdState = null;          // {cueKey, id} while the drawer holds the form
+        const FX_ED_PARTS = ['.fx-form', '.tool-actions', '#fxResult'];
+
+        function timelineEditEffect() {
+            const cue = tlSelectedOne();
+            if (cue && cue.action === 'start_effect' && cue.parameters.effect) fxEdOpen(cue.parameters.effect, cue.key);
+        }
+
+        async function fxEdOpen(name, cueKey = null) {
+            if (lookEdTarget && !lookEdClose()) return false;
+            await loadEffects();
+            const e = fxData.find(x => x.name.toLowerCase() === String(name || '').toLowerCase());
+            if (!e) { if (tl) tlSetStatus(`There's no effect called ${name}.`, true); return false; }
+            const body = document.getElementById('fxEdBody');
+            if (!fxEdState) {
+                const box = document.querySelector('.fx-new');
+                for (const sel of FX_ED_PARTS) body.appendChild(box.querySelector(sel));
+            }
+            fxEdState = { cueKey, id: e.id };
+            fxSay('');
+            fxEdit(e.id);
+            const nameInput = document.getElementById('fxName');
+            nameInput.readOnly = true;
+            nameInput.title = 'Cues find this effect by name; rename it on the Tools page.';
+            document.getElementById('fxEdTitle').textContent = e.name;
+            const drawer = document.getElementById('fxEd');
+            drawer.hidden = false;
+            requestAnimationFrame(() => { if (fxEdState) drawer.classList.add('open'); });
+            return true;
+        }
+
+        function fxEdClose() {
+            const drawer = document.getElementById('fxEd');
+            if (fxEdState) {
+                const box = document.querySelector('.fx-new'), body = document.getElementById('fxEdBody');
+                for (const sel of FX_ED_PARTS) box.appendChild(body.querySelector(sel));
+                fxEdState = null;
+                const nameInput = document.getElementById('fxName');
+                nameInput.readOnly = false; nameInput.title = '';
+                fxCancelEdit();
+                box.open = false;
+            }
+            drawer.classList.remove('open');
+            setTimeout(() => { if (!drawer.classList.contains('open')) drawer.hidden = true; }, 300);
+        }
+
+        async function fxEdSaved(effect, start) {
+            fxEdClose();
+            fxSay('');
+            toast(`Saved ${effect.name}${start ? (effect.running ? '. It runs with the changes now' : ' and started it') : ''}. Every cue that starts it plays the change.`);
+            loadEffects();
+            try { tlEffects = (await fetch('/api/effects?colors=1').then(r => r.json())).effects || tlEffects; } catch (e) {}
+            if (tl) { tlRender(); tlRenderInspector(); }
+            if (typeof rp !== 'undefined' && rp.open) rigPreviewRefresh(true);
+        }
+
         function timelineEditLook() {
             const cue = tlSelectedOne(), look = tlCueLook(cue);
             if (look) lookEdOpen(look.kind, look.name, { cueKey: cue.key });
@@ -9250,6 +9327,7 @@
         // point that cue at the copy).
         async function lookEdOpen(kind, name, { url, quiet = false, cueKey = null } = {}) {
             if (lookEd && lookEd.dirty() && !confirm(`Discard your changes to ${lookEd.name}?`)) return false;
+            if (fxEdState) fxEdClose();
             if (url === undefined) url = lookEdTarget ? 'replace' : 'push';
             lookEdTarget = { kind, name };
             viewUrlSync(url, { what: 'look' });
@@ -9625,6 +9703,11 @@
             if (e.key === 'Escape' && lookEd && !document.getElementById('lookEd').hidden) { e.stopPropagation(); lookEdClose(); }
         }, true);
         document.getElementById('lookEd').addEventListener('keydown', (e) => { if (e.key !== 'Escape') e.stopPropagation(); });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && fxEdState && !document.getElementById('fxEd').hidden) { e.stopPropagation(); fxEdClose(); }
+        }, true);
+        // Typing in the effect form isn't a timeline shortcut.
+        document.getElementById('fxEd').addEventListener('keydown', (e) => { if (e.key !== 'Escape') e.stopPropagation(); });
 
         function timelineAskPreview() {
             const cue = tlAskCue(); if (!cue) return;
