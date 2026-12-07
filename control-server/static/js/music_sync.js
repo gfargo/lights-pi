@@ -94,5 +94,15 @@
         return { action: 'none' };
     }
 
-    return { plan, startAt, keepAnchor, SEEK_MS, SEEK_SETTLE_MS, REANCHOR_MS };
+    /**
+     * True when a paused song is near enough to where it should start
+     * (within SEEK_MS) to play from where it is. A seek re-decodes the file
+     * and skips or repeats the gap, which is heard as a stutter: resuming
+     * after a pause, the song stopped a few dozen ms from the lights.
+     */
+    function closeEnough(audioMs, songMs) {
+        return Number.isFinite(audioMs) && Number.isFinite(songMs) && Math.abs(audioMs - songMs) <= SEEK_MS;
+    }
+
+    return { plan, startAt, keepAnchor, closeEnough, SEEK_MS, SEEK_SETTLE_MS, REANCHOR_MS };
 });

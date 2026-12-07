@@ -9363,10 +9363,26 @@ async def _run_cue_list_async(
 
     gen = None
     nxt = 0
+    applied = None
     try:
         while True:
             t = now()
             clock = entry["clock"]
+            # Saved while running or paused (#live edits): take the new cues.
+            # Upcoming cues fire as edited; the look here is applied again
+            # only if the edit changed it (re-firing an unchanged look would
+            # restart its effects).
+            update = entry.get("cues_update")
+            if update is not None and update is not applied:
+                applied = update
+                here = cue_transport.position(clock, t)
+                before = [ordered[i] for i in cue_transport.replay_indexes(ordered, here)]
+                pairs = sorted(enumerate(update), key=lambda item: item[1]["at_ms"])
+                ordered = [cue for _, cue in pairs]
+                original = [idx for idx, _ in pairs]
+                nxt = cue_transport.next_index(ordered, here)
+                if [ordered[i] for i in cue_transport.replay_indexes(ordered, here)] != before:
+                    gen = None
             if (entry.get("external") and not clock["paused"] and entry.get("last_ext") is not None
                     and t - entry["last_ext"] > CUE_LIST_EXTERNAL_HOLD_S):
                 clock = cue_transport.pause(clock, t)
@@ -9791,7 +9807,23 @@ def update_cue_list(cl_id_or_name):
         cl["duration_ms"] = cues[-1]["at_ms"] if cues else 0
 
     _save_cue_lists(data)
+    _cue_list_live_update(cl)
     return jsonify({"success": True, "cue_list": _serialize_cue_list(cl)})
+
+
+def _cue_list_live_update(cl: dict) -> None:
+    """A saved change reaches a run of this cue list that's going (playing
+    or paused) straight away: its cues, and where it ends (a new last fade,
+    song or "song starts at"). No stop and restart needed. Plain dict
+    assignments, which the runner on the QLC+ loop picks up within a tick."""
+    entry = _active_cue_lists.get(cl["id"])
+    if entry is None or "clock" not in entry:
+        return
+    entry["end_ms"] = _cue_list_end_ms(cl)
+    entry["cues_update"] = list(cl.get("cues") or [])
+    tl = _stack_rt.get("timeline")
+    if tl and tl.get("entry") is entry:
+        tl["length_ms"] = _cue_list_length_ms(cl)
 
 
 @app.route("/api/cue_lists/<cl_id_or_name>", methods=["DELETE"])
@@ -11011,6 +11043,7 @@ def put_cue_list_waveform(cl_id_or_name):
         _drop_stored_audio(cl)      # a different song: the browser uploads the new one next
     cl["audio_file"] = clean["audio_file"]
     _save_cue_lists(data)
+    _cue_list_live_update(cl)
     return jsonify({
         "success": True,
         "audio_file": clean["audio_file"],
@@ -11030,6 +11063,7 @@ def delete_cue_list_waveform(cl_id_or_name):
     cl["audio_file"] = None
     cl.pop("audio_offset_ms", None)
     _save_cue_lists(data)
+    _cue_list_live_update(cl)
     return jsonify({"success": True, "audio_file": None})
 
 
@@ -11876,6 +11910,7 @@ async def _run_cue_stack_timeline_async(run: int, cue: dict, entry: dict, length
                 return
             clock = entry.get("clock")
             pos = cue_transport.position(clock, time.time()) if clock else 0
+            length_ms = entry.get("end_ms") or length_ms     # a save can move the end
             if pos >= length_ms:
                 break
             left = (length_ms - pos) / 1000

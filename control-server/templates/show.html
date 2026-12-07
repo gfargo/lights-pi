@@ -507,6 +507,9 @@
         // A poll that agrees with the running clock keeps its anchor, so the
         // clock (and the music following it) doesn't jitter by the poll's latency.
         const prev = listState && listState.runtime;
+        // A poll sent before the Pi took the Resume still says paused: keep the press's clock.
+        if (prev && prev.running && !prev.paused && runtime.running && runtime.paused
+            && listState.resumedAt && performance.now() - listState.resumedAt < 2000) return;
         if (prev && prev.running && !prev.paused && runtime.running && !runtime.paused
             && MusicSync.keepAnchor(listElapsed(), runtime.elapsed_ms)) {
             runtime.elapsed_ms = prev.elapsed_ms;
@@ -738,7 +741,8 @@
         music.blocked = false;
         if (src && !src.paused && el.readyState >= 1) {
             const at = MusicSync.startAt(src.lightsMs, el.duration * 1000);
-            if (at != null) { el.currentTime = at; music.lastSeek = performance.now(); }
+            // Already about there (a resume): play on from there, no seek and no stutter.
+            if (at != null && !MusicSync.closeEnough(el.currentTime * 1000, at * 1000)) { el.currentTime = at; music.lastSeek = performance.now(); }
         }
         // In a lead-in the song isn't due yet: unlock it, and the sync starts it on time.
         if (src && !src.paused && src.lightsMs >= 0) musicPlay(el);
@@ -790,8 +794,10 @@
         else if (r.action === 'rate') el.playbackRate = r.rate;
         else if (r.action === 'seek' || r.action === 'play') {
             el.playbackRate = r.rate;
-            el.currentTime = r.at;
-            music.lastSeek = now;
+            if (r.action === 'seek' || !MusicSync.closeEnough(el.currentTime * 1000, r.at * 1000)) {
+                el.currentTime = r.at;
+                music.lastSeek = now;
+            }
             if (r.action === 'play') musicPlay(el);
         }
     }
@@ -1045,9 +1051,18 @@
         // Inside the press, so the browser lets the song play. A cue list
         // resumes its own song; a stack GO only unlocks audio, and the sync
         // loads the next song once the Pi says it's running.
+        const rt0 = isList() && listState ? listState.runtime : null;
+        if (rt0 && rt0.running && rt0.paused) {
+            // A resume: the clock (and the song) start in this press, not when
+            // the Pi answers, or the sync pauses the song again and then
+            // seeks and replays it (a stutter).
+            listState.runtime = { ...rt0, paused: false };
+            listState.at = performance.now();
+            listState.resumedAt = listState.at;
+        }
         if (isList()) musicKick(); else musicUnlock();
         if (isList()) {
-            const rt = listState ? listState.runtime : { running: false };
+            const rt = rt0 || { running: false };
             send(!rt.running ? 'go' : rt.paused ? 'resume' : 'pause');
             return;
         }
