@@ -67,9 +67,10 @@
     }
 
     /** The kinds of cue that take a fade (the inspector's Fade field). An
-     *  effect's fade crossfades from the look into the effect. */
+     *  effect's start crossfades from the look into the effect, its stop
+     *  from the effect back to the look. */
     function fadeable(kind) {
-        return kind === 'scene' || kind === 'palette' || kind === 'effect_start';
+        return kind === 'scene' || kind === 'palette' || kind === 'effect_start' || kind === 'effect_stop';
     }
 
     return { TOLERANCE_PX, MAX_FADE_MS, toleranceFor, edgeAt, clampBoundary, clampFade, fadeable };

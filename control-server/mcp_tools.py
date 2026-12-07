@@ -234,7 +234,8 @@ def create_cue_list(
         "action": "strobe",  "parameters": {...}    # any execute_lighting_action
         "action": "blackout"                    # no parameters
         "action": "start_effect", "parameters": {"effect": "Sea drift"}
-        "action": "stop_effect",  "parameters": {"effect": "Sea drift"}   # no effect: stop all
+        "action": "stop_effect",  "parameters": {"effect": "Sea drift", "fade": "3s"}
+                                                # no effect: stop all; fade optional
         "action": "apply_palette", "parameters": {"palette": "Warm wash", "fade": "2s"}
         "action": "audio_react", "parameters": {"effect": "flash", "react_to": "kick",
                                                 "decay_ms": 150, "groups": ["Pars"]}
@@ -692,10 +693,15 @@ def start_effect(effect: str, fade: str | None = None) -> dict:
     return _post(f"/api/effects/{_q(effect)}/start", {"fade": fade} if fade not in (None, "") else {})
 
 
-def stop_effect(effect: str | None = None) -> dict:
+def stop_effect(effect: str | None = None, fade: str | None = None) -> dict:
     """Stop one effect, or every effect when none is named. Its channels go
-    back to the look underneath."""
-    return _post(f"/api/effects/{_q(effect)}/stop" if effect else "/api/effects/stop", {})
+    back to the look underneath.
+
+    fade ("2s", or ms) crossfades from the effect back to that look instead
+    of switching at once. In a cue list, give a stop_effect cue "fade_ms"
+    for the same."""
+    body = {"fade": fade} if fade not in (None, "") else {}
+    return _post(f"/api/effects/{_q(effect)}/stop" if effect else "/api/effects/stop", body)
 
 
 def delete_effect(effect: str) -> dict:

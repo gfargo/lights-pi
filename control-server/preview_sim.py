@@ -24,7 +24,9 @@ An op is a tuple:
                                       effects and fades, as app._do_blackout does
     ("effect", effect, plan, fade_ms) start (or restart) an effect: effects.frame,
                                       crossfaded in from the look over fade_ms
-    ("effect_stop", effect_id|None)   None stops every effect
+    ("effect_stop", effect_id|None[, fade_ms])
+                                      None stops every effect; with fade_ms it
+                                      crossfades back to the look first
     ("chase", key, steps, order)      start a chase: steps are
                                       {"pairs", "fade_ms", "hold_ms"}, order an
                                       iterator of step indexes
@@ -179,6 +181,9 @@ class Sim:
         base = self.base_at(t)
         out = dict(base)
         for run in self.effects.values():
+            out_p = (t - run["out"]) / run["out_ms"] if "out" in run else 0.0
+            if out_p >= 1:
+                continue                     # faded out: the look shows
             effect = run["effect"]
             # A colour cycle's cycle is every colour in turn, as on the rig.
             steps = max((len(fx.get("cycle") or []) for fx in run["plan"]), default=1)
@@ -196,6 +201,8 @@ class Sim:
             frame = effects.frame(effect, run["plan"], base, cycles)
             if run.get("fade"):
                 frame = effects.fade_in(frame, base, (t - run["t0"]) / run["fade"])
+            if "out" in run:
+                frame = effects.fade_out(frame, base, out_p)
             out.update(frame)
         return out
 
@@ -289,14 +296,22 @@ class Sim:
         elif kind == "effect":
             effect = op[1]
             fade = op[3] if len(op) > 3 else 0
-            if effect["id"] in self.effects:
+            was = self.effects.get(effect["id"])
+            if was and not ("out" in was and t - was["out"] >= was["out_ms"]):
                 fade = 0                     # a restart: the lights already show it
             self.effects[effect["id"]] = {"effect": effect, "plan": op[2], "t0": t, "fade": fade}
         elif kind == "effect_stop":
-            if op[1] is None:
-                self.effects = {}
-            else:
-                self.effects.pop(op[1], None)
+            fade = op[2] if len(op) > 2 else 0
+            ids = list(self.effects) if op[1] is None else [op[1]]
+            for eid in ids:
+                run = self.effects.get(eid)
+                if run is None:
+                    continue
+                if fade > 0:
+                    if "out" not in run:     # one already fading out keeps its fade
+                        self.effects[eid] = {**run, "out": t, "out_ms": fade}
+                else:
+                    self.effects.pop(eid)
         elif kind == "chase":
             self.chases[op[1]] = {"steps": op[2], "order": op[3], "next_at": t, "count": 0}
             self._step_chases(t)

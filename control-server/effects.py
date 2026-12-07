@@ -343,6 +343,13 @@ def fade_in(frame: dict, base: dict, progress: float) -> dict:
     return {ch: int(round(base.get(ch, 0) + (v - base.get(ch, 0)) * k)) for ch, v in frame.items()}
 
 
+def fade_out(frame: dict, base: dict, progress: float) -> dict:
+    """*frame* part-way out to *base* at *progress* 0-1, eased: an effect
+    stopped with a fade crossfades from itself into the look underneath. A
+    channel with nothing underneath goes down to 0."""
+    return fade_in({ch: base.get(ch, 0) for ch in frame}, frame, progress)
+
+
 def cycle_color(colors: list, p: float, hold: float = 0.0) -> tuple | None:
     """The colour at cycle position *p* (0-1) of a loop through *colors*
     ((r, g, b) tuples). Each colour gets an equal step: it holds for the
