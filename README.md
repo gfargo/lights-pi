@@ -326,6 +326,16 @@ Long-form guides also live on the [wiki](https://github.com/gfargo/lights-pi/wik
 The [releases page](https://github.com/gfargo/lights-pi/releases) has every
 release with full notes.
 
+**v2.39.0: No more stutters.** The timeline's song starts with the lights on
+Go, Jump and Resume, status polls no longer pull it around, and it downloads
+whole instead of streaming from the Pi in pieces. Effects can fade out to the
+look underneath, and the timeline draws a stop's fade-out at its full length.
+
+**v2.37 and v2.38: Effects and looks.** A Waterfall effect rolls a band of
+light across the rig. Effects can fade in. Ask AI can tweak a cue's palette or
+scene, and the level editor saves a copy with Save as new. An Edit effect
+drawer opens from the timeline, and groups can be deleted from the Stage tab.
+
 **v2.36.0: Lights before the song.** A timeline's "Song starts at" setting lets
 the lights run for a lead-in before the music comes in. A fade at the end of a
 timeline plays out in full instead of stopping with the song. Starting from the
