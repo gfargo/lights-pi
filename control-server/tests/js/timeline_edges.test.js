@@ -61,11 +61,11 @@ test('clampFade: the last cue only has the overall cap', () => {
     assert.equal(TE.clampFade(TE.MAX_FADE_MS + 1, null), TE.MAX_FADE_MS);
 });
 
-test('fadeable: scene, palette and effect-start cues fade, others do not', () => {
+test('fadeable: scene, palette and effect start and stop cues fade, others do not', () => {
     assert.equal(TE.fadeable('scene'), true);
     assert.equal(TE.fadeable('palette'), true);
     assert.equal(TE.fadeable('effect_start'), true);
-    assert.equal(TE.fadeable('effect_stop'), false);
+    assert.equal(TE.fadeable('effect_stop'), true);
     assert.equal(TE.fadeable('chase'), false);
     assert.equal(TE.fadeable('action'), false);
 });
