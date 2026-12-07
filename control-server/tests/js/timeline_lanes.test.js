@@ -181,3 +181,19 @@ test('leadOf: the last selected member, else the last one', () => {
     assert.equal(TL.leadOf(['a', 'b', 'c'], k => k === 'a'), 'a');
     assert.equal(TL.leadOf(['a', 'b', 'c'], k => k !== 'c'), 'b');
 });
+
+test('layout: a stop with a fade-out has a tail, and its row stays taken until the fade ends', () => {
+    const cues = [
+        { key: 'a', at_ms: 0, action: 'start_effect', parameters: { effect: 'Storm' } },
+        { key: 's', at_ms: 1000, action: 'stop_effect', parameters: { fade_ms: 18000 } },
+        { key: 'b', at_ms: 5000, action: 'start_effect', parameters: { effect: 'Rain' } },
+        { key: 'c', at_ms: 20000, action: 'start_effect', parameters: { effect: 'Sun' } },
+    ];
+    const { items } = TL.layout(cues, 30000);
+    const by = Object.fromEntries(items.map(it => [it.key, it]));
+    assert.equal(by.s.tailMs, 18000);
+    assert.equal(by.s.row, by.a.row);
+    assert.notEqual(by.b.row, by.s.row);          // starts inside the fade: not drawn over the tail
+    assert.equal(by.c.row, by.s.row);             // after it: the row is free again
+    assert.equal(TL.layout([{ key: 'x', at_ms: 0, action: 'stop_effect', parameters: {} }], 100).items[0].tailMs, 0);
+});
