@@ -37,7 +37,9 @@ LOOKUP_TOOLS = ("describe_scene",)
 #   existing: only scenes, palettes, effects and chases already in the library
 #   new:      make a palette or effect for it, even if something close exists
 #   any:      the model decides (prefers what exists)
-SOURCES = ("any", "existing", "new")
+#   tweak:    keep the cue, change the levels of the palette or scene it
+#             uses (look_tweak.py; app.py branches on it)
+SOURCES = ("any", "existing", "new", "tweak")
 SOURCE_RULES = {
     "any": "",
     "existing": "The user wants only what already exists: pick from the scenes, palettes, "

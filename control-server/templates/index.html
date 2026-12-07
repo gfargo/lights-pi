@@ -8926,9 +8926,13 @@
             const ask = tl.ask && tl.ask.key === cue.key ? tl.ask : null;
             const busy = ask && ask.busy;
             const prompt = ask ? ask.prompt : '';
+            const look = tlCueLook(cue);
+            const source = tlAskSource(cue);
+            const tweak = source === 'tweak';
             let out = '';
             if (ask && ask.error) out = `<p class="tl-ask-error" role="alert">${escHtml(ask.error)}</p>`;
-            if (ask && ask.result) {
+            if (ask && ask.result && ask.result.source === 'tweak') out = tlAskTweakHtml(ask);
+            else if (ask && ask.result) {
                 const r = ask.result;
                 const rows = r.changes.length
                     ? r.changes.map(c => `<dt>${escHtml(c.label)}</dt><dd class="was">${escHtml(c.before || '—')}</dd><dd class="arrow" aria-label="becomes">→</dd><dd class="now">${escHtml(c.after || '—')}</dd>`).join('')
@@ -8957,15 +8961,16 @@
                     </div>`;
             }
             return `<div class="tl-ask">
-                    <label class="field-label" for="tlAskPrompt">Ask AI to change this cue</label>
+                    <label class="field-label" for="tlAskPrompt">${tweak ? `Ask AI to tweak ${escHtml(look.name)}` : 'Ask AI to change this cue'}</label>
                     <div class="tl-ask-row">
                         <input id="tlAskPrompt" class="field-input" maxlength="1000" value="${escHtml(prompt)}" ${busy ? 'disabled' : ''}
-                            placeholder="colder and sudden on the strings · a slow red pulse · fade in over the build"
+                            placeholder="${tweak ? 'warmer on the sides · pull the centre down a bit · more purple, less blue'
+                                : 'colder and sudden on the strings · a slow red pulse · fade in over the build'}"
                             oninput="tlAskDraft(this.value)" onkeydown="if (event.key === 'Enter') { event.preventDefault(); timelineAskAI(); }">
                         <button class="btn-secondary btn-tiny" onclick="timelineAskAI()" ${busy ? 'disabled' : ''}>${busy ? 'Asking…' : 'Ask AI'}</button>
                     </div>
                     <div class="ct-presets tl-ask-source" role="group" aria-label="Where the change can come from">
-                        ${TL_ASK_SOURCES.map(([key, label, tip]) => `<button class="btn-secondary btn-tiny" aria-pressed="${tlAskSource() === key}"
+                        ${tlAskSources(cue).map(([key, label, tip]) => `<button class="btn-secondary btn-tiny" aria-pressed="${source === key}"
                             title="${escHtml(tip)}" onclick="timelineAskSource('${key}')" ${busy ? 'disabled' : ''}>${escHtml(label)}</button>`).join('')}
                     </div>
                     ${out}
@@ -8976,10 +8981,17 @@
             ['existing', 'Use what we have', 'Pick from the scenes, palettes, effects and chases you already have. Makes nothing new.'],
             ['new', 'Make something new', 'Make a new palette or effect for this cue, even if something close exists.'],
             ['any', 'Either', 'Let the AI decide: what you have when it fits, something new when nothing does.'],
+            ['tweak', 'Tweak this {kind}', 'Keep this cue and change the levels of its {kind}. The proposal opens in the level editor: Show on the rig previews it, Save writes over the {kind}.'],
         ];
-        function tlAskSource() {
-            const v = localStorage.getItem('tlAskSource');
-            return TL_ASK_SOURCES.some(s => s[0] === v) ? v : 'any';
+        // The choices for this cue: Tweak only when it plays a palette or scene.
+        function tlAskSources(cue) {
+            const look = tlCueLook(cue);
+            return TL_ASK_SOURCES.filter(s => s[0] !== 'tweak' || look)
+                .map(([key, label, tip]) => [key, look ? label.replaceAll('{kind}', look.kind) : label, look ? tip.replaceAll('{kind}', look.kind) : tip]);
+        }
+        function tlAskSource(cue) {
+            let v = null; try { v = localStorage.getItem('tlAskSource'); } catch (e) {}
+            return tlAskSources(cue).some(s => s[0] === v) ? v : 'any';
         }
         function timelineAskSource(key) { localStorage.setItem('tlAskSource', key); tlRenderInspector(); }
 
@@ -9011,7 +9023,7 @@
             try {
                 const r = await fetch(`/api/cue_lists/${tl.id}/cues/${index}/suggest_edit`, {
                     method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ prompt, source: tlAskSource(), cues: sorted.map(tlToApi), song: tlAskSong(cue) }),
+                    body: JSON.stringify({ prompt, source: tlAskSource(cue), cues: sorted.map(tlToApi), song: tlAskSong(cue) }),
                 });
                 data = await r.json().catch(() => ({ success: false, error: `HTTP ${r.status}` }));
             } catch (e) { data = { success: false, error: e.message }; }
@@ -9020,12 +9032,95 @@
             if (!data.success) {
                 tl.ask.error = data.error || 'The AI request failed.';
                 tlSetStatus('');
+            } else if (data.source === 'tweak') {
+                tl.ask.result = data;
+                tlSetStatus(`New levels for ${data.look.name} are in the level editor, unsaved.`);
+                tlRenderInspector();
+                await tlAskTweakLoad();
+                return;
             } else {
                 tl.ask.result = data;
                 tlSetStatus(data.changes.length ? 'Proposal ready: Apply keeps it as one undo step.' : 'The AI kept the cue as it is.');
                 if ((data.created || []).length) { loadPalettes(); fetch('/api/effects?colors=1').then(x => x.json()).then(d => { tlEffects = d.effects || []; }).catch(() => {}); }
             }
             tlRenderInspector();
+        }
+
+        /* Tweak: the AI's new levels for the cue's palette or scene. They go
+           into the level editor as unsaved changes, where Show on the rig
+           previews them and Save writes over the look; nothing is saved
+           until then. */
+        function tlAskTweakHtml(ask) {
+            const r = ask.result;
+            const levels = chs => chs.map(c => `${c.name} ${c.before == null ? '—' : c.before}`).join(' · ');
+            const now = chs => chs.map(c => `${c.name} ${c.after == null ? '—' : c.after}`).join(' · ');
+            const rows = (r.level_changes || []).map(f => `<dt>${escHtml(f.fixture)}</dt><dd class="was">${escHtml(levels(f.channels))}</dd>
+                <dd class="arrow" aria-label="becomes">→</dd><dd class="now">${escHtml(now(f.channels))}</dd>`).join('');
+            const name = escHtml(r.look.name);
+            const open = tlAskTweakOpen();
+            const live = open && lookEdLive();
+            const secs = (r.elapsed_ms / 1000).toFixed(1);
+            return `<div class="tl-ask-proposal" aria-live="polite">
+                    ${r.summary ? `<p>${escHtml(r.summary)}</p>` : ''}
+                    <dl class="tl-ask-diff">${rows}</dl>
+                    <p>${open ? 'In the level editor, unsaved.' : 'Unsaved; the level editor is closed.'} Saving changes every cue that uses ${name}.</p>
+                    <div class="tl-inspector-actions">
+                        <button class="btn-primary btn-tiny" onclick="timelineAskTweakSave()" title="Write these levels over ${name}">Save over ${name}</button>
+                        <button class="btn-secondary btn-tiny" onclick="timelineAskTweakLive()" aria-pressed="${live ? 'true' : 'false'}"
+                            title="Send the new levels to the real lights. Nothing is saved.">${live ? 'Showing on the rig' : 'Show on the rig'}</button>
+                        ${open ? '' : `<button class="btn-secondary btn-tiny" onclick="tlAskTweakLoad()">Open in the level editor</button>`}
+                        <button class="btn-ghost btn-tiny" onclick="timelineAskDiscard()">Discard</button>
+                    </div>
+                    <p class="tl-ask-meta">${escHtml(r.provider || '')} ${escHtml(r.model || '')} · ${r.rounds} round${r.rounds === 1 ? '' : 's'} · ${secs} s</p>
+                </div>`;
+        }
+
+        // Whether the level editor still holds the proposal (the same
+        // editor session it went into; nudging levels there keeps it so).
+        function tlAskTweakOpen() {
+            const a = tl && tl.ask, r = a && a.result;
+            return !!(r && r.look && lookEd && a.loaded === lookEd);
+        }
+
+        // Open the level editor on the look with the proposal's changes on
+        // top of what it holds (unsaved edits there stay). True when loaded.
+        async function tlAskTweakLoad() {
+            const a = tl && tl.ask, r = a && a.result;
+            if (!r || r.source !== 'tweak') return false;
+            if (tlAskTweakOpen()) return true;
+            const ed = tl, { kind, name } = r.look;
+            const same = lookEd && lookEd.kind === kind && lookEd.name === name;
+            if (!same && !(await lookEdOpen(kind, name, { cueKey: a.key }))) return false;
+            if (tl !== ed || tl.ask !== a || !lookEd) return false;
+            const drifted = lookEd.saved !== JSON.stringify(Object.fromEntries(Object.entries(r.before_values).map(([c, v]) => [+c, v])));
+            for (const f of r.level_changes || []) for (const c of f.channels) {
+                if (c.after == null) delete lookEd.values[c.ch]; else lookEd.values[c.ch] = c.after;
+            }
+            a.loaded = lookEd;
+            lookEdRender();
+            if (lookEdLive()) lookEdPush();
+            lookEdStatus(`The AI's levels are in, unsaved${drifted ? ` (${name} changed since it looked; its changes went on top)` : ''}. Show on the rig previews them; Save writes over ${name}; Revert drops them.`);
+            tlRenderInspector();
+            return true;
+        }
+
+        async function timelineAskTweakLive() {
+            if (!(await tlAskTweakLoad())) return;
+            const on = !lookEdLive();
+            lookEdSetLive(on);
+            lookEdRender();
+            tlRenderInspector();
+            tlSetStatus(on ? `${tl.ask.result.look.name} with the new levels is on the real lights. Nothing is saved.` : 'The real lights keep what they show now.');
+        }
+
+        async function timelineAskTweakSave() {
+            if (!(await tlAskTweakLoad())) return;
+            const name = tl.ask.result.look.name;
+            await lookEdSave();
+            if (!lookEd || lookEd.dirty()) { tlSetStatus(`${name} isn't saved yet; see the level editor.`, true); return; }
+            tl.ask = { key: tl.ask.key, prompt: tl.ask.prompt };
+            tlRenderInspector();
+            tlSetStatus(`Saved the new levels over ${name}.`);
         }
 
         function tlAskCue() {
@@ -9550,10 +9645,13 @@
         function timelineAskDiscard() {
             if (!tl || !tl.ask) return;
             const wasPreview = tl.ask.preview;
+            const tweak = tl.ask.result && tl.ask.result.source === 'tweak';
+            const reverted = tweak && tlAskTweakOpen() && lookEd.dirty();
+            if (reverted) lookEdRevert();
             tl.ask = { key: tl.ask.key, prompt: tl.ask.prompt };
             if (wasPreview && rp.open) rigPreviewRefresh(true);
             tlRenderInspector();
-            tlSetStatus('Discarded. The cue is unchanged.');
+            tlSetStatus(tweak ? `Discarded. ${reverted ? 'The level editor is back to the saved levels.' : 'Nothing was saved.'}` : 'Discarded. The cue is unchanged.');
         }
 
         function timelineEditTime(input) {
