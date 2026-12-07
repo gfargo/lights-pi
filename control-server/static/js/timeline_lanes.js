@@ -49,22 +49,31 @@
         return s === '' || s === 'all' ? null : s;
     }
 
+    // A stop cue's fade-out in ms (parameters.fade_ms), 0 when it has none.
+    function fadeOf(cue) {
+        const f = Number((cue.parameters || {}).fade_ms);
+        return Number.isFinite(f) && f > 0 ? f : 0;
+    }
+
     /**
      * cues: [{ key, at_ms, action, parameters }] in time order (ties in list order).
      * totalMs: where spans that never stop end (the end of the timeline).
      *
      * Returns { items, fxRows }. items line up with cues:
-     *   { key, lane: 'base'|'fx', row, startMs, endMs, marker, closes: [keys], closedBy }
+     *   { key, lane: 'base'|'fx', row, startMs, endMs, marker, tailMs, closes: [keys], closedBy }
      * Base cues end where the next base cue starts (or totalMs). An fx start
      * ends at the stop that matches it, a restart of the same effect or chase,
      * or for audio react the next audio react cue; never-stopped spans end at
      * totalMs. Stops are zero-length markers (endMs = startMs); closes lists
-     * the starts they end. fxRows: how many fx rows are needed.
+     * the starts they end; tailMs is a stop's fade-out (0 without one), drawn
+ * after the marker, and the row stays taken until it's over. fxRows: how
+ * many fx rows are needed.
      */
     function layout(cues, totalMs) {
         const items = cues.map((c) => ({
             key: c.key, lane: laneOf(c.action), row: 0, startMs: c.at_ms, endMs: c.at_ms,
             marker: !!(SIDE[c.action] && SIDE[c.action][1] === 'stop'), closes: [], closedBy: null,
+            tailMs: c.action === 'stop_effect' ? fadeOf(c) : 0,
         }));
 
         // Base lane: each holds until the next base cue.
@@ -114,7 +123,7 @@
             if (row < 0) { row = rowEnd.length; rowEnd.push(-Infinity); }
             it.row = row;
             rowOfKey.set(it.key, row);
-            rowEnd[row] = Math.max(rowEnd[row], it.marker ? it.startMs : it.endMs);
+            rowEnd[row] = Math.max(rowEnd[row], it.marker ? it.startMs + it.tailMs : it.endMs);
         });
 
         return { items, fxRows: rowEnd.length };
