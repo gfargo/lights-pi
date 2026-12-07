@@ -6343,6 +6343,8 @@ def duplicate_scene(scene_id):
     new_name = (data.get("name") or "").strip()
     if not new_name:
         return jsonify({"success": False, "error": "name is required"}), 400
+    if "/" in new_name:
+        return _name_slash_response()
 
     try:
         import copy as _copy
@@ -6364,6 +6366,9 @@ def duplicate_scene(scene_id):
                     break
             if source is None:
                 return jsonify({"success": False, "error": f"Scene not found: {scene_id}"}), 404
+            for func in list(engine.findall(f"{{{ns}}}Function")) + list(engine.findall("Function")):
+                if func.get("Type") == "Scene" and (func.get("Name") or "").lower() == new_name.lower():
+                    return jsonify({"success": False, "error": f"A scene called {new_name} already exists"}), 409
 
             clone = _copy.deepcopy(source)
             clone.set("Name", new_name)

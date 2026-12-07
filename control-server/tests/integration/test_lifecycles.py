@@ -68,6 +68,10 @@ class TestSceneLifecycle:
         names = self._scene_names(client)
         assert "Test Copy" in names.values()
 
+        # A copy can't take a name that's already a scene's (any case), or a "/".
+        assert client.post(f"/api/scenes/{scene_id}/duplicate", json={"name": "test copy"}).status_code == 409
+        assert client.post(f"/api/scenes/{scene_id}/duplicate", json={"name": "A/B"}).status_code == 400
+
         _ok(client.delete(f"/api/scenes/{scene_id}"))
         names = self._scene_names(client)
         assert str(scene_id) not in names
