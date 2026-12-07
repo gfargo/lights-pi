@@ -326,6 +326,12 @@ Long-form guides also live on the [wiki](https://github.com/gfargo/lights-pi/wik
 The [releases page](https://github.com/gfargo/lights-pi/releases) has every
 release with full notes.
 
+**v2.36.0: Lights before the song.** A timeline's "Song starts at" setting lets
+the lights run for a lead-in before the music comes in. A fade at the end of a
+timeline plays out in full instead of stopping with the song. Starting from the
+middle of a cue no longer fades it in again. Cue stack notes show in full in
+the editor and in Show mode.
+
 **v2.35.5: Music at full quality.** The timeline's ♪ With music and Show
 mode's ♪ Music play the song at normal speed, exactly as uploaded. They used
 to nudge its speed many times a second to stay in step with the lights, which
