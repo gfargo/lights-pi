@@ -78,14 +78,36 @@ test('plan: while a press waits for the Pi the song is left alone, not started, 
     assert.deepEqual(MS.plan(state({ held: false, audioPaused: true })).action, 'play');
 });
 
-test('keepAnchor: a poll close to the estimate keeps it, a jump moves it', () => {
-    assert.equal(MS.keepAnchor(10000, 10000), true);
-    assert.equal(MS.keepAnchor(10000, 10000 + MS.REANCHOR_MS), true);
-    assert.equal(MS.keepAnchor(10000, 10000 - MS.REANCHOR_MS), true);
-    assert.equal(MS.keepAnchor(10000, 10000 + MS.REANCHOR_MS + 1), false);
-    assert.equal(MS.keepAnchor(10000, 25000), false);      // jumped from another device
-    assert.equal(MS.keepAnchor(null, 10000), false);
-    assert.equal(MS.keepAnchor(10000, undefined), false);
+test('fromPoll: a poll that agrees with the estimate keeps it', () => {
+    assert.equal(MS.fromPoll(10000, 10000, 40), null);
+    assert.equal(MS.fromPoll(10040, 10000, 40), null);
+    assert.equal(MS.fromPoll(10000 - MS.REANCHOR_MS, 10000, 40), null);
+    assert.equal(MS.fromPoll(10000 + 40 + MS.REANCHOR_MS, 10000, 40), null);
+});
+
+test('fromPoll: a slow answer does not pull the clock back by its delay', () => {
+    // The Pi answered 600 ms after the request: its 10 s is up to 600 ms old.
+    assert.equal(MS.fromPoll(10550, 10000, 600), null);
+    // Taken as "now" before, it moved the clock (and the song) back 550 ms.
+});
+
+test('fromPoll: a real change moves the clock to the middle of the window', () => {
+    assert.equal(MS.fromPoll(10000, 25000, 40), 25020);     // jumped from another device
+    assert.equal(MS.fromPoll(25000, 10000, 100), 10050);    // jumped back
+    assert.equal(MS.fromPoll(null, 10000, 100), 10050);     // nothing to keep
+    assert.equal(MS.fromPoll(10000, 11000, undefined), 11000);
+    assert.equal(MS.fromPoll(10000, undefined, 40), null);
+});
+
+test('pollVerdict: one stray poll never moves the clock; a second one in a row does', () => {
+    assert.deepEqual(MS.pollVerdict(10000, 10000, 40, false), { keep: true });
+    assert.deepEqual(MS.pollVerdict(10000, 10600, 40, false), { wait: true });
+    assert.deepEqual(MS.pollVerdict(10000, 10600, 40, true), { to: 10620 });
+});
+
+test('pollVerdict: a big jump (from another device) moves it at once', () => {
+    assert.deepEqual(MS.pollVerdict(10000, 25000, 40, false), { to: 25020 });
+    assert.deepEqual(MS.pollVerdict(null, 25000, 40, false), { to: 25020 });
 });
 
 test('plan: in a lead-in (before the song starts) the song waits, then starts at 0', () => {
