@@ -2116,6 +2116,46 @@ def _qlc_service_started_at() -> str:
     )
 
 
+WRITE_FAIL_REMIND_S = 30
+
+
+class _WriteFailures:
+    """Log a frame loop's failed QLC+ writes once per outage, not once a frame.
+
+    A frame loop that keeps running while QLC+ is down (a qlcplus-web restart)
+    would otherwise print the same error 25-33 times a second. The first
+    failure is logged in full, then a "still failing" line every
+    WRITE_FAIL_REMIND_S, and one line when writes work again. One instance per
+    loop, used only on that loop's thread: no locks, no green primitives."""
+
+    def __init__(self, label: str):
+        self.label = label
+        self.count = 0
+        self.reminded_at = 0.0
+
+    def failed(self, exc, now: float | None = None) -> str | None:
+        now = time.time() if now is None else now
+        self.count += 1
+        if self.count == 1:
+            msg = (f"[{self.label}] write failed: {type(exc).__name__}: {exc} "
+                   "(muting repeats until a write works)")
+        elif now - self.reminded_at >= WRITE_FAIL_REMIND_S:
+            msg = f"[{self.label}] writes still failing ({self.count} so far): {type(exc).__name__}"
+        else:
+            return None
+        self.reminded_at = now
+        print(msg)
+        return msg
+
+    def ok(self) -> str | None:
+        if not self.count:
+            return None
+        msg = f"[{self.label}] writes working again after {self.count} failed"
+        self.count = 0
+        print(msg)
+        return msg
+
+
 def _restart_restore_values(current_values, saved_values, effect_channels):
     """Pure decision for the restart restore, with effects running.
 
@@ -11492,6 +11532,7 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
                       "delay_ms": cue["delay_ms"], "waiting": False}
         _call_on_hub(_emit_cue_stack_state)  # reads the stack file: hub side
         sent: dict = {}
+        write_fails = _WriteFailures("cue-stack")
         while True:
             elapsed = (loop.time() - t0) * 1000
             frame = cue_stack.fade_frame(start, target, cue["fade_ms"], cue["fade_out_ms"], elapsed)
@@ -11513,8 +11554,9 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
                     await _qlc_send_commands(_channel_commands(changed))
                     sent.update(changed)
                     rt["levels"].update(changed)
+                    write_fails.ok()
                 except Exception as exc:
-                    print(f"[cue-stack] write failed: {type(exc).__name__}: {exc}")
+                    write_fails.failed(exc)
             if elapsed >= length:
                 break
             await asyncio.sleep(CUE_STACK_FRAME_S)
@@ -12123,6 +12165,7 @@ async def _run_effects_async() -> None:
     anchors: dict = {}   # eid → where its cycles count from on a beat clock
     last_t = time.time()
     resend_gen = _output_resend_gen
+    write_fails = _WriteFailures("effects")
     try:
         while True:
             now = time.time()
@@ -12162,8 +12205,9 @@ async def _run_effects_async() -> None:
                 try:
                     await _qlc_send_commands(_channel_commands(changed))
                     last_sent.update(changed)
+                    write_fails.ok()
                 except Exception as exc:
-                    print(f"[effects] write failed: {type(exc).__name__}: {exc}")
+                    write_fails.failed(exc)
             await asyncio.sleep(EFFECTS_FRAME_S)
     except asyncio.CancelledError:
         raise
@@ -13831,6 +13875,7 @@ async def _run_audio_react_async(cfg: dict) -> None:
     """Render the effect until _audio_react stops being *cfg*."""
     last_sent: dict = {}
     resend_gen = _output_resend_gen
+    write_fails = _WriteFailures("audio-react")
     seen_onset, _ = _audio_engine.onset_snapshot()
     flash_at = None
     hit_strength = 1.0
@@ -13871,8 +13916,9 @@ async def _run_audio_react_async(cfg: dict) -> None:
                 try:
                     await _qlc_send_commands(_channel_commands(changed))
                     last_sent.update(changed)
+                    write_fails.ok()
                 except Exception as exc:
-                    print(f"[audio-react] write failed: {type(exc).__name__}: {exc}")
+                    write_fails.failed(exc)
             await asyncio.sleep(AUDIO_REACT_FRAME_S)
     except asyncio.CancelledError:
         raise
@@ -13995,6 +14041,7 @@ async def _run_audio_chase_async(chase_key: str, step_channel_values: list) -> N
 
     current_step = 0
     last_beat = None
+    write_fails = _WriteFailures(f"audio-chase {chase_key}")
     # Runs on the QLC+ loop thread: no green locks (see _run_cue_list_async),
     # no set_channel_values() (it would wait on this same loop), and no
     # AudioEngine.get_bpm() (it takes the engine's green lock).
@@ -14009,8 +14056,9 @@ async def _run_audio_chase_async(chase_key: str, step_channel_values: list) -> N
                 try:
                     await _qlc_send_commands(commands)
                     _emit("channel_change", _channel_change_payload(commands))
+                    write_fails.ok()
                 except Exception as exc:
-                    print(f"[audio-chase {chase_key}] write failed: {type(exc).__name__}: {exc}")
+                    write_fails.failed(exc)
             current_step += 1
             # Step on the next beat of the mic's beat clock; without one,
             # every beat of the detected tempo from here.
