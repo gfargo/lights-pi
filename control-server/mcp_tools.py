@@ -561,10 +561,15 @@ def create_effect(name: str, type: str = "dimmer_wave", groups: list[str] | None
                   colors: list[str] | None = None, palettes: list[str] | None = None,
                   seconds_per_color: float | None = None, hold: float = 0.0,
                   each_fixture: str | None = None, fixtures: list[int] | None = None,
-                  seed: int | None = None, start: bool = False) -> dict:
+                  seed: int | None = None, width: float | None = None,
+                  start: bool = False) -> dict:
     """Save an effect that runs on top of the look.
 
     type: "dimmer_wave" (smooth dip), "dimmer_pulse" (flash and decay),
+    "waterfall" (a band of light rolls across the fixtures in the colours
+    underneath, fading up fast and trailing off; `width` 0.05-1 is the
+    share of each cycle a fixture is lit, default 0.35; a fixture dark
+    underneath stays dark, so fading the look out takes it out too),
     "rainbow", "two_color" (fade between two hex colours, e.g.
     ["#ff3000", "#0040ff"]) or "color_cycle" (crossfade slowly through
     2-16 colours in a loop: `colors` as hex, or `palettes` as colour
@@ -592,6 +597,8 @@ def create_effect(name: str, type: str = "dimmer_wave", groups: list[str] | None
             "reverse": reverse, "start": start}
     if spread is not None:
         body["spread"] = spread
+    if width is not None:
+        body["width"] = width
     if type == "color_cycle":
         body["hold"] = hold
         if each_fixture:
@@ -624,7 +631,8 @@ def update_effect(effect: str, name: str | None = None, type: str | None = None,
                   size: float | None = None, spread: float | None = None, order: str | None = None,
                   reverse: bool | None = None, colors: list[str] | None = None,
                   palettes: list[str] | None = None, hold: float | None = None,
-                  each_fixture: str | None = None, seed: int | None = None) -> dict:
+                  each_fixture: str | None = None, seed: int | None = None,
+                  width: float | None = None) -> dict:
     """Change a saved effect; only the settings you pass change. A running
     effect picks the change up at once. Same settings as create_effect.
     groups=[] / fixtures=[] clear that selection (both empty: every fixture).
@@ -635,7 +643,7 @@ def update_effect(effect: str, name: str | None = None, type: str | None = None,
     for key, value in (("name", name), ("type", type), ("groups", groups), ("fixtures", fixtures),
                        ("beats", beats), ("size", size), ("spread", spread), ("order", order),
                        ("reverse", reverse), ("colors", colors), ("palettes", palettes),
-                       ("hold", hold), ("mode", each_fixture), ("seed", seed)):
+                       ("hold", hold), ("mode", each_fixture), ("seed", seed), ("width", width)):
         if value is not None:
             body[key] = value
     if bpm is not None or speed_mode is not None or seconds_per_color is not None:

@@ -12571,7 +12571,8 @@ def create_effect():
     """Save an effect. Body: {"name", "type", "groups", "fixtures", "speed":
     {"mode": "bpm"|"tap"|"audio", "bpm"}, "beats", "size", "spread", "order",
     "reverse", "colors"}. A colour cycle also takes "palettes", "hold" and
-    speed {"mode": "time", "seconds"}. Add "start": true to run it straight away."""
+    speed {"mode": "time", "seconds"}; a waterfall takes "width". Add
+    "start": true to run it straight away."""
     body = request.get_json(silent=True)
     effect, err = effects.normalize(body)
     if not err:
@@ -12602,7 +12603,7 @@ def update_effect(ref):
 
     Body: any of the fields create_effect takes ("name", "type", "groups",
     "fixtures", "speed", "beats", "size", "spread", "order", "reverse",
-    "colors", "palettes", "hold", "mode", "seed"); the rest stay as they
+    "colors", "palettes", "hold", "mode", "seed", "width"); the rest stay as they
     are. "speed" is replaced whole. {"reshuffle": true} gives a random-mode
     colour cycle a new seed: a new order and pace for every fixture."""
     data = _load_effects()

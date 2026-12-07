@@ -3371,6 +3371,7 @@
                         <label class="field-label">Type<select id="fxType" class="field-input" data-swatch="colour" aria-label="Effect type" onchange="fxTypeChanged(true)">
                             <option value="dimmer_wave" data-swatch-unit="level">Dimmer wave</option>
                             <option value="dimmer_pulse" data-swatch-unit="level">Dimmer pulse</option>
+                            <option value="waterfall" data-swatch-unit="level">Waterfall</option>
                             <option value="rainbow">Rainbow</option>
                             <option value="two_color">Two-colour fade</option>
                             <option value="color_cycle">Colour cycle</option>
@@ -3386,6 +3387,7 @@
                         <label class="field-label fx-beat">BPM<input id="fxBpm" class="field-input" type="number" min="10" max="300" value="60"></label>
                         <label class="field-label fx-beat"><span id="fxBeatsLabel">Beats per cycle</span><input id="fxBeats" class="field-input" type="number" min="0.25" max="64" step="0.25" value="4"></label>
                         <label class="field-label fx-cycle" hidden>Hold at each colour <span id="fxHoldVal">0%</span><input id="fxHold" type="range" min="0" max="95" value="0" oninput="document.getElementById('fxHoldVal').textContent = this.value + '%'"></label>
+                        <label class="field-label fx-width" hidden>Band width <span id="fxWidthVal">35% of a cycle</span><input id="fxWidth" type="range" min="5" max="100" value="35" oninput="document.getElementById('fxWidthVal').textContent = this.value + '% of a cycle'"></label>
                         <label class="field-label fx-size">Size <span id="fxSizeVal">100%</span><input id="fxSize" type="range" min="0" max="100" value="100" oninput="document.getElementById('fxSizeVal').textContent = this.value + '%'"></label>
                         <label class="field-label fx-cycle" hidden>Each fixture<select id="fxCycleMode" class="field-input" onchange="fxCycleModeChanged()">
                             <option value="together">Together</option>
@@ -3396,6 +3398,10 @@
                         <label class="field-label">Order<select id="fxOrder" class="field-input">
                             <option value="stage">Stage plan, left to right</option>
                             <option value="fixtures">Fixture order</option>
+                        </select></label>
+                        <label class="field-label fx-dir">Direction<select id="fxReverse" class="field-input">
+                            <option value="">Forwards (left to right)</option>
+                            <option value="1">Backwards (right to left)</option>
                         </select></label>
                         <label class="field-label fx-colors" hidden>Colours<span class="fx-color-pair"><input id="fxColorA" type="color" value="#ff3000"><input id="fxColorB" type="color" value="#0040ff"></span></label>
                         <label class="field-label fx-cycle" hidden>Colours from<select id="fxCycleSource" class="field-input" onchange="fxTypeChanged()">
@@ -4743,6 +4749,7 @@
             document.querySelector('.fx-time').hidden = !timed;
             document.querySelectorAll('.fx-beat').forEach(el => { el.hidden = timed; });
             document.querySelector('.fx-size').hidden = cycle;
+            document.querySelector('.fx-width').hidden = type !== 'waterfall';
             document.getElementById('fxBeatsLabel').textContent = cycle ? 'Beats per colour' : 'Beats per cycle';
             const fromPalettes = document.getElementById('fxCycleSource').value === 'palettes';
             document.getElementById('fxCycleColors').hidden = fromPalettes;
@@ -4775,6 +4782,7 @@
             const colors = {
                 dimmer_wave: ['#ffffff', '#b4b4b4', '#6e6e6e', '#3c3c3c'],
                 dimmer_pulse: ['#ffffff', '#3c3c3c'],
+                waterfall: ['#3c3c3c', '#ffffff', '#b4b4b4', '#3c3c3c'],
                 rainbow: FX_TYPE_RAINBOW,
                 two_color: [val('fxColorA'), val('fxColorB')],
                 color_cycle: cycle,
@@ -4867,6 +4875,8 @@
             swatchPickerRefresh(document.getElementById('fxGroup'));
             set('fxSpeedMode', e.speed.mode); set('fxBpm', e.speed.bpm); set('fxBeats', e.beats);
             set('fxSize', Math.round(e.size * 100)); set('fxSpread', Math.round(e.spread * 100)); set('fxOrder', e.order);
+            set('fxReverse', e.reverse ? '1' : ''); set('fxWidth', Math.round((e.width || 0.35) * 100));
+            document.getElementById('fxWidth').dispatchEvent(new Event('input'));
             if (e.type === 'two_color' && e.colors && e.colors.length === 2) { set('fxColorA', e.colors[0]); set('fxColorB', e.colors[1]); }
             if (e.type === 'color_cycle') {
                 const secs = e.speed.seconds || 30;
@@ -4911,7 +4921,9 @@
                 size: (+document.getElementById('fxSize').value) / 100,
                 spread: (+document.getElementById('fxSpread').value) / 100,
                 order: document.getElementById('fxOrder').value,
+                reverse: !!document.getElementById('fxReverse').value,
             };
+            if (type === 'waterfall') body.width = (+document.getElementById('fxWidth').value) / 100;
             if (group) body.groups = [group];
             if (type === 'two_color') body.colors = [document.getElementById('fxColorA').value, document.getElementById('fxColorB').value];
             if (type === 'color_cycle') {
