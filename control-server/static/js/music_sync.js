@@ -7,12 +7,18 @@
  * <audio> element's state, asks plan() what to do, and does it. The lights
  * are the reference: the song follows them, never the other way round.
  *
- * Drift policy:
- *   - within DEAD_MS: play at normal speed;
- *   - up to SEEK_MS: nudge playbackRate (at most ±MAX_NUDGE) so the song
- *     catches up or waits without an audible jump;
- *   - beyond SEEK_MS: seek, but not again within SEEK_SETTLE_MS (a seek
- *     takes a moment to land, and re-seeking meanwhile stutters).
+ * The song always plays at normal speed. Changing playbackRate makes the
+ * browser time-stretch the audio, which crunches and warbles on music, and
+ * the two clocks don't need it: both run in real time, so they only drift
+ * apart by measurement noise (poll timing, the element's coarse
+ * currentTime) or a real event (a jump, a stall while buffering). Noise is
+ * ignored; a real gap beyond SEEK_MS gets one seek, and no second one
+ * within SEEK_SETTLE_MS (a seek takes a moment to land, and re-seeking
+ * meanwhile stutters).
+ *
+ * keepAnchor() is the other half: a status poll only moves the lights'
+ * clock when it disagrees with the running estimate by more than
+ * REANCHOR_MS, so the estimate doesn't jitter by a poll's latency.
  *
  * Loaded by templates/index.html as window.MusicSync, and by
  * tests/js/music_sync.test.js under node (module.exports).
@@ -24,10 +30,9 @@
 })(typeof self !== 'undefined' ? self : this, function () {
     'use strict';
 
-    const DEAD_MS = 40;
     const SEEK_MS = 300;
-    const MAX_NUDGE = 0.05;
     const SEEK_SETTLE_MS = 800;
+    const REANCHOR_MS = 150;
 
     /**
      * Where the song should start, in seconds, for lights at elapsedMs; null
@@ -41,12 +46,13 @@
         return elapsedMs / 1000;
     }
 
-    /** playbackRate to close a drift (audio minus lights, ms) inside the nudge band. */
-    function nudgeRate(driftMs) {
-        if (Math.abs(driftMs) <= DEAD_MS) return 1;
-        // Proportional to the drift, at the cap from 100 ms; inaudible on music.
-        const r = 1 - Math.max(-MAX_NUDGE, Math.min(MAX_NUDGE, driftMs / 2000));
-        return Math.round(r * 1000) / 1000;
+    /**
+     * True when a polled elapsed time agrees with the running estimate
+     * closely enough to keep the estimate (and its anchor) as it is.
+     */
+    function keepAnchor(estimateMs, polledMs) {
+        if (typeof estimateMs !== 'number' || typeof polledMs !== 'number') return false;
+        return Math.abs(polledMs - estimateMs) <= REANCHOR_MS;
     }
 
     /**
@@ -69,7 +75,7 @@
      *   'pause' stop the song (lights stopped/paused, past the end, toggle off);
      *   'play'  set currentTime = at (s), rate, and play;
      *   'seek'  set currentTime = at (s) while it keeps playing;
-     *   'rate'  set playbackRate = rate.
+     *   'rate'  set playbackRate = rate (only ever back to 1).
      */
     function plan(s) {
         if (s.other) return { action: 'none' };
@@ -80,12 +86,11 @@
         const at = startAt(s.lightsMs, s.durationMs);
         if (at == null) return stop();                       // the lights ran past the song
         if (!playing) return { action: 'play', at, rate: 1 };
+        if (s.rate !== 1) return { action: 'rate', rate: 1 };
         if (s.seeking || s.sinceSeekMs < SEEK_SETTLE_MS) return { action: 'none' };
-        const drift = s.audioMs - s.lightsMs;
-        if (Math.abs(drift) > SEEK_MS) return { action: 'seek', at, rate: 1 };
-        const rate = nudgeRate(drift);
-        return rate !== s.rate ? { action: 'rate', rate } : { action: 'none' };
+        if (Math.abs(s.audioMs - s.lightsMs) > SEEK_MS) return { action: 'seek', at, rate: 1 };
+        return { action: 'none' };
     }
 
-    return { plan, startAt, nudgeRate, DEAD_MS, SEEK_MS, MAX_NUDGE, SEEK_SETTLE_MS };
+    return { plan, startAt, keepAnchor, SEEK_MS, SEEK_SETTLE_MS, REANCHOR_MS };
 });
