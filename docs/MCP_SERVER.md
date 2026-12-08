@@ -45,7 +45,7 @@ English and re-running it through another LLM would be wasted latency.
 
 ## Tool Catalog
 
-All 95 tools are defined in [mcp-server/server.py](../mcp-server/server.py).
+All 99 tools are defined in [mcp-server/server.py](../mcp-server/server.py).
 
 ### The in-app Chat agent uses this catalog (#201)
 
@@ -59,7 +59,7 @@ tools Chat gets is a setting: Settings → **Chat tools**, or
 | Preset | What Chat can use |
 |---|---|
 | **Operator** (default) | Read anything; run scenes, cue lists, cue stacks, chases, effects, palettes, audio; pre-show check and snapshot saving. No deletes, no create/update of show structure, no workspace switching, no raw DMX. |
-| **Show builder** | All 95 tools. |
+| **Show builder** | All 99 tools. |
 | **Custom** | Per-section and per-tool choices. A tool with no saved choice follows its operator-safe flag. |
 
 `PUT /api/chat/tools` takes `{"preset": "operator" | "builder" | "custom",
@@ -115,6 +115,9 @@ and spaces in a name are safe.
 | `color_temperature` | Set Kelvin white balance (1800K–10000K), role-aware per fixture type |
 | `palette`           | Assign different colors / Kelvin values to different groups in one call |
 | `strobe`            | Strobe targeted fixtures at a given Hz rate (0-20Hz, or "off") |
+| `flash`             | Flash groups, fixtures or a palette on top of the look for `seconds` (default 1; 0 holds it) |
+| `release_flash`     | Let go of a held flash by hold id or key, or every flash      |
+| `list_flashes`      | The flashes held now, however they were pressed               |
 | `fade`              | Fade brightness to target over N seconds                      |
 | `generate_scene`    | AI-synthesize a scene from a description and apply live, or with `apply=False` return its XML and levels without touching the rig |
 | `set_channel`       | Direct DMX channel write (power-user escape hatch)            |
@@ -237,6 +240,7 @@ Effects (#146) run on top of the look. See [EFFECTS.md](EFFECTS.md).
 | `update_effect`  | Change only the settings passed; a running effect picks it up at once |
 | `reshuffle_effect` | New random order and pace for each fixture of a random colour cycle |
 | `tap_tempo`      | Tap on the beat; effects set to tap tempo follow it            |
+| `set_effect_speed` | Every effect at ¼×, ½×, 1×, 2× or 4× its own speed (not saved) |
 | `start_effect`   | Start (or restart) one                                         |
 | `stop_effect`    | Stop one, or all when none is named                            |
 | `delete_effect`  | Delete (stops it first)                                        |
@@ -335,6 +339,7 @@ Env vars (set in `/home/<user>/mcp-server/.env`, loaded by the systemd unit):
 | `LIGHTS_PASSWORD`  | _(unset)_               | When set, `/mcp` requires `Authorization: Bearer <LIGHTS_PASSWORD>`, and the server sends the same header to Flask. Must match the control server's value |
 | `MCP_BEARER_TOKEN` | _(unset)_               | Fallback `/mcp` token for older installs without `LIGHTS_PASSWORD`; not sent to Flask |
 | `MCP_HTTP_TIMEOUT` | `30`                    | Seconds for upstream Flask calls              |
+| `LIGHTS_ALLOWED_HOSTS` | _(unset)_           | Extra host names `/mcp` answers to, comma-separated; `*` turns the check off. `PI_HOST`, `PI_HOSTNAME` and `TAILSCALE_HOST` are added too |
 
 ## Client Wiring
 
@@ -395,6 +400,16 @@ or with the wrong token, get `401`. Unset `LIGHTS_PASSWORD` (and
 `MCP_BEARER_TOKEN`, kept as a fallback for older installs) means the endpoint
 stays open — LAN-only deployments don't need to opt in.
 
+In every mode, password or not, the server answers only to local-network
+host names, by the same rule as the control server: IP addresses,
+`localhost`, names without a dot, names ending in `.local`, `.lan`,
+`.home`, `.home.arpa`, `.internal`, `.localdomain` or `.ts.net`, and the
+names in `LIGHTS_ALLOWED_HOSTS`, `PI_HOST`, `PI_HOSTNAME` and
+`TAILSCALE_HOST`. Any other `Host` gets `421` before the token is checked,
+which stops a web page pointing its own domain at the Pi (DNS rebinding).
+If clients reach `/mcp` through a public domain of your own, add it to
+`LIGHTS_ALLOWED_HOSTS` in `~/mcp-server/.env`.
+
 The same password also protects the control server, which gates every
 `/api` route once it's set. The MCP server has no browser session, so it
 sends `Authorization: Bearer <LIGHTS_PASSWORD>` on every call to Flask, and
@@ -407,8 +422,9 @@ MCP server, which also connects from 127.0.0.1. Two things follow:
 
 - **Set the same `LIGHTS_PASSWORD` in both `.env` files**
   (`~/control-server/.env` and `~/mcp-server/.env`), then restart both
-  services. If the control server has a password and the MCP server
-  doesn't, every tool returns `success: false` with `status_code: 401`.
+  services; `./lightsctl.sh set-password` does all of that. If the
+  control server has a password and the MCP server doesn't, every tool
+  returns `success: false` with `status_code: 401`.
 - `MCP_BEARER_TOKEN` only guards `/mcp`. It is never sent to the control
   server, so it can't stand in for `LIGHTS_PASSWORD` there.
 

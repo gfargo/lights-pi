@@ -171,6 +171,7 @@ Natural Language Control:
   control-logs                show control server logs
   control-restart             restart control server
   env-sync [--force]          push local .env to Pi as .env.new (--force overwrites the Pi's .env)
+  set-password [--clear]      set the web/MCP login password on the Pi (prompts; --clear turns it off)
 
 MCP Server (LLM agent access):
   mcp-install [--force]       install MCP server (:5001/mcp; --force overwrites the Pi's .env)
@@ -1130,6 +1131,11 @@ function command_control_restart() {
 }
 
 # MCP Server commands
+function command_set_password() {
+  source "${SCRIPT_DIR}/scripts/lib/password.sh"
+  password_set "$@"
+}
+
 function command_mcp_install() {
   source "${SCRIPT_DIR}/scripts/lib/env_push.sh"
   parse_force_flag "$@"
@@ -1471,6 +1477,7 @@ case "$1" in
   mcp-logs) command_mcp_logs ;;
   mcp-restart) command_mcp_restart ;;
   env-sync) shift; command_env_sync "$@" ;;
+  set-password) shift; command_set_password "$@" ;;
   group-list) command_group_list ;;
   group-create) shift; command_group_create "$@" ;;
   group-delete) shift; command_group_delete "$@" ;;

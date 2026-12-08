@@ -69,6 +69,18 @@ class RecordingActions:
     def stack_release(self, ref):
         self.calls.append(("stack_release", ref))
 
+    def effects_speed(self, value):
+        self.calls.append(("effects_speed", value))
+
+    def flash_press(self, group, level=None):
+        self.calls.append(("flash_press", group, level))
+
+    def flash_release(self, group):
+        self.calls.append(("flash_release", group))
+
+    def flash_release_all(self):
+        self.calls.append(("flash_release_all",))
+
 
 # ---------------------------------------------------------------------------
 # dispatch_osc — routing
@@ -529,6 +541,51 @@ class TestEffectAddresses:
         assert dispatch_osc("/effects/stop", (0.0,), actions)["action"] == "release"
         assert actions.calls == [("effect_start", "front-wave"), ("effect_start", "front-wave"),
                                  ("effect_stop", "front-wave"), ("effect_stop", None)]
+
+
+class TestEffectSpeedAddress:
+    def test_speed(self):
+        actions = RecordingActions()
+        assert dispatch_osc("/effects/speed", (2.0,), actions)["action"] == "effects_speed"
+        dispatch_osc("/effects/speed", ("0.5",), actions)
+        assert actions.calls == [("effects_speed", 2.0), ("effects_speed", "0.5")]
+
+    @pytest.mark.parametrize("args", [(), (True,), (1.0, 2.0)])
+    def test_speed_needs_one_value(self, args):
+        actions = RecordingActions()
+        assert not dispatch_osc("/effects/speed", args, actions)["ok"]
+        assert actions.calls == []
+
+
+class TestFlashAddresses:
+    def test_press_and_release(self):
+        actions = RecordingActions()
+        assert dispatch_osc("/flash/front", (1.0,), actions)["action"] == "flash_press"
+        assert dispatch_osc("/flash/front", (0.0,), actions)["action"] == "flash_release"
+        assert actions.calls == [("flash_press", "front", 255), ("flash_release", "front")]
+
+    def test_no_argument_presses_at_full(self):
+        actions = RecordingActions()
+        dispatch_osc("/flash/front", (), actions)
+        assert actions.calls == [("flash_press", "front", None)]
+
+    def test_fader_value_sets_the_level(self):
+        actions = RecordingActions()
+        dispatch_osc("/flash/front", (0.5,), actions)
+        dispatch_osc("/flash/front", (128,), actions)
+        assert actions.calls == [("flash_press", "front", 128), ("flash_press", "front", 128)]
+
+    def test_bad_level_and_bad_address(self):
+        actions = RecordingActions()
+        assert dispatch_osc("/flash/front", (float("nan"),), actions)["error"] == "invalid flash level"
+        assert not dispatch_osc("/flash/front/extra", (1.0,), actions)["ok"]
+        assert actions.calls == []
+
+    def test_release_all(self):
+        actions = RecordingActions()
+        dispatch_osc("/flashes/release", (), actions)
+        assert dispatch_osc("/flashes/release", (0.0,), actions)["action"] == "release"
+        assert actions.calls == [("flash_release_all",)]
 
 
 class TestCueTransportAddresses:

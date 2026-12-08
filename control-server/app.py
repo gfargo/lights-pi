@@ -74,6 +74,7 @@ import dmx_discovery
 import effects
 import extensions
 import fixture_definitions
+import flash_layer
 import grand_master
 import integrity
 import look_copy
@@ -89,6 +90,7 @@ import probes
 import qlc_watchdog
 import rehearsal_marks
 import scene_gen
+import scene_templates
 import show_snapshot
 import show_state
 import stage_names
@@ -96,6 +98,7 @@ import system_checks
 import waveform
 from audio_engine import _engine as _audio_engine
 from audio_engine import bpm_to_interval_ms, device_label, input_device_present, parse_audio_settings
+from data_paths import data_dir, data_path
 from desktop_host import DesktopHost
 from event_bus import EventBus, format_sse, parse_filter
 from host import USB_SYSFS_ROOT, Host, MockHost, PiHost, basic_auth_headers, choose_host
@@ -174,8 +177,9 @@ _ALLOWED_ORIGINS = [
     "http://localhost:5000",
     "http://127.0.0.1:5000",
 ]
-# Allow Tailscale hostname (default to known tailnet, override via env)
-_ts_host = os.getenv("TAILSCALE_HOST", "riversway-lights.tailb82ead.ts.net")
+# Allow the Pi's Tailscale name when the install sets TAILSCALE_HOST. No
+# default: a default here would make every install trust one tailnet's name.
+_ts_host = os.getenv("TAILSCALE_HOST", "").strip()
 if _ts_host:
     _ALLOWED_ORIGINS.append(f"http://{_ts_host}")
     _ALLOWED_ORIGINS.append(f"http://{_ts_host}:5000")
@@ -199,9 +203,12 @@ socketio = SocketIO(app, cors_allowed_origins=_ALLOWED_ORIGINS, async_mode="even
 
 @socketio.on("connect")
 def _on_socket_connect():
-    """Reject the handshake if a password is configured and the session isn't
+    """Reject the handshake if it arrives under a Host name this server doesn't
+    answer to, or if a password is configured and the session isn't
     authenticated; otherwise send current audio engine state to the browser."""
-    if LIGHTS_PASSWORD is not None and not session.get("authed"):
+    if not _host_allowed(request.host, _EXTRA_ALLOWED_HOSTS):
+        return False
+    if LIGHTS_PASSWORD is not None and not _session_authed(session, _PASSWORD_TAG):
         return False
     socketio.emit("audio_state", _audio_engine.get_state())
 
@@ -327,6 +334,177 @@ def _is_auth_exempt(path: str) -> bool:
     return path in _AUTH_EXEMPT_PATHS or path.startswith("/static/")
 
 
+# 6. Host names the server answers to (DNS rebinding). A hostile web page can
+# point its own domain at the Pi's LAN address and then talk to the Pi as if
+# it were same-origin, so a request whose Host isn't a local-network name is
+# refused. Names that can't be registered in public DNS are always fine: IP
+# literals, single-label names ("lights"), and the private-use suffixes below
+# (Tailscale's ts.net names only resolve inside a tailnet). Anything else
+# (a public domain pointed at the Pi) goes in LIGHTS_ALLOWED_HOSTS; "*" turns
+# the check off.
+_LOCAL_HOST_SUFFIXES = (
+    ".local", ".localhost", ".lan", ".home", ".home.arpa", ".internal",
+    ".localdomain", ".intranet", ".corp", ".ts.net",
+)
+
+
+def _split_host(host: str | None) -> tuple[str, str]:
+    """'name:port' / '[v6]:port' / 'name' -> (lowercase name, port or '')."""
+    host = (host or "").strip().lower()
+    if host.startswith("["):
+        name, _, rest = host[1:].partition("]")
+        return name, rest[1:] if rest.startswith(":") else ""
+    if host.count(":") > 1:  # bare IPv6 without brackets
+        return host, ""
+    name, _, port = host.partition(":")
+    return name, port
+
+
+def _parse_allowed_hosts(*values: str | None) -> frozenset:
+    """Comma- or space-separated host names from env values, without ports."""
+    out = set()
+    for value in values:
+        for item in re.split(r"[,\s]+", value or ""):
+            if item.strip():
+                out.add(item.strip() if item.strip() == "*" else _split_host(item)[0].rstrip("."))
+    return frozenset(out)
+
+
+def _host_allowed(host_header: str | None, extra: frozenset = frozenset()) -> bool:
+    """Whether a request's Host header names this server on the local network.
+    Pure: *extra* holds names the install added (LIGHTS_ALLOWED_HOSTS, PI_HOST,
+    TAILSCALE_HOST, PI_HOSTNAME); "*" in it allows everything."""
+    if "*" in extra:
+        return True
+    name = _split_host(host_header)[0].rstrip(".")
+    if not name:
+        return False
+    if name in extra or name == "localhost" or "." not in name:
+        return True
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    return name.endswith(_LOCAL_HOST_SUFFIXES)
+
+
+_EXTRA_ALLOWED_HOSTS = _parse_allowed_hosts(
+    os.getenv("LIGHTS_ALLOWED_HOSTS"), os.getenv("PI_HOST"), os.getenv("TAILSCALE_HOST"),
+    os.getenv("PI_HOSTNAME"),
+)
+
+# 7. Cross-site writes (CSRF). In open mode there's no cookie to protect, so
+# any web page opened on the venue's network could POST to the Pi: a plain
+# form post to /api/blackout carries no JSON, and handlers that read
+# get_json(silent=True) treat it as an empty body. CORS only stops the page
+# reading the answer. Browsers send Origin on cross-origin writes, so a write
+# whose Origin is neither this server nor a configured origin is refused.
+# Programs (the MCP server, curl, scripts) send no Origin and are unaffected.
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _origin_netloc(origin: str) -> str | None:
+    """'https://name:5443' -> 'name:5443'; None for "null" or anything unparseable."""
+    try:
+        parts = urllib.parse.urlsplit(origin.strip().lower())
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return None
+    return parts.netloc
+
+
+def _same_netloc(a: str | None, b: str | None) -> bool:
+    """Compare two host[:port] values, ignoring case and default ports."""
+    if not a or not b:
+        return False
+    def norm(v):
+        name, port = _split_host(v)
+        name = name.rstrip(".")
+        host = f"[{name}]" if ":" in name else name
+        return host if port in ("", "80", "443") else f"{host}:{port}"
+    return norm(a) == norm(b)
+
+
+def _write_origin_allowed(method: str, origin: str | None, sec_fetch_site: str | None,
+                          host: str | None, forwarded_host: str | None,
+                          from_loopback: bool, allowed_origins) -> bool:
+    """Whether a request may change state. Pure.
+
+    Reads (GET/HEAD/OPTIONS) always may. A write is refused when the browser
+    says it's cross-site (Sec-Fetch-Site), or when it carries an Origin that
+    is neither in *allowed_origins* nor the host the request was sent to. A
+    local reverse proxy (tailscale serve, nginx) may rewrite Host, so for
+    loopback peers the last X-Forwarded-Host counts as the host too."""
+    if (method or "").upper() in _SAFE_METHODS:
+        return True
+    if (sec_fetch_site or "").strip().lower() == "cross-site":
+        return False
+    if origin is None:
+        return True
+    if origin.strip() in allowed_origins:
+        return True
+    netloc = _origin_netloc(origin)
+    if netloc is None:  # "null" (sandboxed frames, file://) or garbage
+        return False
+    if _same_netloc(netloc, host):
+        return True
+    if from_loopback and forwarded_host:
+        return _same_netloc(netloc, forwarded_host.split(",")[-1].strip())
+    return False
+
+
+def _is_loopback(addr: str | None) -> bool:
+    try:
+        return ipaddress.ip_address((addr or "").strip()).is_loopback
+    except ValueError:
+        return False
+
+
+@app.before_request
+def _guard_host_and_origin():
+    """Runs before auth, in open mode too: refuse unknown Host names (DNS
+    rebinding) and cross-site writes (CSRF)."""
+    if not _host_allowed(request.host, _EXTRA_ALLOWED_HOSTS):
+        log.warning("host_refused", host=request.host, path=request.path)
+        return (f"This Lights server doesn't answer to '{request.host}'. If that name is "
+                "yours, add it to LIGHTS_ALLOWED_HOSTS in the server's .env.\n",
+                421, {"Content-Type": "text/plain; charset=utf-8"})
+    if not _write_origin_allowed(
+        request.method, request.headers.get("Origin"), request.headers.get("Sec-Fetch-Site"),
+        request.host, request.headers.get("X-Forwarded-Host"),
+        _is_loopback(request.remote_addr), _ALLOWED_ORIGINS,
+    ):
+        log.warning("cross_site_write_refused", origin=request.headers.get("Origin"),
+                    path=request.path)
+        return jsonify({"error": "cross-site request refused"}), 403
+    return None
+
+
+# 8. Sessions end when the password changes. The cookie is signed, not
+# encrypted, so it holds a keyed tag of the password rather than a plain hash:
+# someone holding a cookie but not FLASK_SECRET_KEY can't guess the password
+# from it offline.
+def _password_tag(password: str | None, secret: str | bytes) -> str | None:
+    """Pure. None in open mode."""
+    if not password:
+        return None
+    key = secret.encode("utf-8") if isinstance(secret, str) else secret
+    return hmac.new(key, b"lights-pi-session:" + password.encode("utf-8"),
+                    "sha256").hexdigest()[:32]
+
+
+def _session_authed(sess, tag: str | None) -> bool:
+    """Whether *sess* was signed in under the current password. Pure."""
+    if not sess.get("authed") or not tag:
+        return False
+    return hmac.compare_digest(str(sess.get("pw") or ""), tag)
+
+
+_PASSWORD_TAG = _password_tag(LIGHTS_PASSWORD, app.config["SECRET_KEY"])
+
+
 # WSGI environ key set only by _call_self's test client. An HTTP request can't
 # put a key into the environ (headers arrive as HTTP_*), so outside callers
 # can't claim it.
@@ -355,7 +533,7 @@ def _require_auth():
     Wrong bearer tokens count toward the login form's per-IP lockout."""
     if LIGHTS_PASSWORD is None:
         return None
-    if _is_auth_exempt(request.path) or session.get("authed"):
+    if _is_auth_exempt(request.path) or _session_authed(session, _PASSWORD_TAG):
         return None
     auth_header = request.headers.get("Authorization")
     if auth_header and auth_header.strip().lower().startswith("bearer"):
@@ -521,10 +699,11 @@ OUTPUT_PREVIEW = OUTPUT["mode"] == output_patch.PREVIEW
 if OUTPUT_PREVIEW:
     print("⚠  Preview mode — DMX output is off")
 
-# Default to ~/.qlcplus/default.qxw, but can be overridden via env var.
+# Default to default.qxw in the data directory (LIGHTS_DATA_DIR, else
+# ~/.qlcplus); QLC_WORKSPACE overrides it.
 # In mock mode, fall back to a scratch copy of the bundled sample workspace when no
 # real one exists — writes must never land on the git-tracked fixture (see #66).
-_default_ws = Path.home() / ".qlcplus" / "default.qxw"
+_default_ws = data_path("default.qxw")
 if MOCK_DMX and not _default_ws.exists() and not os.getenv("QLC_WORKSPACE"):
     _fixture_ws = Path(__file__).parent / "tests" / "fixtures" / "sample.qxw"
     # Namespaced by uid so concurrent MOCK_DMX sessions from different users on a
@@ -552,25 +731,25 @@ if MOCK_DMX and not _default_ws.exists() and not os.getenv("QLC_WORKSPACE"):
 else:
     WORKSPACE_PATH = Path(os.getenv("QLC_WORKSPACE", str(_default_ws)))
 
-WORKSPACE_DIR = WORKSPACE_PATH.parent  # ~/.qlcplus/
+WORKSPACE_DIR = WORKSPACE_PATH.parent  # the data directory, unless QLC_WORKSPACE says otherwise
 _WORKSPACE_POINTER = WORKSPACE_DIR / "current_workspace"  # stores active workspace stem
 GROUPS_FILE = WORKSPACE_DIR / "fixture_groups.json"
 CUE_LISTS_FILE = WORKSPACE_DIR / "cue_lists.json"
 REHEARSAL_MARKS_FILE = WORKSPACE_DIR / "rehearsal_marks.json"
-AUDIO_CHASES_FILE = Path.home() / ".qlcplus" / "audio_chases.json"
-AUDIO_SETTINGS_FILE = Path.home() / ".qlcplus" / "audio.json"
-CUE_AUDIO_DIR = Path.home() / ".qlcplus" / "audio"
-STAGE_LAYOUT_FILE = Path.home() / ".qlcplus" / "stage_layout.json"
-GRAND_MASTER_FILE = Path.home() / ".qlcplus" / "grand_master.json"
-MIDI_MAPPINGS_FILE = Path.home() / ".qlcplus" / "midi_mappings.json"
+AUDIO_CHASES_FILE = data_path("audio_chases.json")
+AUDIO_SETTINGS_FILE = data_path("audio.json")
+CUE_AUDIO_DIR = data_path("audio")
+STAGE_LAYOUT_FILE = data_path("stage_layout.json")
+GRAND_MASTER_FILE = data_path("grand_master.json")
+MIDI_MAPPINGS_FILE = data_path("midi_mappings.json")
 
 # Registry of audio-BPM-driven chases currently running.
 # Shape: { chase_key: { 'task': concurrent.futures.Future, 'react_to': str } }
 _active_audio_chases: dict[str, dict] = {}
 _active_audio_chases_lock = threading.Lock()
 
-RF_SETTINGS_FILE = Path.home() / ".qlcplus" / "rf_settings.json"
-CHAT_DB_PATH = Path(os.getenv("CHAT_DB_PATH", str(Path.home() / ".qlcplus" / "chat_history.db")))
+RF_SETTINGS_FILE = data_path("rf_settings.json")
+CHAT_DB_PATH = Path(os.getenv("CHAT_DB_PATH", str(data_path("chat_history.db"))))
 CHAT_SUMMARIZE_EVERY = int(os.getenv("CHAT_SUMMARIZE_EVERY", "20"))
 
 # Serializes every workspace read-modify-write cycle (scene/chase saves, tempo
@@ -650,9 +829,9 @@ def _parse_failover_chain(raw: str, default_provider: str) -> list:
     return seen if seen else ([default_provider] if default_provider in _VALID else [])
 
 
-AI_MODELS_FILE = Path.home() / ".qlcplus" / "ai_models.json"
+AI_MODELS_FILE = data_path("ai_models.json")
 # The order AI providers are tried in, when extensions add some (Settings → AI models).
-AI_CHAIN_FILE = Path.home() / ".qlcplus" / "ai_chain.json"
+AI_CHAIN_FILE = data_path("ai_chain.json")
 
 
 def _load_ai_models() -> dict:
@@ -706,6 +885,9 @@ def _breaker_record_success(state: dict, provider: str) -> None:
 
 
 SERVICE_NAME = os.getenv("SERVICE", "qlcplus-web.service")
+
+# A LIGHTS_DATA_DIR that doesn't exist yet is made here, before anything saves.
+data_dir().mkdir(parents=True, exist_ok=True)
 
 # Initialise the chat history database on startup (idempotent).
 chat_store.init_db(CHAT_DB_PATH)
@@ -1299,7 +1481,15 @@ async def _qlc_reader(ws):
 
 
 async def _qlc_send_commands(commands):
-    """Send one or more raw QLC+ commands over the persistent WebSocket."""
+    """Send one or more raw QLC+ commands over the persistent WebSocket.
+    Channel writes pass through the flash layer on the way (flash_layer.py),
+    so a held flash stays on top of whatever wrote them."""
+    await _qlc_send_raw(_flash.filter_commands(commands))
+
+
+async def _qlc_send_raw(commands):
+    """Send commands exactly as given: only for frames the flash layer
+    already worked out (a press or a release)."""
     global _last_dmx_write_ts
     if MOCK_DMX:
         _mock_dmx.apply_commands(commands)
@@ -1774,6 +1964,42 @@ def _validate_qxw(path: Path) -> bool:
         return False
 
 
+def _workspace_missing_fixtures(workspace: bytes, also_present=()) -> list[dict]:
+    """Fixtures in *workspace* that QLC+ has no definition (or mode) for.
+
+    Headless QLC+ that hits one waits on a load-error dialog and never opens
+    its web port (see fixture_definitions.missing_definitions). Checked only
+    where QLC+'s fixture library is installed; elsewhere nothing can be told.
+    A definition saved beside the workspace as Manufacturer-Model.qxf counts,
+    as QLC+ looks there too.
+    """
+    if not fixture_definitions.SYSTEM_FIXTURE_DIR.is_dir():
+        return []
+    missing = fixture_definitions.missing_definitions(workspace, also_present=also_present)
+    if missing:
+        # A definition added since the index was built (fixture editor, a copy).
+        fixture_definitions.reload_definitions()
+        missing = fixture_definitions.missing_definitions(workspace, also_present=also_present)
+
+    def beside_workspace(m: dict) -> bool:
+        name = f"{m['manufacturer'].replace(' ', '-')}-{m['model'].replace(' ', '-')}.qxf"
+        return m["problem"] == "definition" and (WORKSPACE_DIR / name).is_file()
+
+    return [m for m in missing if not beside_workspace(m)]
+
+
+def _missing_fixtures_response(missing: list[dict], action: str):
+    """409 for a switch or restore that would leave QLC+ stuck at start-up.
+    The API takes {"force": true} to go ahead anyway; the UI doesn't offer it."""
+    return jsonify({
+        "success": False,
+        "error": (f"{fixture_definitions.describe_missing(missing)}. {action} would leave QLC+ "
+                  "stuck at start-up. Add the definition (Fixture editor, or a .qxf in "
+                  "~/.qlcplus/fixtures) and try again."),
+        "missing_fixtures": missing,
+    }), 409
+
+
 def _groups_file() -> Path:
     """Return per-workspace fixture-groups path, falling back to global file."""
     active = _active_workspace_name()
@@ -2070,7 +2296,7 @@ def get_current_channel_values(max_ch=None):
 #     read); a failed/empty QLC+ fetch is retried, never treated as dark.
 # ----------------------------------------------------------------------------
 
-LAST_LOOK_FILE = Path.home() / ".qlcplus" / "last_look.json"
+LAST_LOOK_FILE = data_path("last_look.json")
 BOOT_RESTORE_ENABLED = os.getenv("BOOT_RESTORE", "1").lower() not in ("0", "false", "no")
 BOOT_RESTORE_MAX_UPTIME_S = 600
 LAST_LOOK_SAVE_INTERVAL_S = 10
@@ -3341,13 +3567,13 @@ async def _send_if_flash_current(commands, gen) -> bool:
     if MOCK_DMX:
         if _flash_strobe["gen"] != gen:
             return False
-        _mock_dmx.apply_commands(commands)
+        _mock_dmx.apply_commands(_flash.filter_commands(commands))
         return True
     ws = await _ensure_qlc_ws()
     async with _qlc_ws_lock:
         if _flash_strobe["gen"] != gen:
             return False
-        for command in commands:
+        for command in _flash.filter_commands(commands):
             await ws.send(command)
     return True
 
@@ -3422,6 +3648,287 @@ def _note_flash_strobe_base(channel_values) -> None:
             continue
         if ch in levels:
             levels[ch] = max(0, min(255, int(val)))
+
+
+# ----------------------------------------------------------------------------
+# Momentary flash: hold a group (or a palette) until released (flash_layer.py)
+# ----------------------------------------------------------------------------
+#
+# Every channel write passes through _flash on the QLC+ loop thread
+# (_qlc_send_commands), and press and release run there too, so the layer is
+# only ever touched on that one thread and needs no lock. The hub asks
+# through _qlc_run and gets back plain data.
+
+_flash = flash_layer.FlashLayer()
+FLASH_OWNER_API = "api"
+FLASH_OWNER_OSC = "osc"
+FLASH_OWNER_MIDI = "midi"
+
+
+def _flash_intensity_channels(fixtures) -> list:
+    """The channels a flash raises on *fixtures*: each one's dimmer, else its
+    brightness channels (the R, G and B of a plain RGB par)."""
+    out = []
+    for f in fixtures:
+        out.extend(_absolute_channel(f, o) for o in _strobe_flash_offsets(_fixture_roles(f)))
+    return out
+
+
+def _flash_plan(body) -> tuple[dict, set, str | None]:
+    """({channel: level}, LTP channels, error) for a flash request.
+
+    {"group": "Front"} or {"groups": [...]} or {"fixtures": [ids]}: their
+    intensity channels at "level" (default full, HTP). {"palette": ref}: the
+    palette's own levels (LTP, so a colour replaces the look's).
+    {"solo": true}: every other fixture's intensity is held at 0 as well."""
+    body = body if isinstance(body, dict) else {}
+    if body.get("palette") not in (None, ""):
+        found, _missing = _resolve_palettes([body["palette"]])
+        if not found:
+            return {}, set(), f"No palette {body['palette']!r}"
+        levels = {}
+        for ch, v in (found[0].get("values") or {}).items():
+            try:
+                levels[int(ch)] = max(0, min(255, int(v)))
+            except (TypeError, ValueError):
+                continue
+        if not levels:
+            return {}, set(), "That palette sets no channels"
+        return levels, set(levels), None
+    groups = body.get("groups")
+    if groups is None and body.get("group") not in (None, ""):
+        groups = [body["group"]]
+    if isinstance(groups, str):
+        groups = [groups]
+    ids = body.get("fixtures")
+    if not groups and not ids:
+        return {}, set(), "Name a group, fixtures or a palette to flash"
+    wanted = set()
+    if groups:
+        found_ids = _group_fixture_ids([str(g) for g in groups])
+        wanted |= {str(i) for i in (found_ids or ())}
+    if ids:
+        if not isinstance(ids, list):
+            return {}, set(), "fixtures must be a list of fixture ids"
+        wanted |= {str(i) for i in ids}
+    every = get_workspace_fixtures()
+    fixtures = [f for f in every if str(f["id"]) in wanted]
+    if not fixtures:
+        return {}, set(), "No fixtures in that group"
+    level = _parse_level(body.get("level"), default=255)
+    levels = {ch: level for ch in _flash_intensity_channels(fixtures)}
+    if not levels:
+        return {}, set(), "Those fixtures have no dimmer or brightness channel"
+    ltp = set()
+    if body.get("solo") is True:
+        for ch in _flash_intensity_channels([f for f in every if str(f["id"]) not in wanted]):
+            if ch not in levels:
+                levels[ch] = 0
+                ltp.add(ch)
+    return levels, ltp, None
+
+
+async def _flash_send_frame(frame: dict) -> None:
+    if frame:
+        await _qlc_send_raw(_channel_commands(sorted(frame.items())))
+
+
+async def _flash_press_async(levels, ltp, owner, key):
+    unknown = [ch for ch in levels if not _flash.known(ch)]
+    current = await _fetch_channel_values(max(unknown)) if unknown else {}
+    hold, frame = _flash.press(levels, ltp=ltp, owner=owner, key=key, current=current)
+    await _flash_send_frame(frame)
+    return hold, frame, _flash.holds()
+
+
+async def _flash_release_async(hold_id=None, owner=None, key=None, everything=False):
+    if everything:
+        frame = _flash.release_all()
+    elif hold_id is not None:
+        frame = _flash.release(hold_id)
+    else:
+        frame = _flash.release_where(owner=owner, key=key)
+    await _flash_send_frame(frame)
+    return frame, _flash.holds()
+
+
+async def _flash_holds_async():
+    return _flash.holds()
+
+
+async def _flash_drop_all_async():
+    return _flash.drop_all()
+
+
+def _flash_after(frame: dict, holds: list) -> None:
+    if frame:
+        _emit("channel_change", _channel_change_payload(_channel_commands(sorted(frame.items()))))
+    _emit("flash_state", {"holds": holds})
+
+
+def _flash_press(body, *, owner=FLASH_OWNER_API, key=None) -> dict:
+    """Press a flash from the hub. Returns {"success", "hold", ...}."""
+    levels, ltp, error = _flash_plan(body)
+    if error:
+        return {"success": False, "error": error}
+    if key is None and isinstance(body, dict) and body.get("key") not in (None, ""):
+        key = str(body["key"])
+    try:
+        hold, frame, holds = _qlc_run(_flash_press_async(levels, ltp, owner, key), timeout=5)
+    except Exception as e:
+        return {"success": False, "error": f"Couldn't reach QLC+: {type(e).__name__}"}
+    _flash_after(frame, holds)
+    return {"success": True, "hold": hold, "channels": len(levels), "holds": holds}
+
+
+def _flash_release(*, hold_id=None, owner=None, key=None, everything=False) -> dict:
+    try:
+        frame, holds = _qlc_run(_flash_release_async(hold_id, owner, key, everything), timeout=5)
+    except Exception as e:
+        return {"success": False, "error": f"Couldn't reach QLC+: {type(e).__name__}"}
+    _flash_after(frame, holds)
+    return {"success": True, "released_channels": len(frame), "holds": holds}
+
+
+def _flash_drop_all() -> None:
+    """A blackout: end every flash and restore nothing (it writes 0 itself)."""
+    try:
+        if _qlc_run(_flash_drop_all_async(), timeout=5):
+            _emit("flash_state", {"holds": []})
+    except Exception as e:
+        print(f"flash drop error: {type(e).__name__}: {e}")
+
+
+@app.route("/api/flash", methods=["GET"])
+def flash_holds():
+    """The flashes held now."""
+    try:
+        holds = _qlc_run(_flash_holds_async(), timeout=5)
+    except Exception as e:
+        return jsonify({"success": False, "error": f"Couldn't reach QLC+: {type(e).__name__}"}), 503
+    return jsonify({"success": True, "holds": holds})
+
+
+FLASH_MAX_SECONDS = 60
+
+
+def _flash_seconds(value) -> tuple[float | None, str | None]:
+    """(seconds, error) for a timed flash's "seconds". None or 0 is no timer."""
+    if value in (None, "", 0):
+        return None, None
+    try:
+        if isinstance(value, bool):
+            raise ValueError
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None, "seconds must be a number"
+    if not math.isfinite(seconds) or seconds < 0 or seconds > FLASH_MAX_SECONDS:
+        return None, f"seconds must be between 0 and {FLASH_MAX_SECONDS}"
+    return (seconds or None), None
+
+
+def _flash_later(seconds: float, fn) -> None:
+    """Run fn after *seconds* off the request (a green thread under eventlet)."""
+    def _run():
+        time.sleep(seconds)
+        fn()
+    threading.Thread(target=_run, daemon=True, name="flash-timer").start()
+
+
+@app.route("/api/flash", methods=["POST"])
+def flash_press():
+    """Hold a flash until it's released: {"group": "Front"} (or "groups",
+    or "fixtures": [ids]) with optional "level" (default full) and "solo",
+    or {"palette": "Red"}. Optional "key": pressing the same key again
+    replaces that flash. Optional "seconds" (up to 60) lets go of it by
+    itself after that long. Returns the hold id to release."""
+    body = request.get_json(silent=True)
+    seconds, error = _flash_seconds(body.get("seconds") if isinstance(body, dict) else None)
+    if error:
+        return jsonify({"success": False, "error": error}), 400
+    result = _flash_press(body)
+    if result["success"] and seconds:
+        hold = result["hold"]
+        _flash_later(seconds, lambda: _flash_release(hold_id=hold))
+        result["release_in"] = seconds
+    status = 200 if result["success"] else (503 if "QLC+" in result.get("error", "") else 400)
+    return jsonify(result), status
+
+
+@app.route("/api/flash/<int:hold_id>/release", methods=["POST"])
+def flash_release(hold_id):
+    """Let go of one flash: its channels go back to the look underneath."""
+    result = _flash_release(hold_id=hold_id)
+    return jsonify(result), 200 if result["success"] else 503
+
+
+@app.route("/api/flash/release", methods=["POST"])
+def flash_release_some():
+    """Let go of flashes: {"key": "..."} releases the API flashes with that
+    key; no body releases every flash, however it was pressed."""
+    body = request.get_json(silent=True) or {}
+    key = body.get("key") if isinstance(body, dict) else None
+    if key not in (None, ""):
+        result = _flash_release(owner=FLASH_OWNER_API, key=str(key))
+    else:
+        result = _flash_release(everything=True)
+    return jsonify(result), 200 if result["success"] else 503
+
+
+# Socket.IO: a page holding a flash (a busking surface) presses and releases
+# over its open connection, and every flash it holds is let go if the
+# connection drops, so a tablet that loses Wi-Fi can't leave a group stuck.
+
+_flash_sio_owners: set = set()   # connections that have pressed a flash (hub only)
+
+
+@socketio.on("flash_press")
+def _on_socket_flash_press(data):
+    data = data if isinstance(data, dict) else {}
+    key = data.get("key")
+    result = _flash_press(data, owner=f"sio:{request.sid}", key=None if key in (None, "") else str(key))
+    if result.get("success"):
+        _flash_sio_owners.add(request.sid)
+    return result
+
+
+@socketio.on("flash_release")
+def _on_socket_flash_release(data):
+    """{"hold": id} or {"key": ...} releases one of this connection's
+    flashes; an empty message releases all of them."""
+    data = data if isinstance(data, dict) else {}
+    owner = f"sio:{request.sid}"
+    if data.get("hold") is not None:
+        return _flash_release_own(owner, data["hold"])
+    key = data.get("key")
+    return _flash_release(owner=owner, key=None if key in (None, "") else str(key))
+
+
+def _flash_release_own(owner, hold_id) -> dict:
+    """Release *hold_id* only if *owner* holds it."""
+    try:
+        hold_id = int(hold_id)
+        holds = _qlc_run(_flash_holds_async(), timeout=5)
+    except (TypeError, ValueError):
+        return {"success": False, "error": "hold must be a flash id"}
+    except Exception as e:
+        return {"success": False, "error": f"Couldn't reach QLC+: {type(e).__name__}"}
+    if not any(h["id"] == hold_id and h["owner"] == owner for h in holds):
+        return {"success": False, "error": "Not a flash this connection holds"}
+    return _flash_release(hold_id=hold_id)
+
+
+@socketio.on("disconnect")
+def _on_socket_disconnect(*_args):
+    """Let go of every flash the closed connection was holding."""
+    sid = request.sid
+    if sid not in _flash_sio_owners:
+        return
+    _flash_sio_owners.discard(sid)
+    try:
+        _flash_release(owner=f"sio:{sid}")
+    except Exception as e:
+        print(f"flash release on disconnect: {type(e).__name__}: {e}")
 
 
 def apply_strobe_live(rate, intensity=None, target_groups=None):
@@ -3515,7 +4022,7 @@ async def _fade_brightness_async(channels, target_value, seconds, steps):
                 val = max(0, min(255, round(start + (target_value - start) * ratio)))
                 commands.append(f"CH|{channel}|{val}")
             async with _qlc_ws_lock:
-                for cmd in commands:
+                for cmd in _flash.filter_commands(commands):
                     await ws.send(cmd)
             if step < steps and seconds > 0:
                 await asyncio.sleep(seconds / steps)
@@ -3952,63 +4459,65 @@ Output: {"action": "activate_scene", "parameters": {"scene": "Red"},
         }
 
 
+def _run_lightsctl(command: str, env: str = "") -> dict:
+    """With QLC+'s files on another machine, lightsctl builds the scene and
+    deploys it over SSH (a workstation checkout only)."""
+    if not LIGHTSCTL.exists():
+        return {"success": False, "output": "", "error": f"No workspace at {WORKSPACE_PATH}"}
+    return execute_command(f"{env}{LIGHTSCTL} {command} --add-to-workspace")
+
+
+def _template_scene(template: str, group_name: str | None = None) -> dict:
+    """A built-in template over the workspace's fixtures (one group's when
+    named): {success, output, error, scene_xml}."""
+    fixture_ids = None
+    if group_name:
+        fixture_ids = _group_fixture_ids([group_name])
+        if not fixture_ids:
+            return {"success": False, "output": "", "error": f"Group '{group_name}' has no fixtures"}
+    try:
+        fixtures = scene_gen.inventory(WORKSPACE_PATH, keep_ids=fixture_ids)
+    except (OSError, ET.ParseError) as e:
+        return {"success": False, "output": "", "error": f"Could not read the workspace: {e}"}
+    return {"success": True, "output": f"Template '{template}'", "error": "",
+            "scene_xml": scene_templates.render(template, fixtures)}
+
+
 def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=False):
     """Execute the interpreted lighting action.
 
     *from_cue_list* is set when a running cue list fires the cue: fades then
     don't block, and a blackout cue doesn't pause the list that fired it.
 
-    When QLC+'s files are on this machine (HOST.is_local), generated scenes
-    are rendered to a temporary XML file and applied immediately through
-    QLC+ WebSocket channel updates. The workspace is not modified for
-    runtime commands.
+    When QLC+'s files are on this machine (HOST.is_local), scenes are built
+    here and applied immediately through QLC+ WebSocket channel updates. The
+    workspace is not modified for runtime commands.
 
     If target_groups is a non-empty list, the action is applied to each named
-    group in sequence using group-scene / group-template instead of the
-    global generate-scene command.
+    group in sequence.
     """
     action = action_data.get("action")
     params = action_data.get("parameters", {})
 
-    def _remote_scene_cmd(description, group_name=None):
-        """Not on the Pi: lightsctl builds the scene and deploys it. It must
-        not call back into this server, which is busy waiting for it."""
+    def _remote_scene(description, group_name=None):
+        """lightsctl must not call back into this server, which is busy
+        waiting for it."""
         safe_desc = description.replace("'", "'\\''")
         if group_name:
             safe_group = group_name.replace("'", "'\\''")
             command = f"group-scene '{safe_group}' '{safe_desc}'"
         else:
             command = f"generate-scene '{safe_desc}'"
-        return f"LIGHTS_SCENE_SERVER=off {LIGHTSCTL} {command} --add-to-workspace"
+        return _run_lightsctl(command, env="LIGHTS_SCENE_SERVER=off ")
 
-    def _temp_scene_file():
-        fh = tempfile.NamedTemporaryFile(prefix="qlc-scene-", suffix=".xml", delete=False)
-        path = fh.name
-        fh.close()
-        return Path(path)
-
-    # "apply": false (generate_scene only) builds the scene without sending
-    # it to the rig, for programming while someone is on stage.
+    # "apply": false builds the scene without sending it to the rig, for
+    # programming while someone is on stage.
     live = params.get("apply", True) not in (False, "false", "0", 0, "no")
+    here = HOST.is_local and WORKSPACE_PATH.exists()
 
-    def _generate_and_apply_live(cmd, scene_file, keep_ids=None):
-        if not live and not (HOST.is_local and WORKSPACE_PATH.exists()):
-            return {"success": False, "output": "",
-                    "error": "Generating without applying needs the control server running on the Pi."}
-        result = execute_command(cmd)
-        if not HOST.is_local or not WORKSPACE_PATH.exists():
-            return result
-        if not result["success"]:
-            scene_file.unlink(missing_ok=True)
-            return result
-        if not scene_file.exists() or not scene_file.read_text().strip():
-            result["success"] = False
-            result["error"] = "Scene file not created"
-            return result
-        try:
-            return _use_scene(result, scene_file.read_text(), keep_ids)
-        finally:
-            scene_file.unlink(missing_ok=True)
+    def _needs_the_pi(what):
+        return {"success": False, "output": "",
+                "error": f"{what} needs the control server running on the Pi."}
 
     def _use_scene(result, scene_xml_content, keep_ids=None):
         if keep_ids is not None:
@@ -4043,12 +4552,13 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
         if not made["success"]:
             if made.get("code") != scene_gen.NO_AI or group_name:
                 return failed(made["error"])
-            # No AI set up at all: lightsctl's offline mock generator.
-            scene_file = _temp_scene_file()
-            safe_desc = description.replace("'", "'\\''")
-            cmd = (f"{LIGHTSCTL} generate-scene '{safe_desc}' --mock"
-                   f" --workspace '{WORKSPACE_PATH}' --output '{scene_file}'")
-            return _generate_and_apply_live(cmd, scene_file, keep_ids=keep_ids)
+            # No AI set up at all: the offline mock.
+            try:
+                xml = scene_templates.mock_scene(description, style, fixtures)
+            except ValueError as e:
+                return failed(str(e))
+            note = "No AI is set up: offline mock scene"
+            return _use_scene({"success": True, "output": note, "error": ""}, xml, keep_ids)
         keep = keep_ids if keep_ids is not None else fixture_ids
         note = f"Scene generated by {made['provider']} ({made['model']})"
         result = _use_scene({"success": True, "output": note, "error": ""}, made["scene_xml"], keep)
@@ -4056,80 +4566,63 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
             result["provider_meta"] = made["provider_meta"]
         return result
 
+    def _apply_template(template, group_name=None, keep_ids=None):
+        result = _template_scene(template, group_name)
+        if not result["success"]:
+            return result
+        return _use_scene(result, result.pop("scene_xml"), keep_ids)
+
     # Fixtures picked on the Stage tab can't go through the per-group
     # generators, so generate for the whole rig and keep only the targets.
     _names, _picked = _split_targets(target_groups)
 
-    def _generate_for_picked(whole_rig_cmd):
-        if not HOST.is_local or not WORKSPACE_PATH.exists():
-            return {"success": False, "output": "",
-                    "error": "Targeting single fixtures needs the control server running on the Pi."}
-        scene_file = _temp_scene_file()
-        return _generate_and_apply_live(whole_rig_cmd(scene_file), scene_file,
-                                        keep_ids=_group_fixture_ids(target_groups))
-
     if action == "apply_template":
         template = params.get("template")
         # Validate template against known whitelist (audit item #5 — prevents shell injection)
-        VALID_TEMPLATES = {
-            "youtube-studio", "party", "ambient", "spotlight",
-            "work-light", "warm-white", "cool-white",
-        }
-        if not template or template not in VALID_TEMPLATES:
+        if not template or template not in scene_templates.TEMPLATES:
             return {
                 "success": False,
                 "output": "",
-                "error": f"Unknown template: {template}. Valid: {sorted(VALID_TEMPLATES)}",
+                "error": f"Unknown template: {template}. Valid: {sorted(scene_templates.TEMPLATES)}",
             }
         if _picked:
-            return _generate_for_picked(lambda f: (
-                f"{LIGHTSCTL} generate-from-template {template}"
-                f" --workspace '{WORKSPACE_PATH}' --output '{f}'"))
+            if not here:
+                return _needs_the_pi("Targeting single fixtures")
+            return _apply_template(template, keep_ids=_group_fixture_ids(target_groups))
         groups = target_groups if target_groups else []
         if groups:
             # Apply template to each selected group
+            if not here and not live:
+                return _needs_the_pi("Generating without applying")
             combined_output = ""
             for gname in groups:
-                safe_name = gname.replace("'", "'\\''")
-                scene_file = _temp_scene_file()
-                if HOST.is_local and WORKSPACE_PATH.exists():
-                    cmd = (f"{LIGHTSCTL} group-template '{safe_name}' {template}"
-                           f" --workspace '{WORKSPACE_PATH}'"
-                           f" --output '{scene_file}'")
+                if here:
+                    result = _apply_template(template, group_name=gname)
                 else:
-                    cmd = f"{LIGHTSCTL} group-template '{safe_name}' {template} --add-to-workspace"
-                result = _generate_and_apply_live(cmd, scene_file)
+                    safe_name = gname.replace("'", "'\\''")
+                    result = _run_lightsctl(f"group-template '{safe_name}' {template}")
                 combined_output += result.get("output", "") + "\n"
                 if not result["success"]:
                     return result
             return {"success": True, "output": combined_output.strip(), "error": ""}
-        elif HOST.is_local and WORKSPACE_PATH.exists():
-            scene_file = _temp_scene_file()
-            cmd = (f"{LIGHTSCTL} generate-from-template {template}"
-                   f" --workspace '{WORKSPACE_PATH}'"
-                   f" --output '{scene_file}'")
-            return _generate_and_apply_live(cmd, scene_file)
-        else:
-            cmd = f"{LIGHTSCTL} generate-from-template {template} --add-to-workspace"
-            return execute_command(cmd)
+        if here:
+            return _apply_template(template)
+        return _run_lightsctl(f"generate-from-template {template}")
 
     elif action == "generate_scene":
         description = params.get("description", "")
-        here = HOST.is_local and WORKSPACE_PATH.exists()
         if _picked:
             if not here:
-                return {"success": False, "output": "",
-                        "error": "Targeting single fixtures needs the control server running on the Pi."}
+                return _needs_the_pi("Targeting single fixtures")
             return _make_scene(description, keep_ids=_group_fixture_ids(target_groups))
         if not here and not live:
-            return {"success": False, "output": "",
-                    "error": "Generating without applying needs the control server running on the Pi."}
+            return _needs_the_pi("Generating without applying")
         groups = target_groups if target_groups else []
         if groups:
             combined_output, scenes, values = "", [], {}
             for gname in groups:
                 result = (_make_scene(description, group_name=gname) if here
-                          else execute_command(_remote_scene_cmd(description, gname)))
+                          else _remote_scene(description, gname))
                 combined_output += result.get("output", "") + "\n"
                 if not result["success"]:
                     return result
@@ -4144,7 +4637,7 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
             if values:
                 out["values"] = values
             return out
-        return _make_scene(description) if here else execute_command(_remote_scene_cmd(description))
+        return _make_scene(description) if here else _remote_scene(description)
 
     elif action == "adjust_brightness":
         value = params.get("value", "+50")
@@ -4329,11 +4822,20 @@ def login():
     if _verify_password(password, LIGHTS_PASSWORD):
         _LOGIN_ATTEMPTS.pop(ip, None)
         session["authed"] = True
+        session["pw"] = _PASSWORD_TAG
         session.permanent = bool(request.form.get("remember"))
         return redirect(nxt)
 
     _LOGIN_ATTEMPTS.setdefault(ip, []).append(now)
     return render_template("login.html", error="Incorrect password", next=nxt), 401
+
+
+@app.route("/api/auth/check", methods=["GET"])
+def auth_check():
+    """204 when this request may use the server (signed in, or open mode);
+    `_require_auth` answers 401 first otherwise. nginx's auth_request puts
+    QLC+'s web page at /qlc/ behind the same login with this."""
+    return "", 204
 
 
 @app.route("/logout", methods=["GET", "POST"])
@@ -5259,42 +5761,23 @@ def apply_group_template(group_name):
             return jsonify({"success": False, "error": "Template name required"}), 400
 
         # Validate template against known whitelist (audit item #5)
-        VALID_TEMPLATES = {
-            "youtube-studio", "party", "ambient", "spotlight",
-            "work-light", "warm-white", "cool-white",
-        }
-        if template not in VALID_TEMPLATES:
+        if template not in scene_templates.TEMPLATES:
             return jsonify({
                 "success": False,
-                "error": f"Unknown template: {template}. Valid: {sorted(VALID_TEMPLATES)}",
+                "error": f"Unknown template: {template}. Valid: {sorted(scene_templates.TEMPLATES)}",
             }), 400
 
-        safe_name = group_name.replace("'", "'\\''")
-        scene_file = tempfile.NamedTemporaryFile(prefix="qlc-group-template-", suffix=".xml", delete=False)
-        scene_path = Path(scene_file.name)
-        scene_file.close()
+        # If local, apply the template scene immediately with no QLC+ restart.
         if HOST.is_local and WORKSPACE_PATH.exists():
-            cmd = (f"{LIGHTSCTL} group-template '{safe_name}' {template}"
-                   f" --workspace '{WORKSPACE_PATH}'"
-                   f" --output '{scene_path}'")
-        else:
-            cmd = f"{LIGHTSCTL} group-template '{safe_name}' {template} --add-to-workspace"
-
-        result = execute_command(cmd)
-
-        # If local, apply the generated template scene immediately with no QLC+ restart.
-        if HOST.is_local and WORKSPACE_PATH.exists() and result["success"]:
-            if scene_path.exists() and scene_path.read_text().strip():
-                apply_result = apply_scene_xml_live(scene_path.read_text())
+            result = _template_scene(template, group_name)
+            if result["success"]:
+                apply_result = apply_scene_xml_live(result.pop("scene_xml"))
                 result["success"] = apply_result["success"]
-                result["output"] = (result.get("output", "") +
-                                    f"\n{apply_result['output']}").strip()
-                if not apply_result["success"]:
-                    result["error"] = apply_result["error"]
-            else:
-                result["success"] = False
-                result["error"] = "Scene file not created"
-        scene_path.unlink(missing_ok=True)
+                result["output"] = f"{result['output']}\n{apply_result['output']}".strip()
+                result["error"] = apply_result["error"]
+        else:
+            safe_name = group_name.replace("'", "'\\''")
+            result = _run_lightsctl(f"group-template '{safe_name}' {template}")
 
         success = result["success"]
         return jsonify({
@@ -6036,6 +6519,8 @@ def load_workspace(name):
 
     Copies <name>.qxw → default.qxw and autostart.qxw, updates the pointer
     file, busts the scene swatch cache, then attempts a QLC+ service restart.
+    Refuses (409, ``missing_fixtures``) a workspace using a fixture definition
+    QLC+ doesn't have, unless the body is {"force": true}.
     """
     if not HOST.is_local:
         return jsonify({"success": False, "error": "workspace ops require local mode"}), 503
@@ -6056,6 +6541,11 @@ def load_workspace(name):
     active = _active_workspace_name()
     if src.stem == active:
         return jsonify({"success": True, "message": "already active", "name": active}), 200
+
+    body = request.get_json(silent=True) or {}
+    missing = _workspace_missing_fixtures(src.read_bytes())
+    if missing and body.get("force") is not True:
+        return _missing_fixtures_response(missing, "Switching to it")
 
     # default.qxw is where the ACTIVE workspace is edited (scenes saved through the API, QLC+ saves),
     # so write it back to its named file before overwriting it, or edits made since the last
@@ -6166,6 +6656,8 @@ def import_workspace():
     shutil.move(str(tmp_path), dest)
     return jsonify({
         "success": True,
+        # Imported anyway: the definitions can be added before switching to it.
+        "missing_fixtures": _workspace_missing_fixtures(dest.read_bytes()),
         "name": dest.stem,
         "filename": safe,
         "path": str(dest),
@@ -6837,7 +7329,7 @@ async def _identify_fixture_async(fixture, duration=2.0, pulses=4):
     async def _send(value):
         commands = [f"CH|{ch}|{value}" for ch in abs_channels]
         async with _qlc_ws_lock:
-            for cmd in commands:
+            for cmd in _flash.filter_commands(commands):
                 await ws.send(cmd)
 
     try:
@@ -6849,7 +7341,7 @@ async def _identify_fixture_async(fixture, duration=2.0, pulses=4):
         # Restore previous values
         restore_commands = [f"CH|{ch}|{int(current.get(ch, 0))}" for ch in abs_channels]
         async with _qlc_ws_lock:
-            for cmd in restore_commands:
+            for cmd in _flash.filter_commands(restore_commands):
                 await ws.send(cmd)
         return True
     except Exception as e:
@@ -6925,6 +7417,7 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
         _look_cancel()
         _fade_gen += 1
         _flash_strobe_stop(restore=False)
+        _flash_drop_all()
         _stop_audio_react(restore=False)
         for chase_id in list(_tap_runners):
             _stop_tap_runner(chase_id, teardown=False)
@@ -6936,6 +7429,10 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
             for cl_id, entry in list(_active_cue_lists.items()):
                 if "clock" in entry and not entry["clock"]["paused"]:
                     _cue_list_transport(cl_id, "pause")
+    else:
+        # A group blackout lets go of held flashes first, so none of them
+        # keeps a blacked-out fixture lit.
+        _flash_release(everything=True)
 
     updates = []
     for fixture in fixtures:
@@ -7256,7 +7753,7 @@ async def _test_dmx_async(fixtures, duration=5.0):
 
     async def _send_frame(commands):
         async with _qlc_ws_lock:
-            for cmd in commands:
+            for cmd in _flash.filter_commands(commands):
                 await ws.send(cmd)
 
     # Map phase → role pattern for each fixture type
@@ -8127,7 +8624,7 @@ def _analyze_rf_channels(access_points: list[dict], transmitter: dict = None) ->
 # file. Runs as a plain threading.Thread with time.sleep — both green under
 # gunicorn's eventlet monkey-patching (same pattern as the last-look saver),
 # and execute_command's subprocess call is the same one the route makes.
-RF_HISTORY_FILE = Path.home() / ".qlcplus" / "rf_history.jsonl"
+RF_HISTORY_FILE = data_path("rf_history.jsonl")
 RF_HISTORY_INTERVAL_S = int(os.getenv("RF_HISTORY_INTERVAL_S", "900"))  # 0 disables
 RF_HISTORY_MAX_ENTRIES = 7 * 24 * 4  # a week at 15-minute spacing
 
@@ -10688,7 +11185,7 @@ PREVIEW_UNSIMULATED = {
     "audio_react": "follows the live microphone, so the preview can't show it",
     "audio_react_stop": "stops audio react, which the preview doesn't show",
     "generate_scene": "makes a new scene with the AI when it fires, so there's nothing to show yet",
-    "apply_template": "builds its scene with lightsctl when it fires, so there's nothing to show yet",
+    "apply_template": "builds its scene when it fires, so there's nothing to show yet",
 }
 PREVIEW_VIBRATE_NOTE = "; on the rig each hit flashes and vibrates as it fades"
 
@@ -12733,6 +13230,10 @@ _fx_base: dict = {}               # channel -> level underneath the running effe
 _fx_task = None
 _fx_taps: list = []
 _fx_tap_bpm: float | None = None
+# Every running effect at ½×, 2× and so on, for busking. Swapped whole; the
+# runner re-anchors to the beat when "gen" changes, so a change lands on a
+# beat instead of jumping mid-cycle.
+_fx_speed: dict = {"multiplier": 1.0, "gen": 0}
 
 
 def _load_effects() -> dict:
@@ -12856,6 +13357,7 @@ async def _run_effects_async() -> None:
     anchors: dict = {}   # eid → where its cycles count from on a beat clock
     last_t = time.time()
     resend_gen = _output_resend_gen
+    speed_gen = _fx_speed["gen"]
     write_fails = _WriteFailures("effects")
     try:
         while True:
@@ -12871,6 +13373,11 @@ async def _run_effects_async() -> None:
                 await asyncio.sleep(EFFECTS_IDLE_S)
                 continue
             dt, last_t = now - last_t, now
+            speed = _fx_speed
+            if speed["gen"] != speed_gen:
+                speed_gen = speed["gen"]
+                anchors.clear()
+            mult = speed["multiplier"]
             merged: dict = {}
             faded_out: list = []
             for eid, run in list(_fx_running.items()):
@@ -12879,14 +13386,14 @@ async def _run_effects_async() -> None:
                 if beat is not None:
                     # Locked to the beat: cycles count whole beats from the
                     # beat it started on, so pulses land on the music's beats.
-                    per = effects.beats_per_cycle(effect, run.get("steps", 1))
+                    per = effects.beats_per_cycle(effect, run.get("steps", 1)) / mult
                     if eid not in anchors:
                         anchors[eid] = effects.beat_anchor(beat, cycles.get(eid, 0.0), per)
                     cycles[eid] = effects.beat_cycles(beat, anchors[eid], per)
                 else:
                     anchors.pop(eid, None)
                     bpm = effects.bpm_for(effect, _fx_tap_bpm, _fx_audio_bpm())
-                    cycle_s = effects.cycle_seconds(effect, bpm, run.get("steps", 1))
+                    cycle_s = effects.cycle_seconds(effect, bpm, run.get("steps", 1)) / mult
                     cycles[eid] = effects.advance_seconds(cycles.get(eid, 0.0), dt, cycle_s)
                 frame = effects.frame(effect, run["plan"], _fx_base, cycles[eid])
                 if run.get("fade_ms"):
@@ -13080,6 +13587,7 @@ def _fx_state() -> dict:
                     for r in _fx_running.values()],
         "tap_bpm": _fx_tap_bpm,
         "audio_bpm": _fx_audio_bpm(),
+        "speed_multiplier": _fx_speed["multiplier"],
     }
 
 
@@ -13289,6 +13797,34 @@ def stop_all_effects():
     if err:
         return jsonify({"success": False, "error": err}), 400
     return jsonify({"success": True, "stopped": _fx_stop(None, fade_ms=fade_ms), **_fx_state()})
+
+
+def _fx_set_speed(value) -> float | None:
+    """Set every effect's speed multiplier; None if *value* isn't allowed."""
+    global _fx_speed
+    mult = effects.speed_multiplier(value)
+    if mult is None:
+        return None
+    if mult != _fx_speed["multiplier"]:
+        _fx_speed = {"multiplier": mult, "gen": _fx_speed["gen"] + 1}
+        _emit("effects_speed", {"multiplier": mult})
+    return mult
+
+
+@app.route("/api/effects/speed", methods=["GET", "POST"])
+def effects_speed():
+    """Every running effect at a multiple of its speed: {"multiplier": 2}
+    for double time, 0.5 for half. One of 0.25, 0.5, 1, 2 or 4."""
+    if request.method == "GET":
+        return jsonify({"success": True, "multiplier": _fx_speed["multiplier"],
+                        "allowed": list(effects.SPEED_MULTIPLIERS)})
+    body = request.get_json(silent=True) or {}
+    value = body.get("multiplier") if isinstance(body, dict) else None
+    mult = _fx_set_speed(value)
+    if mult is None:
+        allowed = ", ".join(f"{m:g}" for m in effects.SPEED_MULTIPLIERS)
+        return jsonify({"success": False, "error": f"multiplier must be one of {allowed}"}), 400
+    return jsonify({"success": True, "multiplier": mult, **_fx_state()})
 
 
 @app.route("/api/effects/tap", methods=["POST"])
@@ -14637,7 +15173,9 @@ def restore_snapshot(file):
     """Replace the whole show with a snapshot. Body must be {"confirm": true}.
     The current show is saved as an automatic snapshot first. This device's
     DMX output setup is kept; send "keep_output_patch": false to take the
-    snapshot's instead."""
+    snapshot's instead. A snapshot whose workspace uses a fixture definition
+    that neither QLC+ nor the snapshot has is refused (409) unless "force"
+    is true."""
     body = request.get_json(silent=True) or {}
     if body.get("confirm") is not True:
         return jsonify({"success": False, "error": "Restoring replaces the whole show: send {\"confirm\": true}"}), 400
@@ -14647,6 +15185,11 @@ def restore_snapshot(file):
     manifest, files, err = show_snapshot.unpack(path.read_bytes())
     if err:
         return jsonify({"success": False, "error": err}), 400
+    bundled = {show_snapshot.fixture_identity(content) for member, content in files.items()
+               if member.startswith(show_snapshot.FIXTURE_PREFIX)}
+    missing = _workspace_missing_fixtures(files["workspace.qxw"], also_present=bundled - {None})
+    if missing and body.get("force") is not True:
+        return _missing_fixtures_response(missing, "Restoring it")
     try:
         result = _snapshot_restore(manifest, files,
                                    keep_output_patch=body.get("keep_output_patch") is not False)
@@ -15337,6 +15880,18 @@ def _midi_effect_toggle(effect_id) -> None:
             log.warning("midi_effect_failed", effect=effect_id, error=str(e))
 
 
+def _midi_flash_press(mapping_id, action) -> None:
+    result = _flash_press({"group": action.get("group"), "level": action.get("level"),
+                           "solo": action.get("solo") is True},
+                          owner=FLASH_OWNER_MIDI, key=str(mapping_id))
+    if not result["success"]:
+        log.warning("midi_flash_failed", mapping=mapping_id, error=result.get("error"))
+
+
+def _midi_flash_release(mapping_id) -> None:
+    _flash_release(owner=FLASH_OWNER_MIDI, key=str(mapping_id))
+
+
 def _midi_actions() -> dict:
     return {
         "set_channel_values": set_channel_values,
@@ -15346,6 +15901,8 @@ def _midi_actions() -> dict:
         "stack_go": _midi_stack_go,
         "stack_back": _midi_stack_back,
         "effect_toggle": _midi_effect_toggle,
+        "flash_press": _midi_flash_press,
+        "flash_release": _midi_flash_release,
         "activate_scene": apply_existing_scene_live,
         "start_chase": _midi_start_chase,
         "stop_chase": _midi_stop_chase,
@@ -15603,7 +16160,7 @@ def _q(name) -> str:
 # tools Chat gets is a setting (chat_tools.json); chat_tools.py holds the
 # sections, presets and the filter.
 
-CHAT_TOOLS_FILE = Path.home() / ".qlcplus" / "chat_tools.json"
+CHAT_TOOLS_FILE = data_path("chat_tools.json")
 
 
 def _chat_tool_transport(method: str, path: str, body: dict | None, params: dict | None) -> dict:
@@ -16623,6 +17180,23 @@ class _OscActions:
     def effect_stop(self, ref):
         _fx_stop(ref, fade_ms=None)
 
+    def flash_press(self, group, level=None):
+        name = _resolve_osc_ref(group, [{"id": g, "name": g} for g in _load_groups()])
+        result = _flash_press({"group": name, "level": level}, owner=FLASH_OWNER_OSC, key=f"group:{name}")
+        if not result["success"]:
+            log.warning("osc_flash_failed", group=group, error=result.get("error"))
+
+    def flash_release(self, group):
+        name = _resolve_osc_ref(group, [{"id": g, "name": g} for g in _load_groups()])
+        _flash_release(owner=FLASH_OWNER_OSC, key=f"group:{name}")
+
+    def flash_release_all(self):
+        _flash_release(everything=True)
+
+    def effects_speed(self, value):
+        if _fx_set_speed(value) is None:
+            log.warning("osc_effects_speed_invalid", value=value)
+
     def _resolve_cue_list(self, ref):
         if ref is not None:
             _, cl = _find_cue_list(ref)
@@ -16636,7 +17210,7 @@ class _OscActions:
 
 
 # OSC runtime state, shared by init_runtime() and the /api/osc routes.
-OSC_SETTINGS_FILE = Path.home() / ".qlcplus" / "osc.json"
+OSC_SETTINGS_FILE = data_path("osc.json")
 _osc_config = OscConfig.from_env()
 _osc_monitor = OscMonitor()
 _osc_feedback = None    # OscFeedbackClient once the backend starts
@@ -16806,7 +17380,7 @@ def osc_test():
 # and never stops the core. With none installed this adds two routes and
 # nothing else.
 EXTENSIONS_DATA_DIR = Path(os.getenv("LIGHTS_EXTENSIONS_DATA_DIR",
-                                     str(Path.home() / ".qlcplus" / "extensions")))
+                                     str(data_path("extensions"))))
 
 
 def _run_blocking(fn, *args, **kwargs):
@@ -16869,10 +17443,6 @@ def init_runtime() -> None:
     if _runtime_initialized:
         return
     _runtime_initialized = True
-
-    if isinstance(HOST, PiHost) and not LIGHTSCTL.exists():
-        print(f"Error: lightsctl.sh not found at {LIGHTSCTL}")
-        sys.exit(1)
 
     # Mark the workspace so the grand master dims every fixture evenly.
     _mark_even_master_at_startup()

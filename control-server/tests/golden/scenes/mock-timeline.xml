@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE Function>
+<Function Type="Chaser" Name="AI: warm sunset">
+  <Speed FadeIn="1000" FadeOut="1000" Duration="3000"/>
+  <Direction>Forward</Direction>
+  <RunOrder>Loop</RunOrder>
+  <!-- Timeline scenes would be implemented as QLC+ Chasers -->
+  <!-- Step 1: Start state -->
+  <!-- Step 2: Mid state -->
+  <!-- Step 3: End state -->
+</Function>

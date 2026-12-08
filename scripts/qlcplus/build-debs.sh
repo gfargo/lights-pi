@@ -5,7 +5,11 @@
 # after its 30th (fixed upstream in 4.14.2). Debian's newer packages need a
 # newer Qt than trixie has, so we rebuild upstream 4.14.4 with trixie's own
 # Qt 5 packaging. Every input comes from deb.debian.org and is checked against
-# the SHA-256 below.
+# the SHA-256 below. Our own patches in scripts/qlcplus/patches/ are added to
+# Debian's quilt series:
+#   headless-load-errors-no-dialog.patch  a workspace that loads with errors
+#     (a missing fixture definition) no longer leaves headless QLC+ waiting on
+#     a dialog nobody can close, with no web server.
 #
 # Runs on a workstation with Docker. Builds each architecture in a
 # debian:trixie container for that platform (QEMU emulation where needed),
@@ -24,13 +28,14 @@ ARCHES=("$@")
 [[ ${#ARCHES[@]} -gt 0 ]] || ARCHES=(armhf arm64)
 
 UPSTREAM_VERSION="4.14.4"
-PKG_VERSION="4.14.4-0+lightspi1"
+PKG_VERSION="4.14.4-0+lightspi2"
 POOL="https://deb.debian.org/debian/pool/main/q/qlcplus"
 ORIG="qlcplus_${UPSTREAM_VERSION}.orig.tar.gz"
 ORIG_SHA256="f90165e00f9a203fb871f50fa4ffc2ed236dce2a836208de22d63cfdbd8090c1"
 DEBIAN_TAR="qlcplus_4.14.1-1.debian.tar.xz"   # trixie's packaging (Qt 5)
 DEBIAN_TAR_SHA256="dcbcafc2105831af85cbd873a41d9cc974f59bc0302ded91f37b6491dbfdbe56"
 
+PATCHES="$(cd "$(dirname "$0")/patches" && pwd)"
 command -v docker >/dev/null || { echo "Docker is required." >&2; exit 1; }
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
@@ -60,7 +65,7 @@ for arch in "${ARCHES[@]}"; do
   read -r platform image <<<"$(image_for "$arch")"
   echo "=== Building qlcplus ${PKG_VERSION} for ${arch} (${platform}) ==="
   docker run --rm --platform "$platform" \
-    -v "$SRC:/src:ro" -v "$OUT:/out" \
+    -v "$SRC:/src:ro" -v "$PATCHES:/patches:ro" -v "$OUT:/out" \
     -e PKG_VERSION="$PKG_VERSION" -e UPSTREAM_VERSION="$UPSTREAM_VERSION" \
     -e ORIG="$ORIG" -e DEBIAN_TAR="$DEBIAN_TAR" -e ARCH="$arch" \
     "$image" bash -euo pipefail -c '
@@ -79,12 +84,18 @@ for arch in "${ARCHES[@]}"; do
       # 0001 (udev rules dir) is upstream since 4.14.2; keep the rest.
       rm -f debian/patches/0001-*
       sed -i "/^0001-/d" debian/patches/series
+      for p in /patches/*.patch; do
+        cp "$p" debian/patches/
+        basename "$p" >> debian/patches/series
+      done
       {
         echo "qlcplus ($PKG_VERSION) trixie; urgency=medium"
         echo
         echo "  * New upstream $UPSTREAM_VERSION, built with Qt 5 using the trixie"
         echo "    4.14.1-1 packaging, for lights-pi. Fixes the web server"
         echo "    refusing connections after its 30th (upstream 371deebde4)."
+        echo "  * Headless (--nogui): log project load errors instead of opening a"
+        echo "    modal dialog that blocked the web server from starting."
         echo
         echo " -- lights-pi <noreply@lights-pi.invalid>  Tue, 01 Dec 2026 00:00:00 +0000"
         echo

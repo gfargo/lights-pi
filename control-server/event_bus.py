@@ -22,7 +22,8 @@ EVENT_TYPES: tuple[str, ...] = (
     "chase_started", "chase_stopped",
     "chat_tools_changed",
     "cue_stack", "cue_stack_modified",
-    "effects",
+    "effects", "effects_speed",
+    "flash_state",
     "grand_master", "master_changed",
     "group_modified",
     "midi_dispatch", "midi_mapping_modified",
@@ -43,6 +44,8 @@ _FILTER_MAP: dict[str, set[str]] = {
     "qlc":      {"qlc_disconnect", "qlc_reconnect"},
     "status":   {"service_status"},
     "audio":    {"audio_state", "audio_level", "audio_bpm", "audio_onset"},
+    "effects":  {"effects", "effects_speed"},
+    "flash":    {"flash_state"},
 }
 
 

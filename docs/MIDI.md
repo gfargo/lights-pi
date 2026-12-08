@@ -3,7 +3,7 @@
 Plug a USB MIDI controller (an Akai MIDI Mix, a Korg nanoKONTROL2, a pad
 controller or a keyboard) into the Pi and its faders and buttons can drive
 the rig: a fader on a fixture's dimmer or on the master, a button on a scene,
-a chase or blackout.
+a chase or blackout, a pad that flashes a group while you hold it.
 
 ## 1. Plug it in
 
@@ -24,7 +24,7 @@ server's requirements.
 | Control | Can do |
 |---|---|
 | Fader or knob (sends CC) | **A fixture channel**: any channel of any fixture, labelled from its profile. Under **Range** you can limit it, for example 0–180 so a fader never goes to full. **Master dimmer**: every fixture's brightness. |
-| Button or pad (sends notes) | **Recall a scene.** **Start / stop a chase**: one press starts it, the next stops it. **Blackout.** **Cue stack GO** and **Cue stack Back**, for the active stack or a chosen one ([CUE_STACKS.md](CUE_STACKS.md)); a MIDI foot pedal makes a hands-free GO. **Effect on/off** starts or stops a saved effect ([EFFECTS.md](EFFECTS.md)). |
+| Button or pad (sends notes) | **Recall a scene.** **Start / stop a chase**: one press starts it, the next stops it. **Blackout.** **Cue stack GO** and **Cue stack Back**, for the active stack or a chosen one ([CUE_STACKS.md](CUE_STACKS.md)); a MIDI foot pedal makes a hands-free GO. **Effect on/off** starts or stops a saved effect ([EFFECTS.md](EFFECTS.md)). **Flash a group while held**: the group's dimmers go to full (or a level you set) from note on to note off, on top of whatever is running; with **Solo**, every other fixture goes dark while it's held ([EFFECTS.md](EFFECTS.md#flash)). |
 
 A binding listens to the MIDI channel the control used when you learned it.
 Each binding shows the control's live value, and **Edit** changes what it
@@ -74,5 +74,7 @@ Actions: `{"type": "channel", "fixture_id", "channel_offset", "out_min", "out_ma
 `{"type": "master"}`, `{"type": "scene", "scene_id"}`,
 `{"type": "chase_toggle", "chase_id"}`, `{"type": "blackout"}`,
 `{"type": "stack_go"}` and `{"type": "stack_back"}` (optional `"stack_id"`), and
-`{"type": "effect_toggle", "effect_id": "2"}`. Faders take
+`{"type": "effect_toggle", "effect_id": "2"}`, and
+`{"type": "flash", "group": "Front", "level": 0-255, "solo": false}` (level
+defaults to 255). Faders take
 `channel` and `master`; buttons take the rest.

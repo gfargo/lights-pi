@@ -102,6 +102,7 @@ nothing it declared is mounted.
 |---|---|
 | `ctx.add_blueprint(bp)` | Mounts a Flask blueprint under `/api/ext/<name>`. All of an extension's blueprints are nested in one parent blueprint, and names are checked before anything is registered, so a clash fails the whole extension before any of its routes exist. |
 | `ctx.add_panel(id, title, script, hint=, placement=)` | Adds a piece of UI: a tab (the default), a card in Settings (`"settings"`) or a header badge (`"header"`). `script` is an ES module served by the extension itself, under `/api/ext/<name>/` (a relative path is resolved there; anything else is refused). |
+| `ctx.add_page(id, title, view, hint=)` | Serves a page of its own at `/ext/<name>/<id>`: `view` is a Flask view function answering GET, usually with a whole HTML document. See [pages](#pages). |
 | `ctx.add_setting(key, label=, type=, default=, help=)` | Declares a setting (`string`, `bool` or `number`). The core stores it and edits it in Settings → Extensions. |
 | `ctx.add_flag(name, value_or_callable)` | A feature flag the UI reads as `flags["<ext>.<name>"]`. A callable is evaluated on each manifest request; if it raises, the flag reads false. |
 | `ctx.add_service(name, target, native=False)` | A background loop, started after the core runtime is up. See [threads](#threads-eventlet-and-the-qlc-loop). |
@@ -112,7 +113,7 @@ nothing it declared is mounted.
 | `ctx.call_core(method, path, body)` | An in-process call to the core's own API (`_call_self`, the same path the chat agent uses), with GET, POST, PUT, PATCH or DELETE. Returns the response's JSON object plus `status_code`; check that rather than guessing from the body. The few routes that answer with a JSON list return the list. **The only way an extension changes the lights.** |
 | `ctx.call_on_hub(fn, ...)` | Hand work from a native thread to the eventlet hub. |
 | `ctx.run_blocking(fn, ...)` | Run a blocking call in eventlet's thread pool and wait for it without freezing other greenlets. |
-| `ctx.data_dir` | `~/.qlcplus/extensions/<name>/`, created on first use (`LIGHTS_EXTENSIONS_DATA_DIR` moves the parent). |
+| `ctx.data_dir` | `~/.qlcplus/extensions/<name>/`, created on first use (`LIGHTS_DATA_DIR` moves `~/.qlcplus`; `LIGHTS_EXTENSIONS_DATA_DIR` moves just the parent). |
 | `ctx.log` | The server's structlog logger, bound to `extension=<name>`. |
 
 Extensions must not import `app` or use its private names. The context is the
@@ -130,7 +131,7 @@ them the core's behaviour for free:
 - the JSON 413 handler, CORS, the security headers and gzip apply.
 
 An extension never shadows a core route, because the core owns everything
-outside `/api/ext/`.
+outside `/api/ext/` and `/ext/`.
 
 ### UI panels, through a manifest
 
@@ -146,6 +147,7 @@ outside `/api/ext/`.
   "panels": [{"id": "ext-hello-hello", "extension": "hello", "title": "Hello",
               "placement": "tab",
               "script": "/api/ext/hello/panel.js", "api": "/api/ext/hello"}],
+  "pages": [],
   "flags": {"hello.ready": true}
 }
 ```
@@ -181,6 +183,58 @@ not restyle anything outside their own element.
 `placement` argument are additions to contract version 1: an extension that
 should also load on an older server checks
 `getattr(ctx, "placements", ("tab",))` before passing `placement`.
+
+### Pages
+
+A panel lives inside the control page. Some things want a page to
+themselves: a full-screen busking surface for a tablet, a kiosk view, a
+display for a projector. `ctx.add_page` serves one:
+
+```python
+from flask import render_template_string
+
+PAGE = """<!doctype html>
+<html><head><meta name="viewport" content="width=device-width">
+<title>Pads</title></head>
+<body><button id="front">Front</button>
+<script>
+  const pad = document.getElementById('front');
+  let hold = null;
+  pad.onpointerdown = async () => {
+    const r = await fetch('/api/flash', {method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({group: 'Front'})});
+    hold = (await r.json()).hold;
+  };
+  pad.onpointerup = () => hold && fetch(`/api/flash/${hold}/release`, {method: 'POST'});
+</script></body></html>"""
+
+def register(ctx):
+    ctx.add_page("pads", "Pads", lambda: render_template_string(PAGE))
+```
+
+- The page is at `/ext/<name>/<id>`, GET only. `id` follows the same rules
+  as a panel id.
+- It is outside `/api/`, so with `LIGHTS_PASSWORD` set a visitor who isn't
+  signed in is sent to `/login` and back, as for the main page.
+- Its scripts are same-origin, so they call the core's API and the
+  extension's own routes under `/api/ext/<name>/` directly. For assets
+  (scripts, styles, icons), serve them from a blueprint.
+- The manifest lists each page under `pages` (`id`, `extension`, `title`,
+  `path`, `hint`, `api`), and Settings → Extensions shows an **Open** link
+  for each.
+- Pages go in their own blueprint, `extpage_<name>`, mounted in the same
+  step as the extension's API blueprints: if either clashes, neither is
+  mounted.
+
+`add_page` is an addition to contract version 1: an extension that should
+also load on an older server checks `hasattr(ctx, "add_page")` first.
+
+A page that holds momentary flashes should press and release them over a
+Socket.IO connection (`flash_press` / `flash_release` events) rather than
+HTTP: the server lets go of a connection's flashes when it drops, so a
+tablet that loses Wi-Fi mid-press can't leave a group stuck on
+([EFFECTS.md](EFFECTS.md#flash)).
 
 ### Settings
 
@@ -239,6 +293,8 @@ They are the events the browser gets from `GET /api/events`, with the same
 | `grand_master` | The grand master moves. | `value`, `percent` |
 | `master_changed` | The master channel is set. | `value` |
 | `effects` | Effects start or stop. | `running` (effect ids) |
+| `effects_speed` | The effect speed multiplier changes. | `multiplier` |
+| `flash_state` | A flash is pressed or released, or a blackout ends them all. | `holds` (each one's `id`, `owner`, `key`, `channels`, `ltp_channels`) |
 | `chase_started`, `chase_stopped` | A chase starts or stops. | `chase_id`, `chase_name` |
 | `group_modified` | Fixture groups change. | `group_name`, `action` |
 | `show_resume` | The offer to resume an interrupted show changes. | What `GET /api/show/resume` answers with. |
@@ -418,7 +474,7 @@ A broken extension must never stop the core or the lights.
 | `register()` raises | Status `failed`. Nothing it declared is mounted. |
 | `register()` is slow | It blocks start-up, so it must only declare. Over 1 s is logged as `extension_register_slow`. Do I/O in a service. |
 | Invalid declaration (bad panel id, a script outside its prefix, a bad setting type) | `ExtensionError` inside `register()`, so the extension fails as above. |
-| Blueprint clash when mounting | Status `failed`, none of its routes exist. |
+| Blueprint clash when mounting | Status `failed`, none of its routes or pages exist. |
 | A route raises | Flask returns 500 for that request only. |
 | A flag callable raises | That flag reads false. |
 | A service raises | Status `failed`, error logged through the hub. Not restarted. |
@@ -470,7 +526,7 @@ A stock install has nothing installed, and that is also the default for
 every developer and every test run:
 
 - `GET /api/extensions` returns `{"enabled": true, "extensions": [],
-  "panels": [], "flags": {}}`.
+  "panels": [], "pages": [], "flags": {}}`.
 - The page adds no tab, no More-sheet entry and no Settings panel; it looks
   exactly as it did before extensions existed.
 - No extra thread starts, no event is queued, no file is written.
@@ -509,7 +565,8 @@ An extension runs in-process with the server's full rights: installing one
 means trusting its author as much as this repo's. The core does not sandbox
 it. What the core does guarantee:
 
-- extension routes sit behind the same password gate as core routes;
+- extension routes and pages sit behind the same password gate as core
+  routes and the main page;
 - panel scripts load only from the extension's own same-origin prefix, never
   from a remote URL;
 - settings and the manifest never carry secrets unless an extension puts

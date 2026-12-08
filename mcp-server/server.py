@@ -14,7 +14,9 @@ persistent QLC+ WebSocket and remains the single writer.
 """
 
 import hmac
+import ipaddress
 import os
+import re
 import sys
 from typing import Any
 from urllib.parse import quote
@@ -888,6 +890,89 @@ def stop_effect(effect: str | None = None, fade: str | None = None) -> dict:
 def delete_effect(effect: str) -> dict:
     """Delete a saved effect (stops it first if it's running)."""
     return _delete(f"/api/effects/{_q(effect)}")
+
+
+@mcp.tool()
+def set_effect_speed(multiplier: str | float) -> dict:
+    """Run every effect at a multiple of its own speed: 2 for double time,
+    0.5 for half time. One of 0.25, 0.5, 1, 2 or 4 (1 is normal). Effects
+    on tap or audio tempo change speed on the next beat. It isn't saved:
+    a restart goes back to 1. list_effects shows the current multiplier
+    as speed_multiplier."""
+    return _post("/api/effects/speed", {"multiplier": multiplier})
+
+
+# ---------------------------------------------------------------------------
+# Flash: a momentary hit on top of whatever is running
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+def flash(
+    groups: list[str] | None = None,
+    fixtures: list[int] | None = None,
+    palette: str | None = None,
+    level: str | int | None = None,
+    solo: bool = False,
+    seconds: float | None = 1,
+    key: str | None = None,
+) -> dict:
+    """Flash groups, fixtures or a palette on top of the look, then let go.
+
+    The scene, cue, effect or strobe underneath keeps running; when the
+    flash ends each channel goes back to what it shows now. A group flash
+    only ever brightens (a channel already above the flash level stays
+    there); a palette flash replaces those channels with its own levels.
+    A full blackout ends every flash.
+
+    Args:
+        groups:   Group names whose fixtures flash (their dimmer, or the
+                  brightness channels of a plain RGB fixture).
+        fixtures: Fixture ids to flash, as well as or instead of groups.
+        palette:  A palette name or id to flash instead of groups.
+        level:    Flash level for groups and fixtures: 0-255 or "50%".
+                  Default full.
+        solo:     Also hold every other fixture dark while it lasts.
+        seconds:  How long the flash lasts, up to 60 (default 1). 0 or
+                  null holds it until release_flash lets go of it.
+        key:      A name for the flash: flashing the same key again
+                  replaces the earlier one, and release_flash can let go
+                  of it by key.
+
+    Returns the hold id (for release_flash) and, when timed, release_in.
+    """
+    body: dict[str, Any] = {"solo": bool(solo)}
+    if palette not in (None, ""):
+        body["palette"] = palette
+    if groups:
+        body["groups"] = groups
+    if fixtures:
+        body["fixtures"] = fixtures
+    if level not in (None, ""):
+        body["level"] = level
+    if seconds:
+        body["seconds"] = seconds
+    if key not in (None, ""):
+        body["key"] = key
+    return _post("/api/flash", body)
+
+
+@mcp.tool()
+def release_flash(hold: int | None = None, key: str | None = None) -> dict:
+    """Let go of a held flash: by the hold id flash returned, or by its
+    key. With neither, lets go of every flash, including ones held from
+    the web page, OSC or MIDI. Each channel goes back to the look."""
+    if hold is not None:
+        return _post(f"/api/flash/{int(hold)}/release", {})
+    if key not in (None, ""):
+        return _post("/api/flash/release", {"key": key})
+    return _post("/api/flash/release", {})
+
+
+@mcp.tool()
+def list_flashes() -> dict:
+    """The flashes held right now, however they were pressed (web page,
+    OSC, MIDI or the API): each one's id, owner, key and channels."""
+    return _get("/api/flash")
 
 
 # ---------------------------------------------------------------------------
@@ -1768,6 +1853,84 @@ def _bearer_ok(header: str | None, token: str) -> bool:
     return hmac.compare_digest(supplied, token)
 
 
+# DNS rebinding: a web page can point its own domain at the Pi's LAN address
+# and then reach /mcp as same-origin. Like the control server, answer only to
+# local-network host names plus the ones the install names. Kept in step with
+# _host_allowed in control-server/app.py (this process can't import it).
+_LOCAL_HOST_SUFFIXES = (
+    ".local", ".localhost", ".lan", ".home", ".home.arpa", ".internal",
+    ".localdomain", ".intranet", ".corp", ".ts.net",
+)
+
+
+def _split_host(host: str | None) -> tuple[str, str]:
+    """'name:port' / '[v6]:port' / 'name' -> (lowercase name, port or '')."""
+    host = (host or "").strip().lower()
+    if host.startswith("["):
+        name, _, rest = host[1:].partition("]")
+        return name, rest[1:] if rest.startswith(":") else ""
+    if host.count(":") > 1:  # bare IPv6 without brackets
+        return host, ""
+    name, _, port = host.partition(":")
+    return name, port
+
+
+def _parse_allowed_hosts(*values: str | None) -> frozenset:
+    """Comma- or space-separated host names from env values, without ports."""
+    out = set()
+    for value in values:
+        for item in re.split(r"[,\s]+", value or ""):
+            if item.strip():
+                out.add(item.strip() if item.strip() == "*" else _split_host(item)[0].rstrip("."))
+    return frozenset(out)
+
+
+def _host_allowed(host_header: str | None, extra: frozenset = frozenset()) -> bool:
+    """Whether a Host header names this server on the local network. "*" in
+    *extra* allows everything."""
+    if "*" in extra:
+        return True
+    name = _split_host(host_header)[0].rstrip(".")
+    if not name:
+        return False
+    if name in extra or name == "localhost" or "." not in name:
+        return True
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    return name.endswith(_LOCAL_HOST_SUFFIXES)
+
+
+EXTRA_ALLOWED_HOSTS = _parse_allowed_hosts(
+    os.getenv("LIGHTS_ALLOWED_HOSTS"), os.getenv("PI_HOST"), os.getenv("TAILSCALE_HOST"),
+    os.getenv("PI_HOSTNAME"),
+)
+
+
+class _HostCheckMiddleware:
+    """ASGI middleware answering 421 to a Host this server doesn't go by."""
+
+    def __init__(self, app, extra: frozenset = frozenset()):
+        self.app = app
+        self.extra = extra
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        headers = dict(scope.get("headers") or [])
+        host = headers.get(b"host", b"").decode("latin-1")
+        if not _host_allowed(host, self.extra):
+            print(f"[mcp] refused request for host {host!r}", file=sys.stderr)
+            response = JSONResponse(
+                {"error": "unknown host name; add it to LIGHTS_ALLOWED_HOSTS in "
+                          "~/mcp-server/.env to allow it"},
+                status_code=421)
+            return await response(scope, receive, send)
+        return await self.app(scope, receive, send)
+
+
 class _BearerAuthMiddleware:
     """ASGI middleware rejecting requests without a valid bearer token."""
 
@@ -1850,15 +2013,24 @@ def main() -> None:
     load_mcp_extensions()
     print(f"[mcp] listening: http://{MCP_HOST or '*'}:{MCP_PORT}{MCP_PATH}", file=sys.stderr)
 
-    if MCP_BEARER_TOKEN:
-        print("[mcp] bearer token auth enabled on /mcp", file=sys.stderr)
-        import uvicorn
+    import uvicorn
 
-        http_app = mcp.streamable_http_app()
-        http_app.add_middleware(_BearerAuthMiddleware, token=MCP_BEARER_TOKEN)
-        uvicorn.run(http_app, host=MCP_HOST, port=MCP_PORT)
-    else:
-        mcp.run(transport="streamable-http")
+    uvicorn.run(build_http_app(), host=MCP_HOST, port=MCP_PORT)
+
+
+def build_http_app(token: str | None = None, extra_hosts: frozenset | None = None):
+    """The streamable-HTTP app with the Host check outermost, then the bearer
+    gate when a token is set."""
+    token = MCP_BEARER_TOKEN if token is None else token
+    http_app = mcp.streamable_http_app()
+    if token:
+        print("[mcp] bearer token auth enabled on /mcp", file=sys.stderr)
+        http_app.add_middleware(_BearerAuthMiddleware, token=token)
+    # Added last, so it runs first: an unknown host gets 421 before any 401.
+    http_app.add_middleware(
+        _HostCheckMiddleware,
+        extra=EXTRA_ALLOWED_HOSTS if extra_hosts is None else extra_hosts)
+    return http_app
 
 
 if __name__ == "__main__":

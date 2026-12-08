@@ -1,0 +1,14 @@
+Generate a QLC+ scene for: "deep blue for the "night" act"
+Style: complete
+
+Available Fixtures (USE THESE IDs ONLY):
+{"fixtures": [{"id": 0, "name": "Fixture 0", "manufacturer": "Chauvet", "model": "SlimPAR Pro H USB", "channels": 7, "capabilities": ["rgb", "rgba", "amber", "dimmer", "strobe"]}, {"id": 1, "name": "Fixture 1", "manufacturer": "Chauvet", "model": "SlimPAR 56", "channels": 3, "capabilities": ["rgb"]}, {"id": 2, "name": "Fixture 2", "manufacturer": "Chauvet", "model": "Generic RGBW", "channels": 4, "capabilities": ["rgb", "rgbw"]}, {"id": 3, "name": "Fixture 3", "manufacturer": "Chauvet", "model": "Dimmer", "channels": 1, "capabilities": ["dimmer"]}, {"id": 4, "name": "Fixture 4", "manufacturer": "Chauvet", "model": "SlimPAR Pro W USB", "channels": 9, "capabilities": ["warm_cool_amber", "amber", "dimmer"]}, {"id": 5, "name": "Fixture 5", "manufacturer": "Chauvet", "model": "SlimPAR 56", "channels": 3, "capabilities": ["rgb"]}, {"id": 6, "name": "Fixture 6", "manufacturer": "Chauvet", "model": "Mystery", "channels": 7, "capabilities": ["unknown"]}, {"id": 7, "name": "Fixture 7", "manufacturer": "Chauvet", "model": "SlimPAR 56", "channels": 3, "capabilities": ["rgb"]}, {"id": 8, "name": "Fixture 8", "manufacturer": "Chauvet", "model": "SlimPAR Pro H USB", "channels": 7, "capabilities": ["rgb"]}]}
+
+IMPORTANT INSTRUCTIONS:
+1. Use ONLY the fixture IDs listed above
+2. Output ONLY the XML - no explanations, no markdown code blocks
+3. Start with <?xml version="1.0" encoding="UTF-8"?>
+4. Use the exact FixtureVal format: <FixtureVal ID="id">channel,value,channel,value,...</FixtureVal>
+5. Match the fixture channel counts and capabilities shown above
+
+Generate the scene XML now:
