@@ -65,3 +65,24 @@ class TestApiErrorMessage:
     @pytest.mark.parametrize("body", [None, [], {}, {"error": None}, "text"])
     def test_nothing_useful(self, body):
         assert ai_models.api_error_message(body) == ""
+
+
+class TestAnthropicToolChoice:
+    @pytest.mark.parametrize("model", ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-fable-5-2",
+                                       "claude-mythos-5-1", "claude-mythos-5-2", "us.anthropic.claude-opus-5-5"])
+    def test_models_that_refuse_forced_tool_use_get_auto(self, model):
+        assert ai_models.refuses_forced_tool_use(model)
+        assert ai_models.anthropic_tool_choice("any", model) == {"type": "auto"}
+
+    @pytest.mark.parametrize("model", ["claude-haiku-5-5", "claude-sonnet-5", "claude-opus-5", "claude-sonnet-5-50",
+                                       "claude-fable-5-3", "test-model", "", None])
+    def test_other_models_keep_any(self, model):
+        assert not ai_models.refuses_forced_tool_use(model)
+        assert ai_models.anthropic_tool_choice("any", model) == {"type": "any"}
+
+    def test_no_choice_sends_none(self):
+        assert ai_models.anthropic_tool_choice(None, "claude-sonnet-5-5") is None
+        assert ai_models.anthropic_tool_choice("", "claude-haiku-5-5") is None
+
+    def test_auto_passes_through(self):
+        assert ai_models.anthropic_tool_choice("auto", "claude-sonnet-5-5") == {"type": "auto"}

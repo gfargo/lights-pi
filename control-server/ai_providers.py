@@ -17,7 +17,6 @@ No Flask, no network, no disk: app.py does the HTTP and reads the setting.
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -235,26 +234,11 @@ def error_text(label: str, status: int | None, body: Any, fallback: str) -> str:
 # ---------------------------------------------------------------------------
 # Forced tool use
 # ---------------------------------------------------------------------------
-# These models answer 400 to tool_choice "any" and "tool"; "auto" works, and
-# the prompts that need a tool call already ask for one.
-_NO_FORCED_TOOLS_RE = re.compile(r"claude-(?:sonnet-5-5|opus-5-5|fable-5-[12]|mythos-5-[12])(?![0-9])")
-
-
-def refuses_forced_tool_use(model: str) -> bool:
-    return bool(_NO_FORCED_TOOLS_RE.search(model or ""))
-
-
-def anthropic_tool_choice(tool_choice: str | None, model: str) -> dict | None:
-    """The Messages API's tool_choice for what the caller wants."""
-    if not tool_choice:
-        return None
-    if tool_choice == "any" and refuses_forced_tool_use(model):
-        return {"type": "auto"}
-    return {"type": tool_choice}
+# ai_models.anthropic_tool_choice() covers the models known to refuse it.
 
 
 def is_tool_choice_refusal(status: int | None, body: Any) -> bool:
-    """A 400 about tool_choice, from a model not on the list above."""
+    """A 400 about tool_choice, from a model not on that list."""
     return status == 400 and "tool_choice" in ai_models.api_error_message(body)
 
 
@@ -342,7 +326,7 @@ def request_body(wire: str, model: str, messages: list, *, system: str | None = 
             body["system"] = system
         if tools:
             body["tools"] = anthropic_tools(tools)
-            choice = anthropic_tool_choice(tool_choice, model)
+            choice = ai_models.anthropic_tool_choice(tool_choice, model)
             if choice:
                 body["tool_choice"] = choice
         return body

@@ -15638,7 +15638,8 @@ def _anthropic_chat_loop(messages: list, tools: list, model: str, api_key: str, 
         }
 
     *system* replaces the Chat prompt; tool_choice "any" makes every reply a
-    tool call; *stop_when* (no arguments) is asked after each round of tool
+    tool call (sent as "auto" to models that refuse forced tool use, see
+    ai_models.anthropic_tool_choice); *stop_when* (no arguments) is asked after each round of tool
     calls and ends the loop with stop_reason "stopped" when it says so.
     *provider* says where to send the requests (default: Anthropic with
     *api_key*); *purpose* is what they are for.

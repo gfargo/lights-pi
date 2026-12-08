@@ -166,19 +166,10 @@ def test_error_text_prefers_the_providers_own_words():
 
 
 class TestForcedToolUse:
-    @pytest.mark.parametrize("model", ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1",
-                                       "claude-fable-5-2", "claude-mythos-5-2", "anthropic/claude-opus-5-5"])
-    def test_refusing_models_get_auto(self, model):
-        assert ap.anthropic_tool_choice("any", model) == {"type": "auto"}
-
-    @pytest.mark.parametrize("model", ["claude-haiku-5-5", "claude-fable-5", "claude-sonnet-5",
-                                       "claude-sonnet-4-6", "test-model"])
-    def test_others_are_forced_as_asked(self, model):
-        assert ap.anthropic_tool_choice("any", model) == {"type": "any"}
-
-    def test_no_choice_and_auto(self):
-        assert ap.anthropic_tool_choice(None, "claude-opus-5-5") is None
-        assert ap.anthropic_tool_choice("auto", "x") == {"type": "auto"}
+    def test_the_request_body_sends_auto_to_a_model_that_refuses(self):
+        tool = {"name": "t", "input_schema": {"type": "object"}}
+        body = ap.request_body(ap.ANTHROPIC_WIRE, "claude-opus-5-5", [], tools=[tool], tool_choice="any")
+        assert body["tool_choice"] == {"type": "auto"}
 
     def test_recognising_a_refusal(self):
         body = {"error": {"message": 'tool_choice: type "tool" and "any" are not supported for this model.'}}
