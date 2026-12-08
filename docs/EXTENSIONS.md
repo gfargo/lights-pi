@@ -232,8 +232,9 @@ extension decides, in its own code:
 
 - in `register()`: register nothing, or register only an "activate" panel;
 - in its routes: answer `403` with a message the panel shows;
-- in a flag: `ctx.add_flag("active", lambda: licence.state() == "licensed")`,
-  so its panel can switch between "activate" and the feature.
+- in a flag: `ctx.add_flag("active", is_activated)`, where `is_activated` is
+  the extension's own check, so its panel can switch between "activate" and
+  the feature.
 
 Rules that follow from it:
 
@@ -242,8 +243,8 @@ Rules that follow from it:
 - A licence check that fails (no network, a corrupt file) is the extension's
   error to handle. If it raises out of `register`, the extension is marked
   failed and the core carries on.
-- The signed-file check prototyped in PR #323 (`licence.py`) belongs in the
-  extension package, not in `control-server/`.
+- Licence-checking code lives in the extension package. Nothing in
+  `control-server/` implements or imports it.
 
 ## Failure handling
 
