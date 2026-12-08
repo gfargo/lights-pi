@@ -23,8 +23,9 @@ Constraints from the code as it is:
   panels, routed through `switchTab()`.
 - The MCP server is a separate process (`mcp-server/server.py`) that calls
   the control server over HTTP.
-- A host layer (`host.py`: Pi, Desktop attach, Desktop managed, Mock) is
-  planned in [DESKTOP_APP_OPTIONS.md](DESKTOP_APP_OPTIONS.md#gating-the-pi-only-code).
+- A host layer (`control-server/host.py`) holds the machine-specific
+  operations; see
+  [CONTROL_SERVER_ARCHITECTURE.md](CONTROL_SERVER_ARCHITECTURE.md#host-layer).
 
 ## Decision
 
@@ -339,8 +340,8 @@ The host layer and extensions answer different questions and stay separate:
 
 - Extensions don't implement or replace hosts. If a desktop shell needs a
   different "restart QLC+", that is a host implementation in the core.
-- When the host layer lands, the context gains `ctx.host` (the capability
-  flags `/api/status` will report), so an extension can register only where
+- The context will gain `ctx.host` (the capability
+  flags `/api/status` reports), so an extension can register only where
   it makes sense, for example a service that needs `systemctl` only on the
   Pi host. That is an addition, so `LIGHTS_API` stays 1.
 - `ctx.data_dir` follows the host's data dir when the host layer moves it
@@ -364,7 +365,7 @@ it. What the core does guarantee:
 
 - Cards inside tabs other than Settings, and a Show-mode (`/show`) hook.
 - Extension tools in the in-app Chat agent (`ctx.add_chat_tool`).
-- `ctx.host` (waits for the host layer).
+- `ctx.host`.
 - Subscribing to the SSE event bus (`ctx.on_event`). Today an extension can
   poll the core API or open `/api/events` like the browser does.
 - Restarting failed services, and reloading extensions without a restart.
