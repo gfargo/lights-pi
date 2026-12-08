@@ -1,0 +1,122 @@
+"""Extra fixture folders must survive lazy indexing and explicit reloads."""
+
+import importlib.util
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+MODULE_PATH = Path(__file__).resolve().parents[1] / "fixture_definitions.py"
+
+
+@pytest.fixture
+def definitions(monkeypatch, tmp_path):
+    # Load an isolated module so cached definitions cannot leak into other tests.
+    monkeypatch.delenv("QLC_FIXTURE_DIR", raising=False)
+    spec = importlib.util.spec_from_file_location("fixture_search_test", MODULE_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.USER_FIXTURE_DIR = tmp_path / "user"
+    module.SYSTEM_FIXTURE_DIR = tmp_path / "system"
+    return module
+
+
+def write_fixture(folder, model="Lamp", role="Red"):
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{model}.qxf"
+    path.write_text(
+        f'<FixtureDefinition><Manufacturer>Example</Manufacturer><Model>{model}</Model>'
+        f'<Channel Name="{role}" Preset="Intensity{role}"/>'
+        f'<Mode Name="1 Channel"><Channel Number="0">{role}</Channel></Mode>'
+        '</FixtureDefinition>', encoding="utf-8",
+    )
+    return path
+
+
+def test_extra_folder_survives_first_lookup(definitions, tmp_path):
+    path = write_fixture(tmp_path / "extra" / "nested")
+    definitions.add_search_path(path.parent.parent)
+    assert definitions.get_definition("Example", "Lamp").source_path == path
+    assert definitions.index_size() == 1
+
+
+def test_extra_folder_is_rescanned_on_reload(definitions, tmp_path):
+    path = write_fixture(tmp_path / "extra")
+    definitions.reload_definitions()
+    definitions.add_search_path(path.parent)
+    assert definitions.get_mode("Example", "Lamp", "1 Channel").role_offsets()["red"] == 0
+    write_fixture(path.parent, role="Blue")
+    assert definitions.reload_definitions() == 1
+    assert definitions.get_mode("Example", "Lamp", "1 Channel").role_offsets()["blue"] == 0
+    path.unlink()
+    assert definitions.reload_definitions() == 0
+    assert definitions.get_definition("Example", "Lamp") is None
+
+
+def test_custom_priority_survives_rebuilds(definitions, tmp_path):
+    write_fixture(definitions.SYSTEM_FIXTURE_DIR)
+    user = write_fixture(definitions.USER_FIXTURE_DIR)
+    assert definitions.get_definition("Example", "Lamp").source_path == user
+    first = write_fixture(tmp_path / "first")
+    second = write_fixture(tmp_path / "second")
+    definitions.add_search_path(first.parent)
+    definitions.add_search_path(second.parent)
+    assert definitions.get_definition("Example", "Lamp").source_path == second
+    definitions.add_search_path(second.parent)
+    assert definitions.reload_definitions() == 1
+    assert definitions.get_definition("Example", "Lamp").source_path == second
+    second.unlink()
+    definitions.reload_definitions()
+    assert definitions.get_definition("Example", "Lamp").source_path == first
+    first.unlink()
+    definitions.reload_definitions()
+    assert definitions.get_definition("Example", "Lamp").source_path == user
+
+
+def test_missing_and_default_folders_keep_existing_behavior(definitions, tmp_path):
+    write_fixture(definitions.SYSTEM_FIXTURE_DIR)
+    user = write_fixture(definitions.USER_FIXTURE_DIR)
+    definitions.add_search_path(tmp_path / "missing")
+    definitions.add_search_path(definitions.SYSTEM_FIXTURE_DIR)
+    definitions.add_search_path(definitions.USER_FIXTURE_DIR)
+    assert definitions.get_definition("Example", "Lamp").source_path == user
+
+
+def test_environment_folder_survives_import_and_reload(tmp_path):
+    path = write_fixture(tmp_path / "extra")
+    env = {**os.environ, "QLC_FIXTURE_DIR": str(path.parent)}
+    # A fresh interpreter exercises registration at the actual import boundary.
+    code = """
+import fixture_definitions as definitions
+from pathlib import Path
+import sys
+definitions.USER_FIXTURE_DIR = Path(sys.argv[1]) / 'user'
+definitions.SYSTEM_FIXTURE_DIR = Path(sys.argv[1]) / 'system'
+assert definitions.get_definition('Example', 'Lamp') is not None
+assert definitions.reload_definitions() == 1
+assert definitions.get_mode('Example', 'Lamp', '1 Channel').role_offsets()['red'] == 0
+"""
+    subprocess.run([sys.executable, "-c", code, str(tmp_path)],
+                   cwd=MODULE_PATH.parent, env=env, check=True, timeout=10)
+
+
+def test_reloading_the_users_definitions_keeps_extra_folders_on_top(definitions, tmp_path):
+    write_fixture(definitions.USER_FIXTURE_DIR)
+    extra = write_fixture(tmp_path / "extra")
+    definitions.add_search_path(extra.parent)
+    assert definitions.get_definition("Example", "Lamp").source_path == extra
+    definitions.reload_user_definitions()
+    assert definitions.get_definition("Example", "Lamp").source_path == extra
+
+
+def test_qlc_is_not_credited_with_the_extra_folders(definitions, tmp_path):
+    extra = write_fixture(tmp_path / "extra")
+    definitions.add_search_path(extra.parent)
+    assert definitions.get_definition("Example", "Lamp") is not None
+    assert definitions.get_qlc_definition("Example", "Lamp") is None
+    workspace = (f'<Workspace xmlns="{definitions.WORKSPACE_NS}"><Engine><Fixture>'
+                 '<Manufacturer>Example</Manufacturer><Model>Lamp</Model><Mode>1 Channel</Mode>'
+                 '<Name>One</Name></Fixture></Engine></Workspace>').encode()
+    assert [m["model"] for m in definitions.missing_definitions(workspace)] == ["Lamp"]

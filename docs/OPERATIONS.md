@@ -447,7 +447,7 @@ cp .env.example .env
 | `QLC_HOST`              | `localhost`              | Host of the QLC+ web socket; the port is `QLC_PORT` (Pi `.env`) |
 | `LIGHTS_DATA_DIR`       | `~/.qlcplus`             | Where the control server keeps its data, [below](#data-directory) (Pi `.env`) |
 | `QLC_WORKSPACE`         | _(`default.qxw` in the data directory)_ | Path to the `.qxw` workspace to use (Pi `.env`) |
-| `QLC_FIXTURE_DIR`       | _(none)_                 | Extra directory searched for `.qxf` fixture definitions (Pi `.env`) |
+| `QLC_FIXTURE_DIR`       | _(none)_                 | Extra directory searched for `.qxf` fixture definitions (Pi `.env`); takes priority over user/system definitions and is rescanned when definitions reload |
 | `QLC_USER_FIXTURE_DIR`  | _(QLC+'s user folder)_   | Where your own definitions are read and saved (Pi `.env`) |
 | `QLC_SYSTEM_FIXTURE_DIR` | _(QLC+'s library)_      | Where QLC+'s shipped definitions are (Pi `.env`) |
 | `MOCK_DMX_PERSIST`      | `0`                      | With `MOCK_DMX=1`, keep the scratch workspace between runs (Pi `.env`) |
