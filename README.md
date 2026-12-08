@@ -326,6 +326,10 @@ Long-form guides also live on the [wiki](https://github.com/gfargo/lights-pi/wik
 The [releases page](https://github.com/gfargo/lights-pi/releases) has every
 release with full notes.
 
+**v2.42.0: Moving shows between devices.** Restoring a show snapshot keeps the
+device's own DMX output setup, and snapshots carry the custom fixtures the
+show uses. Extensions can add Settings cards and header badges.
+
 **v2.41.0: Extensions.** Installed Python packages can add routes, UI tabs,
 settings, feature flags, background services and MCP tools. A broken one is
 skipped without affecting the show, and with none installed nothing changes.
