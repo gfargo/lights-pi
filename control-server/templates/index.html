@@ -3674,7 +3674,7 @@
                 <div id="snapshotList" class="snap-list"></div>
             </div>
 
-            <div class="tool-panel span-2" data-eyebrow="System">
+            <div class="tool-panel span-2" data-eyebrow="System" data-capability="pi_health">
                 <div class="tool-header">
                     <span class="tool-title">Pi health</span>
                     <button class="btn-secondary btn-tiny" onclick="loadSystemInfo()">Refresh</button>
@@ -3684,7 +3684,7 @@
                 </div>
             </div>
 
-            <div class="tool-panel span-2" data-eyebrow="2.4 GHz, wireless DMX">
+            <div class="tool-panel span-2" data-eyebrow="2.4 GHz, wireless DMX" data-capability="rf_scan">
                 <div class="tool-header">
                     <span class="tool-title">RF environment</span>
                     <button class="btn-secondary btn-tiny" onclick="runRfScan()" id="rfScanBtn">Scan</button>
@@ -3718,7 +3718,7 @@
                 <div id="testDmxResult" class="result-bar"></div>
             </div>
 
-            <div class="tool-panel span-2" data-eyebrow="journalctl">
+            <div class="tool-panel span-2" data-eyebrow="journalctl" data-capability="logs">
                 <div class="tool-header">
                     <span class="tool-title">Service logs</span>
                     <button class="btn-secondary btn-tiny" id="logsCopyBtn" onclick="copyLogs()" title="Copy log output to clipboard">Copy</button>
@@ -3802,7 +3802,7 @@
                 </details>
             </div>
 
-            <div class="tool-panel span-2" data-eyebrow="2.4 GHz, wireless DMX" id="rfSettingsPanel">
+            <div class="tool-panel span-2" data-eyebrow="2.4 GHz, wireless DMX" id="rfSettingsPanel" data-capability="rf_scan">
                 <div class="tool-header">
                     <span class="tool-title">Wireless DMX transmitter</span>
                 </div>
@@ -3971,10 +3971,29 @@
             }).join('');
         }
 
+        // Panels that need something this machine can't do (`capabilities` in
+        // /api/status) are hidden, with their jump links and log choices.
+        function applyHostCapabilities(data) {
+            const caps = data.capabilities;
+            if (!caps) return;
+            document.querySelectorAll('.tool-panel[data-capability]').forEach(panel => {
+                panel.hidden = caps[panel.dataset.capability] === false;
+                const chip = panel.id && document.querySelector(`.subnav-chip[data-target="${panel.id}"]`);
+                if (chip) chip.hidden = panel.hidden;
+            });
+            const sources = data.log_sources || [];
+            const select = document.getElementById('logService');
+            if (!sources.length) return;
+            [...select.options].forEach(o => { o.hidden = o.disabled = !sources.includes(o.value); });
+            if (!sources.includes(select.value)) select.value = sources[0];
+        }
+
         async function checkStatus() {
             try {
                 const r = await fetch('/api/status');
-                renderHealth(await r.json());
+                const data = await r.json();
+                renderHealth(data);
+                applyHostCapabilities(data);
             } catch (e) {
                 renderHealth({ services: { server: { name: 'Control Server', ok: false, detail: 'unreachable' } } });
             }
@@ -4561,16 +4580,17 @@
             const nav = document.querySelector('.tab-content.active > .subnav');
             if (!nav || !nav.children.length) return;
             const line = nav.getBoundingClientRect().bottom + 24;
-            let current = nav.children[0];
-            for (const chip of nav.children) {
+            const chips = [...nav.children].filter(c => !c.hidden);
+            let current = chips[0];
+            for (const chip of chips) {
                 const panel = document.getElementById(chip.dataset.target);
                 if (panel && panel.getBoundingClientRect().top <= line) current = chip;
             }
             // At the bottom of the page the last panels can't reach the line.
             if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) {
-                current = nav.children[nav.children.length - 1];
+                current = chips[chips.length - 1];
             }
-            if (!current.classList.contains('active')) markSubnav(nav, current);
+            if (current && !current.classList.contains('active')) markSubnav(nav, current);
         }
         window.addEventListener('scroll', () => { if (!subnavFrame) subnavFrame = requestAnimationFrame(syncSubnav); }, { passive: true });
         // A wheel, touch or key scroll is the user's own: the pin ends there.

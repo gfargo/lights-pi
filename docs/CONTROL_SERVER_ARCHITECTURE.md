@@ -87,6 +87,30 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:$CONTROL_PORT -c gunicorn.conf.py app:app
 - `scripts/deploy.sh` waits for `/healthz` before reporting success. The Pi
   runs Raspberry Pi OS trixie with Python 3.13, which CI also tests.
 
+## Host Layer
+
+Everything that depends on the machine goes through one object, `HOST`
+(`control-server/host.py`): restarting QLC+, reading logs, and the health
+facts behind Diagnostics and the pre-show check. `app.py` holds no
+`systemctl`, `journalctl`, `vcgencmd`, `nmcli` or `/proc` access of its own
+(a test enforces it). A host runs commands and reads files; `app.py` and the
+pure modules decide what the output means.
+
+| Host | When | What it does |
+|---|---|---|
+| `PiHost` | Default | systemd, journalctl and the Pi's tools. With QLC+ on another machine (`QLC_HOST`), only the status check works, over SSH. |
+| `MockHost` | `MOCK_DMX=1` | Runs no commands. QLC+ is always "running" and a restart only counts itself. |
+
+`LIGHTS_HOST=pi|mock` overrides the choice, for example to see the Pi's UI
+on a laptop with mock DMX.
+
+`GET /api/status` reports `host`, `capabilities` (`qlc_restart`, `logs`,
+`pi_health`, `rf_scan`) and `log_sources`. The UI hides panels marked
+`data-capability="…"` when the host can't do them.
+
+A new machine-specific operation is a method on `Host` that answers
+"unavailable" by default, then an override on the hosts that can do it.
+
 ## Why a Single Persistent WebSocket
 
 QLC+ 4.14.x has a hard cap (~50) on simultaneous WebSocket clients. Earlier
