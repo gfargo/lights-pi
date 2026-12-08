@@ -274,7 +274,10 @@ WIFI2_SSID="StudioNet" WIFI2_PSK="studio-pass" \
 ```
 
 Add `AI_PROVIDER` and `AI_API_KEY` to the Pi's `.env` for Chat, Ask AI and
-scene generation. Everything else works without them.
+scene generation. Everything else works without them. Set
+`AI_PROVIDER_FAILOVER=anthropic,openai` (with a key for each) to fall back to a
+second provider; an [extension](docs/EXTENSIONS.md#ai-providers) can add its
+own.
 
 ### 4. Open it
 

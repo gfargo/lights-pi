@@ -2,7 +2,9 @@
 
 `lightsctl.sh generate-scene` turns a plain-language description into a QLC+
 scene for the fixtures in a workspace. It runs on your workstation, calls the
-configured AI provider, and can inject the result into the Pi's workspace.
+configured AI provider, and can inject the result into the Pi's workspace. Where
+a control server is running on the same machine (on the Pi), it asks that
+server instead, so the server's providers answer.
 
 Most day-to-day use now happens in the web UI instead: the **Scenes** tab
 takes a one-line request ("make it warmer"), and the **Chat** tab runs a
@@ -22,7 +24,7 @@ AI_SCENE_STYLE=complete      # default --style
 AI_SCENE_VARIATIONS=1        # default --variations
 ```
 
-Without an API key (and with a provider other than `ollama`), the command
+With no AI set up (no API key, and a provider other than `ollama`), the command
 falls back to the mock generator. `--mock` forces it.
 
 ## Usage
@@ -83,10 +85,11 @@ fixture group. See the fixture groups section of the [README](../README.md).
 1. `ai_extract_fixtures` (via `scripts/lib/extract_fixtures.py`) reads the
    workspace and the `.qxf` definitions to get each fixture's channels and
    roles.
-2. `scripts/lib/ai_scene.sh` builds a system prompt with that channel map and
-   calls Anthropic, OpenAI or Ollama.
-3. The response is cleaned and validated as XML (fixture IDs, channel
-   numbers, 0–255 values).
+2. `control-server/scene_gen.py` builds a system prompt with that channel map
+   and gets the scene from the control server, or from Anthropic, OpenAI or
+   Ollama when there is no server.
+3. The response is cleaned and checked: it must be XML with at least one
+   `FixtureVal`.
 4. `scripts/lib/workspace.sh` injects it into the `.qxw`; with
    `--add-to-workspace` the workspace is deployed to the Pi.
 
