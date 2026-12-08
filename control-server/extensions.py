@@ -6,7 +6,8 @@ the ``lightspi.extensions`` group. The entry point resolves to a
 an :class:`ExtensionContext` and declares what it adds:
 
 - Flask blueprints, mounted under ``/api/ext/<name>``;
-- UI panels (a tab whose content an ES module mounts);
+- UI panels (a tab, a card in Settings or a header badge, whose content an
+  ES module mounts);
 - settings, stored by the core and edited in Settings → Extensions;
 - feature flags the UI can read from ``GET /api/extensions``;
 - background services, started after the core runtime is up.
@@ -58,6 +59,9 @@ STATUS_LOADED = "loaded"
 STATUS_FAILED = "failed"
 STATUS_DISABLED = "disabled"
 
+# Where a panel can go: its own tab, a card in Settings, or a badge in the
+# page header.
+PLACEMENTS = ("tab", "settings", "header")
 SETTING_TYPES = ("string", "bool", "number")
 MAX_STRING_SETTING = 500
 
@@ -238,7 +242,8 @@ class Core:
 
     ``call_core(method, path, body)`` is the only way an extension changes
     the lights: an in-process request to the core's own API, so QLC+ keeps
-    one writer. ``call_on_hub`` and ``run_blocking`` are the eventlet bridge
+    one writer. It answers with the response's JSON plus ``status_code``.
+    ``call_on_hub`` and ``run_blocking`` are the eventlet bridge
     (docs/EXTENSIONS.md#threads-eventlet-and-the-qlc-loop).
     """
     data_dir: Path
@@ -255,10 +260,11 @@ class Panel:
     title: str
     script: str      # same-origin URL of the ES module that mounts it
     hint: str = ""
+    placement: str = "tab"
 
     def to_json(self) -> dict[str, Any]:
         return {"id": self.id, "extension": self.extension, "title": self.title,
-                "script": self.script, "hint": self.hint,
+                "script": self.script, "hint": self.hint, "placement": self.placement,
                 "api": f"{URL_PREFIX}/{self.extension}"}
 
 
@@ -282,6 +288,7 @@ class ExtensionContext:
         self.name = name
         self.url_prefix = f"{URL_PREFIX}/{name}"
         self.api_version = API_VERSION
+        self.placements = PLACEMENTS
         self._core = core
         self.blueprints: list[Any] = []
         self.panels: list[Panel] = []
@@ -298,10 +305,14 @@ class ExtensionContext:
             raise ExtensionError("add_blueprint() needs a flask.Blueprint")
         self.blueprints.append(blueprint)
 
-    def add_panel(self, panel_id: str, title: str, script: str, *, hint: str = "") -> None:
-        """A tab in the UI. *script* is an ES module served by this
+    def add_panel(self, panel_id: str, title: str, script: str, *, hint: str = "",
+                  placement: str = "tab") -> None:
+        """A piece of the UI. *script* is an ES module served by this
         extension (a path relative to ``/api/ext/<name>/``, or that absolute
-        path) exporting ``mount(element, api)``."""
+        path) exporting ``mount(element, api)``. *placement* is one of
+        :data:`PLACEMENTS`."""
+        if placement not in PLACEMENTS:
+            raise ExtensionError(f"panel placement must be one of {', '.join(PLACEMENTS)}")
         if not valid_name(panel_id):
             raise ExtensionError(f"bad panel id {panel_id!r}: use a-z, 0-9, - and _")
         tab_id = f"ext-{self.name}-{panel_id}"
@@ -310,7 +321,8 @@ class ExtensionContext:
         title = " ".join(str(title or "").split())[:40]
         if not title:
             raise ExtensionError("a panel needs a title")
-        self.panels.append(Panel(tab_id, self.name, title, self._own_url(script), " ".join(str(hint).split())[:80]))
+        self.panels.append(Panel(tab_id, self.name, title, self._own_url(script),
+                                 " ".join(str(hint).split())[:80], placement))
 
     def add_setting(self, key: str, *, label: str, type: str = "string", default: Any = None,
                     help: str = "") -> None:
@@ -371,7 +383,10 @@ class ExtensionContext:
 
     def call_core(self, method: str, path: str, body: dict | None = None) -> dict:
         """Call the core's own API in-process, e.g.
-        ``ctx.call_core("POST", "/api/blackout", {})``. Hub side only."""
+        ``ctx.call_core("POST", "/api/blackout", {})``. GET, POST, PUT, PATCH
+        and DELETE. The result is the response's JSON object with the HTTP
+        status added as ``status_code``; a route that answers with a JSON
+        list returns the list. Hub side only."""
         return self._core.call_core(method, path, body)
 
     def call_on_hub(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:

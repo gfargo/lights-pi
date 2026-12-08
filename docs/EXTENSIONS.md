@@ -100,12 +100,12 @@ nothing it declared is mounted.
 | Call | What it does |
 |---|---|
 | `ctx.add_blueprint(bp)` | Mounts a Flask blueprint under `/api/ext/<name>`. All of an extension's blueprints are nested in one parent blueprint, and names are checked before anything is registered, so a clash fails the whole extension before any of its routes exist. |
-| `ctx.add_panel(id, title, script, hint=)` | Adds a tab. `script` is an ES module served by the extension itself, under `/api/ext/<name>/` (a relative path is resolved there; anything else is refused). |
+| `ctx.add_panel(id, title, script, hint=, placement=)` | Adds a piece of UI: a tab (the default), a card in Settings (`"settings"`) or a header badge (`"header"`). `script` is an ES module served by the extension itself, under `/api/ext/<name>/` (a relative path is resolved there; anything else is refused). |
 | `ctx.add_setting(key, label=, type=, default=, help=)` | Declares a setting (`string`, `bool` or `number`). The core stores it and edits it in Settings → Extensions. |
 | `ctx.add_flag(name, value_or_callable)` | A feature flag the UI reads as `flags["<ext>.<name>"]`. A callable is evaluated on each manifest request; if it raises, the flag reads false. |
 | `ctx.add_service(name, target, native=False)` | A background loop, started after the core runtime is up. See [threads](#threads-eventlet-and-the-qlc-loop). |
 | `ctx.settings()` | Current setting values, defaults filled in. |
-| `ctx.call_core(method, path, body)` | An in-process call to the core's own API (`_call_self`, the same path the chat agent uses). **The only way an extension changes the lights.** |
+| `ctx.call_core(method, path, body)` | An in-process call to the core's own API (`_call_self`, the same path the chat agent uses), with GET, POST, PUT, PATCH or DELETE. Returns the response's JSON object plus `status_code`; check that rather than guessing from the body. The few routes that answer with a JSON list return the list. **The only way an extension changes the lights.** |
 | `ctx.call_on_hub(fn, ...)` | Hand work from a native thread to the eventlet hub. |
 | `ctx.run_blocking(fn, ...)` | Run a blocking call in eventlet's thread pool and wait for it without freezing other greenlets. |
 | `ctx.data_dir` | `~/.qlcplus/extensions/<name>/`, created on first use (`LIGHTS_EXTENSIONS_DATA_DIR` moves the parent). |
@@ -140,15 +140,21 @@ outside `/api/ext/`.
                   "error": null, "panels": ["ext-hello-hello"],
                   "settings": [...], "services": [...]}],
   "panels": [{"id": "ext-hello-hello", "extension": "hello", "title": "Hello",
+              "placement": "tab",
               "script": "/api/ext/hello/panel.js", "api": "/api/ext/hello"}],
   "flags": {"hello.ready": true}
 }
 ```
 
-For each panel the page adds a tab button (and a More-sheet entry on phones),
-an empty `<div id="ext-<ext>-<panel>-tab" class="tab-content">`, and the id
-to `VALID_TABS`, so `?tab=` deep links work. The first time the tab opens,
-`switchTab()` runs `import(script)` and calls the module's
+Where a panel goes is its `placement`:
+
+| `placement` | What the page adds | When it is mounted |
+|---|---|---|
+| `tab` (default) | A tab button (and a More-sheet entry on phones), a `<div id="ext-<ext>-<panel>-tab" class="tab-content">`, and the id in `VALID_TABS`, so `?tab=` deep links work. | The first time the tab opens. |
+| `settings` | A card titled `title` in the Settings tab, with its own jump link. | The first time Settings opens. |
+| `header` | A small badge in the page header, with `hint` (else `title`) as its tooltip. Keep it to a few words or an icon: it is one line and gets clipped on narrow screens. Not shown on `/show`. | When the page loads. |
+
+To mount, the page runs `import(script)` and calls the module's
 `mount(element, api)`:
 
 ```js
@@ -167,9 +173,10 @@ Panels use the template's own classes (`tool-panel`, `field-input`,
 `var(--amber-tungsten)`), so they follow the install's branding. They should
 not restyle anything outside their own element.
 
-Only tabs are a placement today. Panels inside existing tabs (a card in
-Check, a section in Settings) can be added later as a `placement` field
-without changing the contract.
+`ctx.placements` lists the placements the server knows. It and the
+`placement` argument are additions to contract version 1: an extension that
+should also load on an older server checks
+`getattr(ctx, "placements", ("tab",))` before passing `placement`.
 
 ### Settings
 
@@ -261,7 +268,7 @@ A broken extension must never stop the core or the lights.
 | A route raises | Flask returns 500 for that request only. |
 | A flag callable raises | That flag reads false. |
 | A service raises | Status `failed`, error logged through the hub. Not restarted. |
-| A panel's script fails to import or `mount()` throws | The error shows inside that tab only. Other tabs are untouched. |
+| A panel's script fails to import or `mount()` throws | The error shows in that panel's tab, card or badge only. The rest of the page is untouched. |
 | It hangs the process anyway (an endless CPU loop on the hub) | Not preventable in-process. `LIGHTS_EXTENSIONS=off` or `LIGHTS_EXTENSIONS_DISABLED=<name>` in `.env`, then `sudo systemctl restart lighting-control`. QLC+ keeps the last look throughout. |
 
 Services start last in `init_runtime()`, so an extension can never delay the
@@ -355,7 +362,7 @@ it. What the core does guarantee:
 
 ## Not in the prototype
 
-- Panels inside existing tabs (`placement`), and a Show-mode (`/show`) hook.
+- Cards inside tabs other than Settings, and a Show-mode (`/show`) hook.
 - Extension tools in the in-app Chat agent (`ctx.add_chat_tool`).
 - `ctx.host` (waits for the host layer).
 - Subscribing to the SSE event bus (`ctx.on_event`). Today an extension can
