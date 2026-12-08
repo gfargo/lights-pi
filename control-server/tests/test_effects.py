@@ -307,3 +307,12 @@ class TestBeatLockedCycles:
         import effects
         anchor = effects.beat_anchor(50.2, 3.7, 2.0)
         assert effects.beat_cycles(50.2, anchor, 2.0) == pytest.approx(3.1)
+
+
+@pytest.mark.parametrize("raw,mult", [
+    (2, 2.0), ("2", 2.0), ("2x", 2.0), ("2×", 2.0), (0.5, 0.5), ("½", 0.5), ("1/4", 0.25),
+    ("4X", 4.0), (1, 1.0),
+    (3, None), ("fast", None), (None, None), (True, None), (0, None), ("", None),
+])
+def test_speed_multiplier(raw, mult):
+    assert fx.speed_multiplier(raw) == mult

@@ -17,9 +17,10 @@ import uuid
 
 VALID_INPUT_TYPES = ("cc", "note")
 # channel and master take a fader or knob (CC); scene, chase_toggle and
-# blackout take a button or pad (note on).
+# blackout take a button or pad (note on); flash takes a pad and is held
+# from note on to note off.
 VALID_ACTION_TYPES = ("channel", "master", "scene", "chase_toggle", "blackout", "stack_go", "stack_back",
-                      "effect_toggle")
+                      "effect_toggle", "flash")
 
 
 def parse_midi_message(data) -> dict | None:
@@ -163,11 +164,19 @@ def build_mapping(data: dict, mapping_id: str | None = None):
         stack_id = str(raw_action.get("stack_id") or "").strip()
         if stack_id:
             action["stack_id"] = stack_id
+    elif action_type == "flash":
+        group = str(raw_action.get("group") or "").strip()
+        if not group:
+            return None, "action.group is required for a flash mapping"
+        level = _coerce_int(raw_action.get("level", 255), 0, 255)
+        if level is None:
+            return None, "action.level must be an integer 0-255"
+        action.update({"group": group, "level": level, "solo": raw_action.get("solo") is True})
     # "master" and "blackout" take no parameters.
 
     if action_type in ("channel", "master") and input_type != "cc":
         return None, f"a {action_type} mapping needs a fader or knob (input.type \"cc\")"
-    if action_type in ("scene", "chase_toggle", "blackout", "stack_go", "stack_back", "effect_toggle") \
+    if action_type in ("scene", "chase_toggle", "blackout", "stack_go", "stack_back", "effect_toggle", "flash") \
             and input_type != "note":
         return None, f"a {action_type} mapping needs a button or pad (input.type \"note\")"
 
@@ -213,6 +222,7 @@ def dispatch_midi_message(msg: dict | None, mappings: list, actions: dict, chase
         blackout() -> Any
         stack_go(stack_id or None) / stack_back(stack_id or None) -> Any
         effect_toggle(effect_id) -> Any
+        flash_press(mapping_id, action) / flash_release(mapping_id) -> Any
         activate_scene(scene_id) -> Any
         start_chase(chase_id) -> Any
         stop_chase(chase_id) -> Any
@@ -267,6 +277,14 @@ def dispatch_midi_message(msg: dict | None, mappings: list, actions: dict, chase
         if action_type == "effect_toggle" and msg["type"] == "note_on":
             actions["effect_toggle"](action.get("effect_id"))
             return {"matched": True, "mapping_id": mapping_id, "action": action_type}
+
+        if action_type == "flash":
+            # Held from note on to note off (or a note on at velocity 0).
+            if msg["type"] == "note_on":
+                actions["flash_press"](mapping_id, action)
+                return {"matched": True, "mapping_id": mapping_id, "action": "flash_press"}
+            actions["flash_release"](mapping_id)
+            return {"matched": True, "mapping_id": mapping_id, "action": "flash_release"}
 
         if action_type == "scene" and msg["type"] == "note_on":
             actions["activate_scene"](action.get("scene_id"))
