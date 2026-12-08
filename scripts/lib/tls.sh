@@ -137,6 +137,7 @@ function tls_setup_ssl() {
 # Configure nginx with SSL and reverse proxy to QLC+
 function tls_ssl_nginx() {
   local cert_local="${1:-${SSL_CERT}}"
+  local control_port="${CONTROL_PORT:-5000}"
   local key_local="${2:-${SSL_KEY}}"
   if [[ ! -f "$cert_local" ]]; then
     echo "Certificate not found at ${cert_local}"
@@ -199,8 +200,25 @@ server {
         try_files /index.html =404;
     }
 
+    # QLC+'s web page has no login of its own, so /qlc/ asks the control
+    # server first: open when Lights is open, behind its password when it
+    # has one. Debian's nginx includes the auth_request module.
+    location = /_lights_auth {
+        internal;
+        proxy_pass http://127.0.0.1:${control_port}/api/auth/check;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+    }
+    location @lights_login {
+        return 302 http://\$host:${control_port}/login;
+    }
+
     # Reverse proxy to QLC+ (strip /qlc prefix)
     location /qlc/ {
+        auth_request /_lights_auth;
+        error_page 401 = @lights_login;
         rewrite ^/qlc/(.*)\$ /\$1 break;
         proxy_pass http://127.0.0.1:${QLC_PORT};
         proxy_http_version 1.1;
@@ -236,7 +254,7 @@ EOF
   echo "Access points:"
   echo "  http://lights.local/       → Landing page (HTTP)"
   echo "  https://lights.local/      → Landing page (HTTPS)"
-  echo "  https://lights.local/qlc/  → QLC+ web interface"
+  echo "  https://lights.local/qlc/  → QLC+ web interface (behind the Lights password, if set)"
   echo ""
   echo "Note: HTTP and HTTPS both work. No forced redirect."
   echo "      Users without the certificate installed can use HTTP."
@@ -246,6 +264,8 @@ EOF
 function tls_ssl_proxy() {
   local cert_local="${1:-${SSL_CERT}}"
   local key_local="${2:-${SSL_KEY}}"
+  echo "Note: stunnel forwards 443 straight to QLC+'s web page, which has no login."
+  echo "      Prefer 'ssl-nginx': it puts /qlc/ behind the Lights password."
   if [[ ! -f "$cert_local" ]]; then
     echo "Certificate not found at ${cert_local}"
     return 1
