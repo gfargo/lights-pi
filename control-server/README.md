@@ -164,6 +164,9 @@ AI_MODEL=claude-sonnet-4-6
 
 # Server Port
 CONTROL_PORT=5000
+
+# DMX output: live (default), or preview to run with no DMX leaving the machine
+LIGHTS_OUTPUT=live
 ```
 
 ## Troubleshooting

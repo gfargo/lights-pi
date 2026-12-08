@@ -397,6 +397,7 @@
         clearTimeout(upBannerTimer);
         if (on && was === false) {
             resumePolls = 0;        // the server may have restarted while we were away
+            checkOutput();          // ... in another output mode
             upBannerTimer = setTimeout(() => { renderBanners(); }, 3000);
             renderBanners(true);
         } else {
@@ -419,6 +420,7 @@
                 '</div>');
         }
         if (resume && connected !== false) out.push(resumeBanner());
+        if (preview) out.push('<div class="banner info" role="status">Preview: DMX output is off.</div>');
         const html = out.join('');
         if (html === lastBanners) return;   // don't reset a hold in progress
         lastBanners = html;
@@ -429,6 +431,18 @@
         if (resumeBtn) holdable(resumeBtn, 800, () => answerResume(false));
         const dismissBtn = $('dismissResumeBtn');
         if (dismissBtn) dismissBtn.onclick = () => answerResume(true);
+    }
+
+    // ── LIGHTS_OUTPUT=preview: GO plays, nothing reaches the rig ──
+    let preview = false;
+
+    async function checkOutput() {
+        try {
+            const r = await api('/api/output');
+            if (!r.ok) return;
+            preview = r.body.output.mode === 'preview';
+            renderBanners();
+        } catch { /* the connection banner covers it */ }
     }
 
     // ── After a restart (show_state.py) ──
@@ -1243,6 +1257,7 @@
     // Pinch and double-tap zoom stay off on iOS, which ignores user-scalable=no.
     document.addEventListener('gesturestart', (e) => e.preventDefault());
 
+    checkOutput();
     poll();
 })();
 </script>
