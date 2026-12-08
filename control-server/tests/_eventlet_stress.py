@@ -34,6 +34,10 @@ scenarios:
            through /loadProject, crashes and restarts, while the loop thread
            logs. The supervisor must bring QLC+ back, and the hub must stay
            responsive (gaps under 1 s) and stop must leave no child.
+  events - extension on_event callbacks (one failing, one slow) while cue stack
+           GOs run and the loop thread emits events. A good callback must get
+           every event in order, only ever on the hub, see every cue fire, and
+           get nothing after unload.
 """
 import socketserver  # noqa: F401  (imported before the patch, as gunicorn does via logging.config)
 
@@ -416,8 +420,81 @@ def _desktop():
     return [eventlet.spawn(driver), eventlet.spawn(ticker)]
 
 
+def _events():
+    import tempfile
+    import types
+    from pathlib import Path
+
+    from flask import Flask
+
+    seen = {"seq": [], "fired": set(), "off_hub": 0, "slow": 0, "broken": 0, "late": 0}
+    state = {"emitted": 0, "unloaded": False, "listeners": []}
+
+    def good(event_type, data):
+        if app._native_ident() != app._hub_thread_ident:
+            seen["off_hub"] += 1
+        if state["unloaded"]:
+            seen["late"] += 1
+        if event_type == "qlc_reconnect":
+            seen["seq"].append(data["n"])
+        else:
+            seen["fired"].add(data["fired"])
+
+    def broken(_type, _data):
+        seen["broken"] += 1
+        raise RuntimeError("callback boom")
+
+    def slow(_type, _data):
+        seen["slow"] += 1
+        eventlet.sleep(0.05)
+
+    def register(ctx):
+        for callback in (good, broken, slow):
+            ctx.on_event(["qlc_reconnect", "cue_stack"], callback)
+
+    core = app.extensions.Core(data_dir=Path(tempfile.mkdtemp()), log=app.log,
+                               call_on_hub=app._call_on_hub, events=app.EVENT_BUS)
+    entry = types.SimpleNamespace(name="stress", dist=None, load=lambda: register)
+    registry = app.extensions.load_all(Flask("stress"), core, {}, entry_points=[entry])
+
+    def spawn(target, _name):
+        state["listeners"].append(eventlet.spawn(target))
+    registry.start_services(spawn=spawn, spawn_native=spawn)
+
+    async def emitter():
+        while time.monotonic() < deadline:
+            app._emit("qlc_reconnect", {"n": state["emitted"]})
+            state["emitted"] += 1
+            await asyncio.sleep(0.002)
+
+    app._qlc_submit(emitter())
+    operators = _stack()
+
+    def checker():
+        gap, last = 0.0, time.monotonic()
+        while time.monotonic() < deadline or any(not w.dead for w in operators):
+            eventlet.sleep(0.01)
+            now = time.monotonic()
+            gap, last = max(gap, now - last), now
+        eventlet.sleep(0.5)                       # the drainer and the good callback catch up
+        registry.unload("stress")
+        state["unloaded"] = True
+        for _ in range(20):
+            app._emit("qlc_reconnect", {"n": -1})
+        eventlet.sleep(0.3)
+        fired = app._cue_stack_state()["fired"]
+        stats.update(emitted=state["emitted"], received=len(seen["seq"]), fires=fired,
+                     fires_seen=len(seen["fired"] - {0}), slow=seen["slow"], broken=seen["broken"],
+                     off_hub=seen["off_hub"], late=seen["late"], max_gap_ms=round(gap * 1000))
+        stats["in_order"] = seen["seq"] == list(range(state["emitted"]))
+        stats["listeners_left"] = sum(1 for g in state["listeners"] if not g.dead)
+
+    return operators + [eventlet.spawn(checker)]
+
+
 SCENARIOS = {"log": _log_from_loop, "emit": _emit_from_loop, "calls": _calls, "wedge": _wedge, "stack": _stack,
-             "fx": _fx, "strobe": _strobe, "osc": _osc, "decode": _decode, "desktop": _desktop}
+             "fx": _fx, "strobe": _strobe, "osc": _osc, "decode": _decode, "desktop": _desktop,
+             "events": _events}
 workers = SCENARIOS[scenario]()
 
 watch_end = deadline + 20
@@ -431,6 +508,11 @@ if scenario == "wedge":
     passed = passed and stats["ok"] == 1 and app._qlc_loop_restarts == 1
 if scenario == "osc":
     passed = passed and stats["ok"] == OSC_PACKETS
+if scenario == "events":
+    passed = (passed and stats["emitted"] > 0 and stats["in_order"] and stats["fires"] > 0
+              and stats["fires_seen"] == stats["fires"] and stats["slow"] > 0 and stats["broken"] > 0
+              and not stats["off_hub"] and not stats["late"] and not stats["listeners_left"]
+              and stats["max_gap_ms"] < 1000)
 if scenario == "desktop":
     passed = (passed and stats["ok"] == 1 and stats["reloads"] > 0 and not stats["child_left"]
               and stats["max_gap_ms"] < 1000)

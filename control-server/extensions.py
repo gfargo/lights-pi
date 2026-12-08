@@ -10,6 +10,7 @@ an :class:`ExtensionContext` and declares what it adds:
   ES module mounts);
 - settings, stored by the core and edited in Settings → Extensions;
 - feature flags the UI can read from ``GET /api/extensions``;
+- callbacks for the server's events (:meth:`ExtensionContext.on_event`);
 - background services, started after the core runtime is up.
 
 MCP tools live in the MCP server process, through a second entry-point group
@@ -19,7 +20,7 @@ The design, and the rules an extension must follow (eventlet, the QLC+ loop
 thread, failure handling, licence checks), are in docs/EXTENSIONS.md.
 
 Everything here except :func:`load_all`'s blueprint commit is plain Python
-with no Flask, eventlet or app.py import, so it is tested with fake entry
+(and :mod:`event_bus`, also pure) with no Flask, eventlet or app.py import, so it is tested with fake entry
 points (tests/test_extensions.py). A broken extension never raises out of
 this module: it is recorded as ``failed`` and skipped.
 """
@@ -40,6 +41,8 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+import event_bus
 
 # The contract version. An extension may declare ``LIGHTS_API = <int>`` in
 # its module (or on its register function); one that asks for another major
@@ -244,13 +247,15 @@ class Core:
     the lights: an in-process request to the core's own API, so QLC+ keeps
     one writer. It answers with the response's JSON plus ``status_code``.
     ``call_on_hub`` and ``run_blocking`` are the eventlet bridge
-    (docs/EXTENSIONS.md#threads-eventlet-and-the-qlc-loop).
+    (docs/EXTENSIONS.md#threads-eventlet-and-the-qlc-loop). ``events`` is the
+    bus the server publishes on, for ``on_event``.
     """
     data_dir: Path
     call_core: Callable[[str, str, dict | None], dict] = lambda method, path, body=None: {}
     call_on_hub: Callable[..., None] = _direct
     run_blocking: Callable[..., Any] = _direct
     log: Any = None
+    events: event_bus.EventBus = field(default_factory=event_bus.EventBus)
 
 
 @dataclass(frozen=True)
@@ -280,6 +285,14 @@ class Service:
         return {"name": self.name, "native": self.native, "status": self.status, "error": self.error}
 
 
+@dataclass(eq=False)
+class _Subscription:
+    types: frozenset[str]
+    callback: Callable[[str, dict], Any]
+    listener: event_bus.Listener | None = None   # set once the extension has loaded
+    running: bool = False
+
+
 class ExtensionContext:
     """Handed to ``register(ctx)``. Collects what the extension adds; the
     loader applies it only if ``register`` returns without raising."""
@@ -289,7 +302,12 @@ class ExtensionContext:
         self.url_prefix = f"{URL_PREFIX}/{name}"
         self.api_version = API_VERSION
         self.placements = PLACEMENTS
+        self.event_types = event_bus.EVENT_TYPES
         self._core = core
+        self._subscriptions: list[_Subscription] = []
+        self._mounted = False
+        self._unloaded = False
+        self._spawn: Callable[[Callable[[], None], str], Any] | None = None
         self.blueprints: list[Any] = []
         self.panels: list[Panel] = []
         self.settings_schema: list[Setting] = []
@@ -362,6 +380,79 @@ class ExtensionContext:
         if not callable(target):
             raise ExtensionError("a service needs a callable target")
         self.services.append(Service(name, target, native))
+
+    # -- events -------------------------------------------------------------
+
+    def on_event(self, types: str | Iterable[str],
+                 callback: Callable[[str, dict], Any]) -> Callable[[], None]:
+        """Call ``callback(event_type, data)`` once for every event of *types*
+        (one name or several of :data:`event_bus.EVENT_TYPES`) the server
+        publishes. Returns a function that ends the subscription.
+
+        Calls come one at a time, in publish order, on a green thread of this
+        subscription's own (docs/EXTENSIONS.md#events). Usable in
+        ``register`` and later; hub side only. Delivery starts with the
+        background services.
+        """
+        names = frozenset([types] if isinstance(types, str) else types)
+        unknown = names - set(self.event_types)
+        if unknown:
+            raise ExtensionError(f"unknown event type: {', '.join(sorted(map(str, unknown)))}")
+        if not names:
+            raise ExtensionError("on_event() needs at least one event type")
+        if not callable(callback):
+            raise ExtensionError("on_event() needs a callable")
+        if self._unloaded:
+            raise ExtensionError(f"extension {self.name} is unloaded")
+        sub = _Subscription(names, callback)
+        self._subscriptions.append(sub)
+        if self._mounted:
+            self._listen(sub)
+
+        def unsubscribe() -> None:
+            if sub in self._subscriptions:
+                self._subscriptions.remove(sub)
+            if sub.listener is not None:
+                sub.listener.close()
+        return unsubscribe
+
+    # The loader's side. Nothing is subscribed until the extension has loaded,
+    # so a register() that raises leaves no callback behind.
+
+    def _open_events(self) -> None:
+        self._mounted = True
+        for sub in self._subscriptions:
+            self._listen(sub)
+
+    def _start_events(self, spawn: Callable[[Callable[[], None], str], Any]) -> None:
+        self._spawn = spawn
+        for sub in list(self._subscriptions):
+            self._run_listener(sub)
+
+    def _close_events(self) -> None:
+        self._unloaded = True
+        subs, self._subscriptions = self._subscriptions, []
+        for sub in subs:
+            if sub.listener is not None:
+                sub.listener.close()
+
+    def _listen(self, sub: _Subscription) -> None:
+        sub.listener = event_bus.Listener(self._core.events, sub.types, sub.callback, self._report_event)
+        self._run_listener(sub)
+
+    def _run_listener(self, sub: _Subscription) -> None:
+        if self._spawn is None or sub.listener is None or sub.running:
+            return
+        sub.running = True
+        try:
+            self._spawn(sub.listener.run, f"ext-{self.name}-events")
+        except Exception as e:
+            sub.listener.close()
+            _log(self._core, "error", "extension_events_start_failed", extension=self.name, error=_describe(e))
+
+    def _report_event(self, problem: str, **fields: Any) -> None:
+        level = "error" if problem == "failed" else "warning"
+        _log(self._core, level, f"extension_event_{problem}", extension=self.name, **fields)
 
     # -- facilities ---------------------------------------------------------
 
@@ -505,6 +596,7 @@ def load_one(ep: Any, core: Core, disabled: frozenset[str], seen: set[str],
         _log(core, "error", "extension_mount_failed", extension=name, error=rec.error)
         return rec
 
+    ctx._open_events()
     rec.status, rec.context = STATUS_LOADED, ctx
     _log(core, "info", "extension_loaded", extension=name, version=version, ms=rec.load_ms)
     return rec
@@ -589,13 +681,15 @@ class Registry:
 
     def start_services(self, spawn: Callable[[Callable[[], None], str], Any],
                        spawn_native: Callable[[Callable[[], None], str], Any]) -> int:
-        """Start every loaded extension's services once. Returns how many
-        started. A service that raises is marked failed; nothing restarts it."""
+        """Start every loaded extension's event delivery and services once.
+        Returns how many services started. A service that raises is marked
+        failed; nothing restarts it."""
         if self._services_started:
             return 0
         self._services_started = True
         started = 0
         for rec in self.loaded:
+            rec.context._start_events(spawn)
             for svc in rec.context.services:
                 runner = _guarded(svc, rec.name, self.core)
                 try:
@@ -606,6 +700,15 @@ class Registry:
                     _log(self.core, "error", "extension_service_start_failed",
                          extension=rec.name, service=svc.name, error=svc.error)
         return started
+
+    def unload(self, name: str) -> bool:
+        """End an extension's event subscriptions, for good. Its routes and
+        services stay until the process restarts. False if it isn't loaded."""
+        rec = self.get(name)
+        if rec is None or rec.context is None:
+            return False
+        rec.context._close_events()
+        return True
 
 
 def _guarded(svc: Service, extension: str, core: Core) -> Callable[[], None]:

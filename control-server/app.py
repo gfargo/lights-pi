@@ -16459,7 +16459,7 @@ def _run_blocking(fn, *args, **kwargs):
 EXTENSIONS = extensions.load_all(
     app,
     extensions.Core(data_dir=EXTENSIONS_DATA_DIR, call_core=functools.partial(_call_self, with_status=True),
-                    call_on_hub=_call_on_hub, run_blocking=_run_blocking, log=log),
+                    call_on_hub=_call_on_hub, run_blocking=_run_blocking, log=log, events=EVENT_BUS),
     os.environ,
 )
 

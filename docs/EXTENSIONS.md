@@ -105,6 +105,7 @@ nothing it declared is mounted.
 | `ctx.add_setting(key, label=, type=, default=, help=)` | Declares a setting (`string`, `bool` or `number`). The core stores it and edits it in Settings → Extensions. |
 | `ctx.add_flag(name, value_or_callable)` | A feature flag the UI reads as `flags["<ext>.<name>"]`. A callable is evaluated on each manifest request; if it raises, the flag reads false. |
 | `ctx.add_service(name, target, native=False)` | A background loop, started after the core runtime is up. See [threads](#threads-eventlet-and-the-qlc-loop). |
+| `ctx.on_event(types, callback)` | Calls `callback(event_type, data)` for each of the server's events of those types. Returns a function that ends the subscription. See [events](#events). |
 | `ctx.settings()` | Current setting values, defaults filled in. |
 | `ctx.call_core(method, path, body)` | An in-process call to the core's own API (`_call_self`, the same path the chat agent uses), with GET, POST, PUT, PATCH or DELETE. Returns the response's JSON object plus `status_code`; check that rather than guessing from the body. The few routes that answer with a JSON list return the list. **The only way an extension changes the lights.** |
 | `ctx.call_on_hub(fn, ...)` | Hand work from a native thread to the eventlet hub. |
@@ -207,6 +208,80 @@ audio, MIDI and OSC. A service that returns is `stopped`; one that raises is
 `failed`, with the error in the manifest. Nothing restarts it: a service
 that should run forever loops and handles its own errors.
 
+### Events
+
+`ctx.on_event(types, callback)` tells an extension what the server does,
+without polling. `types` is one event type or a list of them:
+
+```python
+def register(ctx):
+    last = {"fired": 0}
+
+    def on_stack(event_type, data):
+        if data["active"] and data["fired"] != last["fired"]:
+            last["fired"] = data["fired"]
+            ctx.log.info("cue_fired", cue=data["current"]["number_text"])
+
+    ctx.on_event("cue_stack", on_stack)
+```
+
+They are the events the browser gets from `GET /api/events`, with the same
+`data`. Each `data` also has `timestamp` (epoch milliseconds).
+
+| Type | Published when | `data` |
+|---|---|---|
+| `cue_stack` | GO, Back, a jump or release, and as the running cue changes (delay, fade, follow, blackout). | The state `GET /api/cue_stacks/active` answers with. |
+| `cue_stack_modified` | A stack is created, saved, recorded into or deleted. | `id`, `action` |
+| `scene_activated` | A scene is activated. | `scene_id`, `scene_name` |
+| `channel_change` | Channel levels are written. | `channels`: a list of `{channel, value}` |
+| `grand_master` | The grand master moves. | `value`, `percent` |
+| `master_changed` | The master channel is set. | `value` |
+| `effects` | Effects start or stop. | `running` (effect ids) |
+| `chase_started`, `chase_stopped` | A chase starts or stops. | `chase_id`, `chase_name` |
+| `group_modified` | Fixture groups change. | `group_name`, `action` |
+| `show_resume` | The offer to resume an interrupted show changes. | What `GET /api/show/resume` answers with. |
+| `qlc_reconnect`, `qlc_disconnect` | The link to QLC+ comes up or drops. | `url` |
+| `qlc_watchdog` | QLC+ is found wedged, or recovers. | `wedged` |
+| `qlc_process` | Something happens to a QLC+ the server runs itself. | `event`, and the process's details |
+| `midi_dispatch` | A MIDI message runs an action. | `port`, `mapping_id`, `action` |
+| `midi_mapping_modified` | A MIDI mapping changes. | `mapping_id`, `action` |
+| `chat_tools_changed` | The in-app Chat's tools change. | `preset`, `count` |
+| `audio_bpm`, `audio_onset`, `audio_level` | The microphone hears a tempo, a beat or a level. `audio_level` is frequent. | `bpm`; `onset_ms`, `rms`, `kind`; `level`, `bands` |
+
+`ctx.event_types` lists the types the server knows. Asking for another one is
+an `ExtensionError`, so a typo fails loudly. The SSE stream's `audio_state`
+and `service_status` are not among them: it makes those up for each browser.
+
+**One `cue_stack` event is not one cue fired.** It is a snapshot of the stack,
+sent more than once per cue. `data["fired"]` counts the cues fired since the
+server started (GO, Back, a jump, a follow; not release, and not resuming a
+paused timeline), so a new value with `active` true means a cue just fired,
+even the one the stack was already on.
+
+How delivery works:
+
+- One call per event, in the order published. Each `on_event` call has its
+  own queue and its own green thread, on the eventlet hub, never the QLC+ loop
+  thread. Subscribe to several types in one call to keep their order.
+- `data` is the callback's own copy.
+- A callback that raises is logged (`extension_event_failed`, at most once a
+  minute) and gets the next event as usual.
+- A slow callback delays only its own later events. Its queue holds 500;
+  beyond that, new events are dropped and logged (`extension_event_dropped`).
+- The [thread rules](#threads-eventlet-and-the-qlc-loop) apply: a callback
+  that blocks without yielding (CPU work, a C library) freezes the whole
+  server. Use `ctx.run_blocking`.
+- Delivery starts with the background services; events published during
+  start-up wait in the queue. Subscribing later (from a route or a green
+  service) works too, and gets events from then on.
+- `register()` raising leaves no subscription. Unloading an extension ends
+  all of its subscriptions (a call already running finishes). The server has
+  no unload control yet, so today that means until it restarts.
+
+`on_event` is an addition to contract version 1: an extension that should also
+load on an older server checks `hasattr(ctx, "on_event")` first, and polls if
+it is missing.
+
 ### MCP tools
 
 The MCP server runs in its own process, so an extension adds tools through a
@@ -269,6 +344,7 @@ A broken extension must never stop the core or the lights.
 | A route raises | Flask returns 500 for that request only. |
 | A flag callable raises | That flag reads false. |
 | A service raises | Status `failed`, error logged through the hub. Not restarted. |
+| An event callback raises or is slow | Only its own subscription is affected. See [events](#events). |
 | A panel's script fails to import or `mount()` throws | The error shows in that panel's tab, card or badge only. The rest of the page is untouched. |
 | It hangs the process anyway (an endless CPU loop on the hub) | Not preventable in-process. `LIGHTS_EXTENSIONS=off` or `LIGHTS_EXTENSIONS_DISABLED=<name>` in `.env`, then `sudo systemctl restart lighting-control`. QLC+ keeps the last look throughout. |
 
@@ -319,7 +395,7 @@ every developer and every test run:
   "panels": [], "flags": {}}`.
 - The page adds no tab, no More-sheet entry and no Settings panel; it looks
   exactly as it did before extensions existed.
-- No extra thread starts, no file is written.
+- No extra thread starts, no event is queued, no file is written.
 - The core never branches on whether an extension is installed. A feature in
   this repo works the same with or without extensions, and no core feature
   moves into an extension through this mechanism.
@@ -366,8 +442,6 @@ it. What the core does guarantee:
 - Cards inside tabs other than Settings, and a Show-mode (`/show`) hook.
 - Extension tools in the in-app Chat agent (`ctx.add_chat_tool`).
 - `ctx.host`.
-- Subscribing to the SSE event bus (`ctx.on_event`). Today an extension can
-  poll the core API or open `/api/events` like the browser does.
 - Restarting failed services, and reloading extensions without a restart.
 - `deploy.sh` support: extensions are installed on the Pi by hand, into
   `~/control-server-venv` (and `~/mcp-server-venv` if they add MCP tools),
