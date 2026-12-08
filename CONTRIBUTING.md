@@ -157,7 +157,9 @@ We especially welcome contributions in:
 
 ## 📜 License
 
-By contributing, you agree that your contributions will be licensed under the MIT License.
+lights-pi is licensed under the [GNU AGPL-3.0](LICENSE). By contributing, you
+agree that your contributions are licensed under the AGPL-3.0, and that
+Riversway Studios may also distribute them under other licence terms.
 
 ## 🙏 Recognition
 
