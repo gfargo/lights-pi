@@ -273,3 +273,37 @@ class TestRunChatWithFailover:
 
         _run_chat_with_failover(history_with_tools, [])
         assert received_msgs[0] == history_with_tools
+
+
+# ── _openai_chat_loop: models that can't call tools on Chat Completions ───────
+
+def test_openai_loop_refuses_a_model_that_refuses_reasoning_off(monkeypatch):
+    import app
+
+    def no_request(*a, **kw):
+        raise AssertionError("no request should be sent")
+
+    monkeypatch.setattr(app, "_ai_post", no_request)
+    history = [{"role": "user", "content": "warm wash"}]
+    result = app._openai_chat_loop(history, [], "gpt-6.2-sol", "sk-test")
+    assert result["stop_reason"] == "error"
+    assert result["should_failover"] is False
+    assert "gpt-6.2-sol" in result["error"] and "gpt-6.1-terra" in result["error"]
+    assert result["messages"] == history and result["tool_calls"] == []
+
+
+def test_one_request_with_tools_refuses_the_model_too(monkeypatch):
+    import ai_providers
+    import app
+
+    def no_request(*a, **kw):
+        raise AssertionError("no request should be sent")
+
+    monkeypatch.setattr(app, "_ai_post", no_request)
+    monkeypatch.setattr(app, "_ai_chain", lambda purpose, need_tools=False:
+                        [ai_providers.builtin("openai", "sk-test", "gpt-6-astra")])
+    tool = {"name": "noop", "description": "x", "input_schema": {"type": "object"}, "handler": lambda i: {}}
+    result = app._ai_request("cue_edit", messages=[{"role": "user", "content": "hi"}], tools=[tool])
+    assert result["stop_reason"] == "error"
+    assert "gpt-6-astra" in result["error"]
+    assert result["should_failover"] is False and result["attempts"] == []

@@ -3769,6 +3769,11 @@ def _ai_request(purpose: str, *, messages: list, system: str | None = None, tool
     def attempt(provider):
         try:
             model = _ai_model(provider, purpose)
+            refusal = ""
+            if tools and provider.wire == ai_providers.OPENAI_WIRE:
+                refusal = ai_models.openai_tools_refusal(model)
+            if refusal:
+                return {"stop_reason": "error", "error": refusal, "should_failover": False, "http_status": None}
             capped = max_tokens if cap_openai or provider.wire != ai_providers.OPENAI_WIRE else None
             body = ai_providers.request_body(provider.wire, model, messages, system=system, tools=tools,
                                              max_tokens=capped, tool_choice=tool_choice)
@@ -15825,6 +15830,11 @@ def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max
     def done(stop_reason, **extra):
         return {"messages": messages, "tool_calls": tool_calls_made, "stop_reason": stop_reason,
                 "response_model": response_model, "provider_meta": _ai_meta(provider, reply_headers), **extra}
+
+    refusal = ai_models.openai_tools_refusal(model)
+    if refusal:
+        # Fails the same way on every try, so no request and no failover.
+        return done("error", error=refusal, should_failover=False, http_status=None)
 
     openai_messages = ai_providers.openai_messages(messages, system or _CHAT_SYSTEM_PROMPT)
 
