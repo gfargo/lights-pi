@@ -168,6 +168,7 @@ def _classify_channel(name: str, preset: str | None, group: str | None, colour: 
 # ---------------------------------------------------------------------------
 
 _definition_cache: dict[str, FixtureDefinition] = {}
+_extra_search_paths: list[Path] = []
 _index_built = False
 _cache_lock = threading.Lock()
 
@@ -380,7 +381,7 @@ def _build_index(force: bool = False) -> None:
             return
         _definition_cache.clear()
 
-        for base in (USER_FIXTURE_DIR, SYSTEM_FIXTURE_DIR):
+        for base in (*_extra_search_paths, USER_FIXTURE_DIR, SYSTEM_FIXTURE_DIR):
             if not base.exists():
                 continue
             for qxf_path in base.rglob("*.qxf"):
@@ -388,7 +389,7 @@ def _build_index(force: bool = False) -> None:
                 if definition is None:
                     continue
                 key = _cache_key(definition.manufacturer, definition.model)
-                # User overrides win because they're loaded first
+                # Custom folders, then user overrides, win over system definitions.
                 _definition_cache.setdefault(key, definition)
 
         _index_built = True
@@ -422,22 +423,17 @@ def index_size() -> int:
 
 
 def add_search_path(path: Path) -> None:
-    """Add a custom .qxf search root and rebuild the index."""
-    global SYSTEM_FIXTURE_DIR, USER_FIXTURE_DIR
+    """Register a custom .qxf root; the next lookup rebuilds the index."""
+    global _index_built
     if not path.exists():
         return
     # Insert as user-priority directory, ahead of system defaults
     if path != USER_FIXTURE_DIR and path != SYSTEM_FIXTURE_DIR:
-        # We can't edit the constants in-place easily without a list, so
-        # rebuild the cache treating this path with priority by putting its
-        # entries in first.
         with _cache_lock:
-            for qxf_path in path.rglob("*.qxf"):
-                definition = _parse_qxf(qxf_path)
-                if definition is None:
-                    continue
-                key = _cache_key(definition.manufacturer, definition.model)
-                _definition_cache[key] = definition  # override
+            # Keep roots, not just their current contents, so reloads rescan them.
+            if path not in _extra_search_paths:
+                _extra_search_paths.insert(0, path)
+            _index_built = False
 
 
 # Allow override via env var (mostly for tests)
