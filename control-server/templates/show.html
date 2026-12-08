@@ -685,7 +685,92 @@
     // cue's or the picked cue list) plays here, following the lights' clock
     // with MusicSync (play, pause, a seek on a jump; always at normal speed,
     // since a rate change time-stretches the audio). The Pi never plays it.
-    const music = { on: false, el: null, key: '', lastSeek: -Infinity, blocked: false };
+    const music = { on: false, el: null, key: '', lastSeek: -Infinity, blocked: false, log: [] };
+
+    /* What the music did and why, the last 300 entries: song changes, seeks,
+       stalls, downloads. In the browser console: showMusicLog(). */
+    function musicLog(what, detail) {
+        const entry = { t: Math.round(performance.now()), at: new Date().toLocaleTimeString(), what, ...detail };
+        music.log.push(entry);
+        if (music.log.length > 300) music.log.shift();
+        console.debug('[music]', what, detail || '');
+    }
+    window.showMusicLog = () => { console.table(music.log); return music.log.length; };
+
+    /* Every song in the show, downloaded whole into this browser once Music
+       is ticked: the current timeline's first, then the ones after it. A song
+       streamed from the Pi as it plays stalls when a piece comes late (the
+       Pi busy, a Wi-Fi drop); a downloaded one can't. Until its download is
+       done a song streams as before, and moves to the downloaded copy the
+       next time it isn't playing. */
+    const songs = new Map();        // songKey → { id, version, url, state: 'queued'|'loading'|'ready'|'failed' }
+    let songChain = Promise.resolve();
+    const songKey = (id, version) => `${id}|${version || ''}`;
+
+    // [{id, version}] for the show's songs, the one running now first.
+    function songsWanted() {
+        if (isList()) {
+            const a = listState && listState.audio;
+            return a && a.song_on_pi ? [{ id: chosen.id, version: a.version || '' }] : [];
+        }
+        const cues = (chosen && chosen.cues) || [];
+        const cur = state && state.current && activeHere() ? cues.findIndex(c => c.id === state.current.id) : -1;
+        const order = cur > 0 ? cues.slice(cur).concat(cues.slice(0, cur)) : cues;
+        const out = [];
+        const seen = new Set();
+        for (const c of order) {
+            const t = c.timeline;
+            if (!t || !t.audio_version || seen.has(t.id)) continue;
+            seen.add(t.id);
+            out.push({ id: t.id, version: t.audio_version });
+        }
+        return out;
+    }
+
+    function songsPrefetch() {
+        if (!music.on) return;
+        const wanted = songsWanted();
+        const keys = new Set(wanted.map(w => songKey(w.id, w.version)));
+        for (const [k, e] of songs) {           // a replaced song, or another show
+            if (keys.has(k) || (music.el && e.url && music.el.src === e.url)) continue;
+            if (e.url) URL.revokeObjectURL(e.url);
+            songs.delete(k);
+        }
+        for (const w of wanted) {
+            const k = songKey(w.id, w.version);
+            if (songs.has(k)) continue;
+            const entry = { id: w.id, version: w.version, url: '', state: 'queued' };
+            songs.set(k, entry);
+            songChain = songChain.then(() => songDownload(k, entry));
+        }
+    }
+
+    async function songDownload(k, entry) {
+        if (songs.get(k) !== entry) return;
+        entry.state = 'loading';
+        const started = performance.now();
+        try {
+            const r = await fetch(musicPiUrl(entry.id, entry.version), { cache: 'no-store' });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            const blob = await r.blob();
+            if (songs.get(k) !== entry) return;
+            entry.url = URL.createObjectURL(blob);
+            entry.state = 'ready';
+            musicLog('downloaded', { song: entry.id, mb: +(blob.size / 1e6).toFixed(1), s: +((performance.now() - started) / 1000).toFixed(1) });
+        } catch (e) {
+            entry.state = 'failed';
+            musicLog('download failed', { song: entry.id, error: e && e.message });
+            // Streamed for now; tried again after a minute.
+            setTimeout(() => { if (songs.get(k) === entry) songs.delete(k); }, 60000);
+        }
+        musicLabel();
+    }
+
+    function songsReady() {
+        const wanted = songsWanted();
+        const ready = wanted.filter(w => { const e = songs.get(songKey(w.id, w.version)); return e && e.state === 'ready'; }).length;
+        return { ready, total: wanted.length };
+    }
 
     function musicSource() {
         // {id, name, version, lightsMs, paused} for what's running now, else null.
@@ -701,16 +786,30 @@
         return { id: t.cue_list_id, audio: tlRun.audio, lightsMs: tlElapsed(t) - (tlRun.audio.offset_ms || 0), paused: !!t.paused };
     }
 
-    function musicUrl(id, audio) {
-        if (!audio || !audio.song_on_pi) return '';
-        return `/api/cue_lists/${encodeURIComponent(id)}/audio` + (audio.version ? `?v=${encodeURIComponent(audio.version)}` : '');
+    function musicPiUrl(id, version) {
+        return `/api/cue_lists/${encodeURIComponent(id)}/audio` + (version ? `?v=${encodeURIComponent(version)}` : '');
     }
 
+    // The song's downloaded copy when it's here, else the Pi's stream.
+    function musicUrl(id, audio) {
+        if (!audio || !audio.song_on_pi) return '';
+        const e = songs.get(songKey(id, audio.version));
+        return e && e.state === 'ready' ? e.url : musicPiUrl(id, audio.version);
+    }
+
+    let musicNote = '';
     function musicLabel(note) {
+        if (note !== undefined) musicNote = note;
         const chip = $('musicChip');
         chip.classList.toggle('on', music.on && !music.blocked);
         chip.classList.toggle('blocked', music.on && music.blocked);
-        $('musicText').textContent = !music.on ? '♪ Music' : music.blocked ? '♪ Tap to allow' : note || '♪ Music on';
+        let text = '♪ Music';
+        if (music.on) {
+            const { ready, total } = songsReady();
+            const songsText = total && ready < total ? ` · songs ${ready}/${total} here` : total ? ' · all songs here' : '';
+            text = music.blocked ? '♪ Tap to allow' : (musicNote || '♪ Music on') + songsText;
+        }
+        $('musicText').textContent = text;
     }
 
     function musicPlay(el) {
@@ -724,16 +823,28 @@
         });
     }
 
-    // The element for this song, (re)loading it when the song changes.
-    function musicElement(id, audio) {
+    // The element for this song, (re)loading it when the song changes, and
+    // moving it to the downloaded copy once that's here and it isn't playing.
+    function musicElement(id, audio, allowSwap = false) {
         const url = musicUrl(id, audio);
         if (!url) return null;
         if (!music.el) {
             music.el = new Audio();
             music.el.preload = 'auto';
+            music.el.addEventListener('waiting', () => {
+                const el = music.el;
+                if (el && !el.paused && performance.now() - music.lastSeek > MusicSync.SEEK_SETTLE_MS) {
+                    musicLog('stall', { song: music.key, at: Math.round(el.currentTime * 1000), src: el.src.startsWith('blob:') ? 'downloaded' : 'streaming' });
+                }
+            });
+            music.el.addEventListener('error', () => musicLog('error', { song: music.key, code: music.el && music.el.error && music.el.error.code }));
         }
-        if (music.key !== url) {
-            music.key = url;
+        const key = songKey(id, audio.version);
+        // Only while the song isn't due to play: a swap starts the element over.
+        const swap = allowSwap && music.key === key && music.el.paused && music.el.src !== new URL(url, location.href).href;
+        if (music.key !== key || swap) {
+            musicLog(swap ? 'switch to download' : 'song', { song: key, src: url.startsWith('blob:') ? 'downloaded' : 'streaming' });
+            music.key = key;
             music.el.pause();
             music.el.playbackRate = 1;
             music.el.src = url;
@@ -784,6 +895,7 @@
 
     function musicSync() {
         if (!music.on) return;
+        songsPrefetch();
         const src = musicSource();
         if (!src) {
             musicStop();
@@ -792,7 +904,7 @@
             musicLabel(noSong ? '♪ No song on the Pi' : '');
             return;
         }
-        const el = musicElement(src.id, src.audio);
+        const el = musicElement(src.id, src.audio, src.paused || src.lightsMs < 0);
         if (!el) { musicStop(); musicLabel('♪ No song on the Pi'); return; }
         musicLabel('');
         const now = performance.now();
@@ -809,6 +921,7 @@
         else if (r.action === 'seek' || r.action === 'play') {
             el.playbackRate = r.rate;
             if (r.action === 'seek' || !MusicSync.closeEnough(el.currentTime * 1000, r.at * 1000)) {
+                if (r.action === 'seek') musicLog('seek', { song: music.key, from: Math.round(el.currentTime * 1000), to: Math.round(r.at * 1000) });
                 el.currentTime = r.at;
                 music.lastSeek = now;
             }
@@ -819,7 +932,8 @@
     $('musicToggle').checked = false;      // never remembered: opt in each time
     $('musicToggle').onchange = (e) => {
         music.on = e.target.checked;
-        if (music.on) musicKick();
+        musicLog(music.on ? 'music on' : 'music off');
+        if (music.on) { songsPrefetch(); musicKick(); }
         else { music.blocked = false; musicStop(); }
         musicLabel();
         e.target.blur();

@@ -70,6 +70,14 @@ cue stack** does), without the timing, effects or song.
   plays only a song uploaded to the Pi ("No song on the Pi" otherwise),
   pauses on blackout, and moves to the next song on GO. If the browser
   blocks sound, the box reads "Tap to allow"; tap it.
+- Once ♪ Music is ticked, Show mode downloads every song in the stack into
+  the browser, one at a time, the current timeline's first. The box counts
+  them ("songs 3/10 here") until it reads "all songs here". A song plays
+  from its downloaded copy, so a busy Pi or a Wi-Fi drop can't stall it;
+  one that isn't downloaded yet streams from the Pi, and moves to the
+  download the next time it isn't playing. Tick Music well before the show
+  and wait for "all songs here". `showMusicLog()` in the browser console
+  lists song changes, downloads, seeks and stalls.
 
 Each cue has:
 
