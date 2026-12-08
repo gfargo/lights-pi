@@ -900,6 +900,7 @@
         }
         .resume-banner .resume-text { flex: 1 1 260px; }
         .resume-banner .resume-actions { display: flex; gap: 0.5rem; }
+        .resume-banner a { color: var(--amber-tungsten); text-decoration: underline; }
         .active-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; font-size: var(--fs-body); }
         .active-row .name { color: var(--signal-green); font-weight: 600; }
         .active-row .elapsed { color: var(--paper-80); font-family: var(--font-mono); font-size: var(--fs-small); }
@@ -2535,6 +2536,12 @@
             </button>
         </div>
 
+        <!-- LIGHTS_OUTPUT=preview: nothing reaches the rig (`output` in /api/status). -->
+        <div id="previewBanner" class="resume-banner" role="status" style="display:none;">
+            <span class="resume-text"><strong>Preview: DMX output is off.</strong> <span id="previewNote"></span></span>
+            <a id="previewLink" target="_blank" rel="noopener noreferrer" hidden>Learn more</a>
+        </div>
+
         <!-- After the server restarts mid-show: what came back by itself and
              what waits for Resume (GET/POST /api/show/resume). -->
         <div id="resumeBanner" class="resume-banner" role="alert" style="display:none;"></div>
@@ -3988,6 +3995,15 @@
             if (!sources.includes(select.value)) select.value = sources[0];
         }
 
+        function applyOutputMode(output) {
+            if (!output) return;
+            document.getElementById('previewBanner').style.display = output.mode === 'preview' ? '' : 'none';
+            document.getElementById('previewNote').textContent = output.note || '';
+            const link = document.getElementById('previewLink');
+            link.hidden = !output.link;
+            if (output.link) link.href = output.link;
+        }
+
         // A server that runs QLC+ itself reports `qlc_process`: say when QLC+
         // stopped and was started again, or stays down.
         let qlcProcessSeen = null;
@@ -4010,6 +4026,7 @@
                 const data = await r.json();
                 renderHealth(data);
                 applyHostCapabilities(data);
+                applyOutputMode(data.output);
                 noticeQlcProcess(data.qlc_process);
             } catch (e) {
                 renderHealth({ services: { server: { name: 'Control Server', ok: false, detail: 'unreachable' } } });

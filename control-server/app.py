@@ -69,6 +69,7 @@ import chat_tools
 import cue_edit
 import cue_stack
 import cue_transport
+import dmx_discovery
 import effects
 import extensions
 import fixture_definitions
@@ -78,6 +79,7 @@ import look_copy
 import look_tweak
 import mcp_tools
 import midi_engine
+import output_patch
 import palettes
 import preshow
 import preview_sim
@@ -510,6 +512,12 @@ if MOCK_DMX:
     import mock_dmx as _mock_dmx
     print("⚠  MOCK_DMX mode enabled — no QLC+ WebSocket will be opened")
 
+# LIGHTS_OUTPUT=preview runs with DMX output off (output_patch.py).
+OUTPUT = output_patch.output_settings(os.environ)
+OUTPUT_PREVIEW = OUTPUT["mode"] == output_patch.PREVIEW
+if OUTPUT_PREVIEW:
+    print("⚠  Preview mode — DMX output is off")
+
 # Default to ~/.qlcplus/default.qxw, but can be overridden via env var.
 # In mock mode, fall back to a scratch copy of the bundled sample workspace when no
 # real one exists — writes must never land on the git-tracked fixture (see #66).
@@ -741,7 +749,7 @@ def _make_host() -> Host:
         return MockHost()
     if wanted == "desktop":
         # Stopping has to wait in a signal handler, so with the real sleep.
-        return DesktopHost(workspace=WORKSPACE_PATH, run_dir=WORKSPACE_DIR / "qlc",
+        return DesktopHost(workspace=WORKSPACE_PATH, run_dir=WORKSPACE_DIR / "qlc", preview=OUTPUT_PREVIEW,
                            on_event=lambda kind: _qlc_process_event(kind),
                            stop_sleep=lambda seconds: _native_time_module().sleep(seconds))
     # Late-bound, so swapping IS_LOCAL or execute_command (tests) reaches it.
@@ -818,6 +826,10 @@ _qlc_loop: asyncio.AbstractEventLoop = None  # type: ignore
 _qlc_loop_thread: threading.Thread = None  # type: ignore
 _qlc_loop_thread_ident: int = None  # type: ignore  # OS thread id of the loop thread
 _qlc_ws = None  # the actual websocket connection (lives on _qlc_loop)
+# Preview on a host that doesn't start QLC+ itself: sent on every new
+# connection, ahead of anything else, to unpatch the outputs QLC+ loaded.
+# Built on the hub (it reads the workspace), only read on the loop.
+_preview_unpatch: list = []
 _qlc_ws_lock: asyncio.Lock = None  # type: ignore
 _qlc_pending_responses = {}  # reply marker -> deque of Futures, oldest first
 _last_dmx_write_ts: float = None  # type: ignore  # set after each successful send
@@ -1215,6 +1227,8 @@ async def _ensure_qlc_ws():
                 )
                 # Start a background reader so QLC+ pushes don't fill the recv buffer
                 asyncio.create_task(_qlc_reader(_qlc_ws))
+                for command in _preview_unpatch:
+                    await _qlc_ws.send(command)
                 # QLC+ forgets the grand master when it restarts; put it back.
                 if _grand_master_level != grand_master.FULL:
                     await _qlc_ws.send(grand_master.command(_grand_master_level))
@@ -1783,6 +1797,8 @@ def _restart_qlc(recover: bool = False) -> dict:
         _ensure_even_master()
     except Exception as e:
         print(f"even-master marks skipped: {type(e).__name__}: {e}")
+    if _preview_unpatch:
+        _preview_refresh_unpatch()      # the next workspace may have more universes
     level = _grand_master_level
     result = HOST.recover_qlc() if recover else HOST.restart_qlc()
     if result.get("success"):
@@ -4706,6 +4722,7 @@ def get_status():
         "is_local": HOST.is_local,
         "host": HOST.name,
         "capabilities": HOST.capabilities(),
+        "output": OUTPUT,
         "log_sources": list(HOST.log_sources) if HOST.can("logs") else [],
         **({"qlc_process": HOST.qlc_process()} if HOST.qlc_process() else {}),
         "active_workspace": _active_workspace_name(),
@@ -5570,6 +5587,148 @@ def remove_fixtures_from_group(group_name):
 # ----------------------------------------------------------------------------
 # Workspace management — list / current / create / load / delete / import / export
 # ----------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# DMX output: the patch, the interfaces and the preview mode (output_patch.py,
+# dmx_discovery.py)
+# ---------------------------------------------------------------------------
+
+def _preview_refresh_unpatch() -> None:
+    global _preview_unpatch
+    try:
+        workspace = WORKSPACE_PATH.read_bytes()
+    except OSError:
+        workspace = None
+    _preview_unpatch = output_patch.preview_commands(workspace)
+
+
+def _preview_keeper_loop() -> None:
+    """QLC+ may restart on its own and load the patched workspace again:
+    reconnect promptly, which unpatches it (see _ensure_qlc_ws)."""
+    delay = 1.0
+    while True:
+        time.sleep(delay)
+        try:
+            if _qlc_ws is None:
+                _preview_refresh_unpatch()      # another workspace may have more universes
+                _qlc_run(_ensure_qlc_ws(), timeout=5)
+            delay = 1.0
+        except Exception:
+            delay = min(delay * 2, 15.0)
+
+
+def _qlc_output_lines() -> dict:
+    """QLC+'s output lines and live patch, from its configuration page."""
+    if MOCK_DMX:
+        raise output_patch.PatchError("There is no QLC+ to ask in mock mode", 503)
+    import requests
+
+    try:
+        response = requests.get(f"http://{QLC_HOST}:{QLC_PORT}/config", auth=QLC_AUTH, timeout=5)
+        response.raise_for_status()
+    except requests.RequestException as e:
+        raise output_patch.PatchError(f"QLC+ didn't answer: {type(e).__name__}", 503) from e
+    response.encoding = "utf-8"
+    return output_patch.parse_config_page(response.text)
+
+
+def _output_error(e: output_patch.PatchError):
+    return jsonify({"success": False, "error": str(e)}), e.status
+
+
+@app.route("/api/output", methods=["GET"])
+def get_output():
+    """The output mode and the patch saved in the workspace."""
+    try:
+        workspace = WORKSPACE_PATH.read_bytes()
+    except OSError:
+        workspace = None
+    return jsonify({"success": True, "output": OUTPUT, "universes": output_patch.read_universes(workspace)})
+
+
+@app.route("/api/output/lines", methods=["GET"])
+def get_output_lines():
+    """QLC+'s output plugins and lines, and what each universe goes to now."""
+    try:
+        return jsonify({"success": True, **_qlc_output_lines()})
+    except output_patch.PatchError as e:
+        return _output_error(e)
+
+
+@app.route("/api/output/interfaces", methods=["GET"])
+def get_output_interfaces():
+    """USB DMX adapters plugged into this machine."""
+    ports = dmx_discovery.serial_ports()
+    found = dmx_discovery.usb_interfaces(ports or [], dmx_discovery.sysfs_usb(HOST.usb_sysfs_root))
+    return jsonify({"success": True, "serial_ports": ports is not None, "interfaces": found})
+
+
+@app.route("/api/output/artnet/scan", methods=["POST"])
+def scan_artnet_nodes():
+    """Poll the network for Art-Net nodes. Body: {"timeout_s": 1.5}."""
+    body = request.get_json(silent=True)
+    timeout = body.get("timeout_s", 1.5) if isinstance(body, dict) else 1.5
+    if not isinstance(timeout, (int, float)) or not 0.2 <= timeout <= 5:
+        return jsonify({"success": False, "error": '"timeout_s" must be from 0.2 to 5'}), 400
+    local = [dmx_discovery.default_ipv4()]
+    try:     # QLC+ names its Art-Net lines after this machine's addresses
+        local += [line["name"] for plugin in _qlc_output_lines()["plugins"] if plugin["name"] == "ArtNet"
+                  for line in plugin["lines"]]
+    except output_patch.PatchError:
+        pass
+    try:
+        nodes = dmx_discovery.scan_artnet([ip for ip in local if ip], timeout=timeout)
+    except OSError as e:
+        return jsonify({"success": False, "error": f"Couldn't poll the network: {e.strerror or e}"}), 502
+    return jsonify({"success": True, "nodes": nodes})
+
+
+@app.route("/api/output/patch", methods=["POST"])
+def patch_output():
+    """Patch a universe to an output line, in QLC+ and in the workspace.
+    See output_patch.parse_patch_request for the body."""
+    if OUTPUT_PREVIEW:
+        return jsonify({"success": False, "error": output_patch.PREVIEW_REFUSAL, "output": OUTPUT}), 409
+    try:
+        wanted = output_patch.parse_patch_request(request.get_json(silent=True))
+        if not HOST.is_local or not WORKSPACE_PATH.exists():
+            raise output_patch.PatchError("There is no workspace on this machine to save the patch in", 409)
+        universe = wanted["universe"]
+        qlc = _qlc_output_lines()
+        if universe >= len(qlc["universes"]):
+            raise output_patch.PatchError(f"QLC+ has universes 0 to {len(qlc['universes']) - 1}", 404)
+        output = None
+        if not wanted["unpatch"]:
+            output = {**output_patch.resolve_line(qlc["plugins"], wanted), "parameters": wanted["parameters"]}
+        before = WORKSPACE_PATH.read_bytes()
+        output_patch.set_output(before, universe, output)   # an unreadable file fails before QLC+ changes
+        # Plugin parameters (an Art-Net node's address) have no WebSocket
+        # command: QLC+ takes them from the workspace as it loads it.
+        needs_reload = bool(wanted["parameters"])
+        if not needs_reload:
+            commands = output_patch.patch_commands(universe, output_patch.output_count(before, universe), output)
+            try:
+                _qlc_run(_qlc_send_commands(commands), timeout=5)
+            except Exception as e:
+                raise output_patch.PatchError(f"QLC+ didn't take it: {type(e).__name__}", 502) from e
+        with _WORKSPACE_LOCK:
+            updated = output_patch.set_output(WORKSPACE_PATH.read_bytes(), universe, output)
+            _write_file_atomic(WORKSPACE_PATH, updated)
+            autostart = WORKSPACE_DIR / "autostart.qxw"
+            if autostart.exists():
+                _write_file_atomic(autostart, updated)
+    except output_patch.PatchError as e:
+        return _output_error(e)
+    result = {"success": True, "universe": universe, "output": output, "applied": not needs_reload}
+    if needs_reload:
+        restart = _restart_qlc()
+        result["applied"] = bool(restart.get("success"))
+        if not result["applied"]:
+            result["warning"] = "Saved. Restart QLC+ to apply it."
+    log.info("output_patched", universe=universe, plugin=output and output["plugin"],
+             line=output and output["line"], applied=result["applied"])
+    return jsonify(result)
+
 
 @app.route("/api/workspaces", methods=["GET"])
 def list_workspaces():
@@ -16519,6 +16678,12 @@ def init_runtime() -> None:
         HOST.start(spawn=lambda loop: threading.Thread(target=loop, daemon=True, name="qlc-supervisor").start())
         atexit.register(HOST.stop)
 
+    # In preview, a QLC+ we didn't start has the patched workspace loaded:
+    # have the commands that unpatch it ready for the first connection.
+    preview_unpatches = OUTPUT_PREVIEW and not MOCK_DMX and not HOST.opens_preview_copy
+    if preview_unpatches:
+        _preview_refresh_unpatch()
+
     # Start the dedicated QLC+ WebSocket loop in a background thread.
     # All QLC+ comms go through this one persistent connection.
     _start_qlc_loop()
@@ -16527,6 +16692,8 @@ def init_runtime() -> None:
             _qlc_run(_ensure_qlc_ws(), timeout=5)
         except Exception as e:
             print(f"Warning: initial QLC+ connect failed (will retry on demand): {e}")
+    if preview_unpatches:
+        threading.Thread(target=_preview_keeper_loop, daemon=True, name="preview-output").start()
 
     # Where the show was before a restart (show_state.py). Read before the
     # boot restore below, which skips putting the look back after a blackout.
