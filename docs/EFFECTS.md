@@ -114,7 +114,7 @@ tempo the change lands on a beat, so the effects stay in step with the
 music. It applies to every running effect and to effects started later,
 until it's set back to 1×; it isn't saved and goes back to 1× when the
 server restarts. Also `POST /api/effects/speed` with `{"multiplier": 2}`,
-OSC `/effects/speed 2`.
+OSC `/effects/speed 2`, or the `set_effect_speed` MCP tool.
 
 ## Flash
 
@@ -146,7 +146,10 @@ Ways to flash:
 - **OSC:** `/flash/<group>` with 1 to hold and 0 to let go, from a
   momentary button ([OSC.md](OSC.md)); `/flashes/release` lets go of all.
 - **API:** `POST /api/flash` returns a `hold` id; release it with
-  `POST /api/flash/<hold>/release`.
+  `POST /api/flash/<hold>/release`. Add `"seconds"` (up to 60) and the
+  server lets go of it by itself after that long.
+- **MCP and Chat:** the `flash` tool, timed by default (1 second; 0 holds
+  it until `release_flash`).
 
 A flash restores the level the server last sent for each channel (or the
 level QLC+ reported when the flash started). A QLC+ function running on the
@@ -182,7 +185,7 @@ and its fade box shows that time as a hint.
 | POST | `/api/effects/tap` | Tap tempo: call on every beat |
 | GET / POST | `/api/effects/speed` | Every effect's speed multiplier: `{"multiplier": 0.25 \| 0.5 \| 1 \| 2 \| 4}` |
 | GET | `/api/flash` | The flashes held now (`id`, `owner`, `key`, channel counts) |
-| POST | `/api/flash` | Hold a flash: `{"group": "Front"}` (or `"groups"`, or `"fixtures": [ids]`), optional `"level"` (default 255, also `"50%"`), `"solo": true` and `"key"`; or `{"palette": "Red"}`. Returns `hold` |
+| POST | `/api/flash` | Hold a flash: `{"group": "Front"}` (or `"groups"`, or `"fixtures": [ids]`), optional `"level"` (default 255, also `"50%"`), `"solo": true`, `"key"` and `"seconds"` (up to 60, released by itself); or `{"palette": "Red"}`. Returns `hold` |
 | POST | `/api/flash/<hold>/release` | Let go of one flash |
 | POST | `/api/flash/release` | `{"key": "…"}` lets go of the API flashes with that key; no body lets go of every flash |
 

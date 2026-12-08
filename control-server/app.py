@@ -3571,13 +3571,48 @@ def flash_holds():
     return jsonify({"success": True, "holds": holds})
 
 
+FLASH_MAX_SECONDS = 60
+
+
+def _flash_seconds(value) -> tuple[float | None, str | None]:
+    """(seconds, error) for a timed flash's "seconds". None or 0 is no timer."""
+    if value in (None, "", 0):
+        return None, None
+    try:
+        if isinstance(value, bool):
+            raise ValueError
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None, "seconds must be a number"
+    if not math.isfinite(seconds) or seconds < 0 or seconds > FLASH_MAX_SECONDS:
+        return None, f"seconds must be between 0 and {FLASH_MAX_SECONDS}"
+    return (seconds or None), None
+
+
+def _flash_later(seconds: float, fn) -> None:
+    """Run fn after *seconds* off the request (a green thread under eventlet)."""
+    def _run():
+        time.sleep(seconds)
+        fn()
+    threading.Thread(target=_run, daemon=True, name="flash-timer").start()
+
+
 @app.route("/api/flash", methods=["POST"])
 def flash_press():
     """Hold a flash until it's released: {"group": "Front"} (or "groups",
     or "fixtures": [ids]) with optional "level" (default full) and "solo",
     or {"palette": "Red"}. Optional "key": pressing the same key again
-    replaces that flash. Returns the hold id to release."""
-    result = _flash_press(request.get_json(silent=True))
+    replaces that flash. Optional "seconds" (up to 60) lets go of it by
+    itself after that long. Returns the hold id to release."""
+    body = request.get_json(silent=True)
+    seconds, error = _flash_seconds(body.get("seconds") if isinstance(body, dict) else None)
+    if error:
+        return jsonify({"success": False, "error": error}), 400
+    result = _flash_press(body)
+    if result["success"] and seconds:
+        hold = result["hold"]
+        _flash_later(seconds, lambda: _flash_release(hold_id=hold))
+        result["release_in"] = seconds
     status = 200 if result["success"] else (503 if "QLC+" in result.get("error", "") else 400)
     return jsonify(result), status
 

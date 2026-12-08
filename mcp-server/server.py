@@ -887,6 +887,89 @@ def delete_effect(effect: str) -> dict:
     return _delete(f"/api/effects/{_q(effect)}")
 
 
+@mcp.tool()
+def set_effect_speed(multiplier: str | float) -> dict:
+    """Run every effect at a multiple of its own speed: 2 for double time,
+    0.5 for half time. One of 0.25, 0.5, 1, 2 or 4 (1 is normal). Effects
+    on tap or audio tempo change speed on the next beat. It isn't saved:
+    a restart goes back to 1. list_effects shows the current multiplier
+    as speed_multiplier."""
+    return _post("/api/effects/speed", {"multiplier": multiplier})
+
+
+# ---------------------------------------------------------------------------
+# Flash: a momentary hit on top of whatever is running
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+def flash(
+    groups: list[str] | None = None,
+    fixtures: list[int] | None = None,
+    palette: str | None = None,
+    level: str | int | None = None,
+    solo: bool = False,
+    seconds: float | None = 1,
+    key: str | None = None,
+) -> dict:
+    """Flash groups, fixtures or a palette on top of the look, then let go.
+
+    The scene, cue, effect or strobe underneath keeps running; when the
+    flash ends each channel goes back to what it shows now. A group flash
+    only ever brightens (a channel already above the flash level stays
+    there); a palette flash replaces those channels with its own levels.
+    A full blackout ends every flash.
+
+    Args:
+        groups:   Group names whose fixtures flash (their dimmer, or the
+                  brightness channels of a plain RGB fixture).
+        fixtures: Fixture ids to flash, as well as or instead of groups.
+        palette:  A palette name or id to flash instead of groups.
+        level:    Flash level for groups and fixtures: 0-255 or "50%".
+                  Default full.
+        solo:     Also hold every other fixture dark while it lasts.
+        seconds:  How long the flash lasts, up to 60 (default 1). 0 or
+                  null holds it until release_flash lets go of it.
+        key:      A name for the flash: flashing the same key again
+                  replaces the earlier one, and release_flash can let go
+                  of it by key.
+
+    Returns the hold id (for release_flash) and, when timed, release_in.
+    """
+    body: dict[str, Any] = {"solo": bool(solo)}
+    if palette not in (None, ""):
+        body["palette"] = palette
+    if groups:
+        body["groups"] = groups
+    if fixtures:
+        body["fixtures"] = fixtures
+    if level not in (None, ""):
+        body["level"] = level
+    if seconds:
+        body["seconds"] = seconds
+    if key not in (None, ""):
+        body["key"] = key
+    return _post("/api/flash", body)
+
+
+@mcp.tool()
+def release_flash(hold: int | None = None, key: str | None = None) -> dict:
+    """Let go of a held flash: by the hold id flash returned, or by its
+    key. With neither, lets go of every flash, including ones held from
+    the web page, OSC or MIDI. Each channel goes back to the look."""
+    if hold is not None:
+        return _post(f"/api/flash/{int(hold)}/release", {})
+    if key not in (None, ""):
+        return _post("/api/flash/release", {"key": key})
+    return _post("/api/flash/release", {})
+
+
+@mcp.tool()
+def list_flashes() -> dict:
+    """The flashes held right now, however they were pressed (web page,
+    OSC, MIDI or the API): each one's id, owner, key and channels."""
+    return _get("/api/flash")
+
+
 # ---------------------------------------------------------------------------
 # Palettes (issue #145): shared presets that cue stack cues refer to
 # ---------------------------------------------------------------------------

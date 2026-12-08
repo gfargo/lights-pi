@@ -724,6 +724,81 @@ def delete_effect(effect: str) -> dict:
     return _delete(f"/api/effects/{_q(effect)}")
 
 
+def set_effect_speed(multiplier: str | float) -> dict:
+    """Run every effect at a multiple of its own speed: 2 for double time,
+    0.5 for half time. One of 0.25, 0.5, 1, 2 or 4 (1 is normal). Effects
+    on tap or audio tempo change speed on the next beat. It isn't saved:
+    a restart goes back to 1. list_effects shows the current multiplier
+    as speed_multiplier."""
+    return _post("/api/effects/speed", {"multiplier": multiplier})
+
+
+def flash(
+    groups: list[str] | None = None,
+    fixtures: list[int] | None = None,
+    palette: str | None = None,
+    level: str | int | None = None,
+    solo: bool = False,
+    seconds: float | None = 1,
+    key: str | None = None,
+) -> dict:
+    """Flash groups, fixtures or a palette on top of the look, then let go.
+
+    The scene, cue, effect or strobe underneath keeps running; when the
+    flash ends each channel goes back to what it shows now. A group flash
+    only ever brightens (a channel already above the flash level stays
+    there); a palette flash replaces those channels with its own levels.
+    A full blackout ends every flash.
+
+    Args:
+        groups:   Group names whose fixtures flash (their dimmer, or the
+                  brightness channels of a plain RGB fixture).
+        fixtures: Fixture ids to flash, as well as or instead of groups.
+        palette:  A palette name or id to flash instead of groups.
+        level:    Flash level for groups and fixtures: 0-255 or "50%".
+                  Default full.
+        solo:     Also hold every other fixture dark while it lasts.
+        seconds:  How long the flash lasts, up to 60 (default 1). 0 or
+                  null holds it until release_flash lets go of it.
+        key:      A name for the flash: flashing the same key again
+                  replaces the earlier one, and release_flash can let go
+                  of it by key.
+
+    Returns the hold id (for release_flash) and, when timed, release_in.
+    """
+    body: dict[str, Any] = {"solo": bool(solo)}
+    if palette not in (None, ""):
+        body["palette"] = palette
+    if groups:
+        body["groups"] = groups
+    if fixtures:
+        body["fixtures"] = fixtures
+    if level not in (None, ""):
+        body["level"] = level
+    if seconds:
+        body["seconds"] = seconds
+    if key not in (None, ""):
+        body["key"] = key
+    return _post("/api/flash", body)
+
+
+def release_flash(hold: int | None = None, key: str | None = None) -> dict:
+    """Let go of a held flash: by the hold id flash returned, or by its
+    key. With neither, lets go of every flash, including ones held from
+    the web page, OSC or MIDI. Each channel goes back to the look."""
+    if hold is not None:
+        return _post(f"/api/flash/{int(hold)}/release", {})
+    if key not in (None, ""):
+        return _post("/api/flash/release", {"key": key})
+    return _post("/api/flash/release", {})
+
+
+def list_flashes() -> dict:
+    """The flashes held right now, however they were pressed (web page,
+    OSC, MIDI or the API): each one's id, owner, key and channels."""
+    return _get("/api/flash")
+
+
 def list_palettes() -> dict:
     """Every palette (named colour, intensity or full-look preset) with its
     levels and the cue stack cues that use it."""
@@ -1488,4 +1563,4 @@ def batch_action(
     })
 
 
-TOOLS = [get_status, list_fixtures, get_fixture_channels, list_groups, list_scenes, list_templates, get_channel_values, list_workspaces, get_current_workspace, load_workspace, create_workspace, delete_workspace, activate_scene, apply_template, adjust_brightness, adjust_color, list_cue_lists, describe_cue_list, get_active_cue_lists, create_cue_list, update_cue_list, suggest_cue_edit, delete_cue_list, go_cue_list, pause_cue_list, resume_cue_list, seek_cue_list, stop_cue_list, attach_cue_list_audio, detach_cue_list_audio, list_cue_stacks, describe_cue_stack, create_cue_stack, update_cue_stack, delete_cue_stack, record_cue, cue_stack_go, cue_stack_back, cue_stack_release, list_effects, create_effect, describe_effect, update_effect, reshuffle_effect, tap_tempo, start_effect, stop_effect, delete_effect, list_palettes, create_palette, create_palettes, update_palette, apply_palette, delete_palette, preshow_check, record_fixture_walk, resume_show, list_show_snapshots, save_show_snapshot, restore_show_snapshot, list_chases, describe_chase, create_chase, delete_chase, start_chase, stop_chase, strobe, palette, color_temperature, fade, generate_scene, set_channel, save_scene, snapshot_scene, create_group, delete_group, update_group, add_fixtures_to_group, remove_fixtures_from_group, describe_scene, delete_scene, rename_scene, update_scene, duplicate_scene, identify_fixture, blackout, get_audio_state, enable_audio_react, disable_audio_react, set_audio_sensitivity, test_dmx, get_logs, get_system_info, rf_scan, batch_action]
+TOOLS = [get_status, list_fixtures, get_fixture_channels, list_groups, list_scenes, list_templates, get_channel_values, list_workspaces, get_current_workspace, load_workspace, create_workspace, delete_workspace, activate_scene, apply_template, adjust_brightness, adjust_color, list_cue_lists, describe_cue_list, get_active_cue_lists, create_cue_list, update_cue_list, suggest_cue_edit, delete_cue_list, go_cue_list, pause_cue_list, resume_cue_list, seek_cue_list, stop_cue_list, attach_cue_list_audio, detach_cue_list_audio, list_cue_stacks, describe_cue_stack, create_cue_stack, update_cue_stack, delete_cue_stack, record_cue, cue_stack_go, cue_stack_back, cue_stack_release, list_effects, create_effect, describe_effect, update_effect, reshuffle_effect, tap_tempo, start_effect, stop_effect, delete_effect, set_effect_speed, flash, release_flash, list_flashes, list_palettes, create_palette, create_palettes, update_palette, apply_palette, delete_palette, preshow_check, record_fixture_walk, resume_show, list_show_snapshots, save_show_snapshot, restore_show_snapshot, list_chases, describe_chase, create_chase, delete_chase, start_chase, stop_chase, strobe, palette, color_temperature, fade, generate_scene, set_channel, save_scene, snapshot_scene, create_group, delete_group, update_group, add_fixtures_to_group, remove_fixtures_from_group, describe_scene, delete_scene, rename_scene, update_scene, duplicate_scene, identify_fixture, blackout, get_audio_state, enable_audio_react, disable_audio_react, set_audio_sensitivity, test_dmx, get_logs, get_system_info, rf_scan, batch_action]

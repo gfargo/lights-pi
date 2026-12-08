@@ -184,3 +184,37 @@ def test_midi_flash_pad(rig):
     actions["flash_release"]("pad1")
     assert _levels(sent) == {1: 40, 2: 200, 3: 100, 4: 0}
     assert _ok(client.get("/api/flash"))["holds"] == []
+
+
+
+def test_timed_flash_releases_itself(rig, monkeypatch):
+    client, sent, app = rig
+    timers = []
+    monkeypatch.setattr(app, "_flash_later", lambda s, fn: timers.append((s, fn)))
+    d = _ok(client.post("/api/flash", json={"group": "Front", "key": "k", "seconds": 0.5}))
+    assert d["release_in"] == 0.5 and [s for s, _ in timers] == [0.5]
+    # Pressed again under the same key before the first timer fires: that
+    # timer finds its hold gone and lets go of nothing.
+    again = _ok(client.post("/api/flash", json={"group": "Front", "key": "k", "seconds": 2}))
+    sent.clear()
+    timers[0][1]()
+    assert [h["id"] for h in _ok(client.get("/api/flash"))["holds"]] == [again["hold"]]
+    assert sent == []
+    timers[1][1]()
+    assert _ok(client.get("/api/flash"))["holds"] == [] and _levels(sent) == {1: 40}
+
+
+@pytest.mark.parametrize("seconds,error", [(True, "number"), ("x", "number"), (-1, "between"),
+                                           (61, "between"), (float("inf"), "between")])
+def test_bad_seconds(rig, seconds, error):
+    client, sent, _app = rig
+    body = json.dumps({"group": "Front", "seconds": seconds})   # allows Infinity
+    r = client.post("/api/flash", data=body, content_type="application/json")
+    assert error in _ok(r, 400)["error"] and sent == []
+
+
+def test_flash_later_runs_after_the_delay():
+    import threading
+    done = threading.Event()
+    _app_module._flash_later(0.01, done.set)
+    assert done.wait(2)
