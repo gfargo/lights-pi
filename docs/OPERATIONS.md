@@ -400,7 +400,7 @@ cp .env.example .env
 | `AI_MODEL`              | `gpt-4.1` (OpenAI)       | Model name for the chosen provider (`claude-sonnet-4-6` when `AI_PROVIDER=anthropic`) |
 | `ANTHROPIC_MODEL`       | `claude-sonnet-4-6`      | Anthropic model override (used as a failover target or to pin a model) |
 | `OPENAI_MODEL`          | `gpt-4.1`                | OpenAI model override (same use)     |
-| `AI_PROVIDER_FAILOVER`  | _(none)_                 | Comma-separated provider order to try on failure, e.g. `anthropic,openai` |
+| `AI_PROVIDER_FAILOVER`  | _(none)_                 | Comma-separated provider order to try on failure, e.g. `anthropic,openai`. Applies to Chat, Ask AI, commands, summaries and scene generation. An [extension](EXTENSIONS.md#ai-providers) can add providers ahead of these |
 | `AI_SCENE_STYLE`        | `complete`               | Default scene style                  |
 | `AI_SCENE_VARIATIONS`   | `1`                      | Default number of variations         |
 | `LIGHTS_PASSWORD`       | _(none)_                 | Shared login password. Unset = open mode (no auth) |
@@ -677,7 +677,7 @@ lights-pi/
 ├── mcp-server/               # FastMCP server (port 5001), calls the control server
 ├── scripts/
 │   ├── lib/                  # Utility libraries (sourced by lightsctl.sh)
-│   │   ├── ai_scene.sh       # AI scene-generation prompts and API calls
+│   │   ├── ai_scene.sh       # AI scene generation from the CLI (control-server/scene_gen.py)
 │   │   ├── ai_scene_mock.sh  # Mock generator for offline testing
 │   │   ├── backup.sh         # Backup/restore and system updates
 │   │   ├── extract_fixtures.py # Enriched fixture JSON for AI prompts (.qxf-aware)

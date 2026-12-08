@@ -28,7 +28,7 @@ if str(_MCP_SERVER_DIR) not in sys.path:
 
 # Module-level paths in app.py that point into ~/.qlcplus.
 _DATA_FILES = (
-    "AI_MODELS_FILE",
+    "AI_MODELS_FILE", "AI_CHAIN_FILE",
     "AUDIO_CHASES_FILE",
     "AUDIO_SETTINGS_FILE",
     "CHAT_TOOLS_FILE",

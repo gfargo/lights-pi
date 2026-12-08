@@ -105,6 +105,8 @@ nothing it declared is mounted.
 | `ctx.add_setting(key, label=, type=, default=, help=)` | Declares a setting (`string`, `bool` or `number`). The core stores it and edits it in Settings → Extensions. |
 | `ctx.add_flag(name, value_or_callable)` | A feature flag the UI reads as `flags["<ext>.<name>"]`. A callable is evaluated on each manifest request; if it raises, the flag reads false. |
 | `ctx.add_service(name, target, native=False)` | A background loop, started after the core runtime is up. See [threads](#threads-eventlet-and-the-qlc-loop). |
+| `ctx.add_ai_provider(name, label=, wire=, endpoint=, headers=, available=, ...)` | A place the core can send its AI requests. See [AI providers](#ai-providers). |
+| `ctx.ai_messages(purpose, messages=, ...)` | One AI request through the core's provider chain. See [AI providers](#ai-providers). |
 | `ctx.settings()` | Current setting values, defaults filled in. |
 | `ctx.call_core(method, path, body)` | An in-process call to the core's own API (`_call_self`, the same path the chat agent uses), with GET, POST, PUT, PATCH or DELETE. Returns the response's JSON object plus `status_code`; check that rather than guessing from the body. The few routes that answer with a JSON list return the list. **The only way an extension changes the lights.** |
 | `ctx.call_on_hub(fn, ...)` | Hand work from a native thread to the eventlet hub. |
@@ -206,6 +208,82 @@ own behaviour because of them.
 audio, MIDI and OSC. A service that returns is `stopped`; one that raises is
 `failed`, with the error in the manifest. Nothing restarts it: a service
 that should run forever loops and handles its own errors.
+
+### AI providers
+
+Every AI call the core makes goes through a chain of providers. The built-in
+ones are Anthropic, OpenAI and Ollama, with the user's own settings from
+`.env`. An extension can add another, for example a company gateway or a
+proxy on the local network:
+
+```python
+ctx.add_ai_provider(
+    "gateway",                             # listed as "<extension>.gateway"
+    label="Studio gateway",
+    wire="anthropic-messages",             # or "openai-chat"
+    endpoint=lambda: "https://ai.example.com/v1/messages",
+    headers=lambda purpose: {"Authorization": f"Bearer {token()}"},
+    available=lambda: token() is not None,  # no network calls here
+    tools=True,                            # can it call tools?
+    model=None,                            # a model ID, fn(purpose), or None
+    meta=lambda replies: {"text": replies[-1].get("x-note", "")},
+)
+```
+
+| Argument | Meaning |
+|---|---|
+| `wire` | The request and reply format: Anthropic Messages or OpenAI Chat Completions. |
+| `endpoint`, `headers` | Called for each request. `headers` gets the purpose. |
+| `available` | Whether to try this provider at all. Answer from what is already on the machine: it runs on request paths. Raising counts as no. |
+| `tools` | False keeps it out of Chat and Ask AI. |
+| `model` | The model to ask for. None sends the user's configured model for that wire format. The reply's `model` is what the UI shows. |
+| `meta` | Gets a list of case-insensitive reply-header mappings, one for each request behind the answer, and returns a small JSON object. Its `"text"` is shown under a Chat reply, an Ask AI answer or a command. On a streamed reply, a comment line `: Name: value` counts as a header. |
+
+**Purposes** name what a request is for: `command` (the one-line request on
+the Scenes tab), `summary` (conversation titles), `chat`, `cue_edit` (Ask
+AI and Tweak), `scene` (scene generation), and whatever an extension passes
+to `ctx.ai_messages()`.
+
+**Order.** With an extension provider registered, the default chain is that
+provider, then the user's own (`AI_PROVIDER` / `AI_PROVIDER_FAILOVER`).
+Settings → AI models lets the user pick "First choice" and "If that fails"
+(`GET/PUT /api/ai/providers`, `~/.qlcplus/ai_chain.json`). With no extension
+provider the chain is what `.env` says.
+
+**Failures.** A provider that isn't available is skipped. Otherwise:
+
+| What happens | The core |
+|---|---|
+| 401 | tries the next provider (for a built-in, 401 is a wrong key and is shown) |
+| 402, 403 | tries the next; with none left, shows the provider's message |
+| 429, 5xx, timeout, no connection, a reply that can't be read, `headers()` or `endpoint()` raising | tries the next |
+| 400, 404, 413 | shows the message and stops |
+
+Send errors in the Anthropic or OpenAI shape (`{"error": {"message": ...}}`):
+the message is shown with the provider's label. When nothing answers, Chat
+keeps its history, Ask AI leaves the cue as it was and scene generation makes
+nothing.
+
+**Calling the AI from an extension.** `ctx.ai_messages()` sends one request
+through the same chain, on the hub side:
+
+```python
+result = ctx.ai_messages("plan", system="...", messages=[...], tools=[...],
+                         max_tokens=4096, tool_choice=None, stream=False, timeout=120)
+```
+
+Messages and tools use the Anthropic shapes whichever provider answers. Tool
+calls come back in `content` and are not run for you. It never raises:
+
+```python
+{"success": True, "content": [...], "stop_reason": "end_turn", "usage": {...},
+ "model": "...", "provider": "studio.gateway", "provider_meta": {...}, "attempts": []}
+{"success": False, "error": "...", "status": 402, "attempts": [...]}
+```
+
+`stream=True` streams on the wire where the format is Anthropic Messages
+(long replies don't hit the timeout between chunks) and still returns the
+finished message.
 
 ### MCP tools
 

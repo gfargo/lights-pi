@@ -1,7 +1,5 @@
 """Gaps found building a show over MCP: text that was silently cut short,
 no bulk palette create, and generate_scene always lighting the rig."""
-import re
-
 import pytest
 
 SCENE_XML = (
@@ -87,20 +85,18 @@ class TestBatchPalettes:
 class TestGenerateWithoutApplying:
     @pytest.fixture
     def ai(self, monkeypatch):
+        """Script the scene generator; returns the inventories it was given."""
         import app as app_module
-        commands = []
+        asked = []
 
-        def fake_exec(cmd):
-            commands.append(cmd)
-            out = re.search(r"--output '([^']+)'", cmd)
-            if out:
-                with open(out.group(1), "w") as fh:
-                    fh.write(SCENE_XML)
-            return {"success": True, "output": "generated", "error": ""}
+        def fake_generate(description, style, fixtures, timeout=60):
+            asked.append(fixtures)
+            return {"success": True, "scene_xml": SCENE_XML, "provider": "anthropic", "model": "m",
+                    "provider_meta": None}
 
         monkeypatch.setattr(app_module, "IS_LOCAL", True)
-        monkeypatch.setattr(app_module, "execute_command", fake_exec)
-        return commands
+        monkeypatch.setattr(app_module, "_generate_scene_xml", fake_generate)
+        return asked
 
     def test_apply_false_leaves_the_rig_alone(self, mcp_flask_client, ai):
         mcp, _, recorded = mcp_flask_client
@@ -115,11 +111,15 @@ class TestGenerateWithoutApplying:
 
     def test_groups_return_a_scene_each(self, mcp_flask_client, ai):
         mcp, _, recorded = mcp_flask_client
+        assert mcp.create_group("All Lights", [1, 2])["success"]
+        assert mcp.create_group("Work Light", [2])["success"]
         recorded.clear()
         r = mcp.generate_scene("cold moon", groups=["All Lights", "Work Light"], apply=False)
         assert r["success"] and [s["group"] for s in r["scenes"]] == ["All Lights", "Work Light"]
         assert not [c for c in recorded if c.startswith("CH|")]
-        assert all("group-scene" in c for c in ai)
+        # Each group's generator saw, and its scene sets, only that group's fixtures.
+        assert [[f["id"] for f in inv["fixtures"]] for inv in ai] == [[1, 2], [2]]
+        assert 'FixtureVal ID="1"' not in r["scenes"][1]["scene_xml"]
 
     def test_default_still_applies(self, mcp_flask_client, ai):
         mcp, _, recorded = mcp_flask_client

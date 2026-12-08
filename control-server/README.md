@@ -41,7 +41,7 @@ pip3 install -r requirements.txt
 # Set environment variables
 export AI_PROVIDER=anthropic
 export AI_API_KEY=your-key-here
-export AI_MODEL=claude-3-5-sonnet-20241022
+export AI_MODEL=claude-sonnet-4-6
 
 # Run server
 python3 app.py
@@ -159,7 +159,8 @@ Edit `.env` in the project root:
 # AI Provider
 AI_PROVIDER=anthropic          # anthropic, openai, or ollama
 AI_API_KEY=your-key-here       # Not needed for ollama
-AI_MODEL=claude-3-5-sonnet-20241022
+AI_MODEL=claude-sonnet-4-6
+# AI_PROVIDER_FAILOVER=anthropic,openai   # try these in order
 
 # Server Port
 CONTROL_PORT=5000

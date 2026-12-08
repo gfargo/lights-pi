@@ -62,6 +62,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 # Local QLC+ fixture definition parser (.qxf)
 sys.path.insert(0, str(Path(__file__).parent))
 import ai_models
+import ai_providers
 import audio_react
 import beat_clock
 import chat_store
@@ -84,6 +85,7 @@ import preview_sim
 import probes
 import qlc_watchdog
 import rehearsal_marks
+import scene_gen
 import show_snapshot
 import show_state
 import stage_names
@@ -640,6 +642,8 @@ def _parse_failover_chain(raw: str, default_provider: str) -> list:
 
 
 AI_MODELS_FILE = Path.home() / ".qlcplus" / "ai_models.json"
+# The order AI providers are tried in, when extensions add some (Settings → AI models).
+AI_CHAIN_FILE = Path.home() / ".qlcplus" / "ai_chain.json"
 
 
 def _load_ai_models() -> dict:
@@ -3579,12 +3583,240 @@ def execute_command(command):
         }
 
 
-def interpret_command(user_input):
+# ----------------------------------------------------------------------------
+# AI providers
+# ----------------------------------------------------------------------------
+# Every AI request walks a chain of providers (ai_providers.py): the user's
+# own key (AI_PROVIDER / AI_PROVIDER_FAILOVER), with any provider an extension
+# registered ahead of it. These make blocking HTTP calls: hub side only, never
+# on the QLC+ loop thread.
+
+def _extension_ai_providers() -> list:
+    # EXTENSIONS is built at the end of this module, once every route exists.
+    registry = globals().get("EXTENSIONS")
+    return registry.ai_providers() if registry else []
+
+
+def _ai_registry(purpose: str) -> dict:
+    """Every provider there is, by id; the built-ins with their key and model."""
+    found = {}
+    for name in ("anthropic", "openai"):
+        model, key = _provider_config(name, purpose)
+        found[name] = ai_providers.builtin(name, key, model)
+    found["ollama"] = ai_providers.builtin("ollama", "", AI_MODEL)
+    found.update({p.id: p for p in _extension_ai_providers()})
+    return found
+
+
+def _load_ai_order() -> list:
+    try:
+        return ai_providers.normalize_order(json.loads(AI_CHAIN_FILE.read_text()))
+    except (OSError, ValueError):
+        return []
+
+
+def _ai_chain(purpose: str, need_tools: bool = False) -> list:
+    """The providers to try for *purpose*, in order."""
+    from_env = ai_providers.env_chain(purpose, _AI_FAILOVER_CHAIN, AI_PROVIDER, need_tools)
+    return ai_providers.resolve_chain(_ai_registry(purpose), from_env, _load_ai_order(), need_tools)
+
+
+def _ai_model(provider, purpose: str, override: str | None = None) -> str:
+    """The model to ask *provider* for: the caller's, the provider's own, or
+    the user's configured model for its wire format."""
+    if override:
+        return override
+    model = provider.model
+    if callable(model):
+        try:
+            model = model(purpose)
+        except Exception:
+            model = None
+    if model:
+        return str(model)
+    base = "anthropic" if provider.wire == ai_providers.ANTHROPIC_WIRE else "openai"
+    return _provider_config(base, purpose)[0]
+
+
+def _ai_error_parts(exc) -> tuple:
+    """(HTTP status, JSON body) of a failed request; None where there is none."""
+    response = getattr(exc, "response", None)
+    if response is None:
+        return None, None
+    try:
+        body = response.json()
+    except Exception:
+        body = None
+    return response.status_code, body
+
+
+def _ai_post(provider, purpose: str, body: dict, timeout: float, stream: bool = False) -> tuple:
+    """POST one request. Returns (reply JSON, reply headers); raises. A model
+    that refuses forced tool use is asked again with tool_choice "auto"."""
+    import requests
+
+    url = provider.endpoint()
+    headers = {"Content-Type": "application/json", **provider.headers(purpose)}
+    stream = stream and provider.wire == ai_providers.ANTHROPIC_WIRE
+    if stream:
+        body = {**body, "stream": True}
+
+    def send(payload):
+        resp = requests.post(url, headers=headers, json=payload, timeout=timeout,
+                             **({"stream": True} if stream else {}))
+        resp.raise_for_status()
+        reply_headers = requests.structures.CaseInsensitiveDict(getattr(resp, "headers", None) or {})
+        if not stream:
+            return resp.json(), reply_headers
+        late: dict = {}
+        data = ai_providers.assemble_anthropic_stream(resp.iter_lines(), late)
+        reply_headers.update(late)
+        return data, reply_headers
+
+    try:
+        return send(body)
+    except requests.HTTPError as e:
+        forced = (provider.wire == ai_providers.ANTHROPIC_WIRE
+                  and body.get("tool_choice") not in (None, {"type": "auto"}))
+        if forced and ai_providers.is_tool_choice_refusal(*_ai_error_parts(e)):
+            return send({**body, "tool_choice": {"type": "auto"}})
+        raise
+
+
+def _ai_failure(provider, exc) -> dict:
+    """The result fields for a request to *provider* that raised."""
+    import requests
+
+    status, body = _ai_error_parts(exc)
+    # No answer we can read (including a provider's own function raising):
+    # another provider may manage.
+    unreadable = isinstance(exc, ValueError) or not isinstance(exc, requests.RequestException)
+    retry = unreadable or _is_failover_error(exc) or (status == 401 and not provider.builtin)
+    network = isinstance(exc, (requests.ConnectionError, requests.Timeout))
+    if not provider.builtin:
+        error = ai_providers.error_text(provider.label, status, body,
+                                        "can't be reached" if network else f"failed ({type(exc).__name__})")
+    elif provider.id == "ollama" and network:
+        error = "Ollama not running. Start with: ollama serve"
+    else:
+        detail = ai_models.api_error_message(body)
+        error = f"{provider.label} API error: {exc}" + (f" ({detail})" if detail else "")
+    return {"error": error, "should_failover": retry, "http_status": status}
+
+
+def _ai_meta(provider, reply_headers: list) -> dict | None:
+    """What a provider says about its answer (shown in the UI), or None."""
+    if provider.meta is None or not reply_headers:
+        return None
+    try:
+        meta = provider.meta(reply_headers)
+        return json.loads(json.dumps(meta)) if isinstance(meta, dict) and meta else None
+    except Exception:
+        return None
+
+
+def _log_ai_usage(provider_id: str, purpose: str, model: str, usage) -> None:
+    if usage:
+        log.debug("ai_usage", provider=provider_id, purpose=purpose, model=model, usage=usage)
+
+
+def _run_ai_chain(chain: list, attempt) -> dict:
+    """ai_providers.run_chain with this process's circuit breaker."""
+    def breaker_open(pid):
+        with _breaker_lock:
+            return _breaker_is_open(_provider_breaker, pid, time.time())
+
+    def failed(pid):
+        with _breaker_lock:
+            _breaker_record_failure(_provider_breaker, pid, time.time())
+
+    def succeeded(pid):
+        with _breaker_lock:
+            _breaker_record_success(_provider_breaker, pid)
+
+    def warn(event, **kw):
+        if kw.get("reason") != "unavailable":  # an extension that isn't set up
+            logging.warning("%s: %s", event, kw)
+
+    return ai_providers.run_chain(chain, attempt, breaker_open=breaker_open, record_failure=failed,
+                                  record_success=succeeded, warn=warn)
+
+
+def _ai_request(purpose: str, *, messages: list, system: str | None = None, tools: list | None = None,
+                max_tokens: int | None = None, tool_choice: str | None = None, stream: bool = False,
+                timeout: float | None = None, cap_openai: bool = True) -> dict:
+    """One request (no tool loop) through the chain. Returns the reply
+    ({content, stop_reason, usage, model, provider_meta}) with served_by and
+    attempts; served_by None or stop_reason "error" means it failed.
+    *cap_openai* False leaves max_tokens off OpenAI requests, whose reasoning
+    models count their thinking against it."""
+    def attempt(provider):
+        try:
+            model = _ai_model(provider, purpose)
+            capped = max_tokens if cap_openai or provider.wire != ai_providers.OPENAI_WIRE else None
+            body = ai_providers.request_body(provider.wire, model, messages, system=system, tools=tools,
+                                             max_tokens=capped, tool_choice=tool_choice)
+            wait = timeout or (60 if provider.wire == ai_providers.OLLAMA_WIRE else 30)
+            data, headers = _ai_post(provider, purpose, body, wait, stream)
+            reply = ai_providers.parse_reply(provider.wire, data)
+        except Exception as e:
+            return {"stop_reason": "error", **_ai_failure(provider, e)}
+        served = model if provider.builtin else reply["model"] or model
+        _log_ai_usage(provider.id, purpose, served, reply["usage"])
+        return {**reply, "model": served, "provider_meta": _ai_meta(provider, [headers])}
+
+    result = _run_ai_chain(_ai_chain(purpose, bool(tools)), attempt)
+    if result["served_by"] is None and not any("error" in a for a in result["attempts"]):
+        result["error"] = "No AI provider is available."
+    return result
+
+
+def _ai_messages(purpose: str, *, messages: list, system: str | None = None, tools: list | None = None,
+                 max_tokens: int = 4096, tool_choice: str | None = None, stream: bool = False,
+                 timeout: float = 120) -> dict:
+    """ctx.ai_messages() for extensions (docs/EXTENSIONS.md). Never raises."""
+    try:
+        result = _ai_request(purpose, messages=messages, system=system, tools=tools, max_tokens=max_tokens,
+                             tool_choice=tool_choice, stream=stream, timeout=timeout)
+    except Exception as e:
+        log.warning("ai_messages_failed", purpose=purpose, error=str(e))
+        return {"success": False, "error": f"AI request failed: {e}", "status": None, "attempts": []}
+    if result["stop_reason"] == "error":
+        return {"success": False, "error": result.get("error"), "status": result.get("http_status"),
+                "attempts": result["attempts"]}
+    return {"success": True, "provider": result["served_by"],
+            **{k: result.get(k) for k in ("content", "stop_reason", "usage", "model", "provider_meta",
+                                          "attempts")}}
+
+
+def _generate_scene_xml(description: str, style: str, fixtures, timeout: float = 60) -> dict:
+    """One scene from the AI for *fixtures* (scene_gen.inventory). Returns
+    {success, scene_xml, provider, model, provider_meta}, or {success: False,
+    error, code}: code "ai_unavailable" means no AI is set up at all."""
+    reply = _ai_request(
+        "scene", system=scene_gen.system_prompt(style),
+        messages=[{"role": "user", "content": scene_gen.user_prompt(description, style, fixtures)}],
+        max_tokens=scene_gen.MAX_TOKENS, timeout=timeout, cap_openai=False)
+    if reply["stop_reason"] == "error":
+        nothing_set_up = (not _extension_ai_providers()
+                          and all("skipped" in a for a in reply["attempts"]))
+        return {"success": False, "error": reply.get("error") or "Scene generation failed",
+                "code": scene_gen.NO_AI if nothing_set_up else "ai_failed"}
+    xml = scene_gen.clean_response(ai_providers.text_of(reply["content"]))
+    problem = scene_gen.check_xml(xml)
+    if problem:
+        return {"success": False, "error": problem, "code": "ai_failed"}
+    return {"success": True, "scene_xml": xml, "provider": reply["served_by"], "model": reply["model"],
+            "provider_meta": reply["provider_meta"]}
+
+
+def interpret_command(user_input, info: dict | None = None):
     """
     Use AI to interpret natural language command and convert to lighting action
 
     Args:
         user_input: Natural language command from user
+        info: filled with who answered (provider, model, provider_meta)
 
     Returns:
         dict: Action data with action type, parameters, and explanation
@@ -3598,18 +3830,20 @@ def interpret_command(user_input):
         }
 
     # Check AI configuration
-    if AI_PROVIDER not in ["anthropic", "openai", "ollama"]:
+    from_extensions = _extension_ai_providers()
+    if not from_extensions and AI_PROVIDER not in ["anthropic", "openai", "ollama"]:
         return {
             "action": "error",
             "parameters": {},
             "explanation": f"Invalid AI provider: {AI_PROVIDER}"
         }
 
-    if AI_PROVIDER != "ollama" and not AI_API_KEY:
+    if not any(p.is_available() for p in _ai_chain("command")):
         return {
             "action": "error",
             "parameters": {},
-            "explanation": "AI_API_KEY not configured"
+            "explanation": ("No AI provider is available right now. Set an API key in .env."
+                            if from_extensions else "AI_API_KEY not configured")
         }
 
     # Build prompt for AI
@@ -3664,26 +3898,17 @@ Output: {"action": "activate_scene", "parameters": {"scene": "Red"},
 
     user_prompt = f"Convert this command: {user_input}"
 
-    # Call AI based on provider
-    try:
-        if AI_PROVIDER == "anthropic":
-            response = call_anthropic(system_prompt, user_prompt)
-        elif AI_PROVIDER == "openai":
-            response = call_openai(system_prompt, user_prompt)
-        elif AI_PROVIDER == "ollama":
-            response = call_ollama(system_prompt, user_prompt)
-        else:
-            return {
-                "action": "error",
-                "parameters": {},
-                "explanation": f"Unknown AI provider: {AI_PROVIDER}"
-            }
-    except Exception as e:
+    reply = _ai_request("command", system=system_prompt, messages=[{"role": "user", "content": user_prompt}],
+                        max_tokens=1024, cap_openai=False)
+    if reply["stop_reason"] == "error":
         return {
             "action": "error",
             "parameters": {},
-            "explanation": f"AI API error: {str(e)}"
+            "explanation": reply.get("error") or "AI request failed"
         }
+    if info is not None:
+        info.update(provider=reply["served_by"], model=reply["model"], provider_meta=reply["provider_meta"])
+    response = ai_providers.text_of(reply["content"])
 
     # Parse JSON response
     try:
@@ -3705,91 +3930,6 @@ Output: {"action": "activate_scene", "parameters": {"scene": "Red"},
         }
 
 
-def call_anthropic(system_prompt, user_prompt):
-    """Call Anthropic Claude API"""
-    import requests
-
-    try:
-        response = requests.post(
-            "https://api.anthropic.com/v1/messages",
-            headers={
-                "Content-Type": "application/json",
-                "x-api-key": AI_API_KEY,
-                "anthropic-version": "2023-06-01"
-            },
-            json={
-                "model": AI_MODEL,
-                "max_tokens": 1024,
-                "system": system_prompt,
-                "messages": [
-                    {"role": "user", "content": user_prompt}
-                ]
-            },
-            timeout=30
-        )
-        response.raise_for_status()
-        return response.json()["content"][0]["text"]
-    except requests.exceptions.RequestException as e:
-        raise Exception(f"Anthropic API error: {str(e)}") from e
-
-
-def call_openai(system_prompt, user_prompt):
-    """Call OpenAI API"""
-    import requests
-
-    try:
-        response = requests.post(
-            "https://api.openai.com/v1/chat/completions",
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {AI_API_KEY}"
-            },
-            json={
-                "model": AI_MODEL,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt}
-                ]
-            },
-            timeout=30
-        )
-        response.raise_for_status()
-        data = response.json()
-        text = data["choices"][0]["message"]["content"]
-        # Strip markdown code fences if present
-        if "```json" in text:
-            text = text.split("```json")[1].split("```")[0].strip()
-        elif "```" in text:
-            text = text.split("```")[1].split("```")[0].strip()
-        return text
-    except requests.exceptions.RequestException as e:
-        raise Exception(f"OpenAI API error: {str(e)}") from e
-
-
-def call_ollama(system_prompt, user_prompt):
-    """Call Ollama local API"""
-    import requests
-
-    combined_prompt = f"{system_prompt}\n\n{user_prompt}"
-
-    try:
-        response = requests.post(
-            "http://localhost:11434/api/generate",
-            json={
-                "model": AI_MODEL,
-                "prompt": combined_prompt,
-                "stream": False
-            },
-            timeout=60
-        )
-        response.raise_for_status()
-        return response.json()["response"]
-    except requests.exceptions.ConnectionError as e:
-        raise Exception("Ollama not running. Start with: ollama serve") from e
-    except requests.exceptions.RequestException as e:
-        raise Exception(f"Ollama API error: {str(e)}") from e
-
-
 def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=False):
     """Execute the interpreted lighting action.
 
@@ -3808,27 +3948,16 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
     action = action_data.get("action")
     params = action_data.get("parameters", {})
 
-    def _build_scene_cmd(description, output_file, group_name=None):
+    def _remote_scene_cmd(description, group_name=None):
+        """Not on the Pi: lightsctl builds the scene and deploys it. It must
+        not call back into this server, which is busy waiting for it."""
         safe_desc = description.replace("'", "'\\''")
         if group_name:
             safe_group = group_name.replace("'", "'\\''")
-            if HOST.is_local and WORKSPACE_PATH.exists():
-                return (
-                    f"{LIGHTSCTL} group-scene '{safe_group}' '{safe_desc}'"
-                    f" --workspace '{WORKSPACE_PATH}'"
-                    f" --output '{output_file}'"
-                )
-            else:
-                return f"{LIGHTSCTL} group-scene '{safe_group}' '{safe_desc}' --add-to-workspace"
+            command = f"group-scene '{safe_group}' '{safe_desc}'"
         else:
-            if HOST.is_local and WORKSPACE_PATH.exists():
-                return (
-                    f"{LIGHTSCTL} generate-scene '{safe_desc}'"
-                    f" --workspace '{WORKSPACE_PATH}'"
-                    f" --output '{output_file}'"
-                )
-            else:
-                return f"{LIGHTSCTL} generate-scene '{safe_desc}' --add-to-workspace"
+            command = f"generate-scene '{safe_desc}'"
+        return f"LIGHTS_SCENE_SERVER=off {LIGHTSCTL} {command} --add-to-workspace"
 
     def _temp_scene_file():
         fh = tempfile.NamedTemporaryFile(prefix="qlc-scene-", suffix=".xml", delete=False)
@@ -3854,20 +3983,55 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
             result["success"] = False
             result["error"] = "Scene file not created"
             return result
-        scene_xml_content = scene_file.read_text()
         try:
-            if keep_ids is not None:
-                scene_xml_content = _filter_scene_xml_fixtures(scene_xml_content, keep_ids)
-            if not live:
-                return _generated_scene_result(result, scene_xml_content)
-            apply_result = apply_scene_xml_live(scene_xml_content)
+            return _use_scene(result, scene_file.read_text(), keep_ids)
         finally:
             scene_file.unlink(missing_ok=True)
+
+    def _use_scene(result, scene_xml_content, keep_ids=None):
+        if keep_ids is not None:
+            scene_xml_content = _filter_scene_xml_fixtures(scene_xml_content, keep_ids)
+        if not live:
+            return _generated_scene_result(result, scene_xml_content)
+        apply_result = apply_scene_xml_live(scene_xml_content)
         result["success"] = apply_result["success"]
         result["output"] = (result.get("output", "") + "\n" + apply_result["output"]).strip()
         result["error"] = apply_result["error"] if not apply_result["success"] else result.get("error", "")
         # Stash the scene XML so the caller can offer a "save" option
         result["scene_xml"] = scene_xml_content
+        return result
+
+    def _make_scene(description, group_name=None, keep_ids=None):
+        """generate_scene on the Pi: ask the AI from here."""
+        def failed(why):
+            return {"success": False, "output": "", "error": why}
+
+        fixture_ids = None
+        if group_name:
+            fixture_ids = _group_fixture_ids([group_name])
+            if not fixture_ids:
+                return failed(f"Group '{group_name}' has no fixtures")
+        style = "complete" if group_name else os.getenv("AI_SCENE_STYLE") or "complete"
+        try:
+            fixtures = scene_gen.inventory(WORKSPACE_PATH, keep_ids=fixture_ids)
+        except (OSError, ET.ParseError) as e:
+            return failed(f"Could not read the workspace: {e}")
+        # A cue fires on the thread that runs every cue: don't hold it long.
+        made = _generate_scene_xml(description, style, fixtures, timeout=30 if from_cue_list else 60)
+        if not made["success"]:
+            if made.get("code") != scene_gen.NO_AI or group_name:
+                return failed(made["error"])
+            # No AI set up at all: lightsctl's offline mock generator.
+            scene_file = _temp_scene_file()
+            safe_desc = description.replace("'", "'\\''")
+            cmd = (f"{LIGHTSCTL} generate-scene '{safe_desc}' --mock"
+                   f" --workspace '{WORKSPACE_PATH}' --output '{scene_file}'")
+            return _generate_and_apply_live(cmd, scene_file, keep_ids=keep_ids)
+        keep = keep_ids if keep_ids is not None else fixture_ids
+        note = f"Scene generated by {made['provider']} ({made['model']})"
+        result = _use_scene({"success": True, "output": note, "error": ""}, made["scene_xml"], keep)
+        if made.get("provider_meta"):
+            result["provider_meta"] = made["provider_meta"]
         return result
 
     # Fixtures picked on the Stage tab can't go through the per-group
@@ -3929,15 +4093,21 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
 
     elif action == "generate_scene":
         description = params.get("description", "")
+        here = HOST.is_local and WORKSPACE_PATH.exists()
         if _picked:
-            return _generate_for_picked(lambda f: _build_scene_cmd(description, f))
+            if not here:
+                return {"success": False, "output": "",
+                        "error": "Targeting single fixtures needs the control server running on the Pi."}
+            return _make_scene(description, keep_ids=_group_fixture_ids(target_groups))
+        if not here and not live:
+            return {"success": False, "output": "",
+                    "error": "Generating without applying needs the control server running on the Pi."}
         groups = target_groups if target_groups else []
         if groups:
             combined_output, scenes, values = "", [], {}
             for gname in groups:
-                scene_file = _temp_scene_file()
-                cmd = _build_scene_cmd(description, scene_file, group_name=gname)
-                result = _generate_and_apply_live(cmd, scene_file)
+                result = (_make_scene(description, group_name=gname) if here
+                          else execute_command(_remote_scene_cmd(description, gname)))
                 combined_output += result.get("output", "") + "\n"
                 if not result["success"]:
                     return result
@@ -3952,9 +4122,7 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
             if values:
                 out["values"] = values
             return out
-        scene_file = _temp_scene_file()
-        cmd = _build_scene_cmd(description, scene_file)
-        return _generate_and_apply_live(cmd, scene_file)
+        return _make_scene(description) if here else execute_command(_remote_scene_cmd(description))
 
     elif action == "adjust_brightness":
         value = params.get("value", "+50")
@@ -4302,8 +4470,11 @@ def handle_command():
 
     # Interpret command using AI (with timing)
     t0 = _time.time()
-    action_data = interpret_command(user_input)
+    ai: dict = {}
+    action_data = interpret_command(user_input, ai)
     interpret_ms = round((_time.time() - t0) * 1000)
+    answered_by = {"provider": ai.get("provider") or AI_PROVIDER, "model": ai.get("model") or AI_MODEL,
+                   **({"provider_meta": ai["provider_meta"]} if ai.get("provider_meta") else {})}
 
     if action_data.get("action") == "error":
         return jsonify({
@@ -4312,8 +4483,7 @@ def handle_command():
             "action": action_data,
             "debug": {
                 "interpret_ms": interpret_ms,
-                "provider": AI_PROVIDER,
-                "model": AI_MODEL,
+                **answered_by,
                 "is_local": HOST.is_local,
             }
         }), 400
@@ -4335,8 +4505,7 @@ def handle_command():
             "interpret_ms": interpret_ms,
             "execute_ms": execute_ms,
             "total_ms": interpret_ms + execute_ms,
-            "provider": AI_PROVIDER,
-            "model": AI_MODEL,
+            **answered_by,
             "is_local": HOST.is_local,
         }
     })
@@ -4641,6 +4810,14 @@ def get_status():
         "model": AI_MODEL,
         "latency_ms": ai_latency,
     }
+    ai_provider, ai_model = AI_PROVIDER, AI_MODEL
+    # An extension's provider that would answer next takes the .env one's place.
+    if _extension_ai_providers():
+        first = next((p for p in _ai_chain("command") if p.is_available()), None)
+        if first is not None and not first.builtin:
+            ai_provider, ai_model = first.id, _ai_model(first, "command")
+            services["ai"] = {"name": f"AI ({first.label})", "ok": True, "detail": "available",
+                              "model": ai_model, "latency_ms": None}
 
     # 2. QLC+ WebSocket health. Inspect our persistent connection rather than
     # opening a fresh TCP probe — under load, QLC+ may not accept new TCP
@@ -4698,8 +4875,8 @@ def get_status():
         "qlc_running": qlc_running,
         "workspace": str(WORKSPACE_PATH),
         "workspace_exists": ws_exists,
-        "ai_provider": AI_PROVIDER,
-        "ai_model": AI_MODEL,
+        "ai_provider": ai_provider,
+        "ai_model": ai_model,
         # New rich status
         "ok": overall_ok,
         "services": services,
@@ -9828,6 +10005,77 @@ def update_cue_list(cl_id_or_name):
     return jsonify({"success": True, "cue_list": _serialize_cue_list(cl)})
 
 
+def _merged_scene_xml(scene_xmls: list, name: str) -> str:
+    """One scene called *name* from several (one per targeted group)."""
+    root = _scene_root_from_xml(scene_xmls[0])
+    for xml in scene_xmls[1:]:
+        for value in list(_scene_root_from_xml(xml)):
+            if str(value.tag).rsplit("}", 1)[-1] != "FixtureVal":
+                continue
+            for earlier in list(root):
+                if earlier.tag == value.tag and earlier.get("ID") == value.get("ID"):
+                    root.remove(earlier)
+            root.append(value)
+    root.set("Type", "Scene")
+    root.set("Name", name)
+    root.set("Path", "AI Generated")
+    return ET.tostring(root, encoding="unicode")
+
+
+@app.route("/api/cue_lists/<cl_id_or_name>/cues/<int:index>/save_as_scene", methods=["POST"])
+def cue_save_as_scene(cl_id_or_name, index):
+    """Generate the scene of a generate_scene cue now, save it to the
+    workspace and point the cue at it, so the cue needs no AI during a show
+    (the pre-show check's fix). Lights nothing."""
+    def find():
+        data, cl = _find_cue_list(cl_id_or_name)
+        if cl is None:
+            return None, None, None
+        cues = sorted(cl.get("cues", []), key=lambda c: c["at_ms"])
+        return data, cl, cues
+
+    def fail(error, status):
+        return jsonify({"success": False, "error": error}), status
+
+    _data, cl, cues = find()
+    if cl is None:
+        return fail(f"Cue list not found: {cl_id_or_name}", 404)
+    if not 0 <= index < len(cues) or cues[index].get("action") != "generate_scene":
+        return fail("That cue doesn't generate a scene. Run the check again.", 409)
+    cue = cues[index]
+    params = cue.get("parameters") or {}
+    # Without this the offline mock would be saved as if it were the AI's.
+    if not any(p.is_available() for p in _ai_chain("scene")):
+        return fail("No AI provider is available to generate the scene.", 503)
+
+    made = execute_lighting_action({"action": "generate_scene", "parameters": {**params, "apply": False}},
+                                   target_groups=cue.get("groups"))
+    xmls = [s["scene_xml"] for s in made.get("scenes") or []] or [made.get("scene_xml")]
+    if not made.get("success") or not xmls[0]:
+        return fail(made.get("error") or "Scene generation failed", 502)
+
+    # Generating takes a while; the cue list may have been edited meanwhile.
+    data, cl, cues = find()
+    if cl is None or index >= len(cues) or cues[index] != cue:
+        return fail("The cue changed while the scene was being made. Run the check again.", 409)
+
+    base = "AI: " + (" ".join(str(params.get("description") or "").split())[:40] or "scene")
+    taken = {s["name"] for s in get_workspace_scenes()}
+    name = next(n for n in (base if i == 1 else f"{base} {i}" for i in range(1, 1000)) if n not in taken)
+    with _WORKSPACE_LOCK:
+        scene_id = get_next_scene_id()
+        if not _inject_scene_into_workspace(_merged_scene_xml(xmls, name), scene_id):
+            return fail("Failed to save the scene to the workspace", 500)
+
+    fade = {k: params[k] for k in ("fade_ms", "fade") if k in params}
+    cues[index] = {**cue, "action": "activate_scene", "parameters": {"scene": name, **fade}, "groups": None}
+    cl["cues"] = cues
+    _save_cue_lists(data)
+    _cue_list_live_update(cl)
+    return jsonify({"success": True, "scene": {"id": scene_id, "name": name},
+                    "cue": _serialize_cue(cues[index])})
+
+
 def _cue_list_live_update(cl: dict) -> None:
     """A saved change reaches a run of this cue list that's going (playing
     or paused) straight away: its cues, and where it ends (a new last fade,
@@ -13544,6 +13792,15 @@ def _preshow_system_facts() -> dict:
     return facts
 
 
+def _ai_cues() -> list:
+    """Timeline cues that generate a scene when they fire; *index* counts the
+    cue list's cues in time order from 0."""
+    return [{"cue_list_id": cl["id"], "cue_list": cl["name"], "index": i}
+            for cl in _load_cue_lists()["cue_lists"]
+            for i, cue in enumerate(sorted(cl.get("cues", []), key=lambda c: c["at_ms"]))
+            if cue.get("action") == "generate_scene"]
+
+
 def _preshow_report() -> dict:
     health, _ok = _healthz_status()
     fixtures = [{"id": f["id"], "name": f["name"], "stage_label": f["stage_label"]}
@@ -13564,6 +13821,7 @@ def _preshow_report() -> dict:
     facts["clock"] = _clock_check()
     facts["storage"] = _storage_check()
     facts["snapshot"] = _snapshot_check()
+    facts["ai_cues"] = _ai_cues()
     report = preshow.evaluate(facts)
     return {
         **report,
@@ -15268,18 +15526,18 @@ def put_chat_tool_settings():
 # ----------------------------------------------------------------------------
 
 def _is_failover_error(exc) -> bool:
-    """True when the exception indicates a transient provider failure worth retrying elsewhere.
+    """True when the exception indicates a provider failure worth retrying elsewhere.
 
     Timeouts and connection errors are always failover-eligible.
-    HTTP 5xx and 429 (rate-limit) are failover-eligible.
-    HTTP 4xx (except 429) are real errors — not retried.
+    HTTP 5xx, 429 (rate-limit), 402 and 403 are failover-eligible
+    (ai_providers.failover_status). Other 4xx are real errors — not retried.
     """
     import requests
     if isinstance(exc, (requests.Timeout, requests.ConnectionError)):
         return True
     if isinstance(exc, requests.HTTPError):
-        status = exc.response.status_code if exc.response is not None else 0
-        return status >= 500 or status == 429
+        status = exc.response.status_code if exc.response is not None else None
+        return ai_providers.failover_status(status)
     return False
 
 
@@ -15307,7 +15565,7 @@ _CHAT_SYSTEM_PROMPT = (
 
 def _anthropic_chat_loop(messages: list, tools: list, model: str, api_key: str, max_iters: int = 10,
                          system: str | None = None, tool_choice: str | None = None,
-                         stop_when=None) -> dict:
+                         stop_when=None, provider=None, purpose: str = "chat") -> dict:
     """Run Anthropic's tool_use loop against /v1/messages.
 
     Returns:
@@ -15321,63 +15579,39 @@ def _anthropic_chat_loop(messages: list, tools: list, model: str, api_key: str, 
     tool call (sent as "auto" to models that refuse forced tool use, see
     ai_models.anthropic_tool_choice); *stop_when* (no arguments) is asked after each round of tool
     calls and ends the loop with stop_reason "stopped" when it says so.
+    *provider* says where to send the requests (default: Anthropic with
+    *api_key*); *purpose* is what they are for.
     """
-    import requests
-
-    anthropic_tools = [
-        {"name": t["name"], "description": t["description"], "input_schema": t["input_schema"]}
-        for t in tools
-    ]
+    provider = provider or ai_providers.builtin("anthropic", api_key, model)
     tool_handlers = {t["name"]: t["handler"] for t in tools}
     tool_calls_made = []
-    headers = {
-        "Content-Type": "application/json",
-        "x-api-key": api_key,
-        "anthropic-version": "2023-06-01",
-    }
+    reply_headers: list = []
+    response_model = None
+
+    def done(stop_reason, **extra):
+        return {"messages": messages, "tool_calls": tool_calls_made, "stop_reason": stop_reason,
+                "response_model": response_model, "provider_meta": _ai_meta(provider, reply_headers), **extra}
 
     for _ in range(max_iters):
-        payload = {
-            "model": model,
-            "max_tokens": 4096,
-            "system": system or _CHAT_SYSTEM_PROMPT,
-            "messages": messages,
-            "tools": anthropic_tools,
-        }
-        choice = ai_models.anthropic_tool_choice(tool_choice, model)
-        if choice:
-            payload["tool_choice"] = choice
         try:
-            resp = requests.post(
-                "https://api.anthropic.com/v1/messages",
-                headers=headers, json=payload, timeout=60,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-        except requests.RequestException as e:
-            http_status = None
-            if hasattr(e, "response") and e.response is not None:
-                http_status = e.response.status_code
-            return {
-                "messages": messages,
-                "tool_calls": tool_calls_made,
-                "stop_reason": "error",
-                "error": f"Anthropic API error: {e}",
-                "should_failover": _is_failover_error(e),
-                "http_status": http_status,
-            }
+            payload = ai_providers.request_body(
+                ai_providers.ANTHROPIC_WIRE, model, messages, system=system or _CHAT_SYSTEM_PROMPT,
+                tools=tools, max_tokens=4096, tool_choice=tool_choice)
+            data, headers = _ai_post(provider, purpose, payload, 60)
+            reply = ai_providers.parse_reply(ai_providers.ANTHROPIC_WIRE, data)
+        except Exception as e:
+            return done("error", **_ai_failure(provider, e))
+        reply_headers.append(headers)
+        response_model = reply["model"]
+        _log_ai_usage(provider.id, purpose, response_model or model, reply["usage"])
 
         # Append assistant response (preserves tool_use blocks for protocol)
-        messages.append({"role": "assistant", "content": data.get("content", [])})
+        messages.append({"role": "assistant", "content": reply["content"]})
 
         # Find tool_use blocks
-        tool_use_blocks = [b for b in data.get("content", []) if b.get("type") == "tool_use"]
+        tool_use_blocks = [b for b in reply["content"] if b.get("type") == "tool_use"]
         if not tool_use_blocks:
-            return {
-                "messages": messages,
-                "tool_calls": tool_calls_made,
-                "stop_reason": data.get("stop_reason", "end_turn"),
-            }
+            return done(reply["stop_reason"])
 
         # Execute each requested tool call
         tool_results = []
@@ -15404,163 +15638,64 @@ def _anthropic_chat_loop(messages: list, tools: list, model: str, api_key: str, 
         # Feed tool results back as a user turn
         messages.append({"role": "user", "content": tool_results})
         if stop_when is not None and stop_when():
-            return {"messages": messages, "tool_calls": tool_calls_made, "stop_reason": "stopped"}
+            return done("stopped")
 
-    return {
-        "messages": messages,
-        "tool_calls": tool_calls_made,
-        "stop_reason": "max_iters",
-    }
+    return done("max_iters")
 
 
 # ----------------------------------------------------------------------------
 # OpenAI tool-calling loop (parallel path)
 # ----------------------------------------------------------------------------
 
-def _openai_error_detail(e) -> str:
-    """OpenAI's own reason for a refused request, e.g. an unsupported parameter."""
-    try:
-        msg = ai_models.api_error_message(e.response.json())
-    except Exception:
-        return ""
-    return f" ({msg})" if msg else ""
-
-
 def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max_iters: int = 10,
                       system: str | None = None, tool_choice: str | None = None,
-                      stop_when=None) -> dict:
+                      stop_when=None, provider=None, purpose: str = "chat") -> dict:
     """Run OpenAI's function-calling loop against /v1/chat/completions.
 
     Translates between OpenAI's message shape and our normalized shape on
     the way out — the client always sees Anthropic-style messages.
-    *system*, *tool_choice* and *stop_when* as for _anthropic_chat_loop
-    (tool_choice "any" is OpenAI's "required").
+    *system*, *tool_choice*, *stop_when*, *provider* and *purpose* as for
+    _anthropic_chat_loop (tool_choice "any" is OpenAI's "required").
     """
-    import requests
-
-    openai_tools = [
-        {
-            "type": "function",
-            "function": {
-                "name": t["name"],
-                "description": t["description"],
-                "parameters": t["input_schema"],
-            },
-        }
-        for t in tools
-    ]
+    provider = provider or ai_providers.builtin("openai", api_key, model)
     tool_handlers = {t["name"]: t["handler"] for t in tools}
     tool_calls_made = []
+    reply_headers: list = []
+    response_model = None
 
-    # Translate incoming history (Anthropic-style) to OpenAI-style
-    openai_messages = [{"role": "system", "content": system or _CHAT_SYSTEM_PROMPT}]
-    for m in messages:
-        if m["role"] == "user":
-            content = m["content"]
-            if isinstance(content, list):
-                # tool_result blocks from a previous turn — flatten to text
-                for block in content:
-                    if isinstance(block, dict) and block.get("type") == "tool_result":
-                        openai_messages.append({
-                            "role": "tool",
-                            "tool_call_id": block.get("tool_use_id"),
-                            "content": block.get("content", ""),
-                        })
-                    else:
-                        openai_messages.append({"role": "user", "content": str(block)})
-            else:
-                openai_messages.append({"role": "user", "content": content})
-        elif m["role"] == "assistant":
-            content = m["content"]
-            if isinstance(content, list):
-                # Anthropic-style content blocks — convert tool_use to tool_calls
-                text_parts = []
-                tool_calls = []
-                for block in content:
-                    if not isinstance(block, dict):
-                        continue
-                    if block.get("type") == "text":
-                        text_parts.append(block.get("text", ""))
-                    elif block.get("type") == "tool_use":
-                        tool_calls.append({
-                            "id": block.get("id"),
-                            "type": "function",
-                            "function": {
-                                "name": block.get("name"),
-                                "arguments": json.dumps(block.get("input", {}) or {}),
-                            },
-                        })
-                msg = {"role": "assistant", "content": "\n".join(text_parts) or None}
-                if tool_calls:
-                    msg["tool_calls"] = tool_calls
-                openai_messages.append(msg)
-            else:
-                openai_messages.append({"role": "assistant", "content": content})
+    def done(stop_reason, **extra):
+        return {"messages": messages, "tool_calls": tool_calls_made, "stop_reason": stop_reason,
+                "response_model": response_model, "provider_meta": _ai_meta(provider, reply_headers), **extra}
 
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {api_key}",
-    }
+    openai_messages = ai_providers.openai_messages(messages, system or _CHAT_SYSTEM_PROMPT)
 
     for _ in range(max_iters):
         try:
-            resp = requests.post(
-                "https://api.openai.com/v1/chat/completions",
-                headers=headers,
-                json={
-                    "model": model,
-                    "messages": openai_messages,
-                    "tools": openai_tools,
-                    # max_tokens is refused by OpenAI's reasoning models;
-                    # max_completion_tokens works for those and gpt-4.1 alike.
-                    "max_completion_tokens": 4096,
-                    **ai_models.openai_extra_params(model),
-                    **({"tool_choice": "required" if tool_choice == "any" else tool_choice}
-                       if tool_choice else {}),
-                },
-                timeout=60,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-        except requests.RequestException as e:
-            http_status = None
-            if hasattr(e, "response") and e.response is not None:
-                http_status = e.response.status_code
-            return {
-                "messages": messages,
-                "tool_calls": tool_calls_made,
-                "stop_reason": "error",
-                "error": f"OpenAI API error: {e}" + _openai_error_detail(e),
-                "should_failover": _is_failover_error(e),
-                "http_status": http_status,
-            }
+            data, headers = _ai_post(provider, purpose, {
+                "model": model,
+                "messages": openai_messages,
+                "tools": ai_providers.openai_tools(tools),
+                # max_tokens is refused by OpenAI's reasoning models;
+                # max_completion_tokens works for those and gpt-4.1 alike.
+                "max_completion_tokens": 4096,
+                **ai_models.openai_extra_params(model),
+                **({"tool_choice": ai_providers.openai_tool_choice(tool_choice)} if tool_choice else {}),
+            }, 60)
+            reply = ai_providers.parse_reply(ai_providers.OPENAI_WIRE, data)
+        except Exception as e:
+            return done("error", **_ai_failure(provider, e))
+        reply_headers.append(headers)
+        response_model = reply["model"]
+        _log_ai_usage(provider.id, purpose, response_model or model, reply["usage"])
 
         msg = data["choices"][0]["message"]
         openai_messages.append(msg)
 
         # Mirror into the Anthropic-style history we return
-        assistant_blocks = []
-        if msg.get("content"):
-            assistant_blocks.append({"type": "text", "text": msg["content"]})
-        for tc in msg.get("tool_calls") or []:
-            try:
-                tc_input = json.loads(tc["function"]["arguments"])
-            except (ValueError, KeyError):
-                tc_input = {}
-            assistant_blocks.append({
-                "type": "tool_use",
-                "id": tc["id"],
-                "name": tc["function"]["name"],
-                "input": tc_input,
-            })
-        messages.append({"role": "assistant", "content": assistant_blocks})
+        messages.append({"role": "assistant", "content": reply["content"]})
 
         if not msg.get("tool_calls"):
-            return {
-                "messages": messages,
-                "tool_calls": tool_calls_made,
-                "stop_reason": data["choices"][0].get("finish_reason", "end_turn"),
-            }
+            return done(data["choices"][0].get("finish_reason", "end_turn"))
 
         # Execute each tool call
         tool_result_blocks = []
@@ -15594,13 +15729,9 @@ def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max
         # Mirror into normalized history
         messages.append({"role": "user", "content": tool_result_blocks})
         if stop_when is not None and stop_when():
-            return {"messages": messages, "tool_calls": tool_calls_made, "stop_reason": "stopped"}
+            return done("stopped")
 
-    return {
-        "messages": messages,
-        "tool_calls": tool_calls_made,
-        "stop_reason": "max_iters",
-    }
+    return done("max_iters")
 
 
 # ----------------------------------------------------------------------------
@@ -15609,84 +15740,36 @@ def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max
 
 def _run_chat_with_failover(incoming_messages: list, tools: list, purpose: str = "chat",
                             model_override: str | None = None, **loop_kwargs) -> dict:
-    """Run one chat turn through the failover chain.
+    """Run one chat turn through the provider chain (_ai_chain).
 
-    Iterates _AI_FAILOVER_CHAIN; skips providers whose circuit breaker is open
-    or whose API key is missing. On a failover-eligible error records the failure
-    and continues to the next provider. Returns the loop result dict augmented
-    with 'served_by', 'served_model', 'switched', and 'attempts'. *purpose*
-    picks each provider's model (_provider_config); *model* overrides it for
-    every provider (*model_override*). *loop_kwargs* go to the provider loop (max_iters,
-    system, tool_choice, stop_when).
+    Skips providers that aren't available (no API key) or whose circuit
+    breaker is open; on a failover-eligible error records the failure and
+    continues with the next. Returns the loop result dict augmented with
+    'served_by', 'served_model', 'provider_label', 'switched', and
+    'attempts'. *purpose* picks each provider's model; *model_override*
+    replaces it for every provider. *loop_kwargs* go to the provider loop
+    (max_iters, system, tool_choice, stop_when).
     """
-    chain = _AI_FAILOVER_CHAIN
-    attempts: list = []
     messages_to_try = list(incoming_messages)
 
-    for provider in chain:
-        provider_model, api_key = _provider_config(provider, purpose)
-        model = model_override or provider_model
-        if not api_key:
-            logging.warning("chat_failover: skipping %s — no API key configured", provider)
-            attempts.append({"provider": provider, "skipped": "no_api_key"})
-            continue
-
-        # Skipping on an open breaker only makes sense if there's another
-        # provider left in the chain to fail over to. For a single-provider
-        # chain (the common case — AI_PROVIDER_FAILOVER unset), skipping
-        # would just manufacture a hard 60s outage window where pre-failover
-        # behavior would have kept retrying directly. Still attempt it; the
-        # breaker's failure count keeps accumulating for observability.
-        if len(chain) > 1:
-            with _breaker_lock:
-                if _breaker_is_open(_provider_breaker, provider, time.time()):
-                    logging.warning("chat_failover: skipping %s — circuit breaker open", provider)
-                    attempts.append({"provider": provider, "skipped": "breaker_open"})
-                    continue
-
-        if provider == "anthropic":
-            result = _anthropic_chat_loop(list(messages_to_try), tools, model, api_key, **loop_kwargs)
-        else:
-            result = _openai_chat_loop(list(messages_to_try), tools, model, api_key, **loop_kwargs)
-
-        if result.get("stop_reason") == "error" and result.get("should_failover"):
-            with _breaker_lock:
-                _breaker_record_failure(_provider_breaker, provider, time.time())
-            logging.warning(
-                "chat_failover: %s failed (http_status=%s), trying next provider. error=%s",
-                provider, result.get("http_status"), result.get("error"),
-            )
-            attempts.append({
-                "provider": provider,
-                "error": result.get("error"),
-                "http_status": result.get("http_status"),
-            })
+    def attempt(provider):
+        nonlocal messages_to_try
+        model = _ai_model(provider, purpose, model_override)
+        key = _provider_config(provider.id)[1] if provider.builtin else ""
+        loop = _anthropic_chat_loop if provider.wire == ai_providers.ANTHROPIC_WIRE else _openai_chat_loop
+        result = loop(list(messages_to_try), tools, model, key, provider=provider, purpose=purpose,
+                      **loop_kwargs)
+        if result.get("stop_reason") == "error":
             # Forward messages at the clean turn boundary to the next provider.
             messages_to_try = result.get("messages", messages_to_try)
-            continue
-
-        # Success or non-retryable error (e.g. 401) — return as-is.
-        if result.get("stop_reason") != "error":
-            with _breaker_lock:
-                _breaker_record_success(_provider_breaker, provider)
-
-        result["served_by"] = provider
-        result["served_model"] = model
-        result["switched"] = bool(chain) and provider != chain[0]
-        result["attempts"] = attempts
+        result["served_model"] = model if provider.builtin else result.get("response_model") or model
+        result["provider_label"] = provider.label
         return result
 
-    # All providers exhausted.
-    return {
-        "messages": incoming_messages,
-        "tool_calls": [],
-        "stop_reason": "error",
-        "error": "All providers in failover chain failed or are unavailable.",
-        "should_failover": False,
-        "served_by": None,
-        "switched": False,
-        "attempts": attempts,
-    }
+    result = _run_ai_chain(_ai_chain(purpose, need_tools=True), attempt)
+    if result["served_by"] is None:
+        result.update(messages=incoming_messages, tool_calls=[])
+    return result
 
 
 # ----------------------------------------------------------------------------
@@ -15732,13 +15815,13 @@ def _try_summarize(conv_id: str) -> None:
             "Be concise."
         )
         conv_text = "\n".join(lines)
-        if AI_PROVIDER == "anthropic" and AI_API_KEY:
-            summary = call_anthropic(system, conv_text)
-        elif AI_PROVIDER == "openai" and AI_API_KEY:
-            summary = call_openai(system, conv_text)
-        else:
+        reply = _ai_request("summary", system=system, messages=[{"role": "user", "content": conv_text}],
+                            max_tokens=1024, cap_openai=False)
+        if reply["stop_reason"] == "error":
             return
-        chat_store.update_summary(CHAT_DB_PATH, conv_id, summary.strip())
+        summary = ai_providers.text_of(reply["content"]).strip()
+        if summary:
+            chat_store.update_summary(CHAT_DB_PATH, conv_id, summary)
     except Exception:
         pass
 
@@ -15792,6 +15875,13 @@ def fork_conversation_route(conv_id):
     return jsonify({"id": new_id}), 201
 
 
+def _no_ai_error(chain: list, builtin_message: str) -> str:
+    """Why nothing in *chain* can be used."""
+    if all(p.builtin for p in chain):
+        return builtin_message
+    return "No AI provider is available right now. Set an API key in .env, or see Settings → AI models."
+
+
 # ----------------------------------------------------------------------------
 # /api/chat endpoint
 # ----------------------------------------------------------------------------
@@ -15824,7 +15914,8 @@ def handle_chat():
     if not isinstance(incoming_messages, list) or not incoming_messages:
         return jsonify({"success": False, "error": "messages must be a non-empty array"}), 400
 
-    if not _AI_FAILOVER_CHAIN:
+    chain = _ai_chain("chat", need_tools=True)
+    if not chain:
         return jsonify({
             "success": False,
             "error": (
@@ -15832,9 +15923,9 @@ def handle_chat():
                 "Ollama tool-calling is not supported yet."
             ),
         }), 400
-    usable = [p for p in _AI_FAILOVER_CHAIN if _provider_config(p)[1]]
-    if not usable:
-        return jsonify({"success": False, "error": "No API key configured for any provider in the failover chain"}), 400
+    if not any(p.is_available() for p in chain):
+        return jsonify({"success": False, "error": _no_ai_error(
+            chain, "No API key configured for any provider in the failover chain")}), 400
 
     # Resolve or create the conversation for persistence.
     conv_id = data.get("conversation_id") or None
@@ -15867,10 +15958,12 @@ def handle_chat():
         "tool_calls": result.get("tool_calls", []),
         "stop_reason": result.get("stop_reason"),
         "provider": served_by,
+        "provider_label": result.get("provider_label"),
+        "provider_meta": result.get("provider_meta"),
         "model": served_model,
         "conversation_id": conv_id,
         "switched": result.get("switched", False),
-        "failover_chain": _AI_FAILOVER_CHAIN,
+        "failover_chain": [p.id for p in chain],
         "attempts": result.get("attempts", []),
         **({"error": result["error"]} if result.get("error") else {}),
     })
@@ -16009,6 +16102,7 @@ def _suggest_look_tweak(cl: dict, cues: list, index: int, prompt: str, song, mod
     meta = {
         "provider": served_by,
         "model": result.get("served_model") or (_provider_config(served_by, "cue_edit")[0] if served_by else ""),
+        "provider_meta": result.get("provider_meta"),
         "source": "tweak",
         "rounds": sum(1 for m in result.get("messages", []) if m.get("role") == "assistant"),
         "elapsed_ms": elapsed_ms,
@@ -16054,6 +16148,59 @@ def put_ai_models():
     return jsonify({"success": True, "provider": AI_PROVIDER, **_ai_models_view(saved)})
 
 
+@app.route("/api/ai/scene", methods=["POST"])
+def ai_scene():
+    """Scene XML for a rig described in the request; lights nothing and
+    saves nothing. This is how lightsctl's generate-scene and group-scene use
+    the server's AI providers (scene_gen.py).
+
+    Body: {"description": "...", "style": "complete"?, "fixtures": {...}}.
+    """
+    body = request.get_json(silent=True) or {}
+    description = str(body.get("description") or "").strip()
+    fixtures = body.get("fixtures")
+    if not description or not isinstance(fixtures, dict):
+        return jsonify({"success": False, "code": "bad_request",
+                        "error": "Send a description and the fixture inventory."}), 400
+    made = _generate_scene_xml(description, str(body.get("style") or "complete"), fixtures, timeout=90)
+    if not made["success"]:
+        return jsonify(made), 503 if made["code"] == scene_gen.NO_AI else 502
+    return jsonify(made)
+
+
+def _ai_providers_view() -> dict:
+    """The providers there are and the order they are tried in. *order* is
+    what a plain request would use now; *saved* the user's choice."""
+    registry = _ai_registry("chat")
+    return {
+        "providers": [{"id": p.id, "label": p.label, "builtin": p.builtin, "tools": p.tools,
+                       "available": p.is_available()} for p in registry.values()],
+        "extensions": any(not p.builtin for p in registry.values()),
+        "order": [p.id for p in _ai_chain("command")],
+        "saved": _load_ai_order(),
+    }
+
+
+@app.route("/api/ai/providers", methods=["GET"])
+def get_ai_providers():
+    return jsonify({"success": True, **_ai_providers_view()})
+
+
+@app.route("/api/ai/providers", methods=["PUT", "POST"])
+def put_ai_providers():
+    """Save {"order": [first choice, if that fails, ...]}; [] goes back to
+    the default. Only matters when an extension has added a provider."""
+    if not _extension_ai_providers():
+        return jsonify({"success": False,
+                        "error": "Only the built-in providers are here: set AI_PROVIDER_FAILOVER in .env."}), 400
+    order, error = ai_providers.parse_order(request.get_json(silent=True), _ai_registry("chat"))
+    if error:
+        return jsonify({"success": False, "error": error}), 400
+    AI_CHAIN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write_text(AI_CHAIN_FILE, json.dumps({"order": order}, indent=2))
+    return jsonify({"success": True, **_ai_providers_view()})
+
+
 @app.route("/api/cue_lists/<cl_id_or_name>/cues/<int:index>/suggest_edit", methods=["POST"])
 def suggest_cue_edit(cl_id_or_name, index):
     """Ask the AI to change one cue. Stores nothing.
@@ -16089,15 +16236,17 @@ def suggest_cue_edit(cl_id_or_name, index):
     if not 0 <= index < len(cues):
         return jsonify({"success": False, "error": f"No cue {index + 1}: the list has {len(cues)}."}), 404
 
-    if not _AI_FAILOVER_CHAIN:
+    chain = _ai_chain("cue_edit", need_tools=True)
+    if not chain:
         return jsonify({
             "success": False,
             "error": (f"Ask AI needs AI_PROVIDER=anthropic or openai (it's {AI_PROVIDER!r}): "
                       "it picks and makes looks with tools, which Ollama can't call. "
                       "Edit the cue by hand, or set an Anthropic or OpenAI key in .env."),
         }), 400
-    if not any(_provider_config(p)[1] for p in _AI_FAILOVER_CHAIN):
-        return jsonify({"success": False, "error": "No API key is set for the AI provider."}), 400
+    if not any(p.is_available() for p in chain):
+        return jsonify({"success": False,
+                        "error": _no_ai_error(chain, "No API key is set for the AI provider.")}), 400
     model_override = body.get("model")
     if model_override is not None and not ai_models.valid_model(model_override):
         return jsonify({"success": False, "error": "model must be a model ID like gpt-6.1-terra."}), 400
@@ -16125,6 +16274,7 @@ def suggest_cue_edit(cl_id_or_name, index):
     meta = {
         "provider": served_by,
         "model": result.get("served_model") or (_provider_config(served_by, "cue_edit")[0] if served_by else ""),
+        "provider_meta": result.get("provider_meta"),
         "source": source,
         "rounds": sum(1 for m in result.get("messages", []) if m.get("role") == "assistant"),
         "elapsed_ms": elapsed_ms,
@@ -16457,7 +16607,7 @@ def _run_blocking(fn, *args, **kwargs):
 EXTENSIONS = extensions.load_all(
     app,
     extensions.Core(data_dir=EXTENSIONS_DATA_DIR, call_core=functools.partial(_call_self, with_status=True),
-                    call_on_hub=_call_on_hub, run_blocking=_run_blocking, log=log),
+                    call_on_hub=_call_on_hub, run_blocking=_run_blocking, log=log, ai_messages=_ai_messages),
     os.environ,
 )
 
