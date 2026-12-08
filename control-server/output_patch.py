@@ -157,6 +157,9 @@ def parse_patch_request(body) -> dict:
         {"universe": 0, "serial": "EN123456"}               # the USB interface with this serial
         {"universe": 1, "plugin": "ArtNet", "line": 0, "parameters": {"outputIP": "2.0.0.5"}}
         {"universe": 0, "plugin": null}                     # unpatch
+
+    "parameters" comes back None when left out (keep what is saved for that
+    output) and {} when sent empty (clear it).
     """
     if not isinstance(body, dict):
         raise PatchError("Send a JSON object")
@@ -174,12 +177,12 @@ def parse_patch_request(body) -> dict:
         raise PatchError('Give "plugin" or "serial", or "plugin": null to unpatch the universe')
     if plugin is not None and serial is None and line is None and name is None:
         raise PatchError('Give the output "line" or its "name"')
-    parameters = body.get("parameters") or {}
-    if not isinstance(parameters, dict):
+    parameters = body.get("parameters")
+    if parameters is not None and not isinstance(parameters, dict):
         raise PatchError('"parameters" must be an object')
     allowed = PLUGIN_PARAMETERS.get(plugin, ())
     cleaned = {}
-    for key, value in parameters.items():
+    for key, value in (parameters or {}).items():
         if key not in allowed:
             raise PatchError(f"{plugin or 'This output'} takes no parameter {key!r}"
                              + (f"; it takes {', '.join(allowed)}" if allowed else ""))
@@ -188,7 +191,8 @@ def parse_patch_request(body) -> dict:
             raise PatchError(f"Parameter {key!r} has a value QLC+ can't take")
         cleaned[key] = text
     return {"universe": universe, "unpatch": unpatch, "plugin": plugin, "line": line,
-            "name": name, "serial": serial.strip() if serial else None, "parameters": cleaned}
+            "name": name, "serial": serial.strip() if serial else None,
+            "parameters": None if parameters is None else cleaned}
 
 
 def resolve_line(plugins: list, request: dict) -> dict:
@@ -303,6 +307,17 @@ def read_universes(workspace: bytes | None) -> list:
 
 def output_count(workspace: bytes | None, universe: int) -> int:
     return next((len(u["outputs"]) for u in read_universes(workspace) if u["universe"] == universe), 0)
+
+
+def saved_parameters(workspace: bytes | None, universe: int, output: dict) -> dict:
+    """The plugin parameters saved on *universe* for *output*: the same plugin
+    and line name, or line number where the file has no name."""
+    outputs = next((u["outputs"] for u in read_universes(workspace) if u["universe"] == universe), [])
+    for saved in outputs:
+        same = saved["name"] == output["name"] if saved["name"] else saved["line"] == output["line"]
+        if saved["plugin"] == output["plugin"] and same:
+            return saved["parameters"]
+    return {}
 
 
 def set_output(workspace: bytes, universe: int, output: dict | None) -> bytes:

@@ -6,7 +6,9 @@
 # QLC+ restarts. This installs QLC+ 4.14.4 built for trixie by
 # scripts/qlcplus/build-debs.sh, from the lights-pi GitHub release below,
 # checks the SHA-256 of each package, and holds the packages so a routine
-# `apt upgrade` can't swap them back.
+# `apt upgrade` can't swap them back. Since lightspi2 the build also logs
+# workspace load errors instead of opening a dialog that, headless, kept
+# QLC+'s web server from ever starting.
 #
 # Does nothing if the installed qlcplus is already this build or newer. If the
 # download fails and QLC+ isn't installed at all, falls back to the distro
@@ -16,13 +18,13 @@
 # copies it to the Pi and runs it.
 set -euo pipefail
 
-QLC_BUILD="4.14.4-0+lightspi1"
-QLC_RELEASE_URL="${QLC_RELEASE_URL:-https://github.com/gfargo/lights-pi/releases/download/qlcplus-4.14.4-lightspi1}"
+QLC_BUILD="4.14.4-0+lightspi2"
+QLC_RELEASE_URL="${QLC_RELEASE_URL:-https://github.com/gfargo/lights-pi/releases/download/qlcplus-4.14.4-lightspi2}"
 # Written by build-debs.sh (SHA256SUMS) and pinned here.
 QLC_SHA256SUMS='
-2fa79058646e89a00a38508faefd0adae88db7a25d916ddcf052adbc666e1288  qlcplus_4.14.4-0+lightspi1_arm64.deb
-2be5a4e7eb464d6f40795310a62c146aa9e4611f381ae4c12ff0104453bbb561  qlcplus_4.14.4-0+lightspi1_armhf.deb
-f6f68dd42873941c10be0f53523b7bc4eba843fbf46595c37f8cb4c28c3d4ee6  qlcplus-data_4.14.4-0+lightspi1_all.deb
+53eb56879d32924e0a20ae50f3d32cf580c83db79c499a2cb8c0a27f032e4880  qlcplus_4.14.4-0+lightspi2_arm64.deb
+2a2fa4f0ce42acd7852742f32bcdc34ea2c642751468c2df8fbc7c8164b616ba  qlcplus_4.14.4-0+lightspi2_armhf.deb
+227c059eead844f0ef28a0ec655b5118fc59f57da876af5eb0b358de7cfa2e0b  qlcplus-data_4.14.4-0+lightspi2_all.deb
 '
 
 warn_distro() {

@@ -185,8 +185,10 @@ Limits:
   opens a workspace.
 - Preview stops this server patching outputs. Someone using QLC+'s own web
   page can still do it.
-- After going back to `live` on a Pi, restart `qlcplus-web` so it loads the
-  patch again.
+- The first `live` start after preview on a Pi restarts `qlcplus-web`, so it
+  loads the workspace's patch again (restart a QLC+ you run yourself). A
+  workspace with no saved output relied on the patch QLC+ remembered, which
+  preview cleared: patch it again.
 
 ### Output patch
 
@@ -206,10 +208,12 @@ finds them, which changes between plugs, so the numbers always come from QLC+'s
 {"universe": 0, "plugin": null}                     // unpatch
 ```
 
-The universe ends up with that one output. Without `parameters` it is applied
-to the running QLC+ with `QLC+IO|OUTPUT|<universe>|<plugin>|<line>`. QLC+ has
-no command for plugin parameters, so with them the workspace is saved and QLC+
-loads it again (`restart_qlc()`: a service restart on a Pi). ArtNet takes
+The universe ends up with that one output. Leave `parameters` out and any saved
+for that output are kept; send `{}` to clear them. With none to set or clear,
+the patch is applied to the running QLC+ with
+`QLC+IO|OUTPUT|<universe>|<plugin>|<line>`. QLC+ has no command for plugin
+parameters, so otherwise the workspace is saved and QLC+ loads it again
+(`restart_qlc()`: a service restart on a Pi). ArtNet takes
 `outputIP`, `outputUni` and `transmitMode`; E1.31 takes `multicast`,
 `mcastIP`, `mcastFullIP`, `ucastIP`, `ucastPort`, `universe`, `transmitMode`
 and `priority`.

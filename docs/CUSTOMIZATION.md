@@ -156,8 +156,11 @@ QLC+ until `qlcplus-web` restarts. Upstream fixed it in 4.14.2, but trixie
 has no newer package that installs on it.
 
 So setup installs QLC+ 4.14.4 built for trixie, from the lights-pi
-[`qlcplus-4.14.4-lightspi1`](https://github.com/gfargo/lights-pi/releases/tag/qlcplus-4.14.4-lightspi1)
-release, and holds the packages so `apt upgrade` leaves them alone. The
+[`qlcplus-4.14.4-lightspi2`](https://github.com/gfargo/lights-pi/releases/tag/qlcplus-4.14.4-lightspi2)
+release, and holds the packages so `apt upgrade` leaves them alone. Since
+lightspi2 it also logs workspace load errors (a missing fixture definition)
+instead of opening a dialog that, headless, kept its web server from
+starting. The
 installer (`scripts/qlcplus/install-on-pi.sh`) checks each package against a
 pinned SHA-256. If it can't download them, it falls back to the distro
 package and says so.

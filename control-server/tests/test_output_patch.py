@@ -1,6 +1,7 @@
 """Output mode, the output patch and its routes (output_patch.py)."""
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from types import SimpleNamespace
 
 import app
 import output_patch
@@ -315,6 +316,66 @@ def test_a_qlc_that_does_not_take_it_leaves_the_file(client, rig, monkeypatch):
     monkeypatch.setattr(app, "_qlc_run", fail)
     assert client.post("/api/output/patch", json={"universe": 0, "plugin": None}).status_code == 502
     assert workspace.read_bytes() == WORKSPACE
+
+
+def test_patching_again_keeps_the_saved_parameters(client, rig, monkeypatch):
+    workspace, sent = rig
+    reloads = []
+    monkeypatch.setattr(app, "_restart_qlc", lambda: reloads.append(1) or {"success": True})
+    wanted = {"universe": 1, "plugin": "ArtNet", "line": 2}
+    client.post("/api/output/patch", json={**wanted, "parameters": {"outputIP": "192.0.2.50"}})
+
+    again = client.post("/api/output/patch", json=wanted).get_json()
+    assert again["output"]["parameters"] == {"outputIP": "192.0.2.50"}
+    assert b'outputIP="192.0.2.50"' in workspace.read_bytes()
+
+    cleared = client.post("/api/output/patch", json={**wanted, "parameters": {}}).get_json()
+    assert cleared["output"]["parameters"] == {} and b"outputIP" not in workspace.read_bytes()
+    assert sent == [] and len(reloads) == 3        # QLC+ only learns parameters by loading
+
+
+def test_saved_parameters_belong_to_one_line():
+    output = {"plugin": "ArtNet", "line": 2, "name": "192.0.2.11"}
+    patched = output_patch.set_output(WORKSPACE, 1, {**output, "parameters": {"outputUni": "3"}})
+    assert output_patch.saved_parameters(patched, 1, output) == {"outputUni": "3"}
+    assert output_patch.saved_parameters(patched, 0, output) == {}
+    assert output_patch.saved_parameters(patched, 1, {**output, "name": "127.0.0.1"}) == {}
+    assert output_patch.parse_patch_request({"universe": 1, **output})["parameters"] is None
+
+
+@pytest.mark.parametrize("can_restart,restarted,marker_stays", [(True, True, False), (True, False, True),
+                                                                 (False, False, False)])
+def test_live_after_preview_restarts_qlc(tmp_path, monkeypatch, can_restart, restarted, marker_stays):
+    calls = []
+    monkeypatch.setattr(app, "WORKSPACE_DIR", tmp_path)
+    monkeypatch.setattr(app, "_restart_qlc", lambda: calls.append(1) or {"success": restarted})
+    monkeypatch.setattr(app.HOST, "can", lambda capability: can_restart)
+    app._repatch_after_preview()
+    assert calls == []                      # preview was never used
+    app._preview_mark_unpatched()
+    app._repatch_after_preview()
+    assert calls == [1] and (tmp_path / app.PREVIEW_MARKER).exists() is marker_stays
+
+
+def test_the_preview_keeper_never_waits_long(monkeypatch):
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        if len(waits) == 6:
+            raise KeyboardInterrupt
+
+    def refuse(coro, timeout=10):
+        coro.close()
+        raise OSError
+
+    monkeypatch.setattr(app, "time", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(app, "_qlc_ws", None)
+    monkeypatch.setattr(app, "_preview_refresh_unpatch", lambda: None)
+    monkeypatch.setattr(app, "_qlc_run", refuse)
+    with pytest.raises(KeyboardInterrupt):
+        app._preview_keeper_loop()
+    assert max(waits) == app.PREVIEW_RETRY_MAX_S == 2.0
 
 
 def test_lines_route(client, rig):
