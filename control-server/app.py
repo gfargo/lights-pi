@@ -6268,6 +6268,34 @@ def _preview_refresh_unpatch() -> None:
     _preview_unpatch = output_patch.preview_commands(workspace)
 
 
+# Preview emptied the patch of a QLC+ we didn't start; the file says so until
+# a live start has put it back.
+PREVIEW_MARKER = "preview-unpatched"
+PREVIEW_RETRY_MAX_S = 2.0
+
+
+def _preview_mark_unpatched() -> None:
+    try:
+        WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
+        (WORKSPACE_DIR / PREVIEW_MARKER).touch()
+    except OSError as e:
+        print(f"Warning: restart QLC+ yourself after preview ({type(e).__name__}: {e})")
+
+
+def _repatch_after_preview() -> None:
+    """The first live start after preview: restart QLC+ so it loads the
+    workspace's patch again."""
+    marker = WORKSPACE_DIR / PREVIEW_MARKER
+    if not marker.exists():
+        return
+    result = _restart_qlc()
+    if not result.get("success"):
+        print(f"Warning: QLC+ is still unpatched from preview, restart it: {result.get('error')}")
+        if HOST.can("qlc_restart"):
+            return      # try again at the next start
+    marker.unlink(missing_ok=True)
+
+
 def _preview_keeper_loop() -> None:
     """QLC+ may restart on its own and load the patched workspace again:
     reconnect promptly, which unpatches it (see _ensure_qlc_ws)."""
@@ -6280,7 +6308,7 @@ def _preview_keeper_loop() -> None:
                 _qlc_run(_ensure_qlc_ws(), timeout=5)
             delay = 1.0
         except Exception:
-            delay = min(delay * 2, 15.0)
+            delay = min(delay * 2, PREVIEW_RETRY_MAX_S)
 
 
 def _qlc_output_lines() -> dict:
@@ -6363,14 +6391,17 @@ def patch_output():
         qlc = _qlc_output_lines()
         if universe >= len(qlc["universes"]):
             raise output_patch.PatchError(f"QLC+ has universes 0 to {len(qlc['universes']) - 1}", 404)
-        output = None
-        if not wanted["unpatch"]:
-            output = {**output_patch.resolve_line(qlc["plugins"], wanted), "parameters": wanted["parameters"]}
         before = WORKSPACE_PATH.read_bytes()
+        output, saved = None, {}
+        if not wanted["unpatch"]:
+            output = output_patch.resolve_line(qlc["plugins"], wanted)
+            saved = output_patch.saved_parameters(before, universe, output)
+            parameters = saved if wanted["parameters"] is None else wanted["parameters"]
+            output = {**output, "parameters": parameters}
         output_patch.set_output(before, universe, output)   # an unreadable file fails before QLC+ changes
         # Plugin parameters (an Art-Net node's address) have no WebSocket
         # command: QLC+ takes them from the workspace as it loads it.
-        needs_reload = bool(wanted["parameters"])
+        needs_reload = bool(saved or (output and output["parameters"]))
         if not needs_reload:
             commands = output_patch.patch_commands(universe, output_patch.output_count(before, universe), output)
             try:
@@ -17427,6 +17458,9 @@ def init_runtime() -> None:
     preview_unpatches = OUTPUT_PREVIEW and not MOCK_DMX and not HOST.opens_preview_copy
     if preview_unpatches:
         _preview_refresh_unpatch()
+        _preview_mark_unpatched()
+    elif not OUTPUT_PREVIEW and not MOCK_DMX:
+        _repatch_after_preview()
 
     # Start the dedicated QLC+ WebSocket loop in a background thread.
     # All QLC+ comms go through this one persistent connection.
