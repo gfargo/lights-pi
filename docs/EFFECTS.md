@@ -105,6 +105,21 @@ the effect still shows.
   `update_effect`, `reshuffle_effect`, `start_effect`, `stop_effect`,
   `delete_effect`, `tap_tempo`. **Chat:** "start the front wave".
 
+## Fading in and out
+
+An effect has its own **Fade in** and **Fade out** (seconds, in its editor;
+`fade_in_ms` / `fade_out_ms` in the API, `fade_in` / `fade_out` in MCP).
+Every start or stop that doesn't give a fade of its own uses them: the
+Tools tab's Start, Stop and Stop all, a timeline cue whose fade is left
+blank, a cue stack cue, MIDI and OSC. Fade in crossfades from the look into
+the effect; fade out crossfades back to the look, and **Stop now** skips
+the rest. A fade given by the caller wins, and `0` switches at once.
+Stop all with no fade gives each effect its own fade-out. Blackout,
+deleting an effect and restoring a show still stop at once.
+
+On a timeline, a start or stop with a blank fade draws the effect's fade,
+and its fade box shows that time as a hint.
+
 ## API
 
 | Method | Path | |

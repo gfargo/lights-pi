@@ -3493,6 +3493,8 @@
                             <option value="">Forwards (left to right)</option>
                             <option value="1">Backwards (right to left)</option>
                         </select></label>
+                        <label class="field-label" title="When it starts without a fade of its own (Start, a timeline cue left blank, MIDI, OSC), crossfade from the look into the effect over this long. 0 switches at once.">Fade in (s)<input id="fxFadeIn" class="field-input" type="number" min="0" max="3600" step="any" value="0"></label>
+                        <label class="field-label" title="When it stops without a fade of its own (Stop, Stop all, a timeline cue left blank, MIDI, OSC), crossfade from the effect back to the look over this long. 0 stops at once.">Fade out (s)<input id="fxFadeOut" class="field-input" type="number" min="0" max="3600" step="any" value="0"></label>
                         <label class="field-label fx-colors" hidden>Colours<span class="fx-color-pair"><input id="fxColorA" type="color" value="#ff3000"><input id="fxColorB" type="color" value="#0040ff"></span></label>
                         <label class="field-label fx-cycle" hidden>Colours from<select id="fxCycleSource" class="field-input" onchange="fxTypeChanged()">
                             <option value="colors">A list of colours</option>
@@ -4769,6 +4771,7 @@
                 fxRenderTempo(d);
                 const list = d.effects || [];
                 fxData = list;
+                const fadingOut = new Set((d.running || []).filter(r => r.fading_out).map(r => r.id));
                 box.innerHTML = list.length ? list.map(e => {
                     const tempo = e.speed.mode === 'bpm' ? `${e.speed.bpm} BPM` : e.speed.mode === 'tap' ? 'tap tempo' : 'audio BPM';
                     const isCycle = e.type === 'color_cycle';
@@ -4782,14 +4785,19 @@
                     const cycleMode = e.mode || (e.spread > 0 ? 'chase' : 'together');
                     const random = isCycle && cycleMode === 'random';
                     const how = !isCycle ? '' : random ? 'random per fixture' : cycleMode;
+                    const fadeBits = [e.fade_in_ms ? `fades in ${e.fade_in_ms / 1000}s` : '', e.fade_out_ms ? `out ${e.fade_out_ms / 1000}s` : ''].filter(Boolean);
+                    const fades = fadeBits.length ? (fadeBits[0].startsWith('out') ? 'fades ' + fadeBits.join(', ') : fadeBits.join(', ')) : '';
+                    const fading = fadingOut.has(e.id);
                     return `<div class="resource-row ${e.running ? 'playing' : ''}">
                         <div class="resource-info">
-                            <div class="resource-name">${escHtml(e.name)}${e.running ? ' <span class="fx-on">running</span>' : ''}</div>
-                            <div class="resource-meta">${escHtml(e.type_label)}${swatches ? ' ' + swatches : ''}<span class="sep">·</span>${escHtml(where)}${how ? `<span class="sep">·</span>${how}` : ''}<span class="sep">·</span>${escHtml(speed)}<span class="sep">·</span><code>${escHtml(e.osc)}</code></div>
+                            <div class="resource-name">${escHtml(e.name)}${e.running ? ` <span class="fx-on">${fading ? 'fading out' : 'running'}</span>` : ''}</div>
+                            <div class="resource-meta">${escHtml(e.type_label)}${swatches ? ' ' + swatches : ''}<span class="sep">·</span>${escHtml(where)}${how ? `<span class="sep">·</span>${how}` : ''}<span class="sep">·</span>${escHtml(speed)}${fades ? `<span class="sep">·</span>${fades}` : ''}<span class="sep">·</span><code>${escHtml(e.osc)}</code></div>
                         </div>
                         <div class="resource-actions">
                             ${e.running
-                                ? `<button class="btn-stop btn-tiny" onclick="fxAct(${e.id}, 'stop')">■ Stop</button>`
+                                ? (fading
+                                    ? `<button class="btn-stop btn-tiny" onclick="fxStopNow(${e.id})" title="Skip the rest of the fade-out">■ Stop now</button>`
+                                    : `<button class="btn-stop btn-tiny" onclick="fxAct(${e.id}, 'stop')"${e.fade_out_ms ? ` title="Fades out over ${e.fade_out_ms / 1000}s"` : ''}>■ Stop</button>`)
                                 : `<button class="btn-go btn-tiny" onclick="fxAct(${e.id}, 'start')">▶ Start</button>`}
                             ${random ? `<button class="btn-ghost btn-tiny" onclick="fxReshuffle(${e.id})" title="New random order and pace for every fixture">Reshuffle</button>` : ''}
                             <button class="btn-ghost btn-tiny" onclick="fxEdit(${e.id})">Edit</button>
@@ -4966,6 +4974,7 @@
             set('fxSpeedMode', e.speed.mode); set('fxBpm', e.speed.bpm); set('fxBeats', e.beats);
             set('fxSize', Math.round(e.size * 100)); set('fxSpread', Math.round(e.spread * 100)); set('fxOrder', e.order);
             set('fxReverse', e.reverse ? '1' : ''); set('fxWidth', Math.round((e.width || 0.35) * 100));
+            set('fxFadeIn', (e.fade_in_ms || 0) / 1000); set('fxFadeOut', (e.fade_out_ms || 0) / 1000);
             document.getElementById('fxWidth').dispatchEvent(new Event('input'));
             if (e.type === 'two_color' && e.colors && e.colors.length === 2) { set('fxColorA', e.colors[0]); set('fxColorB', e.colors[1]); }
             if (e.type === 'color_cycle') {
@@ -5014,6 +5023,12 @@
                 reverse: !!document.getElementById('fxReverse').value,
             };
             if (type === 'waterfall') body.width = (+document.getElementById('fxWidth').value) / 100;
+            for (const [elId, key] of [['fxFadeIn', 'fade_in_ms'], ['fxFadeOut', 'fade_out_ms']]) {
+                const text = document.getElementById(elId).value.trim();
+                const secs = text === '' ? 0 : parseFloat(text);
+                if (!(secs >= 0) || secs > 3600) { fxSay('Fades are seconds, 0 to 3600', false); return; }
+                body[key] = Math.round(secs * 1000);
+            }
             if (group) body.groups = [group];
             if (type === 'two_color') body.colors = [document.getElementById('fxColorA').value, document.getElementById('fxColorB').value];
             if (type === 'color_cycle') {
@@ -5049,11 +5064,22 @@
             const d = await r.json().catch(() => ({}));
             if (!r.ok) alert(d.error || 'That didn’t work');
             loadEffects();
+            const e = fxData.find(x => x.id === id);
+            if (op === 'stop' && e) fxReloadAfter(e.fade_out_ms);
+        }
+
+        // A stop with a fade-out finishes on the Pi later: show it stopped once it has.
+        function fxReloadAfter(ms) { if (ms > 0) setTimeout(loadEffects, ms + 400); }
+
+        async function fxStopNow(id) {
+            await fetch(`/api/effects/${id}/stop`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fade_ms: 0 }) });
+            loadEffects();
         }
 
         async function fxStopAll() {
             await fetch('/api/effects/stop', { method: 'POST' });
             loadEffects();
+            fxReloadAfter(Math.max(0, ...fxData.filter(e => e.running).map(e => e.fade_out_ms || 0)));
         }
 
         async function fxTap() {
@@ -8332,7 +8358,8 @@
             const last = tl.cues.reduce((mx, c) => Math.max(mx, c.at_ms), 0);
             const audio = tl.wave ? (tl.wave.audio_duration_ms || 0) + tlOffset() : 0;
             // Room for the last fade to land: the run (and the preview) last until it has.
-            const fades = tl.cues.reduce((mx, c) => Math.max(mx, c.at_ms + tlCueFadeMs(c)), 0);
+            const fx = tlEffectFades(tlSorted());
+            const fades = tl.cues.reduce((mx, c) => Math.max(mx, c.at_ms + (fx.has(c.key) ? fx.get(c.key) : tlCueFadeMs(c))), 0);
             return Math.max(10000, last + 5000, audio + 1000, fades + 1000);
         }
 
@@ -8363,6 +8390,32 @@
             return scene && scene.fade_ms ? scene.fade_ms : 0;
         }
         function tlFadeText(ms) { return `${+(ms / 1000).toFixed(3)} s`; }
+
+        // Effect cues left without a fade use the effect's own (fade_in_ms on a start,
+        // fade_out_ms on a stop), as the Pi does. A stop of all effects fades for the
+        // slowest effect this timeline started before it. Map: cue key -> ms.
+        function tlEffectFades(sorted) {
+            const byName = new Map((tlEffects || []).map(e => [String(e.name).toLowerCase(), e]));
+            const out = new Map();
+            let open = [];
+            for (const c of sorted) {
+                if (c.action !== 'start_effect' && c.action !== 'stop_effect') continue;
+                const p = c.parameters || {};
+                const ref = String(p.effect || '').toLowerCase();
+                const blank = p.fade_ms == null && (p.fade == null || p.fade === '');
+                if (c.action === 'start_effect') {
+                    if (blank) out.set(c.key, (byName.get(ref) || {}).fade_in_ms || 0);
+                    if (ref) open.push(ref);
+                } else if (!ref || ref === 'all') {
+                    if (blank) out.set(c.key, Math.max(0, ...open.map(r => (byName.get(r) || {}).fade_out_ms || 0)));
+                    open = [];
+                } else {
+                    if (blank) out.set(c.key, (byName.get(ref) || {}).fade_out_ms || 0);
+                    open = open.filter(r => r !== ref);
+                }
+            }
+            return out;
+        }
 
         // The cue boundary under the pointer, if it's close enough to grab: { cue, index, sorted } or null.
         // Boundaries are in the look lane only: effect rows have their own starts and stops.
@@ -8642,7 +8695,9 @@
             const lane = document.getElementById('tlLane');
             const sorted = tlSorted();
             const sceneByName = new Map(allScenesData.map(s => [String(s.name).toLowerCase(), s]));
-            const lay = TimelineLanes.layout(sorted, total);
+            const fxFades = tlEffectFades(sorted);
+            const lay = TimelineLanes.layout(sorted.map(c => fxFades.has(c.key)
+                ? { ...c, parameters: { ...c.parameters, fade_ms: fxFades.get(c.key) } } : c), total);
             const itemByKey = new Map(lay.items.map(it => [it.key, it]));
             const cueByKey = new Map(sorted.map(c => [c.key, c]));
             const indexByKey = new Map(sorted.map((c, i) => [c.key, i]));
@@ -8684,7 +8739,7 @@
                 if (cue.action === 'blackout') cls.push('kind-blackout');
                 if (tl.selected.has(cue.key)) cls.push('selected');
                 if (g.keys.some(k => tl.errorKeys.has(k))) cls.push('error');
-                const fadeMs = it.marker ? 0 : tlCueFadeMs(cue, sceneByName);
+                const fadeMs = it.marker ? 0 : (fxFades.has(cue.key) ? fxFades.get(cue.key) : tlCueFadeMs(cue, sceneByName));
                 const fadePx = Math.min(width, fadeMs * tl.k);
                 const fadeSpan = fadePx >= 2 ? `<span class="tl-fade" style="width:${fadePx}px" aria-hidden="true"></span>` : '';
                 let aria = `Cue ${i + 1} at ${tlFormat(cue.at_ms)}: ${label}`;
@@ -8876,9 +8931,13 @@
             const fadeWords = kind === 'effect_start' ? ['Fade in s', 'Crossfade from what the lights show into the effect, instead of switching at once']
                 : kind === 'effect_stop' ? ['Fade out s', 'Crossfade from the effect back to the look underneath, instead of switching at once']
                 : ['Fade s', ''];
+            const fxKind = kind === 'effect_start' || kind === 'effect_stop';
+            const fxDefault = fxKind ? tlEffectFades(tlSorted().map(c => c.key === cue.key
+                ? { ...c, parameters: { ...c.parameters, fade_ms: undefined, fade: undefined } } : c)).get(cue.key) || 0 : 0;
+            const fadeTitle = fadeWords[1] + (fxKind ? `. Leave it blank for the effect's own fade (${fxDefault / 1000} s)` : '');
             const fadeField = TimelineEdges.fadeable(kind)
-                ? `<div><label class="field-label" for="tlInsFade" ${fadeWords[1] ? `title="${fadeWords[1]}"` : ''}>${fadeWords[0]}</label>
-                       <input id="tlInsFade" class="field-input" inputmode="decimal" style="width:5.5em;" value="${cue.parameters.fade_ms != null ? cue.parameters.fade_ms / 1000 : ''}" placeholder="${kind === 'scene' ? 'scene' : '0'}" onchange="timelineEditFade(this)"></div>`
+                ? `<div><label class="field-label" for="tlInsFade" ${fadeTitle ? `title="${fadeTitle}"` : ''}>${fadeWords[0]}</label>
+                       <input id="tlInsFade" class="field-input" inputmode="decimal" style="width:5.5em;" value="${cue.parameters.fade_ms != null ? cue.parameters.fade_ms / 1000 : ''}" placeholder="${kind === 'scene' ? 'scene' : fxKind ? fxDefault / 1000 : '0'}" onchange="timelineEditFade(this)"></div>`
                 : '';
             const valueLabel = { scene: 'Scene', chase: 'Chase', palette: 'Palette', effect_start: 'Effect', effect_stop: 'Effect', audio: 'Reacts with', audio_stop: 'Audio react' }[kind] || 'Action';
             const groups = cue.groups && cue.groups.length ? `<p class="hint" style="margin:0.5rem 0 0;">Only groups: ${escHtml(cue.groups.join(', '))}</p>` : '';

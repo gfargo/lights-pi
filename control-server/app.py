@@ -4005,9 +4005,9 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
     elif action == "start_effect":
         ref = params.get("effect") or params.get("name") or params.get("id")
         fade = params.get("fade_ms", params.get("fade"))
-        fade_ms = _parse_time_ms(fade) if fade not in (None, "") else 0
+        fade_ms = (_parse_time_ms(fade) or 0) if fade not in (None, "") else None   # None: the effect's own
         try:
-            started = _fx_start(ref, fade_ms or 0)
+            started = _fx_start(ref, fade_ms)
         except EffectError as e:
             return {"success": False, "output": "", "error": str(e)}
         return {"success": True, "output": f"Started effect '{started['name']}'", "error": ""}
@@ -4015,9 +4015,11 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
     elif action == "stop_effect":
         ref = params.get("effect") or params.get("name") or params.get("id")
         fade = params.get("fade_ms", params.get("fade"))
-        fade_ms = _parse_time_ms(fade) if fade not in (None, "") else 0
-        stopped = _fx_stop(ref if ref not in (None, "", "all") else None, fade_ms=fade_ms or 0)
-        verb = "Fading out" if fade_ms and stopped else "Stopped"
+        fade_ms = (_parse_time_ms(fade) or 0) if fade not in (None, "") else None   # None: each effect's own
+        fading = set(_fx_fading_out())
+        stopped = _fx_stop(ref if ref not in (None, "", "all") else None, fade_ms=fade_ms)
+        faded = fade_ms if fade_ms is not None else set(_fx_fading_out()) - fading
+        verb = "Fading out" if stopped and faded else "Stopped"
         return {"success": True, "output": f"{verb} {', '.join(stopped) or 'nothing'}", "error": ""}
 
     elif action == "audio_react":
@@ -10441,15 +10443,18 @@ def _preview_resolver(fixtures: list):
             if not plan:
                 return [("note", f"none of {effect['name']}'s fixtures can show it")]
             fade = params.get("fade_ms", params.get("fade"))
-            return [("effect", effect, plan, (_parse_time_ms(fade) or 0) if fade not in (None, "") else 0)]
+            fade_ms = (_parse_time_ms(fade) or 0) if fade not in (None, "") else effect.get("fade_in_ms") or 0
+            return [("effect", effect, plan, fade_ms)]
         if action == "stop_effect":
             ref = params.get("effect") or params.get("name") or params.get("id")
             fade = params.get("fade_ms", params.get("fade"))
-            fade_ms = (_parse_time_ms(fade) or 0) if fade not in (None, "") else 0
+            fade_ms = (_parse_time_ms(fade) or 0) if fade not in (None, "") else None   # None: each effect's own
             if ref in (None, "", "all"):
                 return [("effect_stop", None, fade_ms)]
             effect = effects.find(cached("effects", lambda: _load_effects()["effects"]), ref)
-            return [("effect_stop", effect["id"], fade_ms)] if effect else [("note", f"effect not found: {ref}")]
+            if effect is None:
+                return [("note", f"effect not found: {ref}")]
+            return [("effect_stop", effect["id"], effect.get("fade_out_ms") or 0 if fade_ms is None else fade_ms)]
         if action == "audio_react" and params.get("decay_style") == "vibrate":
             return [("note", PREVIEW_UNSIMULATED["audio_react"] + PREVIEW_VIBRATE_NOTE)]
         if action in PREVIEW_UNSIMULATED:
@@ -11834,11 +11839,14 @@ def _scene_fade_lookup():
     return lookup
 
 
-def _cue_fade_ms(cue: dict, scene_fade=None) -> int:
+def _cue_fade_ms(cue: dict, scene_fade=None, effect_list=None) -> int:
     """How long a cue takes to land after it fires (ms): a scene's or
     palette's fade (a scene with none of its own fades for the scene's
-    fade-in, via *scene_fade(ref)*), or a brightness fade's duration. 0 for
-    everything else, or a fade that can't be read."""
+    fade-in, via *scene_fade(ref)*), an effect cue's fade (with none of its
+    own, the effect's fade_in_ms / fade_out_ms; a stop of all effects, the
+    longest fade-out of those running), or a brightness fade's duration.
+    0 for everything else, or a fade that can't be read. *effect_list*: the
+    saved effects, when the caller has them loaded."""
     action = cue.get("action")
     params = cue.get("parameters") or {}
     if action in ("apply_palette", "activate_scene", "start_effect", "stop_effect"):
@@ -11847,6 +11855,8 @@ def _cue_fade_ms(cue: dict, scene_fade=None) -> int:
             return min(_parse_time_ms(raw) or 0, cue_stack.MAX_TIME_MS)
         if action == "activate_scene" and scene_fade is not None:
             return scene_fade(params.get("scene") or params.get("name") or params.get("id"))
+        if action in ("start_effect", "stop_effect"):
+            return _effect_cue_default_fade(action, params, effect_list)
         return 0
     if action == "fade":
         try:
@@ -11859,14 +11869,51 @@ def _cue_fade_ms(cue: dict, scene_fade=None) -> int:
     return 0
 
 
+def _effect_cue_default_fade(action: str, params: dict, effect_list=None, open_refs=None) -> int:
+    """An effect cue's fade when it gives none: the effect's own fade_in_ms
+    (a start) or fade_out_ms (a stop). A stop of all effects: the longest
+    fade-out of *open_refs* (effects the timeline has started), or with
+    None, of those running now."""
+    ref = params.get("effect") or params.get("name") or params.get("id")
+    key = "fade_in_ms" if action == "start_effect" else "fade_out_ms"
+    if action == "stop_effect" and ref in (None, "", "all"):
+        if open_refs is None:
+            return max((int(r["effect"].get(key) or 0) for r in _fx_running.values()), default=0)
+        refs = list(open_refs)
+    else:
+        refs = [ref]
+    if effect_list is None:
+        effect_list = _load_effects()["effects"]
+    found = [effects.find(effect_list, r) for r in refs]
+    return min(max((int(e.get(key) or 0) for e in found if e), default=0), cue_stack.MAX_TIME_MS)
+
+
 def _cue_fades_end_ms(cues: list, scene_fade=None) -> int:
-    """When the last fade in a timeline lands: the latest at_ms + fade."""
+    """When the last fade in a timeline lands: the latest at_ms + fade. A
+    stop of all effects with no fade of its own lands when the slowest
+    effect the timeline started before it has faded out."""
     last = max((c.get("at_ms") or 0 for c in cues), default=0)
     out = 0
+    effect_list = None
+    open_refs: list = []
     for cue in cues:
         at = cue.get("at_ms") or 0
         near_end = at >= last - SCENE_FADE_LOOKUP_WINDOW_MS
-        out = max(out, at + _cue_fade_ms(cue, scene_fade if near_end else None))
+        action = cue.get("action")
+        params = cue.get("parameters") or {}
+        if action in ("start_effect", "stop_effect") and effect_list is None:
+            effect_list = _load_effects()["effects"]
+        ref = params.get("effect") or params.get("name") or params.get("id")
+        no_fade = params.get("fade_ms", params.get("fade")) in (None, "")
+        if action == "stop_effect" and ref in (None, "", "all") and no_fade:
+            fade = _effect_cue_default_fade(action, params, effect_list, open_refs)
+        else:
+            fade = _cue_fade_ms(cue, scene_fade if near_end else None, effect_list)
+        out = max(out, at + fade)
+        if action == "start_effect" and ref not in (None, ""):
+            open_refs.append(ref)
+        elif action == "stop_effect":
+            open_refs = [] if ref in (None, "", "all") else [r for r in open_refs if str(r).lower() != str(ref).lower()]
     return out
 
 
@@ -12001,13 +12048,13 @@ def _cue_stack_effects(cue: dict) -> None:
     swap one effect for another. A missing effect is logged, not fatal."""
     stop = cue.get("effects_stop")
     if stop == "all":
-        _fx_stop(None)
+        _fx_stop(None, fade_ms=None)              # each effect with its own fade-out
     else:
         for ref in stop or []:
-            _fx_stop(ref)
+            _fx_stop(ref, fade_ms=None)
     for ref in cue.get("effects_start") or []:
         try:
-            _fx_start(ref)
+            _fx_start(ref, None)
         except EffectError as e:
             print(f"[cue-stack] cue {cue.get('number')}: {e}")
     # Audio react (stop, then start, as effects): the look underneath comes
@@ -12488,11 +12535,11 @@ class EffectError(ValueError):
     pass
 
 
-def _fx_start(ref, fade_ms: int = 0) -> dict:
+def _fx_start(ref, fade_ms: int | None = 0) -> dict:
     """Start a saved effect (restart it if it's running). Raises EffectError.
     *fade_ms*: crossfade from what the lights show into the effect over this
-    long (effects.fade_in). A restart of a running effect doesn't fade: the
-    lights already show it."""
+    long (effects.fade_in); None uses the effect's own fade_in_ms. A restart
+    of a running effect doesn't fade: the lights already show it."""
     global _fx_running
     effect = effects.find(_load_effects()["effects"], ref)
     if effect is None:
@@ -12510,6 +12557,8 @@ def _fx_start(ref, fade_ms: int = 0) -> dict:
         current = get_current_channel_values(max(new))
         for ch in new:
             _fx_base[ch] = int(current.get(ch, 0) or 0)
+    if fade_ms is None:
+        fade_ms = effect.get("fade_in_ms") or 0
     fade_ms = 0 if effect["id"] in _fx_running else max(0, min(int(fade_ms or 0), cue_stack.MAX_TIME_MS))
     _fx_running = {**{k: v for k, v in _fx_running.items() if k != effect["id"]},
                    effect["id"]: {"effect": effect, "plan": plan, "channels": channels, "steps": steps,
@@ -12520,14 +12569,15 @@ def _fx_start(ref, fade_ms: int = 0) -> dict:
     return {"id": effect["id"], "name": effect["name"], "fixtures": len(plan), "channels": len(channels)}
 
 
-def _fx_stop(ref=None, *, restore: bool = True, fade_ms: int = 0) -> list:
+def _fx_stop(ref=None, *, restore: bool = True, fade_ms: int | None = 0) -> list:
     """Stop one effect (or all with ref None). Channels no other effect uses
     go back to the look underneath. Returns the names stopped.
 
     *fade_ms*: crossfade from the effect into the look underneath over this
-    long instead (effects.fade_out). The effect keeps running, fading, and
-    the runner finishes the stop when it lands (_fx_finish_stop). One
-    already fading out carries on with its own fade."""
+    long instead (effects.fade_out); None gives each effect its own
+    fade_out_ms. A fading effect keeps running, and the runner finishes the
+    stop when it lands (_fx_finish_stop). One already fading out carries on
+    with its own fade."""
     global _fx_running, _fx_base
     if ref is None:
         stopping = list(_fx_running.values())
@@ -12536,14 +12586,18 @@ def _fx_stop(ref=None, *, restore: bool = True, fade_ms: int = 0) -> list:
         stopping = [_fx_running[effect["id"]]] if effect else []
     if not stopping:
         return []
-    ids = {r["effect"]["id"] for r in stopping}
-    fade_ms = max(0, min(int(fade_ms or 0), cue_stack.MAX_TIME_MS))
-    if fade_ms:
+    names = [r["effect"]["name"] for r in stopping]
+    fades = {r["effect"]["id"]: _fx_stop_fade_for(r, fade_ms) for r in stopping}
+    fading = {k for k, f in fades.items() if f}
+    if fading:
         now = time.time()
-        _fx_running = {k: ({**v, "stop_at": now, "stop_ms": fade_ms} if k in ids and not v.get("stop_ms") else v)
+        _fx_running = {k: ({**v, "stop_at": now, "stop_ms": fades[k]} if k in fading and not v.get("stop_ms") else v)
                        for k, v in _fx_running.items()}
-        _emit("effects", {"running": sorted(_fx_running)})
-        return [r["effect"]["name"] for r in stopping]
+        stopping = [r for r in stopping if r["effect"]["id"] not in fading]
+        if not stopping:
+            _emit("effects", {"running": sorted(_fx_running)})
+            return names
+    ids = {r["effect"]["id"] for r in stopping}
     _fx_running = {k: v for k, v in _fx_running.items() if k not in ids}
     still = set().union(*(r["channels"] for r in _fx_running.values())) if _fx_running else set()
     freed = sorted(set().union(*(r["channels"] for r in stopping)) - still)
@@ -12562,7 +12616,20 @@ def _fx_stop(ref=None, *, restore: bool = True, fade_ms: int = 0) -> list:
     if restore and restore_values:
         set_channel_values(restore_values)
     _emit("effects", {"running": sorted(_fx_running)})
-    return [r["effect"]["name"] for r in stopping]
+    return names
+
+
+def _fx_stop_fade_for(run: dict, fade_ms) -> int:
+    """How long *run* fades out on a stop: *fade_ms*, or with None the
+    effect's own fade_out_ms; 0 stops it at once."""
+    if fade_ms is None:
+        fade_ms = run["effect"].get("fade_out_ms") or 0
+    return max(0, min(int(fade_ms or 0), cue_stack.MAX_TIME_MS))
+
+
+def _fx_fading_out() -> list:
+    """Ids of the running effects that are fading out."""
+    return [k for k, v in _fx_running.items() if v.get("stop_ms")]
 
 
 def _fx_finish_stop(eid, run: dict) -> None:
@@ -12674,15 +12741,34 @@ def _fx_link_palettes(effect: dict) -> str | None:
     return None
 
 
+def _fx_body_fades(body):
+    """An effect body's own fades may come as times: "fade_in": "2s" and
+    "fade_out": "4s" become fade_in_ms / fade_out_ms. (body, None) or
+    (None, error)."""
+    if not isinstance(body, dict):
+        return body, None
+    body = dict(body)
+    for key in ("fade_in", "fade_out"):
+        if key in body:
+            raw = body.pop(key)
+            ms = _parse_time_ms(raw) if raw not in (None, "") else 0
+            if ms is None:
+                return None, f"{key} must be a time like 2s"
+            body[f"{key}_ms"] = ms
+    return body, None
+
+
 @app.route("/api/effects", methods=["POST"])
 def create_effect():
     """Save an effect. Body: {"name", "type", "groups", "fixtures", "speed":
     {"mode": "bpm"|"tap"|"audio", "bpm"}, "beats", "size", "spread", "order",
     "reverse", "colors"}. A colour cycle also takes "palettes", "hold" and
     speed {"mode": "time", "seconds"}; a waterfall takes "width". Add
-    "start": true to run it straight away."""
-    body = request.get_json(silent=True)
-    effect, err = effects.normalize(body)
+    "start": true to run it straight away. "fade_in_ms" / "fade_out_ms" (or
+    "fade_in" / "fade_out" as times like "2s") are its own fades, used by
+    starts and stops that don't give one."""
+    body, err = _fx_body_fades(request.get_json(silent=True))
+    effect, err = (None, err) if err else effects.normalize(body)
     if not err:
         err = _fx_link_palettes(effect)
     if err:
@@ -12699,7 +12785,7 @@ def create_effect():
     started = None
     if body.get("start"):
         try:
-            started = _fx_start(effect["id"])
+            started = _fx_start(effect["id"], None)
         except EffectError as e:
             return jsonify({"success": False, "error": str(e), "effect": effects.public(effect)}), 400
     return jsonify({"success": True, "effect": effects.public(effect, started is not None)})
@@ -12711,14 +12797,16 @@ def update_effect(ref):
 
     Body: any of the fields create_effect takes ("name", "type", "groups",
     "fixtures", "speed", "beats", "size", "spread", "order", "reverse",
-    "colors", "palettes", "hold", "mode", "seed", "width"); the rest stay as they
+    "colors", "palettes", "hold", "mode", "seed", "width", "fade_in_ms",
+    "fade_out_ms"); the rest stay as they
     are. "speed" is replaced whole. {"reshuffle": true} gives a random-mode
     colour cycle a new seed: a new order and pace for every fixture."""
     data = _load_effects()
     effect = effects.find(data["effects"], ref)
     if effect is None:
         return jsonify({"success": False, "error": f"Effect not found: {ref}"}), 404
-    updated, err = effects.normalize(request.get_json(silent=True), existing=effect)
+    body, err = _fx_body_fades(request.get_json(silent=True))
+    updated, err = (None, err) if err else effects.normalize(body, existing=effect)
     if not err:
         err = _fx_link_palettes(updated)
     if err:
@@ -12755,9 +12843,12 @@ def start_effect(ref):
     the lights show into the effect over this long (also "fade": "2s")."""
     body = request.get_json(silent=True) or {}
     fade = body.get("fade_ms", body.get("fade"))
-    fade_ms = _parse_time_ms(fade) if fade not in (None, "") else 0
-    if fade_ms is None or not 0 <= fade_ms <= cue_stack.MAX_TIME_MS:
-        return jsonify({"success": False, "error": "fade must be a time from 0 to 1 hour"}), 400
+    if fade in (None, ""):
+        fade_ms = None                       # the effect's own fade-in
+    else:
+        fade_ms = _parse_time_ms(fade)
+        if fade_ms is None or not 0 <= fade_ms <= cue_stack.MAX_TIME_MS:
+            return jsonify({"success": False, "error": "fade must be a time from 0 to 1 hour"}), 400
     try:
         started = _fx_start(ref, fade_ms)
     except EffectError as e:
@@ -12768,10 +12859,13 @@ def start_effect(ref):
 
 def _fx_stop_fade_ms():
     """The fade a stop route asks for: body {"fade_ms"} or {"fade": "2s"}.
-    (ms, None), or (None, error)."""
+    (ms, None); (None, None) when it gives none, so each effect fades out
+    for its own fade_out_ms; or (None, error)."""
     body = request.get_json(silent=True) or {}
     fade = body.get("fade_ms", body.get("fade"))
-    fade_ms = _parse_time_ms(fade) if fade not in (None, "") else 0
+    if fade in (None, ""):
+        return None, None
+    fade_ms = _parse_time_ms(fade)
     if fade_ms is None or not 0 <= fade_ms <= cue_stack.MAX_TIME_MS:
         return None, "fade must be a time from 0 to 1 hour"
     return fade_ms, None
@@ -14789,10 +14883,10 @@ def _midi_effect_toggle(effect_id) -> None:
     if effect is None:
         return
     if effect["id"] in _fx_running:
-        _fx_stop(effect["id"])
+        _fx_stop(effect["id"], fade_ms=None)
     else:
         try:
-            _fx_start(effect["id"])
+            _fx_start(effect["id"], None)
         except EffectError as e:
             log.warning("midi_effect_failed", effect=effect_id, error=str(e))
 
@@ -16164,12 +16258,12 @@ class _OscActions:
 
     def effect_start(self, ref):
         try:
-            _fx_start(ref)
+            _fx_start(ref, None)
         except EffectError as e:
             log.warning("osc_effect_failed", ref=ref, error=str(e))
 
     def effect_stop(self, ref):
-        _fx_stop(ref)
+        _fx_stop(ref, fade_ms=None)
 
     def _resolve_cue_list(self, ref):
         if ref is not None:
