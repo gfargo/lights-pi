@@ -303,3 +303,38 @@ class TestWaveformRoute:
     def test_unknown_cue_list_404(self, client):
         r = client.get("/api/cue_lists/999999/waveform")
         assert r.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Song length from the waveform: read once per file version
+# ---------------------------------------------------------------------------
+
+def test_waveform_duration_is_read_once_per_file_version(app_module, monkeypatch):
+    import json as _json
+
+    audio = app_module.CUE_AUDIO_DIR
+    audio.mkdir(parents=True, exist_ok=True)
+    path = app_module._waveform_sidecar_path(7)
+
+    def write(duration_ms, n_peaks):
+        path.write_text(_json.dumps({"audio_file": "song.mp3", "resolution_ms": 50,
+                                     "audio_duration_ms": duration_ms,
+                                     "peaks": [[0.5, 0.2]] * n_peaks}))
+
+    reads = []
+    real = app_module._load_waveform_sidecar
+    monkeypatch.setattr(app_module, "_load_waveform_sidecar",
+                        lambda cl_id: reads.append(cl_id) or real(cl_id))
+
+    assert app_module._waveform_duration_ms(7) is None      # no file yet
+    write(180_000, 10)
+    assert app_module._waveform_duration_ms(7) == 180_000
+    assert app_module._waveform_duration_ms(7) == 180_000
+    assert reads == [7]                                      # parsed once
+
+    write(240_000, 12)                                       # a new waveform (new size)
+    assert app_module._waveform_duration_ms(7) == 240_000
+    assert reads == [7, 7]
+
+    path.unlink()
+    assert app_module._waveform_duration_ms(7) is None
