@@ -490,7 +490,8 @@ FLASK_SECRET_KEY=$(openssl rand -hex 32)   # keeps sessions alive across restart
   `PI_HOST`, `PI_HOSTNAME` and `TAILSCALE_HOST`. Anything else gets 421:
   that stops a web page pointing its own domain at the Pi (DNS rebinding).
   If you reach the Pi by a public domain of your own, add it to
-  `LIGHTS_ALLOWED_HOSTS`.
+  `LIGHTS_ALLOWED_HOSTS`. The MCP server on port 5001 applies the same
+  rule, reading the same settings from `~/mcp-server/.env`.
 - Writes (POST, PUT, PATCH, DELETE) from a web page on another site are
   refused with 403, so a page someone opens on the venue Wi-Fi can't black
   out the rig. Programs that send no `Origin` header (the MCP server, curl,
