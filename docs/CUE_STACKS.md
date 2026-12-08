@@ -230,7 +230,7 @@ Safari toolbar.
 | GET/PATCH/DELETE | `/api/palettes/<id or name>` | Describe / rename or replace values / delete (`?force=1` when cues use it) |
 | POST | `/api/palettes/<ref>/record` | Re-capture its levels from the live output |
 | POST | `/api/palettes/<ref>/apply` | Put its levels on the rig now |
-| GET | `/api/cue_stacks/active` | Current and next cue, running fade (`duration_ms`, `elapsed_ms`), `following`, `blackout` (a full blackout since the last GO or any light coming back), and `timeline`: the timeline the current cue runs, with `elapsed_ms`, `duration_ms`, `paused`, `ended`, `stopped` |
+| GET | `/api/cue_stacks/active` | Current and next cue, running fade (`duration_ms`, `elapsed_ms`), `following`, `blackout` (a full blackout since the last GO or any light coming back), `fired` (cues fired since the server started), and `timeline`: the timeline the current cue runs, with `elapsed_ms`, `duration_ms`, `paused`, `ended`, `stopped` |
 | POST | `/api/cue_stacks` | Create: `{"name", "description", "cues": [...]}` |
 | GET | `/api/cue_lists/<id or name>/stack_cues` | A timeline's scene and palette cues as stack cues, without making a stack (the dialog's **Looks**); returns `cues` and `left_out` |
 | POST | `/api/cue_lists/<id or name>/to_cue_stack` | Make a new stack from a timeline's scene and palette cues, in time order. Optional `{"name"}`; returns the stack and `left_out`, the cues it couldn't take |

@@ -449,3 +449,24 @@ class TestAudioReactCues:
             {"at": "0s", "action": "audio_react", "parameters": {"effect": "flash", "react_to": "kick"}},
             {"at": "4s", "action": "audio_react_stop"}]})
         assert good.status_code in (200, 201), good.get_data(as_text=True)[:300]
+
+
+class TestFiredCount:
+    """``fired`` in the state: how a listener tells a GO from an update."""
+
+    def test_every_go_counts_including_a_jump_to_the_current_cue(self, rig):
+        client, _recorded, handles, _live = rig
+        stack = _make(client, LOOKS)
+        url = f"/api/cue_stacks/{stack['id']}"
+
+        def fired(response):
+            return _ok(response)["state"]["fired"]
+
+        assert _ok(client.get("/api/cue_stacks/active"))["fired"] == 0
+        assert fired(client.post(f"{url}/go", json={})) == 1
+        _run(handles[-1])                                   # the fade ending is not a fire
+        assert _ok(client.get("/api/cue_stacks/active"))["fired"] == 1
+        assert fired(client.post(f"{url}/go", json={"cue": 1})) == 2
+        assert fired(client.post(f"{url}/go", json={})) == 3
+        assert fired(client.post(f"{url}/back", json={})) == 4
+        assert fired(client.post(f"{url}/release", json={})) == 4
