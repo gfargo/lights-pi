@@ -335,6 +335,7 @@ Env vars (set in `/home/<user>/mcp-server/.env`, loaded by the systemd unit):
 | `LIGHTS_PASSWORD`  | _(unset)_               | When set, `/mcp` requires `Authorization: Bearer <LIGHTS_PASSWORD>`, and the server sends the same header to Flask. Must match the control server's value |
 | `MCP_BEARER_TOKEN` | _(unset)_               | Fallback `/mcp` token for older installs without `LIGHTS_PASSWORD`; not sent to Flask |
 | `MCP_HTTP_TIMEOUT` | `30`                    | Seconds for upstream Flask calls              |
+| `LIGHTS_ALLOWED_HOSTS` | _(unset)_           | Extra host names `/mcp` answers to, comma-separated; `*` turns the check off. `PI_HOST`, `PI_HOSTNAME` and `TAILSCALE_HOST` are added too |
 
 ## Client Wiring
 
@@ -395,6 +396,16 @@ or with the wrong token, get `401`. Unset `LIGHTS_PASSWORD` (and
 `MCP_BEARER_TOKEN`, kept as a fallback for older installs) means the endpoint
 stays open — LAN-only deployments don't need to opt in.
 
+In every mode, password or not, the server answers only to local-network
+host names, by the same rule as the control server: IP addresses,
+`localhost`, names without a dot, names ending in `.local`, `.lan`,
+`.home`, `.home.arpa`, `.internal`, `.localdomain` or `.ts.net`, and the
+names in `LIGHTS_ALLOWED_HOSTS`, `PI_HOST`, `PI_HOSTNAME` and
+`TAILSCALE_HOST`. Any other `Host` gets `421` before the token is checked,
+which stops a web page pointing its own domain at the Pi (DNS rebinding).
+If clients reach `/mcp` through a public domain of your own, add it to
+`LIGHTS_ALLOWED_HOSTS` in `~/mcp-server/.env`.
+
 The same password also protects the control server, which gates every
 `/api` route once it's set. The MCP server has no browser session, so it
 sends `Authorization: Bearer <LIGHTS_PASSWORD>` on every call to Flask, and
@@ -407,8 +418,9 @@ MCP server, which also connects from 127.0.0.1. Two things follow:
 
 - **Set the same `LIGHTS_PASSWORD` in both `.env` files**
   (`~/control-server/.env` and `~/mcp-server/.env`), then restart both
-  services. If the control server has a password and the MCP server
-  doesn't, every tool returns `success: false` with `status_code: 401`.
+  services; `./lightsctl.sh set-password` does all of that. If the
+  control server has a password and the MCP server doesn't, every tool
+  returns `success: false` with `status_code: 401`.
 - `MCP_BEARER_TOKEN` only guards `/mcp`. It is never sent to the control
   server, so it can't stand in for `LIGHTS_PASSWORD` there.
 

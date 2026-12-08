@@ -121,6 +121,13 @@ EOF
   echo "✓ Control server installed and started"
   echo ""
   echo "Access at: http://lights.local:${CONTROL_PORT}"
+
+  # Open mode is the default, so say what it means at install time.
+  if ! "${REMOTE_CMD[@]}" "grep -Eq '^LIGHTS_PASSWORD=.+' ~/control-server/.env 2>/dev/null"; then
+    echo ""
+    echo "⚠ No LIGHTS_PASSWORD is set: anyone on this network can control the lights."
+    echo "  To add one: ./lightsctl.sh set-password"
+  fi
 }
 
 function uninstall_control_server() {

@@ -174,8 +174,9 @@ _ALLOWED_ORIGINS = [
     "http://localhost:5000",
     "http://127.0.0.1:5000",
 ]
-# Allow Tailscale hostname (default to known tailnet, override via env)
-_ts_host = os.getenv("TAILSCALE_HOST", "riversway-lights.tailb82ead.ts.net")
+# Allow the Pi's Tailscale name when the install sets TAILSCALE_HOST. No
+# default: a default here would make every install trust one tailnet's name.
+_ts_host = os.getenv("TAILSCALE_HOST", "").strip()
 if _ts_host:
     _ALLOWED_ORIGINS.append(f"http://{_ts_host}")
     _ALLOWED_ORIGINS.append(f"http://{_ts_host}:5000")
@@ -199,9 +200,12 @@ socketio = SocketIO(app, cors_allowed_origins=_ALLOWED_ORIGINS, async_mode="even
 
 @socketio.on("connect")
 def _on_socket_connect():
-    """Reject the handshake if a password is configured and the session isn't
+    """Reject the handshake if it arrives under a Host name this server doesn't
+    answer to, or if a password is configured and the session isn't
     authenticated; otherwise send current audio engine state to the browser."""
-    if LIGHTS_PASSWORD is not None and not session.get("authed"):
+    if not _host_allowed(request.host, _EXTRA_ALLOWED_HOSTS):
+        return False
+    if LIGHTS_PASSWORD is not None and not _session_authed(session, _PASSWORD_TAG):
         return False
     socketio.emit("audio_state", _audio_engine.get_state())
 
@@ -327,6 +331,177 @@ def _is_auth_exempt(path: str) -> bool:
     return path in _AUTH_EXEMPT_PATHS or path.startswith("/static/")
 
 
+# 6. Host names the server answers to (DNS rebinding). A hostile web page can
+# point its own domain at the Pi's LAN address and then talk to the Pi as if
+# it were same-origin, so a request whose Host isn't a local-network name is
+# refused. Names that can't be registered in public DNS are always fine: IP
+# literals, single-label names ("lights"), and the private-use suffixes below
+# (Tailscale's ts.net names only resolve inside a tailnet). Anything else
+# (a public domain pointed at the Pi) goes in LIGHTS_ALLOWED_HOSTS; "*" turns
+# the check off.
+_LOCAL_HOST_SUFFIXES = (
+    ".local", ".localhost", ".lan", ".home", ".home.arpa", ".internal",
+    ".localdomain", ".intranet", ".corp", ".ts.net",
+)
+
+
+def _split_host(host: str | None) -> tuple[str, str]:
+    """'name:port' / '[v6]:port' / 'name' -> (lowercase name, port or '')."""
+    host = (host or "").strip().lower()
+    if host.startswith("["):
+        name, _, rest = host[1:].partition("]")
+        return name, rest[1:] if rest.startswith(":") else ""
+    if host.count(":") > 1:  # bare IPv6 without brackets
+        return host, ""
+    name, _, port = host.partition(":")
+    return name, port
+
+
+def _parse_allowed_hosts(*values: str | None) -> frozenset:
+    """Comma- or space-separated host names from env values, without ports."""
+    out = set()
+    for value in values:
+        for item in re.split(r"[,\s]+", value or ""):
+            if item.strip():
+                out.add(item.strip() if item.strip() == "*" else _split_host(item)[0].rstrip("."))
+    return frozenset(out)
+
+
+def _host_allowed(host_header: str | None, extra: frozenset = frozenset()) -> bool:
+    """Whether a request's Host header names this server on the local network.
+    Pure: *extra* holds names the install added (LIGHTS_ALLOWED_HOSTS, PI_HOST,
+    TAILSCALE_HOST, PI_HOSTNAME); "*" in it allows everything."""
+    if "*" in extra:
+        return True
+    name = _split_host(host_header)[0].rstrip(".")
+    if not name:
+        return False
+    if name in extra or name == "localhost" or "." not in name:
+        return True
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    return name.endswith(_LOCAL_HOST_SUFFIXES)
+
+
+_EXTRA_ALLOWED_HOSTS = _parse_allowed_hosts(
+    os.getenv("LIGHTS_ALLOWED_HOSTS"), os.getenv("PI_HOST"), os.getenv("TAILSCALE_HOST"),
+    os.getenv("PI_HOSTNAME"),
+)
+
+# 7. Cross-site writes (CSRF). In open mode there's no cookie to protect, so
+# any web page opened on the venue's network could POST to the Pi: a plain
+# form post to /api/blackout carries no JSON, and handlers that read
+# get_json(silent=True) treat it as an empty body. CORS only stops the page
+# reading the answer. Browsers send Origin on cross-origin writes, so a write
+# whose Origin is neither this server nor a configured origin is refused.
+# Programs (the MCP server, curl, scripts) send no Origin and are unaffected.
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _origin_netloc(origin: str) -> str | None:
+    """'https://name:5443' -> 'name:5443'; None for "null" or anything unparseable."""
+    try:
+        parts = urllib.parse.urlsplit(origin.strip().lower())
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return None
+    return parts.netloc
+
+
+def _same_netloc(a: str | None, b: str | None) -> bool:
+    """Compare two host[:port] values, ignoring case and default ports."""
+    if not a or not b:
+        return False
+    def norm(v):
+        name, port = _split_host(v)
+        name = name.rstrip(".")
+        host = f"[{name}]" if ":" in name else name
+        return host if port in ("", "80", "443") else f"{host}:{port}"
+    return norm(a) == norm(b)
+
+
+def _write_origin_allowed(method: str, origin: str | None, sec_fetch_site: str | None,
+                          host: str | None, forwarded_host: str | None,
+                          from_loopback: bool, allowed_origins) -> bool:
+    """Whether a request may change state. Pure.
+
+    Reads (GET/HEAD/OPTIONS) always may. A write is refused when the browser
+    says it's cross-site (Sec-Fetch-Site), or when it carries an Origin that
+    is neither in *allowed_origins* nor the host the request was sent to. A
+    local reverse proxy (tailscale serve, nginx) may rewrite Host, so for
+    loopback peers the last X-Forwarded-Host counts as the host too."""
+    if (method or "").upper() in _SAFE_METHODS:
+        return True
+    if (sec_fetch_site or "").strip().lower() == "cross-site":
+        return False
+    if origin is None:
+        return True
+    if origin.strip() in allowed_origins:
+        return True
+    netloc = _origin_netloc(origin)
+    if netloc is None:  # "null" (sandboxed frames, file://) or garbage
+        return False
+    if _same_netloc(netloc, host):
+        return True
+    if from_loopback and forwarded_host:
+        return _same_netloc(netloc, forwarded_host.split(",")[-1].strip())
+    return False
+
+
+def _is_loopback(addr: str | None) -> bool:
+    try:
+        return ipaddress.ip_address((addr or "").strip()).is_loopback
+    except ValueError:
+        return False
+
+
+@app.before_request
+def _guard_host_and_origin():
+    """Runs before auth, in open mode too: refuse unknown Host names (DNS
+    rebinding) and cross-site writes (CSRF)."""
+    if not _host_allowed(request.host, _EXTRA_ALLOWED_HOSTS):
+        log.warning("host_refused", host=request.host, path=request.path)
+        return (f"This Lights server doesn't answer to '{request.host}'. If that name is "
+                "yours, add it to LIGHTS_ALLOWED_HOSTS in the server's .env.\n",
+                421, {"Content-Type": "text/plain; charset=utf-8"})
+    if not _write_origin_allowed(
+        request.method, request.headers.get("Origin"), request.headers.get("Sec-Fetch-Site"),
+        request.host, request.headers.get("X-Forwarded-Host"),
+        _is_loopback(request.remote_addr), _ALLOWED_ORIGINS,
+    ):
+        log.warning("cross_site_write_refused", origin=request.headers.get("Origin"),
+                    path=request.path)
+        return jsonify({"error": "cross-site request refused"}), 403
+    return None
+
+
+# 8. Sessions end when the password changes. The cookie is signed, not
+# encrypted, so it holds a keyed tag of the password rather than a plain hash:
+# someone holding a cookie but not FLASK_SECRET_KEY can't guess the password
+# from it offline.
+def _password_tag(password: str | None, secret: str | bytes) -> str | None:
+    """Pure. None in open mode."""
+    if not password:
+        return None
+    key = secret.encode("utf-8") if isinstance(secret, str) else secret
+    return hmac.new(key, b"lights-pi-session:" + password.encode("utf-8"),
+                    "sha256").hexdigest()[:32]
+
+
+def _session_authed(sess, tag: str | None) -> bool:
+    """Whether *sess* was signed in under the current password. Pure."""
+    if not sess.get("authed") or not tag:
+        return False
+    return hmac.compare_digest(str(sess.get("pw") or ""), tag)
+
+
+_PASSWORD_TAG = _password_tag(LIGHTS_PASSWORD, app.config["SECRET_KEY"])
+
+
 # WSGI environ key set only by _call_self's test client. An HTTP request can't
 # put a key into the environ (headers arrive as HTTP_*), so outside callers
 # can't claim it.
@@ -355,7 +530,7 @@ def _require_auth():
     Wrong bearer tokens count toward the login form's per-IP lockout."""
     if LIGHTS_PASSWORD is None:
         return None
-    if _is_auth_exempt(request.path) or session.get("authed"):
+    if _is_auth_exempt(request.path) or _session_authed(session, _PASSWORD_TAG):
         return None
     auth_header = request.headers.get("Authorization")
     if auth_header and auth_header.strip().lower().startswith("bearer"):
@@ -4329,11 +4504,20 @@ def login():
     if _verify_password(password, LIGHTS_PASSWORD):
         _LOGIN_ATTEMPTS.pop(ip, None)
         session["authed"] = True
+        session["pw"] = _PASSWORD_TAG
         session.permanent = bool(request.form.get("remember"))
         return redirect(nxt)
 
     _LOGIN_ATTEMPTS.setdefault(ip, []).append(now)
     return render_template("login.html", error="Incorrect password", next=nxt), 401
+
+
+@app.route("/api/auth/check", methods=["GET"])
+def auth_check():
+    """204 when this request may use the server (signed in, or open mode);
+    `_require_auth` answers 401 first otherwise. nginx's auth_request puts
+    QLC+'s web page at /qlc/ behind the same login with this."""
+    return "", 204
 
 
 @app.route("/logout", methods=["GET", "POST"])

@@ -6,6 +6,14 @@ set -euo pipefail
 PI_HOST="${PI_HOST:-}"
 PI_USER="${PI_USER:-pi}"
 QLC_PORT="${QLC_PORT:-9999}"
+CONTROL_PORT="${CONTROL_PORT:-5000}"
+OSC_LISTEN_PORT="${OSC_LISTEN_PORT:-8000}"
+# QLC+'s own web page (port 9999) has no login and drives DMX directly, past
+# the control server's password, strobe cap and logs. It stays closed to the
+# network unless QLC_WEB_LAN=1. The control server reaches it on localhost,
+# and `lightsctl.sh ssl-nginx` serves it at https://lights.local/qlc/ behind
+# the Lights password.
+QLC_WEB_LAN="${QLC_WEB_LAN:-0}"
 
 if [[ -z "$PI_HOST" ]]; then
   echo "Set PI_HOST to the Pi's IP or hostname (e.g., 192.168.1.50)."
@@ -17,13 +25,23 @@ set -euo pipefail
 
 echo "[1/4] Firewall (ufw)"
 apt-get install -y -q ufw
-ufw --force reset
+# No 'ufw reset': it would drop the rules other installers add (control
+# server, MCP server, OSC). Re-running this script only adds and tidies.
 ufw default deny incoming
 ufw default allow outgoing
 ufw allow 22/tcp   comment 'SSH'
-ufw allow ${QLC_PORT}/tcp comment 'QLC+ web UI'
 ufw allow 5353/udp comment 'mDNS (Avahi - lights.local)'
+ufw allow 80/tcp   comment 'HTTP landing page'
 ufw allow 443/tcp  comment 'HTTPS (nginx)'
+ufw allow ${CONTROL_PORT}/tcp comment 'Control Server'
+ufw allow ${OSC_LISTEN_PORT}/udp comment 'OSC (TouchOSC, QLab)'
+if [[ "${QLC_WEB_LAN}" == "1" ]]; then
+  ufw allow ${QLC_PORT}/tcp comment 'QLC+ web UI (no login)'
+  echo "  QLC+ web page open to the network on ${QLC_PORT} (QLC_WEB_LAN=1)."
+else
+  ufw delete allow ${QLC_PORT}/tcp >/dev/null 2>&1 || true
+  echo "  QLC+ web page (${QLC_PORT}) closed to the network; set QLC_WEB_LAN=1 to open it."
+fi
 # Accept IGMP. ufw drops it by default, so the Pi never answers the
 # router's membership queries; routers with IGMP snooping then stop
 # forwarding mDNS (224.0.0.251) to it and lights.local stops resolving.
