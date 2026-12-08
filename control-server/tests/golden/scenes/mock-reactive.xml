@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Reactive scenes require QLC+ Audio Triggers or external control -->
+<!-- This is a placeholder showing the concept -->
+<Function Type="Scene" Name="AI: warm sunset (Reactive)">
+  <Speed FadeIn="100" FadeOut="100" Duration="0"/>
+  <!-- Would be controlled by Audio Triggers in Virtual Console -->
+</Function>

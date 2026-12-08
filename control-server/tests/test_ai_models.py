@@ -53,6 +53,31 @@ class TestOpenAIExtraParams:
     def test_older_models_get_nothing(self, model):
         assert ai_models.openai_extra_params(model) == {}
 
+    @pytest.mark.parametrize("model", ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra", "GPT-6.1-Sol", " gpt-6.2-sol ", "gpt-6.2-sol-2026-12-01"])
+    def test_models_that_refuse_none_are_not_sent_it(self, model):
+        assert ai_models.openai_extra_params(model) == {}
+
+
+class TestOpenAIToolsRefusal:
+    @pytest.mark.parametrize("model", ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.1-sol", "GPT-6.2-SOL"])
+    def test_models_that_refuse_none_are_named(self, model):
+        msg = ai_models.openai_tools_refusal(model)
+        assert model in msg and "gpt-6.1-terra" in msg and "AI models" in msg
+
+    @pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-6.1-terra", "gpt-6-sol", "gpt-6.1-solar",
+                                       "gpt-6.20-sol", "gpt-4.1", "", None])
+    def test_other_models_pass(self, model):
+        assert ai_models.openai_tools_refusal(model) == ""
+
+    def test_saving_one_for_chat_is_refused(self):
+        saved, errors = ai_models.parse_update({"openai": {"chat": "gpt-6.2-sol"}})
+        assert saved is None and "gpt-6.2-sol" in errors[0] and "gpt-6-luna" in errors[0]
+
+    def test_other_providers_are_not_checked(self):
+        # Not an OpenAI model, but the check is OpenAI's alone.
+        saved, errors = ai_models.parse_update({"anthropic": {"chat": "gpt-6.2-sol"}})
+        assert errors == [] and saved["anthropic"] == {"chat": "gpt-6.2-sol"}
+
 
 class TestApiErrorMessage:
     def test_openai_shape(self):

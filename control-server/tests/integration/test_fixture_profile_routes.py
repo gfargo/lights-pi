@@ -4,6 +4,7 @@ from pathlib import Path
 
 import app as app_module
 import fixture_definitions
+import flash_layer
 import pytest
 
 SAMPLES = Path(__file__).parent.parent / "fixtures" / "qxf"
@@ -129,6 +130,7 @@ def test_deleting_a_profile_in_use_needs_force(editor):
 
 
 def test_apply_restarts_qlc_in_a_new_process(editor, monkeypatch):
+    monkeypatch.setattr(app_module, "_workspace_missing_fixtures", lambda workspace: [])
     calls = []
     monkeypatch.setattr(app_module.HOST, "can", lambda capability: True)
     monkeypatch.setattr(app_module, "_restart_qlc",
@@ -150,11 +152,13 @@ def rig(editor, monkeypatch):
     bus: dict = {2: 40, 3: 50}   # "Test RGB" is at DMX 2-4
 
     async def send(commands):
-        for command in commands:
+        # As the real one does: through the flash layer, then to QLC+.
+        for command in app_module._flash.filter_commands(commands):
             _, channel, value = command.split("|")
             bus[int(channel)] = int(value)
 
     monkeypatch.setattr(app_module, "_qlc_send_commands", send)
+    monkeypatch.setattr(app_module, "_flash", flash_layer.FlashLayer())
     monkeypatch.setattr(app_module, "get_current_channel_values",
                         lambda max_ch=None: {ch: bus.get(ch, 0) for ch in range(1, max_ch + 1)})
     monkeypatch.setattr(app_module, "_channel_test", None)
@@ -232,3 +236,27 @@ def test_channel_test_refuses_bad_requests(rig, body):
     client, bus = rig
     assert client.post("/api/fixture_test", json=body).status_code == 400
     assert bus == {2: 40, 3: 50}
+
+
+def test_a_test_under_a_held_flash_puts_the_level_underneath_back(rig):
+    client, bus = rig
+    app_module._flash.press({2: 255}, current={2: 40})
+    bus[2] = 255
+    assert _drive(client, 0, 100).status_code == 200
+    assert bus[2] == 255                      # the flash stays on top
+    client.delete("/api/fixture_test")
+    assert app_module._flash.release_all()[2] == 40
+
+
+def test_apply_refuses_to_restart_qlc_over_a_missing_definition(editor, monkeypatch):
+    restarts = []
+    monkeypatch.setattr(app_module.HOST, "can", lambda capability: True)
+    monkeypatch.setattr(app_module, "_restart_qlc",
+                        lambda **kwargs: restarts.append(kwargs) or {"success": True})
+    missing = [{"manufacturer": "Acme", "model": "Gone", "mode": "", "problem": "definition", "fixtures": ["A"]}]
+    monkeypatch.setattr(app_module, "_workspace_missing_fixtures", lambda workspace: missing)
+    refused = editor.post("/api/fixture_profiles/apply")
+    assert refused.status_code == 409 and "Acme Gone" in refused.json["error"]
+    assert restarts == []
+    assert editor.post("/api/fixture_profiles/apply", json={"force": True}).status_code == 200
+    assert restarts == [{"fresh": True}]

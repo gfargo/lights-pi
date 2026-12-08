@@ -17,6 +17,10 @@ os.environ["LIGHTS_EXTENSIONS"] = "off"
 _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE.parent))
 
+# Nor may a QLC+ installed on this machine: with its library to check against,
+# the server refuses test workspaces that use fixtures it doesn't have.
+os.environ["QLC_SYSTEM_FIXTURE_DIR"] = str(_HERE / "no-qlc-library")
+
 
 @pytest.fixture(autouse=True)
 def _audio_settings_in_tmp(monkeypatch, tmp_path):

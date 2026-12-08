@@ -43,7 +43,8 @@ update-qlc                    # Install lights-pi's fixed QLC+ build and restart
 ```
 
 **What `setup` does:**
-- Detects or prompts for Pi model (3 or 4)
+- Reads the Pi model from `/proc/device-tree/model` (`PI_MODEL=3|4|5` overrides it)
+- Stops before changing anything if a Pi 5 runs a 32-bit OS
 - Sets hostname and installs required packages
 - Configures dual WiFi (studio network takes priority)
 - Installs QLC+ with automatic retry on network hiccups
@@ -53,7 +54,7 @@ update-qlc                    # Install lights-pi's fixed QLC+ build and restart
 - **Pi 3 only:** Applies performance optimizations (see below)
 
 **Pi 3 Performance Optimizations:**
-When Pi 3 is detected or selected, the following optimizations are automatically applied:
+On a Pi 3, the following optimizations are automatically applied:
 - Reduces GPU memory to 16MB (more RAM for QLC+)
 - Disables Bluetooth (saves CPU and memory)
 - Disables HDMI output (saves power)
@@ -64,8 +65,37 @@ When Pi 3 is detected or selected, the following optimizations are automatically
 
 > **Note:** A reboot is recommended after setup to apply all Pi 3 optimizations.
 
+**Raspberry Pi 5** (and Pi 500, Compute Module 5):
+
+- Flash **Raspberry Pi OS Lite (64-bit)**.
+- The first `control-install` takes longer than on a Pi 3: a 64-bit OS has no
+  prebuilt `numpy` or `python-rtmidi` for its Python, so they compile on the Pi
+  (as on a 64-bit Pi 4).
+- Use the official **27 W USB-C supply**. On a 3 A supply the Pi 5 runs, but
+  limits its USB ports to 600 mA in total, which the DMX interface shares.
+  The [pre-show check](PRESHOW.md) warns about it.
+- The clock battery is optional. With the official **rechargeable** battery
+  (ML-2020) fitted, turn on trickle charging, which is off by default:
+
+  ```bash
+  RTC_CHARGE=1 ./lightsctl.sh setup
+  ```
+
+  This writes `dtparam=rtc_bbat_vchg=3000000` under `[pi5]` in
+  `/boot/firmware/config.txt`; reboot, then
+  `cat /sys/class/rtc/rtc0/charging_voltage` shows `3000000`. **Never turn it
+  on with a CR2032 or a lithium-ion cell in the socket.** To turn it off,
+  delete that line and reboot.
+
 **What `harden` does:**
-- Installs `ufw` and opens only SSH (22) and QLC+ web port
+- Installs `ufw` and opens SSH (22), mDNS, HTTP and HTTPS (80, 443), the
+  control server (5000) and OSC (8000/udp). It keeps rules other installers
+  added (the MCP server's 5001) instead of resetting them.
+- Closes QLC+'s own web page (9999) to the network: it has no login and
+  drives DMX past the control server's password and limits. Run with
+  `QLC_WEB_LAN=1 ./lightsctl.sh harden` to keep it open, or use
+  `https://lights.local/qlc/` after `ssl-nginx`, which asks for the Lights
+  password
 - Configures unattended security upgrades
 - Enables hardware watchdog (auto-reboots on kernel hang)
 - Creates udev rule so ENTTEC always appears at `/dev/dmx0`
@@ -403,8 +433,10 @@ cp .env.example .env
 | `AI_PROVIDER_FAILOVER`  | _(none)_                 | Comma-separated provider order to try on failure, e.g. `anthropic,openai`. Applies to Chat, Ask AI, commands, summaries and scene generation. An [extension](EXTENSIONS.md#ai-providers) can add providers ahead of these |
 | `AI_SCENE_STYLE`        | `complete`               | Default scene style                  |
 | `AI_SCENE_VARIATIONS`   | `1`                      | Default number of variations         |
-| `LIGHTS_PASSWORD`       | _(none)_                 | Shared login password. Unset = open mode (no auth) |
+| `LIGHTS_PASSWORD`       | _(none)_                 | Shared login password. Unset = open mode (no auth). Set it with `./lightsctl.sh set-password` |
 | `FLASK_SECRET_KEY`      | _(random per restart)_   | Session-signing key — set this alongside `LIGHTS_PASSWORD` so restarts don't log everyone out |
+| `LIGHTS_ALLOWED_HOSTS`  | _(none)_                 | Extra host names the server answers to, comma-separated; `*` turns the check off (Pi `.env`) |
+| `TAILSCALE_HOST`        | _(none)_                 | The Pi's Tailscale name, added to the allowed origins and host names (Pi `.env`) |
 | `BRAND_NAME`            | `Lights Pi`              | Install name in the header, tab title and installed app (Pi `.env`) |
 | `BRAND_SHORT_NAME`      | _(derived)_              | Home-screen label, 12 characters max (Pi `.env`) |
 | `BRAND_ACCENT`          | `#ff6a1f`                | Action colour as a hex value (Pi `.env`) |
@@ -413,7 +445,8 @@ cp .env.example .env
 | `QLC_AUTO_RESTART`      | `1`                      | Let the watchdog restart a wedged QLC+; `0` reports only (Pi `.env`) |
 | `RF_HISTORY_INTERVAL_S` | `900`                    | Seconds between RF scans kept as history; `0` disables (Pi `.env`) |
 | `QLC_HOST`              | `localhost`              | Host of the QLC+ web socket; the port is `QLC_PORT` (Pi `.env`) |
-| `QLC_WORKSPACE`         | _(studio workspace)_     | Path to the `.qxw` workspace to use (Pi `.env`) |
+| `LIGHTS_DATA_DIR`       | `~/.qlcplus`             | Where the control server keeps its data, [below](#data-directory) (Pi `.env`) |
+| `QLC_WORKSPACE`         | _(`default.qxw` in the data directory)_ | Path to the `.qxw` workspace to use (Pi `.env`) |
 | `QLC_FIXTURE_DIR`       | _(none)_                 | Extra directory searched for `.qxf` fixture definitions (Pi `.env`) |
 | `QLC_USER_FIXTURE_DIR`  | _(QLC+'s user folder)_   | Where your own definitions are read and saved (Pi `.env`) |
 | `QLC_SYSTEM_FIXTURE_DIR` | _(QLC+'s library)_      | Where QLC+'s shipped definitions are (Pi `.env`) |
@@ -425,6 +458,21 @@ The control server reads its own settings (`AI_*`, `LIGHTS_PASSWORD`,
 `~/control-server/.env` on the Pi. See [docs/CUSTOMIZATION.md](CUSTOMIZATION.md)
 for branding.
 
+#### Data directory
+
+`LIGHTS_DATA_DIR` moves everything the control server saves: the workspace and
+its sidecar files (groups, timelines, stacks, effects, palettes, snapshots,
+show state), settings, the chat database, cue audio and `extensions/`. It is
+created if it doesn't exist. Nothing is moved for you. Fixture definitions stay
+in QLC+'s own user folder, because that is the only place QLC+ reads them.
+
+`QLC_WORKSPACE`, `CHAT_DB_PATH` and `LIGHTS_EXTENSIONS_DATA_DIR` still win over
+it; the sidecar files sit next to the workspace, wherever that is.
+
+Leave it unset on a Pi. QLC+ keeps reading its own fixture definitions from
+`~/.qlcplus/fixtures`, and `lightsctl.sh backup`, the backup timer and
+`set-default-workspace` all work on `~/.qlcplus`.
+
 > **Note:** Use `PI_HOSTNAME`, not `HOSTNAME` — the latter is a macOS shell builtin that will silently override your value.
 
 </details>
@@ -432,11 +480,25 @@ for branding.
 ### Authentication
 
 By default the control server is **open** — anyone on the network (or
-Tailscale tailnet, or Funnel) can drive the rig. Set `LIGHTS_PASSWORD` in
-`.env` to require a login:
+Tailscale tailnet, or Funnel) can drive the rig. To require a login, run
+this from your workstation:
 
 ```bash
-LIGHTS_PASSWORD=some-shared-secret
+./lightsctl.sh set-password
+```
+
+It asks for the password twice, writes `LIGHTS_PASSWORD` into
+`~/control-server/.env` and `~/mcp-server/.env` on the Pi (adding a
+`FLASK_SECRET_KEY` so restarts don't sign everyone out), restarts both
+services and checks the control server now asks for a login. The password
+goes over ssh on stdin, never on a command line. `--clear` turns the login
+off again. Passwords need 8 or more plain ASCII characters and no `'`.
+
+To set it by hand instead, put the same line in both files and restart
+`lighting-control` and `lighting-mcp`:
+
+```bash
+LIGHTS_PASSWORD='some-shared-secret'
 FLASK_SECRET_KEY=$(openssl rand -hex 32)   # keeps sessions alive across restarts
 ```
 
@@ -454,6 +516,28 @@ FLASK_SECRET_KEY=$(openssl rand -hex 32)   # keeps sessions alive across restart
   Bearer token on `/mcp`, and sends it to the control server on every tool
   call, so set it in `~/mcp-server/.env` too — see
   [MCP_SERVER.md](MCP_SERVER.md#auth).
+
+- Changing `LIGHTS_PASSWORD` signs everyone out: a session is only good for
+  the password it was made with.
+- `GET /api/auth/check` answers 204 when the caller may use the server and
+  401 when not. nginx uses it to put `https://lights.local/qlc/` behind the
+  same login.
+
+**In every mode, password or not:**
+
+- The server answers only to local-network host names: IP addresses,
+  `localhost`, names without a dot, and names ending in `.local`, `.lan`,
+  `.home`, `.home.arpa`, `.internal`, `.localdomain` or `.ts.net`, plus
+  `PI_HOST`, `PI_HOSTNAME` and `TAILSCALE_HOST`. Anything else gets 421:
+  that stops a web page pointing its own domain at the Pi (DNS rebinding).
+  If you reach the Pi by a public domain of your own, add it to
+  `LIGHTS_ALLOWED_HOSTS`. The MCP server on port 5001 applies the same
+  rule, reading the same settings from `~/mcp-server/.env`.
+- Writes (POST, PUT, PATCH, DELETE) from a web page on another site are
+  refused with 403, so a page someone opens on the venue Wi-Fi can't black
+  out the rig. Programs that send no `Origin` header (the MCP server, curl,
+  scripts) are unaffected. A page served from another port of the Pi counts
+  as another site; add its origin to the allowed origins if it needs to write.
 
 This is a single shared password, not multi-user accounts — fine for a
 studio rig, not meant to survive being exposed to the open internet. If
@@ -557,6 +641,16 @@ Access the QLC+ designer at `http://lights.local:9999` to configure fixtures, DM
 # Pull current workspace from Pi (after making changes in web UI)
 ./lightsctl.sh pull-workspace workspaces/studio-updated.qxw
 ```
+
+Every fixture in a workspace needs its definition (`.qxf`) on the Pi. If one
+is missing, QLC+ 4.14.4 opens a load-error dialog even when headless, and
+its web server never starts: QLC+ runs, but nothing can connect, and the
+watchdog's restarts hit the same dialog. The control server checks for this
+before it switches workspaces or restores a snapshot, and refuses (409) with
+the missing definitions named. `deploy-workspace` doesn't check, so install
+custom fixtures first. QLC+ `4.14.4-0+lightspi2` and later log the errors
+instead of opening the dialog. To recover, switch to another workspace in
+the UI, or install the definition and `./lightsctl.sh restart`.
 
 ### Backups
 
@@ -680,13 +774,13 @@ lights-pi/
 ├── scripts/
 │   ├── lib/                  # Utility libraries (sourced by lightsctl.sh)
 │   │   ├── ai_scene.sh       # AI scene generation from the CLI (control-server/scene_gen.py)
-│   │   ├── ai_scene_mock.sh  # Mock generator for offline testing
+│   │   ├── ai_scene_mock.sh  # Offline mock (control-server/scene_templates.py)
 │   │   ├── backup.sh         # Backup/restore and system updates
 │   │   ├── extract_fixtures.py # Enriched fixture JSON for AI prompts (.qxf-aware)
 │   │   ├── fixture_groups.sh  # Group CRUD + group-scoped scene generation
 │   │   ├── network.sh        # Network scanning and Pi discovery
 │   │   ├── qlc.sh            # QLC+ operations (workspace, fixtures, DMX)
-│   │   ├── scene_templates.sh # Pre-defined template generation
+│   │   ├── scene_templates.sh # Templates from the CLI (control-server/scene_templates.py)
 │   │   ├── system.sh         # System monitoring and diagnostics
 │   │   ├── tls.sh            # Certificate generation and SSL proxy
 │   │   ├── wifi.sh           # WiFi configuration management

@@ -90,6 +90,8 @@ def _normalize_level(raw):
         num = float(raw)
     except (TypeError, ValueError):
         return None
+    if num != num or num in (float("inf"), float("-inf")):
+        return None
     if 0.0 <= num <= 1.0:
         num *= 255
     return max(0, min(255, round(num)))
@@ -103,7 +105,9 @@ def dispatch_osc(address, args, actions):
     set_master(value), blackout(), cue_go(ref), cue_stop(ref), cue_pause(ref),
     cue_resume(ref), cue_list_time(ref, seconds),
     stack_go(ref, cue), stack_back(ref), stack_release(ref),
-    effect_start(ref), effect_stop(ref or None).
+    effect_start(ref), effect_stop(ref or None), effects_speed(value),
+    flash_press(group, level or None), flash_release(group),
+    flash_release_all().
     Never raises — malformed or unknown addresses return an
     ``{"ok": False, ...}`` dict instead.
 
@@ -151,6 +155,35 @@ def _dispatch(address, args, actions):
             return _ok(address, action="release")
         actions.effect_stop(None)
         return _ok(address, action="effect_stop_all")
+
+    # /effects/speed <multiplier>: every running effect at 0.25×–4×.
+    if head == "effects" and parts[1:] == ["speed"]:
+        if len(args) != 1 or isinstance(args[0], bool):
+            return _err(address, "expected one multiplier: 0.25, 0.5, 1, 2 or 4")
+        actions.effects_speed(args[0])
+        return _ok(address, action="effects_speed", value=args[0])
+
+    # /flash/<group>: held while the button is down. 1 (or no argument)
+    # presses, 0 releases; a value between 0 and 1 (a fader, or a
+    # pressure-sensitive pad) presses at that level.
+    if head == "flash" and len(parts) == 2:
+        if _is_release(args):
+            actions.flash_release(parts[1])
+            return _ok(address, action="flash_release", group=parts[1])
+        level = None
+        if len(args) == 1 and not isinstance(args[0], (str, bytes, bool)):
+            level = _normalize_level(args[0])
+            if level is None:
+                return _err(address, "invalid flash level")
+        actions.flash_press(parts[1], level)
+        return _ok(address, action="flash_press", group=parts[1], level=level)
+
+    # /flashes/release: let go of every flash, however it was pressed.
+    if head == "flashes" and parts[1:] == ["release"]:
+        if _is_release(args):
+            return _ok(address, action="release")
+        actions.flash_release_all()
+        return _ok(address, action="flash_release_all")
 
     if head == "fixture" and len(parts) == 3:
         if len(args) != 1:

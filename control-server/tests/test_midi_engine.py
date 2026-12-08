@@ -139,6 +139,32 @@ class TestBuildMapping:
         assert mapping["input"]["channel"] == 2
         assert mapping["action"] == {"type": "chase_toggle", "chase_id": "5"}
 
+    def test_valid_flash_mapping(self):
+        mapping, error = build_mapping({
+            "input": {"type": "note", "number": 36},
+            "action": {"type": "flash", "group": " Front ", "level": 200, "solo": True},
+        })
+        assert error is None
+        assert mapping["action"] == {"type": "flash", "group": "Front", "level": 200, "solo": True}
+
+    def test_flash_defaults_to_full_and_not_solo(self):
+        mapping, error = build_mapping({
+            "input": {"type": "note", "number": 36},
+            "action": {"type": "flash", "group": "Front", "solo": "yes"},
+        })
+        assert error is None
+        assert mapping["action"]["level"] == 255 and mapping["action"]["solo"] is False
+
+    @pytest.mark.parametrize("raw,needle", [
+        ({"input": {"type": "note", "number": 36}, "action": {"type": "flash"}}, "action.group"),
+        ({"input": {"type": "note", "number": 36}, "action": {"type": "flash", "group": "F", "level": 300}},
+         "action.level"),
+        ({"input": {"type": "cc", "number": 36}, "action": {"type": "flash", "group": "F"}}, "button or pad"),
+    ])
+    def test_invalid_flash_mappings(self, raw, needle):
+        _, error = build_mapping(raw)
+        assert needle in error
+
     def test_missing_input_type(self):
         _, error = build_mapping({"input": {"number": 1}, "action": {"type": "scene", "scene_id": "1"}})
         assert "input.type" in error
@@ -220,6 +246,8 @@ class _RecordingActions(dict):
             "activate_scene": lambda scene_id: self.calls.append(("activate_scene", scene_id)),
             "start_chase": lambda chase_id: self.calls.append(("start_chase", chase_id)),
             "stop_chase": lambda chase_id: self.calls.append(("stop_chase", chase_id)),
+            "flash_press": lambda mapping_id, action: self.calls.append(("flash_press", mapping_id, action)),
+            "flash_release": lambda mapping_id: self.calls.append(("flash_release", mapping_id)),
         })
 
 
@@ -284,6 +312,20 @@ class TestDispatchMidiMessage:
 
         assert result["matched"] is False
         assert not actions.calls
+
+    def test_flash_is_held_from_note_on_to_note_off(self):
+        actions = _RecordingActions()
+        action = {"type": "flash", "group": "Front", "level": 255, "solo": False}
+        mappings = [{"id": "pad1", "input": {"type": "note", "channel": None, "number": 36}, "action": action}]
+
+        on = dispatch_midi_message(parse_midi_message([0x90, 36, 100]), mappings, actions)
+        off = dispatch_midi_message(parse_midi_message([0x80, 36, 0]), mappings, actions)
+        zero = dispatch_midi_message(parse_midi_message([0x90, 36, 0]), mappings, actions)
+
+        assert on["action"] == "flash_press" and off["action"] == "flash_release"
+        assert zero["action"] == "flash_release"     # note on at velocity 0 is a release
+        assert actions.calls == [("flash_press", "pad1", action), ("flash_release", "pad1"),
+                                 ("flash_release", "pad1")]
 
     def test_note_on_toggles_chase_start_then_stop(self):
         actions = _RecordingActions()

@@ -1491,6 +1491,7 @@
 
         /* ── Effects (#146) ── */
         .fx-tempo { display: inline-flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+        .fx-tempo .fx-mult { width: auto; padding: 0.15rem 0.4rem; font-size: 0.8rem; }
         .fx-list { display: grid; gap: 0.35rem; }
         .fx-on { font-size: var(--fs-meta); color: var(--signal-green); margin-left: 0.4rem; font-weight: 400; }
         .fx-list code { font-family: var(--font-mono); font-size: var(--fs-meta); color: var(--paper-50); }
@@ -3489,6 +3490,13 @@
                             <label class="field-label" for="midiEffect">Effect</label>
                             <select class="field-input" id="midiEffect" data-swatch="colour" data-swatch-source="effects:id"></select>
                         </div>
+                        <div data-for="flash">
+                            <label class="field-label" for="midiFlashGroup">Group</label>
+                            <select class="field-input" id="midiFlashGroup"></select>
+                            <label class="field-label" for="midiFlashLevel">Level <span class="field-hint">while the pad is held</span></label>
+                            <input class="field-input" id="midiFlashLevel" type="number" min="0" max="255" value="255">
+                            <label class="field-label"><input type="checkbox" id="midiFlashSolo"> Solo: hold every other fixture dark</label>
+                        </div>
                         <label class="field-label" for="midiName">Name <span class="field-hint">optional</span></label>
                         <input class="field-input" id="midiName" maxlength="60" placeholder="Front wash">
                         <div class="tool-actions">
@@ -3517,6 +3525,13 @@
                     <span class="fx-tempo">
                         <span id="fxTempo" class="field-hint">Tap: –</span>
                         <button class="btn-secondary btn-tiny" onclick="fxTap()" title="Tap on the beat; effects set to Tap follow it">Tap</button>
+                        <select id="fxSpeedMult" class="field-input fx-mult" aria-label="Speed of every running effect" title="Every effect at a multiple of its speed, on the beat" onchange="fxSetSpeed(this.value)">
+                            <option value="0.25">¼×</option>
+                            <option value="0.5">½×</option>
+                            <option value="1" selected>1×</option>
+                            <option value="2">2×</option>
+                            <option value="4">4×</option>
+                        </select>
                         <button class="btn-ghost btn-tiny" onclick="fxStopAll()">Stop all</button>
                     </span>
                 </div>
@@ -3679,7 +3694,7 @@
                     </div>
                     <div class="pre-detail" id="preDetail-system">
                         <div class="pre-detail-head">
-                            <div class="field-hint">Card errors in the kernel log and a small save test, whether the clock has been set from the network (the Pi has no clock battery), and whether the show as it is now is saved in a snapshot.</div>
+                            <div class="field-hint">Card errors in the kernel log and a small save test, whether the clock has been set from the network (without a clock battery the Pi forgets the time when unplugged), and whether the show as it is now is saved in a snapshot.</div>
                             <button class="btn-secondary btn-tiny" onclick="loadSystemChecks()">Check</button>
                         </div>
                         <div id="systemChecks" class="pre-checks st-findings"></div>
@@ -4451,7 +4466,7 @@
            panel asks for: a tab (and a More-sheet entry), mounted when it
            first opens; a card in Settings, mounted when Settings first opens;
            or a header badge, mounted at once. Settings gains an Extensions
-           panel. With none installed this adds nothing to the page. A panel
+           panel, with a link to each page an extension serves on its own. With none installed this adds nothing to the page. A panel
            that fails to load shows its error in its own place. */
         const extState = { manifest: null, mounted: new Set() };
 
@@ -4628,6 +4643,17 @@
             const label = x.version ? `${x.name} ${x.version}` : x.name;
             block.appendChild(extEl('div', 'field-label', `${label} · ${x.status}`));
             if (x.error) block.appendChild(extEl('div', 'result-bar err', x.error));
+            // Pages the extension serves on their own (/ext/<name>/<page>).
+            ((extState.manifest || {}).pages || [])
+                .filter(p => p.extension === x.name && /^\/ext\/[a-z0-9_-]+\/[a-z0-9_-]+$/.test(p.path || ''))
+                .forEach(p => {
+                    const link = extEl('a', 'btn-secondary btn-tiny', `Open ${p.title}`);
+                    link.href = p.path;
+                    link.target = '_blank';
+                    link.rel = 'noopener';
+                    if (p.hint) link.title = p.hint;
+                    block.appendChild(link);
+                });
             if (x.status !== 'loaded' || !x.settings.length) return block;
             const inputs = {};
             x.settings.forEach(s => {
@@ -5266,6 +5292,25 @@
             const parts = [`Tap: ${d.tap_bpm ? d.tap_bpm + ' BPM' : '–'}`];
             if (d.audio_bpm) parts.push(`Audio: ${Math.round(d.audio_bpm)} BPM`);
             document.getElementById('fxTempo').textContent = parts.join(' · ');
+            if (d.speed_multiplier != null) fxShowSpeed(d.speed_multiplier);
+        }
+
+        function fxShowSpeed(mult) {
+            const sel = document.getElementById('fxSpeedMult');
+            if (sel && document.activeElement !== sel) sel.value = String(mult);
+        }
+
+        async function fxSetSpeed(value) {
+            try {
+                const r = await fetch('/api/effects/speed', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                                              body: JSON.stringify({ multiplier: Number(value) }) });
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+                fxRenderTempo(d);
+            } catch (e) {
+                fxSay(`Speed not changed: ${e.message}`, false);
+                loadEffects();
+            }
         }
 
         function fxSay(text, ok) {
@@ -13822,7 +13867,8 @@
         const MIDI_ACTIONS = {
             cc:   [['channel', 'A fixture channel'], ['master', 'Master dimmer']],
             note: [['scene', 'Recall a scene'], ['chase_toggle', 'Start / stop a chase'], ['blackout', 'Blackout'],
-                   ['stack_go', 'Cue stack GO'], ['stack_back', 'Cue stack Back'], ['effect_toggle', 'Effect on/off']],
+                   ['stack_go', 'Cue stack GO'], ['stack_back', 'Cue stack Back'], ['effect_toggle', 'Effect on/off'],
+                   ['flash', 'Flash a group while held']],
         };
 
         function midiNoteName(n) { return MIDI_NOTE_NAMES[n % 12] + (Math.floor(n / 12) - 1); }
@@ -13855,6 +13901,7 @@
                 return `Cue stack ${a.type === 'stack_go' ? 'GO' : 'Back'} · ${st ? st.name : (a.stack_id ? 'stack ' + a.stack_id : 'active stack')}`;
             }
             if (a.type === 'blackout') return 'Blackout';
+            if (a.type === 'flash') return `Flash · ${a.group}${a.solo ? ' · solo' : ''}${(a.level ?? 255) !== 255 ? ` · ${a.level}` : ''}`;
             if (a.type === 'effect_toggle') {
                 const fe = (midi.effects || []).find(x => String(x.id) === String(a.effect_id));
                 return `Effect on/off · ${fe ? fe.name : 'effect ' + a.effect_id}`;
@@ -13898,6 +13945,7 @@
                 ]);
                 midi.stacks = st.cue_stacks || [];
                 midi.effects = ((await fetch('/api/effects?colors=1').then(r => r.json()).catch(() => ({}))).effects) || [];
+                midi.groups = ((await fetch('/api/groups').then(r => r.json()).catch(() => ({}))).groups) || [];
                 midi.mappings = m.mappings || [];
                 midi.fixtures = f.fixtures || [];
                 midi.scenes = s.scenes || s || [];
@@ -14051,6 +14099,12 @@
                 : '<option value="">No effects yet (Tools tab)</option>';
             if (action.effect_id != null) document.getElementById('midiEffect').value = String(action.effect_id);
             swatchPickerRefresh(document.getElementById('midiEffect'));
+            document.getElementById('midiFlashGroup').innerHTML = (midi.groups || []).length
+                ? midi.groups.map(g => `<option value="${escHtml(g.name)}">${escHtml(g.name)}</option>`).join('')
+                : '<option value="">No groups yet (make one on the Stage tab)</option>';
+            if (action.group != null) document.getElementById('midiFlashGroup').value = String(action.group);
+            document.getElementById('midiFlashLevel').value = action.level ?? 255;
+            document.getElementById('midiFlashSolo').checked = action.solo === true;
             document.getElementById('midiName').value = edit.name || '';
             document.getElementById('midiBindError').textContent = '';
             midiSyncBindFields();
@@ -14094,6 +14148,11 @@
             } else if (type === 'scene') action.scene_id = document.getElementById('midiScene').value;
             else if (type === 'chase_toggle') action.chase_id = document.getElementById('midiChase').value;
             else if (type === 'effect_toggle') action.effect_id = document.getElementById('midiEffect').value;
+            else if (type === 'flash') {
+                action.group = document.getElementById('midiFlashGroup').value;
+                action.level = parseInt(document.getElementById('midiFlashLevel').value, 10);
+                action.solo = document.getElementById('midiFlashSolo').checked;
+            }
             else if (type === 'stack_go' || type === 'stack_back') {
                 const sid = document.getElementById('midiStack').value;
                 if (sid) action.stack_id = sid;

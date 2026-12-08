@@ -118,6 +118,23 @@ def test_preshow_system_facts(pi, monkeypatch):
     assert facts["qlc_web"] is not None
 
 
+@pytest.mark.parametrize("model,extra", [
+    ("Raspberry Pi 3 Model B Rev 1.2", []),
+    ("Raspberry Pi 5 Model B Rev 1.0", ["vcgencmd get_config usb_max_current_enable"]),
+])
+def test_only_a_pi5_is_asked_about_its_supply(pi, monkeypatch, tmp_path, model, extra):
+    import host as host_module
+
+    _, app_module, commands = pi
+    path = tmp_path / "model"
+    path.write_bytes(model.encode() + b"\0")
+    monkeypatch.setattr(host_module, "MODEL_PATH", str(path))
+    monkeypatch.setattr(host_module, "SUPPLY_MAX_CURRENT_PATH", str(tmp_path / "none"))
+    facts = app_module._preshow_system_facts()
+    assert [c for c in commands if c.startswith("vcgencmd")] == ["vcgencmd get_throttled", *extra]
+    assert ("power_supply" in facts) is bool(extra)
+
+
 def test_preshow_system_facts_off_the_pi_run_nothing(pi, monkeypatch):
     _, app_module, commands = pi
     monkeypatch.setattr(app_module, "IS_LOCAL", False)

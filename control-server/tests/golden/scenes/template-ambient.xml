@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE Function>
+<Function Type="Scene" Name="Ambient">
+  <Speed FadeIn="3000" FadeOut="3000" Duration="0"/>
+  <FixtureVal ID="0">0,80,1,100,2,60,3,20,4,0,5,40,6,0</FixtureVal>
+  <FixtureVal ID="1">0,100,1,60,2,20</FixtureVal>
+  <FixtureVal ID="2">0,80,1,100,2,60,3,20,4,0,5,40,6,0</FixtureVal>
+  <FixtureVal ID="3">0,80</FixtureVal>
+  <FixtureVal ID="4">0,80</FixtureVal>
+  <FixtureVal ID="5">0,100,1,60,2,20</FixtureVal>
+  <FixtureVal ID="6">0,80</FixtureVal>
+  <FixtureVal ID="7">0,100,1,60,2,20</FixtureVal>
+  <FixtureVal ID="8">0,80,1,100,2,60,3,20,4,0,5,40,6,0</FixtureVal>
+</Function>

@@ -14,6 +14,8 @@ A finding is {"severity", "area", "item", "message"}:
 """
 import json
 
+from data_paths import data_dir, display
+
 SEVERITIES = ("fail", "warn", "info")
 UNIVERSE_SIZE = 512
 
@@ -67,7 +69,7 @@ def check_quarantined(names: list) -> list:
         out.append(_finding(
             "warn", label, name,
             f"{base} couldn't be read{when} and was moved aside, so {label.lower()} started "
-            "empty. Compare it with a snapshot, then delete it from ~/.qlcplus."))
+            f"empty. Compare it with a snapshot, then delete it from {display(data_dir())}."))
     return out
 
 

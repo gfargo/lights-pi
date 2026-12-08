@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE Function>
+<Function Type="Scene" Name="Party Mode">
+  <Speed FadeIn="100" FadeOut="100" Duration="0"/>
+  <FixtureVal ID="0">0,255,1,255,2,0,3,255,4,0,5,0,6,0</FixtureVal>
+  <FixtureVal ID="1">0,0,1,255,2,255</FixtureVal>
+  <FixtureVal ID="2">0,255,1,255,2,255,3,0,4,0,5,0,6,0</FixtureVal>
+  <FixtureVal ID="3">0,255</FixtureVal>
+  <FixtureVal ID="4">0,255</FixtureVal>
+  <FixtureVal ID="5">0,0,1,255,2,0</FixtureVal>
+  <FixtureVal ID="6">0,255</FixtureVal>
+  <FixtureVal ID="7">0,255,1,0,2,255</FixtureVal>
+  <FixtureVal ID="8">0,255,1,0,2,255,3,255,4,0,5,0,6,0</FixtureVal>
+</Function>

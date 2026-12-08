@@ -20,6 +20,7 @@ and every check behind it:
 | Response times | QLC+'s 95th percentile is 2 s or more, the server paused 2 s or more, or 3+ QLC+ checks failed (last 10 min) | 500 ms / 250 ms, or a failed QLC+ check |
 | Show data | A cue points at a scene, chase, palette or effect that's gone; a file doesn't parse; fixtures share DMX channels | A group, fixture, palette or effect that's gone where the rest still works; a song that's only a waveform on the Pi |
 | Power | Under-voltage or throttling right now | Brown-outs in the last day (with counts for the hour and the day, and the longest), or under-voltage since boot |
+| Power supply (Pi 5 only) | | The 27 W (5 A) supply isn't detected, so the USB ports are limited |
 | Temperature | 80 °C or more | 70 °C or more |
 | Disk space | 97% full | 90% full |
 | SD card | The card is mounted read-only, or a small test file can't be saved | Card errors in the kernel log since boot, or saving took a second or more |
@@ -36,8 +37,18 @@ also gives the address to open on the iPad.
 **Brown-outs** are read from the Pi's kernel log, which notes each one
 ("Undervoltage detected!" and "Voltage normalised"), so the check can say
 "4 brown-outs in the last hour, 39 in the last day (longest 6 s)" instead of
-only "since boot". The fix is the supply: the official 5.1 V 2.5 A adapter
-and a short cable.
+only "since boot". The fix is the supply: the official Raspberry Pi adapter
+for your model (5.1 V; 2.5 A for a Pi 3, 3 A for a Pi 4, 5 A for a Pi 5)
+and a short cable. Every model gets this check.
+
+**Power supply on a Pi 5.** A Pi 5 asks its supply what it can deliver. With
+anything less than 5 A it runs, but limits its USB ports to 600 mA in total,
+which the DMX interface shares. The check reads what the firmware recorded at
+boot (`/proc/device-tree/chosen/power/max_current`), and falls back to
+`vcgencmd get_config usb_max_current_enable` when that's missing. Setting
+`usb_max_current_enable=1` in `config.txt` lifts the USB limit but doesn't
+make a small supply bigger, so the check still warns. The line only appears
+on a Pi 5.
 
 **QLC+ not taking new connections.** QLC+'s web server can stop accepting
 connections while the lights and the control server's open link keep
@@ -81,7 +92,7 @@ Three more tiles open a deeper test (SD card, Clock and Snapshot share one):
   filesystem errors in the kernel log since boot, checks `/` isn't mounted
   read-only (the kernel does that after card errors), and writes, reads
   back and deletes a 4 KB file in `~/.qlcplus`. The clock check reads
-  `timedatectl`: the Pi 3 has no clock battery, so until it reaches the
+  `timedatectl`: without a clock battery (a Pi 3 or 4 has none),  until it reaches the
   internet after a cold boot, log and snapshot times are wrong. The
   snapshot check compares the show's files, byte for byte, with the five
   newest snapshots. After a restore, the show matches the restored snapshot

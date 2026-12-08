@@ -51,6 +51,9 @@ network.
 | `/stack/go`, `/stack/back`, `/stack/release` | none or 1; optional stack name | Cue stack GO, Back or Release. Without a name: the active stack, or the only one ([CUE_STACKS.md](CUE_STACKS.md)) |
 | `/effect/<id or name>` | none or 1 starts, 0 stops | Starts or stops a saved effect ([EFFECTS.md](EFFECTS.md)) |
 | `/effects/stop` | none, or 1 | Stops every effect |
+| `/effects/speed` | 0.25, 0.5, 1, 2 or 4 | Every running effect at that multiple of its speed, changed on the beat |
+| `/flash/<group>` | 1 (or none) holds, 0 lets go; 0.0–1.0 holds at that level | Holds the group's dimmers at full (or the level) while the button is down, on top of whatever is running ([EFFECTS.md](EFFECTS.md#flash)) |
+| `/flashes/release` | none, or 1 | Lets go of every flash, however it was pressed |
 | `/stack/jump` | cue number, then optional stack name | Fade straight to that cue |
 
 **Names.** OSC addresses can't contain spaces. Use the scene's number
@@ -63,7 +66,9 @@ chase.
 Scenes, blackout and cue buttons act on the press and ignore the release,
 so one tap fires once. For chases, 0 means stop, so use a **toggle** button
 for a chase: on starts it, off stops it. A momentary button would stop the
-chase as soon as you let go.
+chase as soon as you let go. For `/flash/<group>` it's the other way round:
+use a momentary button, so the group lights while your finger is down and
+goes back when you let go.
 
 Values between 0.0 and 1.0 are read as a fraction of full (TouchOSC's
 default range). A value above 1 is taken as a raw DMX level, 0–255.
@@ -109,6 +114,8 @@ The port must match the port TouchOSC listens on (its "receive port",
    - a **fader** with address `/master`;
    - a **toggle button** per chase, such as `/chase/12`;
    - a **button** with address `/blackout`, coloured red;
+   - a row of momentary **buttons** to flash groups, such as
+     `/flash/front` and `/flash/back`;
    - optionally, a bank of faders on single channels:
      `/fixture/0/0`, `/fixture/0/1` and so on (fixture IDs come from
      `GET /api/fixtures`; channels count from 0).

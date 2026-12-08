@@ -14,10 +14,10 @@ assistant or any MCP agent drive the rig in plain English.
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-blue"></a>
 </p>
 <p>
-  <img alt="Runs on Raspberry Pi 3 and 4" src="https://img.shields.io/badge/Raspberry%20Pi-3%20%7C%204-C51A4A?logo=raspberrypi&logoColor=white">
+  <img alt="Runs on Raspberry Pi 3, 4 and 5" src="https://img.shields.io/badge/Raspberry%20Pi-3%20%7C%204%20%7C%205-C51A4A?logo=raspberrypi&logoColor=white">
   <img alt="QLC+ 4.14" src="https://img.shields.io/badge/QLC%2B-4.14-2D6CDF">
   <img alt="Python 3.11 to 3.13" src="https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-3776AB?logo=python&logoColor=white">
-  <img alt="MCP server with 95 tools" src="https://img.shields.io/badge/MCP-95%20tools-6E56CF">
+  <img alt="MCP server with 99 tools" src="https://img.shields.io/badge/MCP-99%20tools-6E56CF">
   <img alt="Phone, iPad and desktop" src="https://img.shields.io/badge/UI-phone%20%7C%20iPad%20%7C%20desktop-FF6A1F">
   <img alt="ENTTEC DMX USB Pro" src="https://img.shields.io/badge/DMX-ENTTEC%20USB%20Pro-444">
 </p>
@@ -52,7 +52,7 @@ QLC+ as the engine and replaces the way you work with it:
   on the Pi, and a single-file UI with no build step. It runs a full show on a
   Raspberry Pi 3.
 - **Open to agents.** Every action in the UI is also a tool on a built-in MCP
-  server (95 tools), so Claude, ChatGPT, Cursor or your own agent can build and
+  server (99 tools), so Claude, ChatGPT, Cursor or your own agent can build and
   run a show.
 - **Ready for show day.** A pre-show check, show snapshots, blackout that
   survives a reboot, recovery after a QLC+ restart, and a watchdog on the QLC+
@@ -162,7 +162,7 @@ show, live.
   agents and plans multi-step changes ("set up three-point lighting and save
   it as photoshoot"). Conversations are stored on the Pi. A **Chat tools**
   setting limits it to a safe Operator set by default.
-- **MCP server.** A Streamable HTTP endpoint on port 5001 with 95 tools and a
+- **MCP server.** A Streamable HTTP endpoint on port 5001 with 99 tools and a
   workspace resource. Point Claude Desktop, Cursor or your own agent at
   `http://lights.local:5001/mcp`. An [Agent Skill](skills/README.md) teaches
   agents to use the rig well.
@@ -234,12 +234,12 @@ without losing the look. Details are in
 
 | Device | Notes |
 | --- | --- |
-| Raspberry Pi 3B, 3B+ or 4 | A Pi 3 runs a full show; a Pi 4 has more headroom |
+| Raspberry Pi 3B, 3B+, 4 or 5 | A Pi 3 runs a full show; a 4 or 5 has more headroom. Pi 5 support is new and not yet tested on hardware |
 | microSD card, 16 to 32 GB | |
 | ENTTEC DMX USB Pro | USB to DMX interface |
 | DMX fixtures | Anything with a QLC+ fixture definition |
 | Wireless DMX (optional) | For example a Chauvet D-Fi Hub |
-| A good 5 V power supply | Under-voltage on a Pi 3 shows up as brown-outs; the pre-show check counts them |
+| The official power supply for your Pi | Under-voltage shows up as brown-outs, which the pre-show check counts. A Pi 5 needs the 27 W supply for full USB power |
 
 ---
 
@@ -251,7 +251,7 @@ Use [Raspberry Pi Imager](https://www.raspberrypi.com/software/):
 
 | Setting | Value |
 | --- | --- |
-| OS | Raspberry Pi OS Lite (64-bit for Pi 4, 32-bit for Pi 3) |
+| OS | Raspberry Pi OS Lite (64-bit for Pi 4 and 5, 32-bit for Pi 3) |
 | Hostname | `lights` (must match `PI_HOSTNAME` in `.env`) |
 | SSH | Enabled |
 | Username | `pi` |
