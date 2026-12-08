@@ -10,6 +10,7 @@ import base64
 import collections
 import concurrent.futures
 import contextlib
+import functools
 import gzip
 import hmac
 import inspect
@@ -15143,7 +15144,7 @@ def midi_state():
 # logic to reuse (POST/PATCH/DELETE paths with validation), or call helpers
 # directly for read-only operations.
 
-def _call_self(method: str, path: str, body: dict | None = None) -> dict:
+def _call_self(method: str, path: str, body: dict | None = None, *, with_status: bool = False) -> dict:
     """Dispatch into our own endpoints via Flask's test client.
     Lets chat tool handlers reuse endpoint validation / response shape
     without re-implementing each one. Negligible perf cost (in-process).
@@ -15151,7 +15152,10 @@ def _call_self(method: str, path: str, body: dict | None = None) -> dict:
     The test client carries no session cookie, so when a password is set it
     authenticates the same way the MCP server does, with the bearer header
     (#171). Nothing here is reachable from outside: the header only exists
-    on this in-process request."""
+    on this in-process request.
+
+    *with_status* adds the HTTP status to an object response as
+    ``status_code`` (extensions' ``ctx.call_core``)."""
     headers = {"Authorization": f"Bearer {LIGHTS_PASSWORD}"} if LIGHTS_PASSWORD else {}
     with app.test_client() as client:
         # Marks the request as in-process so the bearer lockout skips it.
@@ -15160,16 +15164,26 @@ def _call_self(method: str, path: str, body: dict | None = None) -> dict:
             r = client.get(path, headers=headers)
         elif method == "POST":
             r = client.post(path, json=body or {}, headers=headers)
+        elif method == "PUT":
+            r = client.put(path, json=body or {}, headers=headers)
         elif method == "PATCH":
             r = client.patch(path, json=body or {}, headers=headers)
         elif method == "DELETE":
             r = client.delete(path, json=body or {}, headers=headers)
         else:
-            return {"success": False, "error": f"Unknown method: {method}"}
+            return {"success": False, "error": f"Unknown method: {method}",
+                    **({"status_code": 405} if with_status else {})}
         try:
-            return r.get_json() or {}
+            result = r.get_json()
         except Exception:
             return {"success": r.status_code < 400, "status_code": r.status_code}
+        if not with_status:
+            return result or {}
+        if result is None:
+            result = {}
+        if isinstance(result, dict):
+            result["status_code"] = r.status_code
+        return result
 
 
 def _q(name) -> str:
@@ -16502,8 +16516,8 @@ def _run_blocking(fn, *args, **kwargs):
 
 EXTENSIONS = extensions.load_all(
     app,
-    extensions.Core(data_dir=EXTENSIONS_DATA_DIR, call_core=_call_self, call_on_hub=_call_on_hub,
-                    run_blocking=_run_blocking, log=log),
+    extensions.Core(data_dir=EXTENSIONS_DATA_DIR, call_core=functools.partial(_call_self, with_status=True),
+                    call_on_hub=_call_on_hub, run_blocking=_run_blocking, log=log),
     os.environ,
 )
 

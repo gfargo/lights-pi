@@ -129,7 +129,7 @@ def test_loads_route_panel_setting_and_flag(tmp_path):
 
     m = reg.manifest()
     assert m["panels"] == [{"id": "ext-hello-main", "extension": "hello", "title": "Hello",
-                            "script": "/api/ext/hello/panel.js", "hint": "Says hello",
+                            "script": "/api/ext/hello/panel.js", "hint": "Says hello", "placement": "tab",
                             "api": "/api/ext/hello"}]
     assert m["flags"] == {"hello.ready": True}
     assert m["extensions"][0]["settings"][0]["key"] == "greeting"
@@ -191,6 +191,27 @@ def test_context_facilities_reach_the_core(tmp_path):
     assert hub == ["print"]
     assert seen["blocking"] == ("blocked", 42)
     assert seen["dir"] == tmp_path / "extensions" / "facil" and seen["dir"].is_dir()
+
+
+def test_panel_placements(tmp_path):
+    seen = {}
+
+    def register(ctx):
+        seen["placements"] = ctx.placements
+        ctx.add_panel("page", "Page", "page.js")
+        ctx.add_panel("card", "Card", "card.js", placement="settings")
+        ctx.add_panel("badge", "Badge", "badge.js", placement="header")
+
+    _app, reg = _load(tmp_path, [FakeEP("places", register)])
+    assert seen["placements"] == ("tab", "settings", "header")
+    assert [(p["id"], p["placement"]) for p in reg.manifest()["panels"]] == [
+        ("ext-places-page", "tab"), ("ext-places-card", "settings"), ("ext-places-badge", "header")]
+
+
+def test_unknown_placement_fails_the_extension(tmp_path):
+    _app, reg = _load(tmp_path, [FakeEP("places", lambda ctx: ctx.add_panel("a", "A", "a.js", placement="footer"))])
+    record = reg.get("places")
+    assert record.status == ext.STATUS_FAILED and "placement" in record.error
 
 
 # ---------------------------------------------------------------------------

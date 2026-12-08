@@ -62,3 +62,37 @@ def test_settings_round_trip(flask_client, monkeypatch, tmp_path):
 
     manifest = client.get("/api/extensions").get_json()
     assert manifest["extensions"][0]["name"] == "hello"
+
+
+def test_call_core_methods_and_status(flask_client, tmp_path):
+    """ctx.call_core as app.py wires it, from a fake extension."""
+    import app as app_module
+
+    seen = {}
+
+    class Fake:
+        name = "caller"
+        dist = None
+
+        @staticmethod
+        def load():
+            return lambda ctx: seen.update(ctx=ctx)
+
+    core = ext.Core(data_dir=tmp_path, call_core=app_module.EXTENSIONS.core.call_core)
+    ext.load_all(Flask("scratch"), core, {}, entry_points=[Fake()])
+    call = seen["ctx"].call_core
+
+    put = call("PUT", "/api/chat/tools", {"preset": "builder"})
+    assert put["status_code"] == 200 and call("GET", "/api/chat/tools")["preset"] == "builder"
+    assert call("PUT", "/api/chat/tools", {"preset": "nope"})["status_code"] == 400
+    assert call("GET", "/api/scenes")["status_code"] == 200
+    assert call("DELETE", "/api/groups/nope")["status_code"] == 404
+    assert call("GET", "/no/such/route") == {"status_code": 404}      # not JSON
+    assert call("TRACE", "/api/scenes")["status_code"] == 405
+    assert call("GET", "/api/conversations/search") == []             # a list stays a list
+
+
+def test_chat_tools_calls_keep_their_shape(flask_client):
+    import app as app_module
+
+    assert "status_code" not in app_module._call_self("GET", "/api/scenes")

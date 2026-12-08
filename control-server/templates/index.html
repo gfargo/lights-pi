@@ -564,6 +564,10 @@
         .sw-group { padding: 0.5rem 0.75rem 0.2rem; font-size: var(--fs-meta); color: var(--paper-50); }
         .form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.75rem; }
         input[type="checkbox"] { accent-color: var(--amber-tungsten); width: 18px; height: 18px; }
+        /* Badges give up space before the brand name does. */
+        .ext-badges { display: flex; align-items: center; gap: 0.75rem; flex: 0 100 auto; min-width: 0; overflow: hidden;
+            white-space: nowrap; font-size: var(--fs-meta); color: var(--paper-60); }
+        .ext-badge { max-width: 16rem; overflow: hidden; text-overflow: ellipsis; }
         .ext-settings { padding: 0.6rem 0; border-top: 1px solid var(--rule); }
         .tool-header + .ext-settings { border-top: 0; }
         .ext-settings > .field-label { margin-top: 0; }
@@ -1663,6 +1667,8 @@
             .swatch-mark { width: 30px; height: 16px; }
             h1 { font-size: 1.0625rem; }
             .health-widget { position: static; margin-left: auto; }
+            .ext-badges { margin-left: auto; }
+            .ext-badges + .health-widget { margin-left: 0; }
             .health-summary { border: none; background: transparent; padding: 0; width: var(--hit); justify-content: center; }
             .health-summary:hover { background: transparent; }
             .health-label, .health-right { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
@@ -4110,7 +4116,7 @@
             else if (tabName === 'midi')   initMidi();
             else if (tabName === 'tools') { populateToolsGroupSelects(); loadEffects(); }
             else if (tabName === 'diag')  { swLiveRefresh(0); loadPreshow(); loadSnapshots(); loadSystemInfo(); loadResponseTimes(0); loadIntegrity(); loadSystemChecks(); loadVersion(); loadRfSettings(); }
-            else if (tabName === 'settings') { loadWorkspaces(); loadOscStatus(); loadRfSettings(); loadChatToolSettings(); loadAiModels(); }
+            else if (tabName === 'settings') { loadWorkspaces(); loadOscStatus(); loadRfSettings(); loadChatToolSettings(); loadAiModels(); mountExtensionCards(); }
             else if (tabName === 'chat')  { renderChatHistory(); loadConversations(); loadChatToolsBadge(); }
             else if (tabName.startsWith('ext-')) mountExtensionPanel(tabName);
             if (tabName === 'settings') startOscPolling(); else stopOscPolling();
@@ -4266,11 +4272,13 @@
         }
 
         /* ── Extensions (docs/EXTENSIONS.md) ──
-           GET /api/extensions lists installed extensions. Each panel becomes
-           a tab (and a More-sheet entry) whose content an ES module served by
-           the extension mounts the first time the tab opens. Settings gains an
-           Extensions panel. With none installed this adds nothing to the page.
-           A panel that fails to load shows its error inside its own tab. */
+           GET /api/extensions lists installed extensions. Each panel's content
+           is mounted by an ES module the extension serves, in the place the
+           panel asks for: a tab (and a More-sheet entry), mounted when it
+           first opens; a card in Settings, mounted when Settings first opens;
+           or a header badge, mounted at once. Settings gains an Extensions
+           panel. With none installed this adds nothing to the page. A panel
+           that fails to load shows its error in its own place. */
         const extState = { manifest: null, mounted: new Set() };
 
         async function loadExtensions() {
@@ -4281,8 +4289,9 @@
             } catch (e) { return; }
             const m = extState.manifest;
             if (!Array.isArray(m.extensions) || !m.extensions.length) return;
-            (m.panels || []).forEach(addExtensionTab);
+            (m.panels || []).forEach(addExtensionPanel);
             renderExtensionSettings();
+            if (currentTab === 'settings') mountExtensionCards();
             // A ?tab= deep link to an extension tab came before the tab existed.
             try {
                 const want = ViewUrl.parse(location.search, VALID_TABS);
@@ -4297,8 +4306,66 @@
             return el;
         }
 
+        function addExtensionPanel(p) {
+            if (!/^ext-[a-z0-9_-]+$/.test(p.id || '') || extensionPanelBody(p.id)) return;
+            if (p.placement === 'settings') addExtensionCard(p);
+            else if (p.placement === 'header') addExtensionBadge(p);
+            else addExtensionTab(p);
+        }
+
+        function extensionPanelBody(id) {
+            return document.querySelector(`[data-ext-panel="${id}"]`);
+        }
+
+        function extensionBodyEl(p, tag, className) {
+            const body = extEl(tag, className);
+            body.dataset.extPanel = p.id;
+            return body;
+        }
+
+        function addSettingsChip(panel, title) {
+            const nav = document.querySelector('#settings-tab > .subnav');
+            if (!nav) return;
+            const chip = extEl('button', 'subnav-chip', title);
+            chip.type = 'button';
+            chip.dataset.target = panel.id;
+            nav.appendChild(chip);
+        }
+
+        function addExtensionCard(p) {
+            const grid = document.querySelector('#settings-tab > .panel-grid');
+            if (!grid) return;
+            const card = extEl('div', 'tool-panel span-2');
+            card.id = p.id + '-card';
+            card.dataset.eyebrow = 'Extension';
+            const head = extEl('div', 'tool-header');
+            head.appendChild(extEl('span', 'tool-title', p.title));
+            card.append(head, extensionBodyEl(p, 'div', ''));
+            grid.appendChild(card);
+            addSettingsChip(card, p.title);
+        }
+
+        function mountExtensionCards() {
+            ((extState.manifest || {}).panels || [])
+                .filter(p => p.placement === 'settings')
+                .forEach(p => mountExtensionPanel(p.id));
+        }
+
+        function addExtensionBadge(p) {
+            let badges = document.querySelector('.ext-badges');
+            if (!badges) {
+                const health = document.getElementById('healthWidget');
+                if (!health) return;
+                badges = extEl('div', 'ext-badges');
+                health.before(badges);
+            }
+            const badge = extensionBodyEl(p, 'div', 'ext-badge');
+            badge.title = p.hint || p.title;
+            badges.appendChild(badge);
+            mountExtensionPanel(p.id);
+        }
+
         function addExtensionTab(p) {
-            if (!/^ext-[a-z0-9_-]+$/.test(p.id || '') || document.getElementById(p.id + '-tab')) return;
             VALID_TABS.push(p.id);
             const tabs = document.querySelector('.tabs');
             const btn = extEl('button', 'tab tab-secondary');
@@ -4321,7 +4388,7 @@
 
             const content = extEl('div', 'tab-content');
             content.id = p.id + '-tab';
-            content.append(extEl('div', 'section-title', p.title), extEl('div', 'ext-panel-body'));
+            content.append(extEl('div', 'section-title', p.title), extensionBodyEl(p, 'div', 'ext-panel-body'));
             document.getElementById('settings-tab').after(content);
         }
 
@@ -4345,19 +4412,24 @@
             };
         }
 
-        async function mountExtensionPanel(tabId) {
-            if (extState.mounted.has(tabId)) return;
-            const p = ((extState.manifest || {}).panels || []).find(x => x.id === tabId);
-            const body = document.querySelector(`#${tabId}-tab .ext-panel-body`);
+        async function mountExtensionPanel(id) {
+            if (extState.mounted.has(id)) return;
+            const p = ((extState.manifest || {}).panels || []).find(x => x.id === id);
+            const body = extensionPanelBody(id);
             if (!p || !body) return;
-            extState.mounted.add(tabId);
+            extState.mounted.add(id);
             try {
                 const mod = await import(p.script);
                 if (typeof mod.mount !== 'function') throw new Error('its script has no mount() export');
                 await mod.mount(body, extensionPanelApi(p));
             } catch (e) {
-                const bar = extEl('div', 'result-bar err', `This panel could not load: ${e.message || e}. Reload the page to try again.`);
-                body.replaceChildren(bar);
+                const message = `This panel could not load: ${e.message || e}. Reload the page to try again.`;
+                if (p.placement === 'header') {     // no room for a sentence up there
+                    body.title = message;
+                    body.replaceChildren(document.createTextNode(`${p.title}: error`));
+                } else {
+                    body.replaceChildren(extEl('div', 'result-bar err', message));
+                }
             }
         }
 
@@ -4374,13 +4446,7 @@
             panel.appendChild(head);
             m.extensions.forEach(x => panel.appendChild(extensionSettingsBlock(x)));
             grid.appendChild(panel);
-            const nav = document.querySelector('#settings-tab > .subnav');
-            if (nav) {
-                const chip = extEl('button', 'subnav-chip', 'Extensions');
-                chip.type = 'button';
-                chip.dataset.target = panel.id;
-                nav.appendChild(chip);
-            }
+            addSettingsChip(panel, 'Extensions');
         }
 
         function extensionSettingsBlock(x) {
