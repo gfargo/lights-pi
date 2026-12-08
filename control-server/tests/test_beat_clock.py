@@ -166,6 +166,19 @@ class TestBeatTracker:
         late = [x for x in b if x > 38.0][:8]
         assert max(abs(phase_err(tr.clock, x)) for x in late) < 0.1
 
+    def test_estimate_before_and_after_a_click_track(self):
+        tr = BeatTracker(HOP, delay_s=0.0)
+        assert tr.estimate == 0.0               # nothing heard yet
+        feed_clicks(tr, [0.137 + 0.5 * k for k in range(30)], 8.0)
+        assert tr.estimate == pytest.approx(120, abs=3)
+
+    def test_estimate_is_kept_below_lock_confidence(self):
+        # A guess too weak to lock still gives the BPM readout a value.
+        tr = BeatTracker(HOP, delay_s=0.0, min_confidence=2.0)
+        feed_clicks(tr, [0.137 + 0.5 * k for k in range(30)], 8.0)
+        assert not tr.locked
+        assert tr.estimate == pytest.approx(120, abs=3)
+
     def test_silence_coasts(self):
         tr = BeatTracker(HOP, delay_s=0.0)
         feed_clicks(tr, [0.1 + 0.5 * k for k in range(30)], 15.0)

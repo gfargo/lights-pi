@@ -12,9 +12,9 @@ no audio leaves it.
   Almost any cheap USB lavalier, desk or "conference" mic works, as does a
   USB audio interface with a mic or line input. A line feed from the mixing
   desk gives the steadiest tempo; a room mic picks up talking and footsteps.
-- **The audio packages.** `scripts/provisioning/setup.sh` installs PortAudio
-  and aubio, and `control-server/requirements.txt` pulls in `aubio`,
-  `sounddevice` and `numpy`. On an install that predates them, run
+- **The audio packages.** `scripts/provisioning/setup.sh` installs
+  PortAudio, and `control-server/requirements.txt` pulls in `sounddevice`
+  and `numpy`. On an install that predates them, run
   `bash scripts/deploy.sh`, which installs new Python dependencies.
 
 ## Set it up
@@ -119,8 +119,9 @@ from cues" in [CUE_STACKS.md](CUE_STACKS.md).
   that talks to QLC+, so a hit reaches the lights within one frame (~30 ms)
   plus QLC+'s own output time.
 - **Beat phase.** Every quarter second the Pi looks at the last 6 s of
-  onsets (aubio's onset curve plus the bass band's, so the kick counts
-  double and hi-hats on the off-beat don't pull it over): the tempo from
+  onsets (the onset curve from `onset_detect.py` plus the bass band's, so
+  the kick counts double and hi-hats on the off-beat don't pull it over):
+  the tempo from
   how the onsets repeat, leaning towards ~120 BPM and towards the tempo it
   already has, then where the beats fall. A phase-locked loop
   (`beat_clock.py`) follows those estimates and gives a beat position that
@@ -172,7 +173,7 @@ For agents, the MCP server has `get_audio_state`, `enable_audio_react`,
 
 | Symptom | Likely cause |
 |---|---|
-| `available: false` | aubio, sounddevice or PortAudio missing; redeploy or rerun provisioning |
+| `available: false` | numpy, sounddevice or PortAudio missing; redeploy or rerun provisioning |
 | Enable fails, or BPM stays at 0 | No capture device (`arecord -l` is empty), or the gate is above the music; lower **Sensitivity** |
 | Lights flash on talking or footsteps | Gate too low; **Calibrate** in a quiet moment, or raise **Sensitivity** |
 | *Kick* never fires, or every hit is a kick | Room mic hearing mostly bass or mostly treble; try *Any hit*, or move the mic |

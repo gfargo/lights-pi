@@ -115,8 +115,7 @@ Sibling repos (not in this tree):
 
 1. **Python** on 3.11, 3.12 and 3.13 (3.13 is what the Pi runs): ruff,
    pytest (`control-server/tests/`), and a syntax check of
-   `control-server/app.py` and `mcp-server/server.py`. Pinned to
-   `ubuntu-24.04` because `aubio` does not build on newer images.
+   `control-server/app.py` and `mcp-server/server.py`.
 2. **`node --check`** on inline JS extracted from `templates/index.html` —
    syntax sanity for the single-file UI — and `node --test` on
    `control-server/tests/js/` (pure browser-side modules under

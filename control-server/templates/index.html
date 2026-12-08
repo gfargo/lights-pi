@@ -15044,7 +15044,7 @@
             const bpm = document.getElementById('audioBpmDisplay');
             if (label) label.textContent = state.available
                 ? (state.enabled ? 'Listening…' : (state.device_missing ? 'Mic not found' : 'Ready · not enabled'))
-                : 'Unavailable (install aubio)';
+                : 'Unavailable (install sounddevice)';
             const alertEl = document.getElementById('audioDeviceAlert');
             if (alertEl && 'device_missing' in state) {
                 alertEl.hidden = !(state.device_missing && !state.enabled);

@@ -14,12 +14,10 @@ gunicorn==23.0.0
 eventlet==0.41.2
 python-osc==1.9.3
 # Audio reactivity (issue #28) — optional: server starts without these but
-# /api/audio/enable returns 503 until installed on the Pi.
-aubio>=0.4.9,<0.5
-# aubio 0.4.9's C extension (ufuncs.c) hasn't been updated for numpy 2.x's
-# PyUFuncGenericFunction signature — pinned below 2 since that's the only
-# combination actually verified working, not just made to compile (see
-# control_server.sh's CFLAGS workaround for the compile-time half of this).
+# /api/audio/enable returns 503 until installed on the Pi. Onset detection is
+# our own (onset_detect.py); aubio is no longer used.
+# numpy stays below 2 until numpy 2 is tried on the Pi 3. The pin was for
+# aubio's C extension, which is gone.
 numpy>=1.24,<2
 sounddevice>=0.4.6,<1
 # MIDI controller input (OSS-1143) — optional: server starts without it but
