@@ -11426,7 +11426,7 @@ CUE_STACK_FRAME_S = 0.04          # 25 frames a second: smooth, light on the lin
 _stack_rt: dict = {
     "stack_id": None, "index": None, "cue_id": None, "run": 0,
     "fade": None, "following": False, "levels": {}, "overridden": set(), "blackout": False,
-    "timeline": None,
+    "timeline": None, "fired": 0,
 }
 _stack_task = None
 
@@ -11557,7 +11557,7 @@ def _cue_stack_state() -> dict:
     stack = _find_cue_stack(rt["stack_id"])[1] if rt["stack_id"] is not None else None
     if stack is None:
         return {"active": False, "stack": None, "current": None, "next": None, "fade": None, "following": False,
-                "blackout": rt.get("blackout", False), "timeline": None}
+                "blackout": rt.get("blackout", False), "timeline": None, "fired": rt.get("fired", 0)}
     cues = stack.get("cues", [])
     idx = rt["index"]
     # Renumbering or deleting may have moved the current cue: follow its id.
@@ -11579,6 +11579,8 @@ def _cue_stack_state() -> dict:
         "following": rt["following"],
         "blackout": rt.get("blackout", False),
         "timeline": _cue_stack_timeline_state(),
+        # Counts GOs since the start: tells a re-fired cue from an update.
+        "fired": rt.get("fired", 0),
     }
 
 
@@ -11753,7 +11755,7 @@ def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None) -> tuple[dic
     _look_cancel()                     # a scene still fading in would fight the cue
     _cue_stack_leave_timeline()
     rt["run"] += 1
-    rt.update(stack_id=stack["id"], index=index, cue_id=cue["id"], blackout=False)
+    rt.update(stack_id=stack["id"], index=index, cue_id=cue["id"], blackout=False, fired=rt.get("fired", 0) + 1)
     _cue_stack_effects(cue)
     _stack_task = _qlc_submit(_run_cue_stack_fade_async(rt["run"], cue, target))
     _emit_cue_stack_state()
@@ -11917,7 +11919,7 @@ def _cue_stack_go_timeline(stack: dict, index: int, cue: dict, *, resume: bool =
     _look_cancel()
     _cue_stack_leave_timeline()
     rt["run"] += 1
-    rt.update(stack_id=stack["id"], index=index, cue_id=cue["id"], blackout=False)
+    rt.update(stack_id=stack["id"], index=index, cue_id=cue["id"], blackout=False, fired=rt.get("fired", 0) + 1)
     _cue_stack_effects(cue)
     _go_cue_list(cl, 0)
     _cue_stack_attach_timeline(cue, cl, _active_cue_lists.get(cl["id"]))
