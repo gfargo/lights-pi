@@ -326,6 +326,12 @@ Long-form guides also live on the [wiki](https://github.com/gfargo/lights-pi/wik
 The [releases page](https://github.com/gfargo/lights-pi/releases) has every
 release with full notes.
 
+**v2.40.0: Effects that fade on their own.** An effect can have its own fade
+in and fade out, used by the Tools tab's Start and Stop, timeline cues left
+blank, cue stacks, MIDI and OSC. While one fades out, Stop now skips the rest.
+The timeline draws a stop's fade-out as a wedge that ends exactly when the fade
+does.
+
 **v2.39.0: No more stutters.** The timeline's song starts with the lights on
 Go, Jump and Resume, status polls no longer pull it around, and it downloads
 whole instead of streaming from the Pi in pieces. Effects can fade out to the
