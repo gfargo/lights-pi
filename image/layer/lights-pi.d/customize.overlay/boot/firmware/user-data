@@ -1,0 +1,18 @@
+#cloud-config
+# Read on the first boot. Edit it on your computer after flashing, before the
+# card goes into the Pi. Remove the leading "# " from the lines you want.
+#
+# The "pi" account has no password and no key until you give it one, so nobody
+# can log in over SSH. The web UI at http://lights.local:5000 needs neither.
+
+# SSH key (recommended; lightsctl.sh and deploy.sh use it):
+# ssh_authorized_keys:
+#   - ssh-ed25519 AAAA... you@laptop
+
+# Or a password. Choose your own:
+# password: change-this
+# chpasswd: { expire: false }
+# ssh_pwauth: true
+
+# hostname: lights
+# timezone: Europe/London

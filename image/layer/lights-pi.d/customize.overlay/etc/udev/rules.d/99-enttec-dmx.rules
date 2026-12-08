@@ -1,0 +1,3 @@
+# ENTTEC DMX USB Pro — stable symlink at /dev/dmx0
+# Vendor 0403 = FTDI, Product 6001 = FT232 serial (used by ENTTEC Pro)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6001", SYMLINK+="dmx0", MODE="0660", GROUP="dialout"
