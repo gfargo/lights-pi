@@ -249,7 +249,7 @@ options, and why none was a better fit:
 
 | Library | Licence | What it offers | Why not here |
 |---|---|---|---|
-| [Essentia.js](https://mtg.github.io/essentia.js/) | AGPL-3.0 | The most complete: beat tracking, onset detection, key, danceability, as WebAssembly | AGPL would bind the whole app, which is MIT and serves the page; several MB of WASM for a Pi 3 to serve |
+| [Essentia.js](https://mtg.github.io/essentia.js/) | AGPL-3.0 | The most complete: beat tracking, onset detection, key, danceability, as WebAssembly | Third-party AGPL code would stop us offering the app under any other terms; several MB of WASM for a Pi 3 to serve |
 | [Meyda](https://meyda.js.org/) | MIT | Per-frame audio features (RMS, spectral flux, centroid, MFCC) in the browser | Features only: no onset picking, tempo or beats, which is most of the work. Its spectral flux is what we compute per band |
 | [web-audio-beat-detector](https://github.com/chrisguttandin/web-audio-beat-detector) | MIT | Tempo and first-beat offset from an AudioBuffer | Tempo only; a low-pass and peak-interval method, less precise than autocorrelation plus beat tracking |
 | [aubio](https://aubio.org/) | GPL-3.0 | Onsets, tempo, beats in C, with Python bindings | Already on the Pi for the live mic, but analysing a track there means uploading it and slow work on a Pi 3 |

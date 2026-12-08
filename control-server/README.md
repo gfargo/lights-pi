@@ -219,4 +219,4 @@ Edit `templates/index.html` to modify the interface.
 
 ## License
 
-MIT License - see main project LICENSE file
+AGPL-3.0 - see the main project LICENSE file

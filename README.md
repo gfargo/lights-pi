@@ -11,7 +11,7 @@ assistant or any MCP agent drive the rig in plain English.
   <a href="https://github.com/gfargo/lights-pi/actions/workflows/test.yml"><img alt="Tests" src="https://github.com/gfargo/lights-pi/actions/workflows/test.yml/badge.svg"></a>
   <a href="https://github.com/gfargo/lights-pi/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/gfargo/lights-pi"></a>
   <a href="https://github.com/gfargo/lights-pi/commits/main"><img alt="Last commit" src="https://img.shields.io/github/last-commit/gfargo/lights-pi"></a>
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
+  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-blue"></a>
 </p>
 <p>
   <img alt="Runs on Raspberry Pi 3 and 4" src="https://img.shields.io/badge/Raspberry%20Pi-3%20%7C%204-C51A4A?logo=raspberrypi&logoColor=white">
@@ -417,10 +417,18 @@ To develop without a rig, run the control server with `MOCK_DMX=1`.
 I offer setup, installation and consulting for lights-pi: planning the rig and
 what to buy, getting it running on your Pi with your fixtures patched, and
 help afterwards. See [griffen.codes/consulting](https://griffen.codes/consulting/).
-The software stays free and MIT-licensed either way.
+The software stays free and open source either way.
 
 ---
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Copyright (C) 2025–2026 Riversway Studios.
+
+lights-pi is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License, version 3 (AGPL-3.0), as
+published by the Free Software Foundation. See [LICENSE](LICENSE).
+
+In short: you can run, study, change and share it. If you distribute a
+modified version, or let people use one over a network, you must offer them
+its source code under the same licence.
