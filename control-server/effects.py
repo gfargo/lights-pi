@@ -14,7 +14,8 @@ A saved effect:
      "spread": 1.0,       # 0: every fixture together; 1: one whole cycle across the line
      "order": "stage",    # or "fixtures": the order the spread runs in
      "reverse": False,
-     "colors": ["#ff3000", "#0040ff"]}        # two_color only
+     "colors": ["#ff3000", "#0040ff"],        # two_color only
+     "fade_in_ms": 0, "fade_out_ms": 0}       # its own fades, for starts and stops that don't give one
 
 A colour cycle (color_cycle) crossfades through three or more colours in a
 loop. Its colours come from "colors" (hex) or, when "palettes" is set, from
@@ -69,6 +70,7 @@ ORDERS = ("stage", "fixtures")
 MIN_BPM, MAX_BPM = 10.0, 300.0
 MAX_EFFECTS = 200
 MIN_WIDTH, DEFAULT_WIDTH = 0.05, 0.35          # waterfall: share of a cycle each fixture is lit
+MAX_FADE_MS = 3_600_000                         # an effect's own fade in or out: up to an hour
 WATERFALL_ATTACK = 0.3                        # share of the band spent fading up; the rest trails off
 
 
@@ -132,6 +134,12 @@ def normalize(raw, *, existing: dict | None = None) -> tuple[dict | None, str | 
     for key, val in (("beats", beats), ("size", size), ("spread", spread), ("width", width)):
         if val is None:
             return None, f"{key} is out of range"
+    fades = {}
+    for key in ("fade_in_ms", "fade_out_ms"):
+        val = _num(merged.get(key), 0, 0, MAX_FADE_MS)
+        if val is None:
+            return None, f"{key} must be 0 to {MAX_FADE_MS} ms (an hour)"
+        fades[key] = int(round(val))
     order = merged.get("order", "stage")
     if order not in ORDERS:
         return None, "order must be stage or fixtures"
@@ -156,6 +164,7 @@ def normalize(raw, *, existing: dict | None = None) -> tuple[dict | None, str | 
         "speed": {"mode": mode, "bpm": bpm}, "beats": beats, "size": size, "spread": spread,
         "order": order, "reverse": bool(merged.get("reverse", False)),
         "colors": ["#{:02x}{:02x}{:02x}".format(*_hex(c)) for c in colors] if etype == "two_color" else [],
+        **fades,
     }
     if etype == "waterfall":
         out["width"] = width

@@ -26,7 +26,8 @@ An op is a tuple:
                                       crossfaded in from the look over fade_ms
     ("effect_stop", effect_id|None[, fade_ms])
                                       None stops every effect; with fade_ms it
-                                      crossfades back to the look first
+                                      crossfades back to the look first (fade_ms
+                                      None: each effect's own fade_out_ms)
     ("chase", key, steps, order)      start a chase: steps are
                                       {"pairs", "fade_ms", "hold_ms"}, order an
                                       iterator of step indexes
@@ -301,12 +302,13 @@ class Sim:
                 fade = 0                     # a restart: the lights already show it
             self.effects[effect["id"]] = {"effect": effect, "plan": op[2], "t0": t, "fade": fade}
         elif kind == "effect_stop":
-            fade = op[2] if len(op) > 2 else 0
+            asked = op[2] if len(op) > 2 else 0
             ids = list(self.effects) if op[1] is None else [op[1]]
             for eid in ids:
                 run = self.effects.get(eid)
                 if run is None:
                     continue
+                fade = (run["effect"].get("fade_out_ms") or 0) if asked is None else asked
                 if fade > 0:
                     if "out" not in run:     # one already fading out keeps its fade
                         self.effects[eid] = {**run, "out": t, "out_ms": fade}

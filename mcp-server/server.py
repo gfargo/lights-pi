@@ -723,6 +723,7 @@ def create_effect(name: str, type: str = "dimmer_wave", groups: list[str] | None
                   seconds_per_color: float | None = None, hold: float = 0.0,
                   each_fixture: str | None = None, fixtures: list[int] | None = None,
                   seed: int | None = None, width: float | None = None,
+                  fade_in: str | None = None, fade_out: str | None = None,
                   start: bool = False) -> dict:
     """Save an effect that runs on top of the look.
 
@@ -749,7 +750,11 @@ def create_effect(name: str, type: str = "dimmer_wave", groups: list[str] | None
     "random" (every fixture loops through the same colours in its own
     shuffled order at its own pace, ±20%, so they drift and rarely line up;
     the shuffle is saved with the effect and kept until reshuffle_effect;
-    pass seed to bring back a shuffle you liked). start=True runs it at once."""
+    pass seed to bring back a shuffle you liked). fade_in / fade_out
+    (times like "2s") are the effect's own fades: a start or stop that
+    gives no fade of its own (the Tools page buttons, a cue left blank,
+    MIDI, OSC) crossfades from the look and back over this long.
+    start=True runs it at once."""
     speed = {"mode": speed_mode, "bpm": bpm}
     if type == "color_cycle" and seconds_per_color is not None:
         speed = {"mode": "time", "bpm": bpm, "seconds": seconds_per_color}
@@ -760,6 +765,10 @@ def create_effect(name: str, type: str = "dimmer_wave", groups: list[str] | None
         body["spread"] = spread
     if width is not None:
         body["width"] = width
+    if fade_in is not None:
+        body["fade_in"] = fade_in
+    if fade_out is not None:
+        body["fade_out"] = fade_out
     if type == "color_cycle":
         body["hold"] = hold
         if each_fixture:
@@ -782,7 +791,8 @@ def create_effect(name: str, type: str = "dimmer_wave", groups: list[str] | None
 @mcp.tool()
 def describe_effect(effect: str) -> dict:
     """One saved effect by name or id: every setting (type, fixtures, speed,
-    colours or palettes, hold, mode, seed) and whether it's running."""
+    colours or palettes, hold, mode, seed, its own fade_in_ms and
+    fade_out_ms) and whether it's running."""
     return _get(f"/api/effects/{_q(effect)}")
 
 
@@ -795,18 +805,21 @@ def update_effect(effect: str, name: str | None = None, type: str | None = None,
                   reverse: bool | None = None, colors: list[str] | None = None,
                   palettes: list[str] | None = None, hold: float | None = None,
                   each_fixture: str | None = None, seed: int | None = None,
-                  width: float | None = None) -> dict:
+                  width: float | None = None, fade_in: str | None = None,
+                  fade_out: str | None = None) -> dict:
     """Change a saved effect; only the settings you pass change. A running
     effect picks the change up at once. Same settings as create_effect.
     groups=[] / fixtures=[] clear that selection (both empty: every fixture).
     For a color_cycle, palettes=[] switches back to `colors`, and
     seconds_per_color switches it to time-based speed (speed_mode "bpm",
-    "tap" or "audio" switches it back to beats)."""
+    "tap" or "audio" switches it back to beats). fade_in / fade_out "0s"
+    turn the effect's own fades off."""
     body: dict[str, Any] = {}
     for key, value in (("name", name), ("type", type), ("groups", groups), ("fixtures", fixtures),
                        ("beats", beats), ("size", size), ("spread", spread), ("order", order),
                        ("reverse", reverse), ("colors", colors), ("palettes", palettes),
-                       ("hold", hold), ("mode", each_fixture), ("seed", seed), ("width", width)):
+                       ("hold", hold), ("mode", each_fixture), ("seed", seed), ("width", width),
+                       ("fade_in", fade_in), ("fade_out", fade_out)):
         if value is not None:
             body[key] = value
     if bpm is not None or speed_mode is not None or seconds_per_color is not None:
@@ -849,7 +862,8 @@ def start_effect(effect: str, fade: str | None = None) -> dict:
     """Start (or restart) a saved effect by name or id.
 
     fade ("2s", or ms) crossfades from what the lights show into the effect
-    instead of switching at once. A restart of a running effect doesn't
+    instead of switching at once; with none it uses the effect's own
+    fade_in ("0s" switches at once). A restart of a running effect doesn't
     fade. In a cue list, give a start_effect cue "fade_ms" for the same."""
     return _post(f"/api/effects/{_q(effect)}/start", {"fade": fade} if fade not in (None, "") else {})
 
@@ -860,8 +874,9 @@ def stop_effect(effect: str | None = None, fade: str | None = None) -> dict:
     back to the look underneath.
 
     fade ("2s", or ms) crossfades from the effect back to that look instead
-    of switching at once. In a cue list, give a stop_effect cue "fade_ms"
-    for the same."""
+    of switching at once; with none each effect uses its own fade_out ("0s"
+    stops at once). In a cue list, give a stop_effect cue "fade_ms" for the
+    same."""
     body = {"fade": fade} if fade not in (None, "") else {}
     return _post(f"/api/effects/{_q(effect)}/stop" if effect else "/api/effects/stop", body)
 

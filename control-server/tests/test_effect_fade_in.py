@@ -137,3 +137,67 @@ class TestStop:
         assert app_module._late_action(action, 1000)["parameters"]["fade_ms"] == 3000
         assert app_module._cue_fade_ms(action) == 4000
         assert app_module._validate_cue_action({"action": "stop_effect", "parameters": {"fade": "soon"}})
+
+
+class TestEffectDefaults:
+    """An effect's own fade_in_ms / fade_out_ms, for starts and stops that
+    don't give a fade."""
+
+    def test_saved_with_the_effect(self):
+        out, err = effects.normalize({"name": "Glow", "type": "dimmer_wave", "fade_in_ms": 2000, "fade_out_ms": 4500})
+        assert err is None and (out["fade_in_ms"], out["fade_out_ms"]) == (2000, 4500)
+        out, _ = effects.normalize({"name": "Glow"})
+        assert (out["fade_in_ms"], out["fade_out_ms"]) == (0, 0)
+        assert effects.normalize({"name": "Glow", "fade_out_ms": -1})[1]
+        assert effects.normalize({"name": "Glow", "fade_in_ms": 4_000_000})[1]
+
+    def test_a_patch_keeps_them(self):
+        old, _ = effects.normalize({"name": "Glow", "fade_out_ms": 3000})
+        out, _ = effects.normalize({"size": 0.5}, existing={"id": 4, **old})
+        assert out["fade_out_ms"] == 3000
+
+    def test_times_in_a_body(self):
+        body, err = app_module._fx_body_fades({"name": "Glow", "fade_in": "2s", "fade_out": "1.5s"})
+        assert err is None and (body["fade_in_ms"], body["fade_out_ms"]) == (2000, 1500)
+        assert app_module._fx_body_fades({"fade_out": "soon"})[1]
+
+    def test_a_stop_without_a_fade_uses_each_effects_own(self, monkeypatch):
+        slow = {"effect": {"id": 1, "name": "Slow", "fade_out_ms": 1500}, "channels": [1]}
+        cut = {"effect": {"id": 2, "name": "Cut"}, "channels": [2]}
+        monkeypatch.setattr(app_module, "_fx_running", {1: slow, 2: cut})
+        monkeypatch.setattr(app_module, "_fx_base", {1: 0, 2: 40})
+        writes = []
+        monkeypatch.setattr(app_module, "set_channel_values", writes.append)
+        assert sorted(app_module._fx_stop(None, fade_ms=None)) == ["Cut", "Slow"]
+        assert list(app_module._fx_running) == [1] and app_module._fx_running[1]["stop_ms"] == 1500
+        assert writes == [[(2, 40)]]                                    # the cut one is back on the look
+
+    def test_a_given_fade_wins_and_internal_stops_stay_instant(self, monkeypatch):
+        run = {"effect": {"id": 1, "name": "Slow", "fade_out_ms": 1500}, "channels": [1]}
+        monkeypatch.setattr(app_module, "_fx_running", {1: {**run}})
+        monkeypatch.setattr(app_module, "_fx_base", {1: 0})
+        monkeypatch.setattr(app_module, "set_channel_values", lambda v: None)
+        app_module._fx_stop(1, fade_ms=4000)
+        assert app_module._fx_running[1]["stop_ms"] == 4000
+        monkeypatch.setattr(app_module, "_fx_running", {1: {**run}})
+        app_module._fx_stop(1)                                           # blackout, delete, ...: at once
+        assert app_module._fx_running == {}
+
+    def test_timeline_timing(self, monkeypatch):
+        saved = [{"id": 1, "name": "Slow", "fade_in_ms": 3000, "fade_out_ms": 8000},
+                 {"id": 2, "name": "Other", "fade_out_ms": 60000}]
+        monkeypatch.setattr(app_module, "_load_effects", lambda: {"effects": saved, "next_id": 3})
+        start = {"at_ms": 1000, "action": "start_effect", "parameters": {"effect": "Slow"}}
+        stop_all = {"at_ms": 5000, "action": "stop_effect", "parameters": {}}
+        assert app_module._cue_fade_ms(start) == 3000
+        assert app_module._cue_fade_ms({"action": "stop_effect", "parameters": {"effect": "Slow"}}) == 8000
+        # A stop of all counts only what the timeline started, not every saved effect.
+        assert app_module._cue_fades_end_ms([start, stop_all]) == 13000
+        late = app_module._late_action(start, 1000)
+        assert late["parameters"]["fade_ms"] == 2000
+
+    def test_the_virtual_rig_fades_each_by_its_own(self):
+        slow = {**RED, "fade_out_ms": 2000}
+        out = _run([_cue(0, ("set", [(1, 0), (2, 0), (3, 200)]), ("effect", slow, PLAN)),
+                    _cue(1000, ("effect_stop", None, None))], 2000)
+        assert (out[2000][1], out[2000][3]) == (128, 100)
