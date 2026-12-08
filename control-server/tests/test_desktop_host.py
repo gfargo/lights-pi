@@ -5,6 +5,7 @@ import os
 import stat
 import threading
 import time
+from pathlib import Path
 
 import desktop_host
 import pytest
@@ -14,6 +15,10 @@ from host import CAPABILITIES, choose_host
 from tests import fake_qlc
 
 WORKSPACE = b'<?xml version="1.0" encoding="UTF-8"?>\n<Workspace>\r\n\r\n<Engine/>\n</Workspace>'
+PATCHED = (b'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE Workspace>\n'
+           b'<Workspace xmlns="http://www.qlcplus.org/Workspace"><Engine><InputOutputMap>'
+           b'<Universe Name="Universe 1" ID="0"><Output Plugin="DMX USB" Line="0"/></Universe>'
+           b'</InputOutputMap></Engine></Workspace>\n')
 
 
 def wait_for(condition, timeout=10.0):
@@ -39,10 +44,11 @@ class Fake:
         self.workspace.write_bytes(WORKSPACE)
         self.events = []
         self.hosts = []
+        self.preview = False
 
     def host(self, **env):
         host = DesktopHost(workspace=self.workspace, run_dir=self.folder / "qlc",
-                           env={"QLC_BIN": str(self.binary), **env}, platform="linux",
+                           env={"QLC_BIN": str(self.binary), **env}, platform="linux", preview=self.preview,
                            on_event=self.events.append)
         self.hosts.append(host)
         return host
@@ -111,6 +117,30 @@ def test_no_workspace_yet_opens_nothing(fake):
     fake.workspace.unlink()
     fake.started()
     assert "--open" not in fake.argv()
+
+
+@pytest.mark.parametrize("workspace", [PATCHED, None, b"<half"])
+def test_preview_opens_a_copy_with_no_outputs(fake, workspace):
+    if workspace is None:
+        fake.workspace.unlink()     # still a copy, or QLC+ keeps its last patch
+    else:
+        fake.workspace.write_bytes(workspace)
+    fake.preview = True
+    fake.started()
+    opened = Path(fake.argv()[fake.argv().index("--open") + 1])
+    assert opened == fake.folder / "qlc" / "preview.qxw"
+    assert b"<InputOutputMap" in opened.read_bytes() and b"<Output" not in opened.read_bytes()
+    if workspace is not None:
+        assert fake.workspace.read_bytes() == workspace     # the show keeps its patch
+
+
+def test_preview_reloads_the_copy(fake):
+    fake.workspace.write_bytes(PATCHED)
+    fake.preview = True
+    host = fake.started()
+    assert host.restart_qlc()["reloaded"] is True
+    loaded = (fake.binary.parent / "loaded.qxw").read_bytes()
+    assert b"<Output" not in loaded and b'Name="Universe 1"' in loaded
 
 
 def test_qlc_not_installed(tmp_path, monkeypatch):

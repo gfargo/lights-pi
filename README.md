@@ -278,7 +278,10 @@ WIFI2_SSID="StudioNet" WIFI2_PSK="studio-pass" \
 ```
 
 Add `AI_PROVIDER` and `AI_API_KEY` to the Pi's `.env` for Chat, Ask AI and
-scene generation. Everything else works without them.
+scene generation. Everything else works without them. Set
+`AI_PROVIDER_FAILOVER=anthropic,openai` (with a key for each) to fall back to a
+second provider; an [extension](docs/EXTENSIONS.md#ai-providers) can add its
+own.
 
 ### 4. Open it
 
@@ -318,6 +321,7 @@ health check. Hard-refresh open browsers afterwards (⌘⇧R or Ctrl⇧R).
 | Remote access with Tailscale | [docs/TAILSCALE.md](docs/TAILSCALE.md) |
 | Wi-Fi reliability | [docs/WIFI_RELIABILITY.md](docs/WIFI_RELIABILITY.md) |
 | Testing on the real rig | [docs/RIG_RUN_SHEET.md](docs/RIG_RUN_SHEET.md) |
+| Building the SD card image (Pi 4 and 5) | [image/README.md](image/README.md) |
 | Control server internals | [docs/CONTROL_SERVER_ARCHITECTURE.md](docs/CONTROL_SERVER_ARCHITECTURE.md) |
 | Roadmap | [docs/ROADMAP.md](docs/ROADMAP.md) |
 

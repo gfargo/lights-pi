@@ -149,6 +149,9 @@ class Host:
     units: Mapping[str, str] = {}
     log_sources: Mapping[str, str] = {}
     usb_sysfs_root = ""
+    # True when the host starts QLC+ in preview on an unpatched copy of the
+    # workspace; otherwise the server unpatches QLC+ over its WebSocket.
+    opens_preview_copy = False
     # Set by a host that runs QLC+ itself: its web port and (user, password).
     qlc_port: int | None = None
     qlc_auth: tuple[str, str] | None = None

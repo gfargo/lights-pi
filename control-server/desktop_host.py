@@ -37,6 +37,7 @@ from pathlib import Path
 
 import requests
 from host import Host
+from output_patch import preview_copy
 from qlc_process import FAILED, RUNNING, WAITING, QlcSupervisor
 
 MAC_QLC_BIN = "/Applications/QLC+.app/Contents/MacOS/qlcplus"
@@ -85,18 +86,20 @@ def tail_lines(path: Path, lines: int, max_bytes: int = LOG_TAIL_BYTES) -> str:
 class DesktopHost(Host):
     """QLC+ is our child process. See the module docstring.
 
-    *workspace* is the file the server edits and QLC+ loads. *stop_sleep*
+    *workspace* is the file the server edits and QLC+ loads; with *preview*,
+    QLC+ loads a copy of it with no outputs patched. *stop_sleep*
     waits while stopping, and must work in a signal handler (the real
     ``time.sleep`` under eventlet). *on_event* hears what the supervisor does.
     """
 
     name = "desktop"
 
-    def __init__(self, *, workspace: Path, run_dir: Path, env: Mapping = os.environ,
+    def __init__(self, *, workspace: Path, run_dir: Path, env: Mapping = os.environ, preview: bool = False,
                  platform: str = sys.platform, on_event: Callable[[str], None] = lambda kind: None,
                  popen=subprocess.Popen, post=requests.post, clock=time.monotonic, sleep=time.sleep,
                  stop_sleep=None):
         self.workspace = Path(workspace)
+        self.opens_preview_copy = preview
         self.run_dir = Path(env.get("LIGHTS_QLC_RUN_DIR") or run_dir)
         log_dir = Path(env.get("LIGHTS_LOG_DIR") or self.run_dir / "logs")
         self.passwd_file = self.run_dir / "passwd"
@@ -170,9 +173,20 @@ class DesktopHost(Host):
         self._write_password_file()
         argv = [self.binary, "--nogui", "--web", "--web-bind", "127.0.0.1",
                 "--web-port", str(self.qlc_port), "--web-auth", "--web-auth-file", str(self.passwd_file)]
-        if self.workspace.exists():
+        if self.opens_preview_copy:
+            argv += ["--open", str(self._write_preview_copy())]
+        elif self.workspace.exists():
             argv += ["--open", str(self.workspace)]
         return argv
+
+    def _write_preview_copy(self) -> Path:
+        try:
+            data = self.workspace.read_bytes()
+        except OSError:
+            data = None     # still open a copy, or QLC+ keeps its last patch
+        path = self.run_dir / "preview.qxw"
+        path.write_bytes(preview_copy(data))
+        return path
 
     def _write_password_file(self) -> None:
         self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -211,6 +225,8 @@ class DesktopHost(Host):
     def _load_project(self) -> None:
         data = self.workspace.read_bytes()
         ET.fromstring(data)      # QLC+ would drop its project for a broken one
+        if self.opens_preview_copy:
+            data = preview_copy(data)
         if not data.endswith(b"\n"):
             data += b"\n"        # QLC+ cuts the upload at the last blank line
         response = self._post(f"http://127.0.0.1:{self.qlc_port}/loadProject",

@@ -1,0 +1,29 @@
+[Unit]
+Description=QLC+ Headless Web Interface
+After=network-online.target local-fs.target
+Wants=network-online.target
+# Give USB devices time to enumerate before starting
+After=dev-bus-usb.device
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=pi
+Environment=HOME=/home/pi
+Environment=QT_QPA_PLATFORM=minimal
+Environment=XDG_RUNTIME_DIR=/run/qlcplus
+RuntimeDirectory=qlcplus
+RuntimeDirectoryMode=0700
+WorkingDirectory=/home/pi
+# Brief delay so USB DMX interface is fully enumerated
+ExecStartPre=/bin/sleep 3
+# --open loads the workspace; autostart.qxw symlink is a belt-and-suspenders backup
+ExecStart=/usr/bin/qlcplus --nogui --web --web-port 9999 --open /home/pi/.qlcplus/default.qxw
+Restart=on-failure
+RestartSec=5
+# Don't restart if QLC+ exits cleanly (e.g. after scene inject restart)
+SuccessExitStatus=0
+
+[Install]
+WantedBy=multi-user.target

@@ -24,3 +24,6 @@ sounddevice>=0.4.6,<1
 # /api/midi/devices reports available:false and the listener thread never
 # opens a port until python-rtmidi is installed on the Pi.
 python-rtmidi>=1.5.8,<2
+# USB DMX interface discovery (/api/output/interfaces) — optional: the server
+# starts without it, and on a Pi sysfs still lists the adapters.
+pyserial>=3.5,<4

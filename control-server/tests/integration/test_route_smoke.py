@@ -31,6 +31,7 @@ SKIPPED = {
     ("POST", "/api/grand_master/apply"): "Restarts QLC+ with sudo systemctl (covered in test_grand_master_route)",
     ("POST", "/api/fixture_profiles/apply"): "Restarts QLC+ (covered in test_fixture_profile_routes)",
     ("POST", "/api/audio/enable"): "Opens the microphone",
+    ("POST", "/api/output/artnet/scan"): "Broadcasts on the network (covered in test_output_patch)",
     ("POST", "/api/audio/calibrate"): "Opens the microphone",
     ("POST", "/api/audio/chase/<path:chase_id>/start"): "Opens the microphone",
     ("POST", "/api/diagnostics/test_dmx"): (
@@ -40,10 +41,11 @@ SKIPPED = {
 }
 
 # Routes that answer 503 on purpose when a service is down, which it always
-# is in this suite (no QLC+ link, no OSC listener).
+# is in this suite (no QLC+, no OSC listener).
 UNAVAILABLE_OK = {
     ("GET", "/healthz"),
     ("POST", "/api/osc/test"),
+    ("GET", "/api/output/lines"),
 }
 
 _PLACEHOLDER = {"int": "999", "path": "missing", "default": "missing"}

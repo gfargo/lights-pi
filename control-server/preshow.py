@@ -241,11 +241,25 @@ def check_walk(fixtures: list, walk: dict) -> dict:
     return _check("fixture_walk", "Fixture walk", "ok", f"All {len(fixtures)} fixtures responded")
 
 
+def check_ai_cues(cues: list) -> dict:
+    """Timeline cues that ask the AI when they fire (*cues*: {cue_list_id,
+    cue_list, index}, not empty). "fix" turns the first into a saved scene."""
+    first = cues[0]
+    more = f" ({len(cues) - 1} more like it.)" if len(cues) > 1 else ""
+    check = _check("ai_cues", "AI cues", "warn",
+                   f"Cue {first['index'] + 1} of “{first['cue_list']}” builds its look with AI when it "
+                   f"fires; it needs the internet. Make it a saved scene?{more}")
+    check["fix"] = {"label": "Make it a saved scene",
+                    "url": f"/api/cue_lists/{first['cue_list_id']}/cues/{first['index']}/save_as_scene"}
+    return check
+
+
 def evaluate(facts: dict) -> dict:
     """The whole check. *facts* keys: health, fixtures, walk, power, temp_c,
     disk, services, wifi, addresses, power_events, qlc_web, readback, integrity,
     response_times, storage, clock, snapshot (missing ones are treated as unknown; the last three add
-    their lines only when the key is present; readback None means "not run")."""
+    their lines only when the key is present; readback None means "not run"), and
+    ai_cues (a line only when there are some)."""
     health = facts.get("health") or {}
     fixtures = facts.get("fixtures") or []
     checks = [
@@ -264,6 +278,7 @@ def evaluate(facts: dict) -> dict:
         check_services(facts.get("services")),
         check_wifi(facts.get("wifi"), facts.get("addresses") or []),
         *([check_verdict("snapshot", "Snapshot", facts["snapshot"])] if "snapshot" in facts else []),
+        *([check_ai_cues(facts["ai_cues"])] if facts.get("ai_cues") else []),
         check_walk(fixtures, facts.get("walk") or {}),
     ]
     failing = [c for c in checks if c["status"] == "fail"]
