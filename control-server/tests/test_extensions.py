@@ -100,7 +100,7 @@ def test_discover_sorts_and_survives_errors():
 def test_nothing_installed_gives_an_empty_manifest(tmp_path):
     app, reg = _load(tmp_path, [])
     assert reg.manifest() == {"api_version": ext.API_VERSION, "enabled": True,
-                              "extensions": [], "panels": [], "flags": {}}
+                              "extensions": [], "panels": [], "pages": [], "flags": {}}
     assert not [r for r in app.url_map.iter_rules() if r.rule.startswith(ext.URL_PREFIX)]
     assert not (tmp_path / "extensions").exists()
 
@@ -338,6 +338,61 @@ def test_invalid_declarations_fail_the_extension(tmp_path, declare):
 def test_panel_script_absolute_path_under_own_prefix(tmp_path):
     _app, reg = _load(tmp_path, [FakeEP("x", lambda ctx: ctx.add_panel("p", "T", "/api/ext/x/ui/p.js"))])
     assert reg.manifest()["panels"][0]["script"] == "/api/ext/x/ui/p.js"
+
+
+def _with_page(ctx):
+    ctx.add_page("show", "Show", lambda: "<!doctype html><title>Show</title>", hint="Busk the rig")
+
+
+def test_page_is_served_and_listed(tmp_path):
+    app, reg = _load(tmp_path, [FakeEP("busk", _with_page)])
+    r = app.test_client().get("/ext/busk/show")
+    assert r.status_code == 200 and b"<title>Show</title>" in r.data
+    assert app.test_client().post("/ext/busk/show").status_code == 405
+    assert reg.manifest()["pages"] == [{"id": "show", "extension": "busk", "title": "Show",
+                                        "path": "/ext/busk/show", "hint": "Busk the rig",
+                                        "api": "/api/ext/busk"}]
+    assert reg.manifest()["extensions"][0]["pages"] == ["/ext/busk/show"]
+    assert reg.manifest()["panels"] == []
+
+
+def test_pages_and_blueprints_together(tmp_path):
+    def register(ctx):
+        _good(ctx)
+        _with_page(ctx)
+        ctx.add_page("kiosk-view", "Kiosk", lambda: "kiosk")
+
+    app, reg = _load(tmp_path, [FakeEP("both", register)])
+    client = app.test_client()
+    assert reg.get("both").status == ext.STATUS_LOADED
+    assert client.get("/api/ext/both/ok").status_code == 200
+    assert client.get("/ext/both/show").status_code == 200
+    assert client.get("/ext/both/kiosk-view").data == b"kiosk"
+    assert client.get("/ext/both/missing").status_code == 404
+
+
+def test_failed_extension_serves_no_pages(tmp_path):
+    def register(ctx):
+        _with_page(ctx)
+        raise RuntimeError("nope")
+
+    app, reg = _load(tmp_path, [FakeEP("busk", register)])
+    assert reg.get("busk").status == ext.STATUS_FAILED
+    assert app.test_client().get("/ext/busk/show").status_code == 404
+    assert reg.manifest()["pages"] == []
+
+
+@pytest.mark.parametrize("declare", [
+    lambda ctx: ctx.add_page("Bad Id", "T", lambda: ""),
+    lambda ctx: ctx.add_page("p", "", lambda: ""),
+    lambda ctx: ctx.add_page("p", "T", "not callable"),
+    lambda ctx: (ctx.add_page("a-b", "T", lambda: ""), ctx.add_page("a_b", "T", lambda: "")),
+])
+def test_invalid_pages_fail_the_extension(tmp_path, declare):
+    app, reg = _load(tmp_path, [FakeEP("x", declare)])
+    rec = reg.get("x")
+    assert rec.status == ext.STATUS_FAILED and "ExtensionError" in rec.error
+    assert not [r for r in app.url_map.iter_rules() if r.rule.startswith(ext.PAGE_PREFIX + "/")]
 
 
 def test_slow_register_is_logged(tmp_path, monkeypatch):

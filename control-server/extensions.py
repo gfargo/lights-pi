@@ -6,6 +6,8 @@ the ``lightspi.extensions`` group. The entry point resolves to a
 an :class:`ExtensionContext` and declares what it adds:
 
 - Flask blueprints, mounted under ``/api/ext/<name>``;
+- full pages, served at ``/ext/<name>/<page>`` behind the same login as the
+  main page (a busking surface, a kiosk view);
 - UI panels (a tab, a card in Settings or a header badge, whose content an
   ES module mounts);
 - settings, stored by the core and edited in Settings → Extensions;
@@ -50,6 +52,7 @@ API_VERSION = 1
 ENTRY_POINT_GROUP = "lightspi.extensions"
 MCP_ENTRY_POINT_GROUP = "lightspi.mcp"
 URL_PREFIX = "/api/ext"
+PAGE_PREFIX = "/ext"
 
 # register() runs at import time, before the first request, so it must only
 # declare things. Slower than this and the load is logged as a warning.
@@ -268,6 +271,23 @@ class Panel:
                 "api": f"{URL_PREFIX}/{self.extension}"}
 
 
+@dataclass(frozen=True)
+class Page:
+    id: str          # the last part of the URL: /ext/<extension>/<id>
+    extension: str
+    title: str
+    view: Callable[..., Any] = field(repr=False, compare=False)
+    hint: str = ""
+
+    @property
+    def path(self) -> str:
+        return f"{PAGE_PREFIX}/{self.extension}/{self.id}"
+
+    def to_json(self) -> dict[str, Any]:
+        return {"id": self.id, "extension": self.extension, "title": self.title,
+                "path": self.path, "hint": self.hint, "api": f"{URL_PREFIX}/{self.extension}"}
+
+
 @dataclass
 class Service:
     name: str
@@ -292,6 +312,7 @@ class ExtensionContext:
         self._core = core
         self.blueprints: list[Any] = []
         self.panels: list[Panel] = []
+        self.pages: list[Page] = []
         self.settings_schema: list[Setting] = []
         self.flags: dict[str, Any] = {}
         self.services: list[Service] = []
@@ -323,6 +344,24 @@ class ExtensionContext:
             raise ExtensionError("a panel needs a title")
         self.panels.append(Panel(tab_id, self.name, title, self._own_url(script),
                                  " ".join(str(hint).split())[:80], placement))
+
+    def add_page(self, page_id: str, title: str, view: Callable[..., Any], *, hint: str = "") -> None:
+        """A page of its own, outside the main UI: *view* is a Flask view
+        function (no arguments) answering ``GET /ext/<name>/<page_id>``,
+        usually with a full HTML document. The page sits behind the same
+        login as the main page. Its scripts call the core's API and this
+        extension's routes under ``/api/ext/<name>``."""
+        if not valid_name(page_id):
+            raise ExtensionError(f"bad page id {page_id!r}: use a-z, 0-9, - and _")
+        if not callable(view):
+            raise ExtensionError("a page needs a callable view")
+        endpoint = page_id.replace("-", "_")
+        if any(p.id.replace("-", "_") == endpoint for p in self.pages):
+            raise ExtensionError(f"page {page_id!r} declared twice")
+        title = " ".join(str(title or "").split())[:40]
+        if not title:
+            raise ExtensionError("a page needs a title")
+        self.pages.append(Page(page_id, self.name, title, view, " ".join(str(hint).split())[:80]))
 
     def add_setting(self, key: str, *, label: str, type: str = "string", default: Any = None,
                     help: str = "") -> None:
@@ -432,6 +471,7 @@ class ExtensionRecord:
             "name": self.name, "package": self.package, "version": self.version,
             "status": self.status, "error": self.error, "load_ms": self.load_ms,
             "panels": [p.id for p in ctx.panels] if ctx else [],
+            "pages": [p.path for p in ctx.pages] if ctx else [],
             "settings": [s.to_json() for s in ctx.settings_schema] if ctx else [],
             "services": [s.to_json() for s in ctx.services] if ctx else [],
         }
@@ -513,24 +553,38 @@ def load_one(ep: Any, core: Core, disabled: frozenset[str], seen: set[str],
 def flask_mount(app: Any) -> Callable[[ExtensionContext], None]:
     """Mount an extension's blueprints on *app* in one step: they are nested
     in a single parent blueprint at ``/api/ext/<name>``, so a clash fails
-    the whole extension before any of its routes exist."""
+    the whole extension before any of its routes exist. Its pages go in a
+    second blueprint at ``/ext/<name>``, checked in the same step."""
     def mount(ctx: ExtensionContext) -> None:
-        if not ctx.blueprints:
+        if not ctx.blueprints and not ctx.pages:
             return
         from flask import Blueprint
 
         # Flask registers nested blueprints one at a time, so a clash found
         # halfway would leave some routes behind. Check names first.
-        parent_name = f"ext_{ctx.name.replace('-', '_')}"
-        if parent_name in app.blueprints:
-            raise ExtensionError(f"blueprint {parent_name!r} is already registered")
+        base = ctx.name.replace('-', '_')
+        parent_name, pages_name = f"ext_{base}", f"extpage_{base}"
+        for taken in (parent_name, pages_name):
+            if taken in app.blueprints:
+                raise ExtensionError(f"blueprint {taken!r} is already registered")
         names = [bp.name for bp in ctx.blueprints]
         if len(set(names)) != len(names):
             raise ExtensionError(f"two blueprints share a name: {', '.join(sorted(names))}")
-        parent = Blueprint(parent_name, __name__, url_prefix=ctx.url_prefix)
-        for bp in ctx.blueprints:
-            parent.register_blueprint(bp)
-        app.register_blueprint(parent)
+        parent = None
+        if ctx.blueprints:
+            parent = Blueprint(parent_name, __name__, url_prefix=ctx.url_prefix)
+            for bp in ctx.blueprints:
+                parent.register_blueprint(bp)
+        pages = None
+        if ctx.pages:
+            pages = Blueprint(pages_name, __name__, url_prefix=f"{PAGE_PREFIX}/{ctx.name}")
+            for page in ctx.pages:
+                pages.add_url_rule(f"/{page.id}", endpoint=page.id.replace("-", "_"),
+                                   view_func=page.view, methods=["GET"])
+        if parent is not None:
+            app.register_blueprint(parent)
+        if pages is not None:
+            app.register_blueprint(pages)
     return mount
 
 
@@ -568,6 +622,7 @@ class Registry:
             "enabled": self.enabled,
             "extensions": [r.to_json() for r in self.records],
             "panels": [p.to_json() for r in self.loaded for p in r.context.panels],
+            "pages": [p.to_json() for r in self.loaded for p in r.context.pages],
             "flags": self.flags(),
         }
 

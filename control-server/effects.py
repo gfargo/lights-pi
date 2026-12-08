@@ -59,6 +59,7 @@ TYPES = {
 DIMMER_TYPES = ("dimmer_wave", "dimmer_pulse", "waterfall")
 COLOR_TYPES = ("rainbow", "two_color", "color_cycle")
 SPEED_MODES = ("bpm", "tap", "audio")
+SPEED_MULTIPLIERS = (0.25, 0.5, 1.0, 2.0, 4.0)   # every running effect at once: ¼× to 4×
 CYCLE_SPEED_MODES = SPEED_MODES + ("time",)   # a colour cycle can also run on seconds
 MIN_STEP_S, MAX_STEP_S = 0.5, 3600.0          # one colour step: half a second to an hour
 MAX_CYCLE_COLORS = 16
@@ -271,6 +272,20 @@ def bpm_for(effect: dict, tap_bpm: float | None, audio_bpm: float | None) -> flo
     if mode == "audio" and audio_bpm and audio_bpm > 0:
         return audio_bpm
     return effect["speed"]["bpm"]
+
+
+def speed_multiplier(value) -> float | None:
+    """*value* as one of SPEED_MULTIPLIERS (accepts "2", "0.5", "½", "2x"),
+    or None."""
+    if isinstance(value, bool):
+        return None
+    text = str(value).strip().lower().rstrip("x×").strip()
+    text = {"½": "0.5", "¼": "0.25", "1/2": "0.5", "1/4": "0.25"}.get(text, text)
+    try:
+        num = float(text)
+    except ValueError:
+        return None
+    return next((m for m in SPEED_MULTIPLIERS if abs(m - num) < 1e-9), None)
 
 
 def tap_tempo(taps: list, now: float, *, reset_after: float = 2.0) -> tuple[list, float | None]:

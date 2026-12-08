@@ -72,6 +72,7 @@ import cue_transport
 import effects
 import extensions
 import fixture_definitions
+import flash_layer
 import grand_master
 import integrity
 import look_copy
@@ -1280,7 +1281,15 @@ async def _qlc_reader(ws):
 
 
 async def _qlc_send_commands(commands):
-    """Send one or more raw QLC+ commands over the persistent WebSocket."""
+    """Send one or more raw QLC+ commands over the persistent WebSocket.
+    Channel writes pass through the flash layer on the way (flash_layer.py),
+    so a held flash stays on top of whatever wrote them."""
+    await _qlc_send_raw(_flash.filter_commands(commands))
+
+
+async def _qlc_send_raw(commands):
+    """Send commands exactly as given: only for frames the flash layer
+    already worked out (a press or a release)."""
     global _last_dmx_write_ts
     if MOCK_DMX:
         _mock_dmx.apply_commands(commands)
@@ -3320,13 +3329,13 @@ async def _send_if_flash_current(commands, gen) -> bool:
     if MOCK_DMX:
         if _flash_strobe["gen"] != gen:
             return False
-        _mock_dmx.apply_commands(commands)
+        _mock_dmx.apply_commands(_flash.filter_commands(commands))
         return True
     ws = await _ensure_qlc_ws()
     async with _qlc_ws_lock:
         if _flash_strobe["gen"] != gen:
             return False
-        for command in commands:
+        for command in _flash.filter_commands(commands):
             await ws.send(command)
     return True
 
@@ -3401,6 +3410,252 @@ def _note_flash_strobe_base(channel_values) -> None:
             continue
         if ch in levels:
             levels[ch] = max(0, min(255, int(val)))
+
+
+# ----------------------------------------------------------------------------
+# Momentary flash: hold a group (or a palette) until released (flash_layer.py)
+# ----------------------------------------------------------------------------
+#
+# Every channel write passes through _flash on the QLC+ loop thread
+# (_qlc_send_commands), and press and release run there too, so the layer is
+# only ever touched on that one thread and needs no lock. The hub asks
+# through _qlc_run and gets back plain data.
+
+_flash = flash_layer.FlashLayer()
+FLASH_OWNER_API = "api"
+FLASH_OWNER_OSC = "osc"
+FLASH_OWNER_MIDI = "midi"
+
+
+def _flash_intensity_channels(fixtures) -> list:
+    """The channels a flash raises on *fixtures*: each one's dimmer, else its
+    brightness channels (the R, G and B of a plain RGB par)."""
+    out = []
+    for f in fixtures:
+        out.extend(_absolute_channel(f, o) for o in _strobe_flash_offsets(_fixture_roles(f)))
+    return out
+
+
+def _flash_plan(body) -> tuple[dict, set, str | None]:
+    """({channel: level}, LTP channels, error) for a flash request.
+
+    {"group": "Front"} or {"groups": [...]} or {"fixtures": [ids]}: their
+    intensity channels at "level" (default full, HTP). {"palette": ref}: the
+    palette's own levels (LTP, so a colour replaces the look's).
+    {"solo": true}: every other fixture's intensity is held at 0 as well."""
+    body = body if isinstance(body, dict) else {}
+    if body.get("palette") not in (None, ""):
+        found, _missing = _resolve_palettes([body["palette"]])
+        if not found:
+            return {}, set(), f"No palette {body['palette']!r}"
+        levels = {}
+        for ch, v in (found[0].get("values") or {}).items():
+            try:
+                levels[int(ch)] = max(0, min(255, int(v)))
+            except (TypeError, ValueError):
+                continue
+        if not levels:
+            return {}, set(), "That palette sets no channels"
+        return levels, set(levels), None
+    groups = body.get("groups")
+    if groups is None and body.get("group") not in (None, ""):
+        groups = [body["group"]]
+    if isinstance(groups, str):
+        groups = [groups]
+    ids = body.get("fixtures")
+    if not groups and not ids:
+        return {}, set(), "Name a group, fixtures or a palette to flash"
+    wanted = set()
+    if groups:
+        found_ids = _group_fixture_ids([str(g) for g in groups])
+        wanted |= {str(i) for i in (found_ids or ())}
+    if ids:
+        if not isinstance(ids, list):
+            return {}, set(), "fixtures must be a list of fixture ids"
+        wanted |= {str(i) for i in ids}
+    every = get_workspace_fixtures()
+    fixtures = [f for f in every if str(f["id"]) in wanted]
+    if not fixtures:
+        return {}, set(), "No fixtures in that group"
+    level = _parse_level(body.get("level"), default=255)
+    levels = {ch: level for ch in _flash_intensity_channels(fixtures)}
+    if not levels:
+        return {}, set(), "Those fixtures have no dimmer or brightness channel"
+    ltp = set()
+    if body.get("solo") is True:
+        for ch in _flash_intensity_channels([f for f in every if str(f["id"]) not in wanted]):
+            if ch not in levels:
+                levels[ch] = 0
+                ltp.add(ch)
+    return levels, ltp, None
+
+
+async def _flash_send_frame(frame: dict) -> None:
+    if frame:
+        await _qlc_send_raw(_channel_commands(sorted(frame.items())))
+
+
+async def _flash_press_async(levels, ltp, owner, key):
+    unknown = [ch for ch in levels if not _flash.known(ch)]
+    current = await _fetch_channel_values(max(unknown)) if unknown else {}
+    hold, frame = _flash.press(levels, ltp=ltp, owner=owner, key=key, current=current)
+    await _flash_send_frame(frame)
+    return hold, frame, _flash.holds()
+
+
+async def _flash_release_async(hold_id=None, owner=None, key=None, everything=False):
+    if everything:
+        frame = _flash.release_all()
+    elif hold_id is not None:
+        frame = _flash.release(hold_id)
+    else:
+        frame = _flash.release_where(owner=owner, key=key)
+    await _flash_send_frame(frame)
+    return frame, _flash.holds()
+
+
+async def _flash_holds_async():
+    return _flash.holds()
+
+
+async def _flash_drop_all_async():
+    return _flash.drop_all()
+
+
+def _flash_after(frame: dict, holds: list) -> None:
+    if frame:
+        _emit("channel_change", _channel_change_payload(_channel_commands(sorted(frame.items()))))
+    _emit("flash_state", {"holds": holds})
+
+
+def _flash_press(body, *, owner=FLASH_OWNER_API, key=None) -> dict:
+    """Press a flash from the hub. Returns {"success", "hold", ...}."""
+    levels, ltp, error = _flash_plan(body)
+    if error:
+        return {"success": False, "error": error}
+    if key is None and isinstance(body, dict) and body.get("key") not in (None, ""):
+        key = str(body["key"])
+    try:
+        hold, frame, holds = _qlc_run(_flash_press_async(levels, ltp, owner, key), timeout=5)
+    except Exception as e:
+        return {"success": False, "error": f"Couldn't reach QLC+: {type(e).__name__}"}
+    _flash_after(frame, holds)
+    return {"success": True, "hold": hold, "channels": len(levels), "holds": holds}
+
+
+def _flash_release(*, hold_id=None, owner=None, key=None, everything=False) -> dict:
+    try:
+        frame, holds = _qlc_run(_flash_release_async(hold_id, owner, key, everything), timeout=5)
+    except Exception as e:
+        return {"success": False, "error": f"Couldn't reach QLC+: {type(e).__name__}"}
+    _flash_after(frame, holds)
+    return {"success": True, "released_channels": len(frame), "holds": holds}
+
+
+def _flash_drop_all() -> None:
+    """A blackout: end every flash and restore nothing (it writes 0 itself)."""
+    try:
+        if _qlc_run(_flash_drop_all_async(), timeout=5):
+            _emit("flash_state", {"holds": []})
+    except Exception as e:
+        print(f"flash drop error: {type(e).__name__}: {e}")
+
+
+@app.route("/api/flash", methods=["GET"])
+def flash_holds():
+    """The flashes held now."""
+    try:
+        holds = _qlc_run(_flash_holds_async(), timeout=5)
+    except Exception as e:
+        return jsonify({"success": False, "error": f"Couldn't reach QLC+: {type(e).__name__}"}), 503
+    return jsonify({"success": True, "holds": holds})
+
+
+@app.route("/api/flash", methods=["POST"])
+def flash_press():
+    """Hold a flash until it's released: {"group": "Front"} (or "groups",
+    or "fixtures": [ids]) with optional "level" (default full) and "solo",
+    or {"palette": "Red"}. Optional "key": pressing the same key again
+    replaces that flash. Returns the hold id to release."""
+    result = _flash_press(request.get_json(silent=True))
+    status = 200 if result["success"] else (503 if "QLC+" in result.get("error", "") else 400)
+    return jsonify(result), status
+
+
+@app.route("/api/flash/<int:hold_id>/release", methods=["POST"])
+def flash_release(hold_id):
+    """Let go of one flash: its channels go back to the look underneath."""
+    result = _flash_release(hold_id=hold_id)
+    return jsonify(result), 200 if result["success"] else 503
+
+
+@app.route("/api/flash/release", methods=["POST"])
+def flash_release_some():
+    """Let go of flashes: {"key": "..."} releases the API flashes with that
+    key; no body releases every flash, however it was pressed."""
+    body = request.get_json(silent=True) or {}
+    key = body.get("key") if isinstance(body, dict) else None
+    if key not in (None, ""):
+        result = _flash_release(owner=FLASH_OWNER_API, key=str(key))
+    else:
+        result = _flash_release(everything=True)
+    return jsonify(result), 200 if result["success"] else 503
+
+
+# Socket.IO: a page holding a flash (a busking surface) presses and releases
+# over its open connection, and every flash it holds is let go if the
+# connection drops, so a tablet that loses Wi-Fi can't leave a group stuck.
+
+_flash_sio_owners: set = set()   # connections that have pressed a flash (hub only)
+
+
+@socketio.on("flash_press")
+def _on_socket_flash_press(data):
+    data = data if isinstance(data, dict) else {}
+    key = data.get("key")
+    result = _flash_press(data, owner=f"sio:{request.sid}", key=None if key in (None, "") else str(key))
+    if result.get("success"):
+        _flash_sio_owners.add(request.sid)
+    return result
+
+
+@socketio.on("flash_release")
+def _on_socket_flash_release(data):
+    """{"hold": id} or {"key": ...} releases one of this connection's
+    flashes; an empty message releases all of them."""
+    data = data if isinstance(data, dict) else {}
+    owner = f"sio:{request.sid}"
+    if data.get("hold") is not None:
+        return _flash_release_own(owner, data["hold"])
+    key = data.get("key")
+    return _flash_release(owner=owner, key=None if key in (None, "") else str(key))
+
+
+def _flash_release_own(owner, hold_id) -> dict:
+    """Release *hold_id* only if *owner* holds it."""
+    try:
+        hold_id = int(hold_id)
+        holds = _qlc_run(_flash_holds_async(), timeout=5)
+    except (TypeError, ValueError):
+        return {"success": False, "error": "hold must be a flash id"}
+    except Exception as e:
+        return {"success": False, "error": f"Couldn't reach QLC+: {type(e).__name__}"}
+    if not any(h["id"] == hold_id and h["owner"] == owner for h in holds):
+        return {"success": False, "error": "Not a flash this connection holds"}
+    return _flash_release(hold_id=hold_id)
+
+
+@socketio.on("disconnect")
+def _on_socket_disconnect(*_args):
+    """Let go of every flash the closed connection was holding."""
+    sid = request.sid
+    if sid not in _flash_sio_owners:
+        return
+    _flash_sio_owners.discard(sid)
+    try:
+        _flash_release(owner=f"sio:{sid}")
+    except Exception as e:
+        print(f"flash release on disconnect: {type(e).__name__}: {e}")
 
 
 def apply_strobe_live(rate, intensity=None, target_groups=None):
@@ -3494,7 +3749,7 @@ async def _fade_brightness_async(channels, target_value, seconds, steps):
                 val = max(0, min(255, round(start + (target_value - start) * ratio)))
                 commands.append(f"CH|{channel}|{val}")
             async with _qlc_ws_lock:
-                for cmd in commands:
+                for cmd in _flash.filter_commands(commands):
                     await ws.send(cmd)
             if step < steps and seconds > 0:
                 await asyncio.sleep(seconds / steps)
@@ -6464,7 +6719,7 @@ async def _identify_fixture_async(fixture, duration=2.0, pulses=4):
     async def _send(value):
         commands = [f"CH|{ch}|{value}" for ch in abs_channels]
         async with _qlc_ws_lock:
-            for cmd in commands:
+            for cmd in _flash.filter_commands(commands):
                 await ws.send(cmd)
 
     try:
@@ -6476,7 +6731,7 @@ async def _identify_fixture_async(fixture, duration=2.0, pulses=4):
         # Restore previous values
         restore_commands = [f"CH|{ch}|{int(current.get(ch, 0))}" for ch in abs_channels]
         async with _qlc_ws_lock:
-            for cmd in restore_commands:
+            for cmd in _flash.filter_commands(restore_commands):
                 await ws.send(cmd)
         return True
     except Exception as e:
@@ -6552,6 +6807,7 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
         _look_cancel()
         _fade_gen += 1
         _flash_strobe_stop(restore=False)
+        _flash_drop_all()
         _stop_audio_react(restore=False)
         for chase_id in list(_tap_runners):
             _stop_tap_runner(chase_id, teardown=False)
@@ -6563,6 +6819,10 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
             for cl_id, entry in list(_active_cue_lists.items()):
                 if "clock" in entry and not entry["clock"]["paused"]:
                     _cue_list_transport(cl_id, "pause")
+    else:
+        # A group blackout lets go of held flashes first, so none of them
+        # keeps a blacked-out fixture lit.
+        _flash_release(everything=True)
 
     updates = []
     for fixture in fixtures:
@@ -6883,7 +7143,7 @@ async def _test_dmx_async(fixtures, duration=5.0):
 
     async def _send_frame(commands):
         async with _qlc_ws_lock:
-            for cmd in commands:
+            for cmd in _flash.filter_commands(commands):
                 await ws.send(cmd)
 
     # Map phase → role pattern for each fixture type
@@ -12287,6 +12547,10 @@ _fx_base: dict = {}               # channel -> level underneath the running effe
 _fx_task = None
 _fx_taps: list = []
 _fx_tap_bpm: float | None = None
+# Every running effect at ½×, 2× and so on, for busking. Swapped whole; the
+# runner re-anchors to the beat when "gen" changes, so a change lands on a
+# beat instead of jumping mid-cycle.
+_fx_speed: dict = {"multiplier": 1.0, "gen": 0}
 
 
 def _load_effects() -> dict:
@@ -12410,6 +12674,7 @@ async def _run_effects_async() -> None:
     anchors: dict = {}   # eid → where its cycles count from on a beat clock
     last_t = time.time()
     resend_gen = _output_resend_gen
+    speed_gen = _fx_speed["gen"]
     write_fails = _WriteFailures("effects")
     try:
         while True:
@@ -12425,6 +12690,11 @@ async def _run_effects_async() -> None:
                 await asyncio.sleep(EFFECTS_IDLE_S)
                 continue
             dt, last_t = now - last_t, now
+            speed = _fx_speed
+            if speed["gen"] != speed_gen:
+                speed_gen = speed["gen"]
+                anchors.clear()
+            mult = speed["multiplier"]
             merged: dict = {}
             faded_out: list = []
             for eid, run in list(_fx_running.items()):
@@ -12433,14 +12703,14 @@ async def _run_effects_async() -> None:
                 if beat is not None:
                     # Locked to the beat: cycles count whole beats from the
                     # beat it started on, so pulses land on the music's beats.
-                    per = effects.beats_per_cycle(effect, run.get("steps", 1))
+                    per = effects.beats_per_cycle(effect, run.get("steps", 1)) / mult
                     if eid not in anchors:
                         anchors[eid] = effects.beat_anchor(beat, cycles.get(eid, 0.0), per)
                     cycles[eid] = effects.beat_cycles(beat, anchors[eid], per)
                 else:
                     anchors.pop(eid, None)
                     bpm = effects.bpm_for(effect, _fx_tap_bpm, _fx_audio_bpm())
-                    cycle_s = effects.cycle_seconds(effect, bpm, run.get("steps", 1))
+                    cycle_s = effects.cycle_seconds(effect, bpm, run.get("steps", 1)) / mult
                     cycles[eid] = effects.advance_seconds(cycles.get(eid, 0.0), dt, cycle_s)
                 frame = effects.frame(effect, run["plan"], _fx_base, cycles[eid])
                 if run.get("fade_ms"):
@@ -12634,6 +12904,7 @@ def _fx_state() -> dict:
                     for r in _fx_running.values()],
         "tap_bpm": _fx_tap_bpm,
         "audio_bpm": _fx_audio_bpm(),
+        "speed_multiplier": _fx_speed["multiplier"],
     }
 
 
@@ -12843,6 +13114,34 @@ def stop_all_effects():
     if err:
         return jsonify({"success": False, "error": err}), 400
     return jsonify({"success": True, "stopped": _fx_stop(None, fade_ms=fade_ms), **_fx_state()})
+
+
+def _fx_set_speed(value) -> float | None:
+    """Set every effect's speed multiplier; None if *value* isn't allowed."""
+    global _fx_speed
+    mult = effects.speed_multiplier(value)
+    if mult is None:
+        return None
+    if mult != _fx_speed["multiplier"]:
+        _fx_speed = {"multiplier": mult, "gen": _fx_speed["gen"] + 1}
+        _emit("effects_speed", {"multiplier": mult})
+    return mult
+
+
+@app.route("/api/effects/speed", methods=["GET", "POST"])
+def effects_speed():
+    """Every running effect at a multiple of its speed: {"multiplier": 2}
+    for double time, 0.5 for half. One of 0.25, 0.5, 1, 2 or 4."""
+    if request.method == "GET":
+        return jsonify({"success": True, "multiplier": _fx_speed["multiplier"],
+                        "allowed": list(effects.SPEED_MULTIPLIERS)})
+    body = request.get_json(silent=True) or {}
+    value = body.get("multiplier") if isinstance(body, dict) else None
+    mult = _fx_set_speed(value)
+    if mult is None:
+        allowed = ", ".join(f"{m:g}" for m in effects.SPEED_MULTIPLIERS)
+        return jsonify({"success": False, "error": f"multiplier must be one of {allowed}"}), 400
+    return jsonify({"success": True, "multiplier": mult, **_fx_state()})
 
 
 @app.route("/api/effects/tap", methods=["POST"])
@@ -14871,6 +15170,18 @@ def _midi_effect_toggle(effect_id) -> None:
             log.warning("midi_effect_failed", effect=effect_id, error=str(e))
 
 
+def _midi_flash_press(mapping_id, action) -> None:
+    result = _flash_press({"group": action.get("group"), "level": action.get("level"),
+                           "solo": action.get("solo") is True},
+                          owner=FLASH_OWNER_MIDI, key=str(mapping_id))
+    if not result["success"]:
+        log.warning("midi_flash_failed", mapping=mapping_id, error=result.get("error"))
+
+
+def _midi_flash_release(mapping_id) -> None:
+    _flash_release(owner=FLASH_OWNER_MIDI, key=str(mapping_id))
+
+
 def _midi_actions() -> dict:
     return {
         "set_channel_values": set_channel_values,
@@ -14880,6 +15191,8 @@ def _midi_actions() -> dict:
         "stack_go": _midi_stack_go,
         "stack_back": _midi_stack_back,
         "effect_toggle": _midi_effect_toggle,
+        "flash_press": _midi_flash_press,
+        "flash_release": _midi_flash_release,
         "activate_scene": apply_existing_scene_live,
         "start_chase": _midi_start_chase,
         "stop_chase": _midi_stop_chase,
@@ -16259,6 +16572,23 @@ class _OscActions:
 
     def effect_stop(self, ref):
         _fx_stop(ref, fade_ms=None)
+
+    def flash_press(self, group, level=None):
+        name = _resolve_osc_ref(group, [{"id": g, "name": g} for g in _load_groups()])
+        result = _flash_press({"group": name, "level": level}, owner=FLASH_OWNER_OSC, key=f"group:{name}")
+        if not result["success"]:
+            log.warning("osc_flash_failed", group=group, error=result.get("error"))
+
+    def flash_release(self, group):
+        name = _resolve_osc_ref(group, [{"id": g, "name": g} for g in _load_groups()])
+        _flash_release(owner=FLASH_OWNER_OSC, key=f"group:{name}")
+
+    def flash_release_all(self):
+        _flash_release(everything=True)
+
+    def effects_speed(self, value):
+        if _fx_set_speed(value) is None:
+            log.warning("osc_effects_speed_invalid", value=value)
 
     def _resolve_cue_list(self, ref):
         if ref is not None:

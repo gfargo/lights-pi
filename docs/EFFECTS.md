@@ -86,6 +86,7 @@ the effect still shows.
   the effect keeps running.
 - **Blackout** stops every effect.
 - Two effects on the same channel: the one started last wins.
+- A [flash](#flash) goes on top of an effect while it's held.
 
 ## Starting and stopping
 
@@ -104,6 +105,54 @@ the effect still shows.
 - **Agents (MCP):** `list_effects`, `describe_effect`, `create_effect`,
   `update_effect`, `reshuffle_effect`, `start_effect`, `stop_effect`,
   `delete_effect`, `tap_tempo`. **Chat:** "start the front wave".
+
+## Speed: half time and double time
+
+The **¼× ½× 1× 2× 4×** selector beside **Tap** runs every effect at that
+multiple of its own speed: 2× is double time, ½× half time. On tap or audio
+tempo the change lands on a beat, so the effects stay in step with the
+music. It applies to every running effect and to effects started later,
+until it's set back to 1×; it isn't saved and goes back to 1× when the
+server restarts. Also `POST /api/effects/speed` with `{"multiplier": 2}`,
+OSC `/effects/speed 2`.
+
+## Flash
+
+A flash holds a group at full while a button is held down, and lets it go
+when the button is released: a busking pad, a MIDI pad, a TouchOSC button.
+Everything else keeps running underneath (the scene, the cue stack, the
+effects, the strobe), and when the flash is released each channel goes back
+to what the rest of the show wants it at now, including anything that
+changed while the flash was held.
+
+- **Intensity flashes are HTP** (highest takes precedence): the group's
+  dimmers (or the R, G and B of a fixture without a dimmer) show the higher
+  of the flash level and the look. A flash never dims anything.
+- **Solo** also holds every other fixture's intensity at 0 while the flash
+  is held.
+- **A palette flash** (`{"palette": "Red"}`) holds the palette's channels at
+  its values instead, replacing the look's (latest takes precedence).
+- **Blackout** wins: a full blackout ends every flash and nothing comes
+  back; a group blackout lets go of every flash first.
+- Pressing the same button again replaces its flash rather than stacking a
+  second one.
+- A page that holds flashes over its Socket.IO connection (`flash_press`,
+  `flash_release`) has them released by the server if the connection drops,
+  so a tablet that loses Wi-Fi can't leave a group stuck on.
+
+Ways to flash:
+
+- **MIDI:** bind a pad to **Flash a group while held** ([MIDI.md](MIDI.md)).
+- **OSC:** `/flash/<group>` with 1 to hold and 0 to let go, from a
+  momentary button ([OSC.md](OSC.md)); `/flashes/release` lets go of all.
+- **API:** `POST /api/flash` returns a `hold` id; release it with
+  `POST /api/flash/<hold>/release`.
+
+A flash restores the level the server last sent for each channel (or the
+level QLC+ reported when the flash started). A QLC+ function running on the
+same channels, such as a chase started in QLC+'s own UI, is not followed:
+the channel is left at the restored level until that function writes it
+again.
 
 ## Fading in and out
 
@@ -131,6 +180,15 @@ and its fade box shows that time as a hint.
 | POST | `/api/effects/<ref>/start`, `/stop` | Start (or restart) / stop one |
 | POST | `/api/effects/stop` | Stop them all |
 | POST | `/api/effects/tap` | Tap tempo: call on every beat |
+| GET / POST | `/api/effects/speed` | Every effect's speed multiplier: `{"multiplier": 0.25 \| 0.5 \| 1 \| 2 \| 4}` |
+| GET | `/api/flash` | The flashes held now (`id`, `owner`, `key`, channel counts) |
+| POST | `/api/flash` | Hold a flash: `{"group": "Front"}` (or `"groups"`, or `"fixtures": [ids]`), optional `"level"` (default 255, also `"50%"`), `"solo": true` and `"key"`; or `{"palette": "Red"}`. Returns `hold` |
+| POST | `/api/flash/<hold>/release` | Let go of one flash |
+| POST | `/api/flash/release` | `{"key": "…"}` lets go of the API flashes with that key; no body lets go of every flash |
+
+The event stream (`GET /api/events`) sends `flash_state` (`{"holds": [...]}`)
+when flashes change and `effects_speed` when the multiplier does;
+`?filter=flash` and `?filter=effects` select them.
 
 A colour cycle:
 

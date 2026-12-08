@@ -20,6 +20,8 @@ _FILTER_MAP: dict[str, set[str]] = {
     "qlc":      {"qlc_disconnect", "qlc_reconnect"},
     "status":   {"service_status"},
     "audio":    {"audio_state", "audio_level", "audio_bpm", "audio_onset"},
+    "effects":  {"effects", "effects_speed"},
+    "flash":    {"flash_state"},
 }
 
 
