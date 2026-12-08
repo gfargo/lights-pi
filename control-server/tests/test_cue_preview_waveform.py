@@ -338,3 +338,21 @@ def test_waveform_duration_is_read_once_per_file_version(app_module, monkeypatch
 
     path.unlink()
     assert app_module._waveform_duration_ms(7) is None
+
+
+def test_warm_up_reads_every_timeline_song_length(app_module, monkeypatch):
+    import json as _json
+
+    app_module.CUE_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+    app_module.CUE_LISTS_FILE.write_text(_json.dumps({"next_id": 4, "cue_lists": [
+        {"id": 1, "name": "A", "audio_file": "a.mp3", "cues": []},
+        {"id": 2, "name": "B", "cues": []},                     # no song
+        {"id": 3, "name": "C", "audio_file": "c.mp3", "cues": []},
+    ]}))
+    for cl_id, ms in ((1, 60_000), (3, 90_000)):
+        app_module._waveform_sidecar_path(cl_id).write_text(_json.dumps(
+            {"audio_file": "x.mp3", "resolution_ms": 50, "audio_duration_ms": ms, "peaks": [[0.1, 0.1]]}))
+    app_module._waveform_duration_cache.clear()
+
+    assert app_module._warm_waveform_durations(pause_s=0) == 2
+    assert {k: v[1] for k, v in app_module._waveform_duration_cache.items()} == {1: 60_000, 3: 90_000}

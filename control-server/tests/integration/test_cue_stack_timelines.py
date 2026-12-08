@@ -216,8 +216,8 @@ class TestFollow:
     def test_the_song_length_counts_when_longer(self, rig, monkeypatch):
         client, app_module, _ = rig
         stack, a, *_ = _show(client, app_module)
-        monkeypatch.setattr(app_module, "_load_waveform_sidecar",
-                            lambda cl_id: {"audio_duration_ms": 200000} if cl_id == a["id"] else None)
+        monkeypatch.setattr(app_module, "_waveform_duration_ms",
+                            lambda cl_id: 200000 if cl_id == a["id"] else None)
         data = app_module._load_cue_lists()
         next(cl for cl in data["cue_lists"] if cl["id"] == a["id"])["audio_file"] = "song.mp3"
         app_module._save_cue_lists(data)

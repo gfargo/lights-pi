@@ -12354,6 +12354,28 @@ def _waveform_duration_ms(cl_id) -> int | None:
     return duration
 
 
+def _warm_waveform_durations(pause_s: float = 0.05) -> int:
+    """Read every timeline's song length into the cache, so the first cue
+    stack load after a restart is as fast as the rest. Pauses between files
+    so requests that arrive meanwhile are answered. Returns how many it read."""
+    try:
+        lists = _load_cue_lists()["cue_lists"]
+    except Exception as e:          # noqa: BLE001
+        print(f"waveform warm-up: couldn't read the timelines: {e}")
+        return 0
+    done = 0
+    for cl in lists:
+        if not cl.get("audio_file"):
+            continue
+        try:
+            _waveform_duration_ms(cl["id"])
+            done += 1
+        except Exception as e:      # noqa: BLE001
+            print(f"waveform warm-up: timeline {cl.get('id')}: {e}")
+        time.sleep(pause_s)
+    return done
+
+
 @app.route("/api/cue_lists/<cl_id_or_name>/waveform", methods=["PUT"])
 def put_cue_list_waveform(cl_id_or_name):
     """Store a waveform the browser decoded and attach its file name."""
@@ -17843,6 +17865,9 @@ def init_runtime() -> None:
         threading.Thread(target=_show_state_saver_loop, daemon=True, name="show-state").start()
     if QLC_WATCHDOG_ENABLED and HOST.can("qlc_restart") and not MOCK_DMX:
         threading.Thread(target=_qlc_watchdog_loop, daemon=True, name="qlc-watchdog").start()
+
+    # Song lengths for the cue stacks' timeline cues, read before Show mode asks.
+    threading.Thread(target=_warm_waveform_durations, daemon=True, name="waveform-warm").start()
 
     # Boot-time look restore + rolling last-look snapshot (see the
     # boot-restore block near set_channel_values for the rules).
