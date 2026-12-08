@@ -68,6 +68,9 @@ On a Pi 3, the following optimizations are automatically applied:
 **Raspberry Pi 5** (and Pi 500, Compute Module 5):
 
 - Flash **Raspberry Pi OS Lite (64-bit)**.
+- The first `control-install` takes longer than on a Pi 3: a 64-bit OS has no
+  prebuilt `numpy` or `python-rtmidi` for its Python, so they compile on the Pi
+  (as on a 64-bit Pi 4).
 - Use the official **27 W USB-C supply**. On a 3 A supply the Pi 5 runs, but
   limits its USB ports to 600 mA in total, which the DMX interface shares.
   The [pre-show check](PRESHOW.md) warns about it.
