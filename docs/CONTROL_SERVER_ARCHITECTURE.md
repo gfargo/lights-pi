@@ -253,9 +253,17 @@ curl -sf http://lights.local:5000/healthz | jq
 
 ## Fixture Definition Parsing
 
-`control-server/fixture_definitions.py` reads `.qxf` files from
-`/usr/share/qlcplus/fixtures/` and `~/.qlcplus/fixtures/` and resolves a
-**semantic role** for each channel. The role lookup precedence is:
+`control-server/fixture_definitions.py` reads `.qxf` files from the folders
+QLC+ itself uses and resolves a **semantic role** for each channel:
+
+| | QLC+'s library | Your own definitions (these win) |
+|---|---|---|
+| Linux, Pi | `/usr/share/qlcplus/fixtures/` | `~/.qlcplus/fixtures/` |
+| macOS | `QLC+.app/Contents/Resources/Fixtures/` | `~/Library/Application Support/QLC+/Fixtures/` |
+| Windows | not searched | `~/QLC+/Fixtures/` |
+
+`QLC_SYSTEM_FIXTURE_DIR` and `QLC_USER_FIXTURE_DIR` override them. The role
+lookup precedence is:
 
 1. `<Channel Preset="...">` attribute (e.g. `IntensityRed`, `IntensityAmber`,
    `IntensityMasterDimmer`, `ColourMacro`, `ShutterStrobeSlowFast`).
@@ -270,6 +278,30 @@ curl -sf http://lights.local:5000/healthz | jq
 
 The result is a list of `FixtureChannel` objects per `FixtureMode`, each with
 `offset`, `name`, `preset`, `group`, `colour`, and `role`.
+
+### Editing Definitions
+
+Settings → **Fixture profiles** edits the `.qxf` files in the user folder.
+
+- `qxf.py` is the model: everything in a definition, read and written in
+  QLC+'s own layout, so a file QLC+ wrote comes back byte for byte.
+  `validate()` applies QLC+'s schema and rejects what its loader would
+  silently drop (overlapping ranges, unknown groups, missing mode channels).
+- `fixture_profiles.py` holds the file rules. A replaced or deleted file is
+  kept as `<name>.qxf.bak`; a request can only name a file that is listed.
+- `static/js/fixture_model.js` keeps modes, heads and aliases in step as
+  channels are renamed, removed and reordered.
+
+Saving re-reads the user folder at once, so channel labels and roles follow.
+QLC+ reads definitions only when it starts: `POST /api/fixture_profiles/apply`
+restarts it (the last look is put back afterwards).
+
+The **live test** (`/api/fixture_test`) drives one channel of a patched
+fixture. It writes to QLC+ without going through `set_channel_values()`, so
+the looks under effects and cue fades don't change, and puts the old level
+back on release unless something else has set the channel since. A blackout
+drops the test, and a browser that disappears is released after
+`CHANNEL_TEST_LEASE_S` (20 s) without a keepalive.
 
 ### How the Control Server Uses Roles
 
@@ -344,6 +376,13 @@ on the SlimPAR Pro W when asked for "soft warm light".
 | GET | `/api/fixture_channels/<id>` | Per-fixture channel breakdown |
 | POST | `/api/fixtures/<id>/identify` | Pulse a fixture so the operator can locate it |
 | POST | `/api/fixture_definitions/reload` | Rebuild `.qxf` cache |
+| GET, POST | `/api/fixture_profiles` | List your own definitions (and the values a profile can use); create one from `{"profile": {...}}` (shape in `qxf.py`) |
+| GET, PUT, DELETE | `/api/fixture_profiles/files/<id>` | Read (`?download=1` for the file), save or delete one; deleting a patched profile with no library fallback needs `?force=1` |
+| GET | `/api/fixture_profiles/library?q=` | Search the definitions QLC+ ships |
+| POST | `/api/fixture_profiles/duplicate` | Copy a definition into your folder, optionally renamed |
+| POST | `/api/fixture_profiles/import` | Add an uploaded `.qxf` (`?replace=1` to overwrite) |
+| POST | `/api/fixture_profiles/apply` | Restart QLC+ so it reads the definitions |
+| POST, DELETE | `/api/fixture_test` | Drive one channel `{"fixture_id", "channel", "value"}`; release it |
 | POST | `/api/channel` | Set a single fixture channel value |
 | GET | `/api/channel_values` | Live DMX channel values from QLC+ |
 | POST | `/api/blackout` | Instantly zero every channel on targeted fixtures |

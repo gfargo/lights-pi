@@ -19,15 +19,45 @@ channel orderings.
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import xml.etree.ElementTree as ET
+from collections.abc import Mapping
 from pathlib import Path
 
 QLC_NS = "http://www.qlcplus.org/FixtureDefinition"
 
+MAC_FIXTURE_DIR = Path("/Applications/QLC+.app/Contents/Resources/Fixtures")
+
+
+def user_fixture_dir(env: Mapping = os.environ, platform: str = sys.platform, home: Path | None = None) -> Path:
+    """Where QLC+ looks for the user's own definitions, which differs by
+    system. ``QLC_USER_FIXTURE_DIR`` overrides it."""
+    if env.get("QLC_USER_FIXTURE_DIR"):
+        return Path(env["QLC_USER_FIXTURE_DIR"])
+    home = home or Path.home()
+    if platform == "darwin":
+        return home / "Library" / "Application Support" / "QLC+" / "Fixtures"
+    if platform == "win32":
+        return home / "QLC+" / "Fixtures"
+    return home / ".qlcplus" / "fixtures"
+
+
+def system_fixture_dir(env: Mapping = os.environ, platform: str = sys.platform) -> Path:
+    """The definitions QLC+ ships. ``QLC_SYSTEM_FIXTURE_DIR`` overrides it."""
+    if env.get("QLC_SYSTEM_FIXTURE_DIR"):
+        return Path(env["QLC_SYSTEM_FIXTURE_DIR"])
+    if platform == "darwin":
+        binary = env.get("QLC_BIN") or ""
+        if "/Contents/MacOS/" in binary:
+            return Path(binary).parents[1] / "Resources" / "Fixtures"
+        return MAC_FIXTURE_DIR
+    return Path("/usr/share/qlcplus/fixtures")
+
+
 # Default search paths — system install + user override
-SYSTEM_FIXTURE_DIR = Path("/usr/share/qlcplus/fixtures")
-USER_FIXTURE_DIR = Path.home() / ".qlcplus" / "fixtures"
+SYSTEM_FIXTURE_DIR = system_fixture_dir()
+USER_FIXTURE_DIR = user_fixture_dir()
 
 
 # ---------------------------------------------------------------------------
@@ -168,6 +198,7 @@ def _classify_channel(name: str, preset: str | None, group: str | None, colour: 
 # ---------------------------------------------------------------------------
 
 _definition_cache: dict[str, FixtureDefinition] = {}
+_system_cache: dict[str, FixtureDefinition] = {}
 _index_built = False
 _cache_lock = threading.Lock()
 
@@ -372,26 +403,51 @@ def _cache_key(manufacturer: str, model: str) -> str:
     return f"{manufacturer.strip().lower()}|{model.strip().lower()}"
 
 
+def _scan(base: Path) -> dict[str, FixtureDefinition]:
+    found: dict[str, FixtureDefinition] = {}
+    if base.exists():
+        for qxf_path in base.rglob("*.qxf"):
+            definition = _parse_qxf(qxf_path)
+            if definition is not None:
+                found.setdefault(_cache_key(definition.manufacturer, definition.model), definition)
+    return found
+
+
 def _build_index(force: bool = False) -> None:
-    """Walk fixture dirs and parse every .qxf into the cache."""
-    global _index_built
+    """Walk fixture dirs and parse every .qxf into the cache. The cache is
+    replaced whole, so a lookup never sees it half built."""
+    global _index_built, _definition_cache, _system_cache
     with _cache_lock:
         if _index_built and not force:
             return
-        _definition_cache.clear()
-
-        for base in (USER_FIXTURE_DIR, SYSTEM_FIXTURE_DIR):
-            if not base.exists():
-                continue
-            for qxf_path in base.rglob("*.qxf"):
-                definition = _parse_qxf(qxf_path)
-                if definition is None:
-                    continue
-                key = _cache_key(definition.manufacturer, definition.model)
-                # User overrides win because they're loaded first
-                _definition_cache.setdefault(key, definition)
-
+        _system_cache = _scan(SYSTEM_FIXTURE_DIR)
+        # User definitions override the system's
+        _definition_cache = {**_system_cache, **_scan(USER_FIXTURE_DIR)}
         _index_built = True
+
+
+def reload_user_definitions() -> None:
+    """Re-read only the user's definitions: parsing QLC+'s whole library again
+    takes seconds on a Pi."""
+    global _definition_cache
+    if not _index_built:
+        _build_index()
+        return
+    with _cache_lock:
+        _definition_cache = {**_system_cache, **_scan(USER_FIXTURE_DIR)}
+
+
+def library_definitions() -> list[FixtureDefinition]:
+    """The definitions QLC+ ships, including any the user's override."""
+    if not _index_built:
+        _build_index()
+    return list(_system_cache.values())
+
+
+def library_definition(manufacturer: str, model: str) -> FixtureDefinition | None:
+    if not _index_built:
+        _build_index()
+    return _system_cache.get(_cache_key(manufacturer, model))
 
 
 def get_definition(manufacturer: str, model: str) -> FixtureDefinition | None:

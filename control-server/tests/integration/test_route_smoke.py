@@ -29,6 +29,7 @@ SKIPPED = {
     ("POST", "/api/command"): "Calls the AI provider",
     ("POST", "/api/diagnostics/rf_scan"): "Scans Wi-Fi with system tools",
     ("POST", "/api/grand_master/apply"): "Restarts QLC+ with sudo systemctl (covered in test_grand_master_route)",
+    ("POST", "/api/fixture_profiles/apply"): "Restarts QLC+ (covered in test_fixture_profile_routes)",
     ("POST", "/api/audio/enable"): "Opens the microphone",
     ("POST", "/api/audio/calibrate"): "Opens the microphone",
     ("POST", "/api/audio/chase/<path:chase_id>/start"): "Opens the microphone",

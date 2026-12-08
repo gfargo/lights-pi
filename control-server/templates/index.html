@@ -2450,6 +2450,56 @@
             .rp-info-x { grid-column: 4; grid-row: 1; }
         }
         @media (prefers-reduced-motion: reduce) { .rp-drawer { transition: none; } }
+        /* ── Fixture profile editor ── */
+        .qxf-list { list-style: none; margin: 0 0 0.75rem; padding: 0; border-top: 1px solid var(--rule); }
+        .qxf-list li { display: flex; align-items: center; gap: 0.75rem; padding: 0.45rem 0; border-bottom: 1px solid var(--rule); }
+        .qxf-list .qxf-what { flex: 1; min-width: 0; }
+        .qxf-list .qxf-sub { display: block; color: var(--paper-60); font-size: var(--fs-small); overflow-wrap: anywhere; }
+        .qxf-folder { overflow-wrap: anywhere; }
+        /* Under the confirm and name dialogs, which open from inside it. */
+        .modal.qxf-modal { z-index: 190; }
+        .qxf-modal .modal-panel { max-width: 860px; height: 90vh; max-height: 90vh; }
+        .qxf-modal .modal-body { flex: 1; }
+        .qxf-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0 0.75rem; }
+        .qxf-tabs { display: flex; margin: 1rem 0 0.75rem; border-bottom: 1px solid var(--rule); }
+        .qxf-tabs button { background: none; border: none; border-bottom: 2px solid transparent; color: var(--paper-60); min-height: var(--hit); padding: 0 0.9rem; }
+        .qxf-tabs button[aria-pressed="true"] { color: var(--paper); border-bottom-color: var(--amber-tungsten); }
+        .qxf-channel { border: 1px solid var(--rule); margin-bottom: 0.4rem; }
+        .qxf-channel > summary { cursor: pointer; padding: 0.6rem 0.75rem; display: flex; gap: 0.75rem; justify-content: space-between; }
+        .qxf-channel > summary .qxf-sub { color: var(--paper-60); font-size: var(--fs-small); text-align: right; }
+        .qxf-channel[open] > summary { border-bottom: 1px solid var(--rule); }
+        .qxf-channel-body { padding: 0 0.75rem 0.75rem; }
+        .qxf-ranges { margin-top: 0.75rem; }
+        .qxf-range { display: grid; grid-template-columns: 4.5rem 4.5rem minmax(0, 1fr) minmax(0, 11rem) var(--hit); gap: 0.35rem; margin-bottom: 0.35rem; }
+        .qxf-row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-bottom: 0.4rem; }
+        .qxf-row .field-input { width: auto; flex: 1; min-width: 8rem; }
+        .qxf-modes button[aria-pressed="true"] { border-color: var(--amber-tungsten); }
+        .qxf-slot { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr) auto; gap: 0.5rem; align-items: center; padding: 0.3rem 0; border-bottom: 1px solid var(--rule); }
+        .qxf-slot .qxf-num { font-family: var(--font-mono); color: var(--paper-60); }
+        .qxf-slot .qxf-acts { display: flex; gap: 0.25rem; }
+        .qxf-physical { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0 0.75rem; }
+        .qxf-issues { margin: 0.75rem 0 0; padding: 0.6rem 0.75rem; list-style: none; border: 1px solid var(--signal-red-deep); color: var(--signal-red); }
+        .qxf-issues.warn { border-color: var(--rule-strong); color: var(--signal-amber); }
+        .qxf-test { flex-shrink: 0; border-top: 1px solid var(--rule); padding: 0.6rem 1.25rem; background: var(--ink-2); }
+        .qxf-test .qxf-row { margin: 0; }
+        .qxf-test select.field-input { flex: 1 1 10rem; }
+        .qxf-test input[type="range"] { flex: 3 1 10rem; }
+        .qxf-test .qxf-level { font-family: var(--font-mono); min-width: 2.5rem; text-align: right; }
+        .qxf-test .hint { margin: 0.35rem 0 0; }
+        .qxf-test.live { box-shadow: inset 3px 0 0 var(--signal-amber); }
+        .qxf-modal .modal-footer { flex-wrap: wrap; }
+        .qxf-modal .modal-footer .qxf-left { margin-right: auto; }
+        @media (max-width: 600px) {
+            .qxf-modal .modal-panel { height: 100dvh; max-height: 100dvh; }
+            .qxf-range { grid-template-columns: 1fr 1fr var(--hit); }
+            .qxf-range .qxf-range-name { grid-column: 1 / -1; grid-row: 2; }
+            .qxf-range .qxf-range-preset { grid-column: 1 / -1; grid-row: 3; }
+            .qxf-slot { grid-template-columns: 2rem minmax(0, 1fr); }
+            .qxf-slot .qxf-acts { grid-column: 2; }
+            .qxf-test { padding: 0.5rem 1rem; }
+            .qxf-modal .modal-footer { flex-direction: row; }
+            .qxf-modal .modal-footer .btn-primary, .qxf-modal .modal-footer .btn-ghost { width: auto; }
+        }
     </style>
     <style>:root { --amber-tungsten: {{ brand.accent }}; --on-accent: {{ brand.on_accent }}; }</style>
     {% if has_theme_css %}<link rel="stylesheet" href="/theme.css">{% endif %}
@@ -3771,6 +3821,31 @@
                 </label>
             </div>
 
+            <div class="tool-panel span-2" data-eyebrow="QLC+ definitions" id="fixtureProfilesPanel">
+                <div class="tool-header">
+                    <span class="tool-title">Fixture profiles</span>
+                    <span class="tool-value" id="qxfCount">…</span>
+                </div>
+                <p class="field-hint" style="margin:0 0 0.6rem;">
+                    Your own definitions for fixtures QLC+ doesn't know, or gets wrong. One with the same
+                    manufacturer and model as a library definition replaces it.
+                </p>
+                <ul class="qxf-list" id="qxfList"></ul>
+                <div class="tool-actions">
+                    <button class="btn-primary btn-tiny" onclick="qxfNew()">New</button>
+                    <button class="btn-secondary btn-tiny" onclick="qxfToggleLibrary()">Copy from library…</button>
+                    <label class="btn-secondary btn-tiny" title="A .qxf file, such as the Open Fixture Library's QLC+ export">Import .qxf…<input class="tl-file" type="file" accept=".qxf,application/xml,text/xml" onchange="qxfImport(this)"></label>
+                    <button class="btn-ghost btn-tiny" onclick="qxfApply()" title="QLC+ reads definitions only when it starts">Restart QLC+</button>
+                </div>
+                <div id="qxfLibrary" hidden>
+                    <label class="field-label" for="qxfSearch">Search QLC+'s library</label>
+                    <input type="search" id="qxfSearch" class="field-input" placeholder="chauvet slimpar" autocomplete="off" oninput="qxfSearchLibrary()">
+                    <ul class="qxf-list" id="qxfResults"></ul>
+                </div>
+                <div id="qxfResult" class="result-bar"></div>
+                <p class="hint qxf-folder" id="qxfFolder"></p>
+            </div>
+
             <div class="tool-panel span-2" data-eyebrow="TouchOSC, QLab" id="oscPanel">
                 <div class="tool-header">
                     <span class="tool-title">OSC</span>
@@ -3856,6 +3931,47 @@
         <footer>{{ request.host or "lights.local" }}</footer>
     </div>
 
+    <!-- Fixture profile editor -->
+    <div id="qxfModal" class="modal qxf-modal" role="dialog" aria-modal="true" aria-labelledby="qxfTitle">
+        <div class="modal-overlay" onclick="qxfClose()"></div>
+        <div class="modal-panel">
+            <div class="modal-header">
+                <span id="qxfTitle" class="modal-title">Fixture profile</span>
+                <button class="modal-close" onclick="qxfClose()" aria-label="Close" title="Close">✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="qxf-meta">
+                    <label class="field-label">Manufacturer<input type="text" class="field-input" id="qxfManufacturer" data-qxf="manufacturer" autocomplete="off"></label>
+                    <label class="field-label">Model<input type="text" class="field-input" id="qxfModel" data-qxf="model" autocomplete="off"></label>
+                    <label class="field-label">Type<select class="field-input" id="qxfType" data-qxf="type"></select></label>
+                </div>
+                <div class="qxf-tabs" role="group" aria-label="Part of the profile">
+                    <button type="button" data-qxf-act="pane" data-pane="channels" aria-pressed="true">Channels</button>
+                    <button type="button" data-qxf-act="pane" data-pane="modes" aria-pressed="false">Modes</button>
+                    <button type="button" data-qxf-act="pane" data-pane="physical" aria-pressed="false">Physical</button>
+                </div>
+                <div id="qxfPane"></div>
+                <ul class="qxf-issues" id="qxfIssues" role="alert" hidden></ul>
+            </div>
+            <div class="qxf-test" id="qxfTest">
+                <div class="qxf-row">
+                    <select class="field-input" id="qxfTestFixture" aria-label="Fixture to test on" onchange="qxfTestPick()"></select>
+                    <select class="field-input" id="qxfTestChannel" aria-label="Channel to test" onchange="qxfTestPick()"></select>
+                    <input type="range" id="qxfTestLevel" min="0" max="255" value="128" aria-label="Level" oninput="qxfTestDrive()">
+                    <span class="qxf-level" id="qxfTestValue">128</span>
+                    <button type="button" class="btn-secondary btn-tiny" id="qxfTestRelease" onclick="qxfTestRelease()" disabled>Release</button>
+                </div>
+                <p class="hint" id="qxfTestStatus" role="status"></p>
+            </div>
+            <div class="modal-footer">
+                <button class="btn-danger btn-tiny qxf-left" id="qxfDelete" onclick="qxfDelete()">Delete</button>
+                <a class="btn-ghost btn-tiny" id="qxfDownload" download>Download .qxf</a>
+                <button class="btn-ghost" onclick="qxfClose()">Close</button>
+                <button class="btn-primary" id="qxfSave" onclick="qxfSave()">Save</button>
+            </div>
+        </div>
+    </div>
+
     <!-- Virtual rig preview (simulated; never sent to the lights) -->
     <section id="rigPreview" class="rp-drawer" hidden role="region" aria-labelledby="rpTitle">
         <button class="rp-grip" id="rpGrip" type="button" aria-label="Drag to resize the virtual rig" title="Drag to resize the virtual rig"></button>
@@ -3922,6 +4038,7 @@
     <script src="/static/js/console_view.js"></script>
     <script src="/static/js/stage_names.js"></script>
     <script src="/static/js/view_url.js"></script>
+    <script src="/static/js/fixture_model.js"></script>
     <script>
         /* ── DOM refs ── */
         const commandInput = document.getElementById('commandInput');
@@ -4154,7 +4271,7 @@
             else if (tabName === 'midi')   initMidi();
             else if (tabName === 'tools') { populateToolsGroupSelects(); loadEffects(); }
             else if (tabName === 'diag')  { swLiveRefresh(0); loadPreshow(); loadSnapshots(); loadSystemInfo(); loadResponseTimes(0); loadIntegrity(); loadSystemChecks(); loadVersion(); loadRfSettings(); }
-            else if (tabName === 'settings') { loadWorkspaces(); loadOscStatus(); loadRfSettings(); loadChatToolSettings(); loadAiModels(); mountExtensionCards(); }
+            else if (tabName === 'settings') { loadWorkspaces(); loadOscStatus(); loadRfSettings(); loadChatToolSettings(); loadAiModels(); mountExtensionCards(); loadFixtureProfiles(); }
             else if (tabName === 'chat')  { renderChatHistory(); loadConversations(); loadChatToolsBadge(); }
             else if (tabName.startsWith('ext-')) mountExtensionPanel(tabName);
             if (tabName === 'settings') startOscPolling(); else stopOscPolling();
@@ -15638,6 +15755,525 @@
 
             // Extension tabs and settings (docs/EXTENSIONS.md); nothing when none are installed.
             loadExtensions();
+        })();
+
+        /* ══════════════════════════════════════
+           Fixture profile editor (Settings)
+           Profiles are the user's QLC+ .qxf files; list edits live in
+           static/js/fixture_model.js. The live test drives one channel of a
+           patched fixture and releases it when the editor closes.
+           ══════════════════════════════════════ */
+        let qxfEd = null;            // { id, profile, saved, pane, mode, open:Set, patched }
+        let qxfOptions = null;       // types, groups, colours, presets from the server
+        let qxfFixtures = [];        // the patch, for the live test
+        let qxfSearchTimer = null;
+
+        const qxfEsc = v => escHtml(v == null ? '' : v);
+        const qxfOption = (value, label, current) =>
+            `<option value="${qxfEsc(value)}"${value === current ? ' selected' : ''}>${qxfEsc(label)}</option>`;
+        const qxfSelectOptions = (values, current, none) => {
+            const list = current && !values.includes(current) ? [current, ...values] : values;
+            return (none == null ? '' : qxfOption('', none, current || '')) + list.map(v => qxfOption(v, v, current)).join('');
+        };
+
+        async function qxfRequest(url, options = {}) {
+            if (options.json !== undefined) {
+                options.headers = { 'Content-Type': 'application/json' };
+                options.body = JSON.stringify(options.json);
+            }
+            const response = await fetch(url, options);
+            const data = await response.json().catch(() => ({}));
+            return { ok: response.ok, status: response.status, data, error: data.error || `HTTP ${response.status}` };
+        }
+        const qxfUrl = id => `/api/fixture_profiles/files/${id.split('/').map(encodeURIComponent).join('/')}`;
+
+        async function loadFixtureProfiles() {
+            const list = document.getElementById('qxfList');
+            try {
+                const { ok, data, error } = await qxfRequest('/api/fixture_profiles');
+                if (!ok) throw new Error(error);
+                qxfOptions = data.options;
+                document.getElementById('qxfCount').textContent = data.profiles.length;
+                document.getElementById('qxfFolder').textContent = `Saved in ${data.folder}`;
+                list.innerHTML = data.profiles.map(p => `
+                    <li>
+                        <span class="qxf-what">${qxfEsc(p.manufacturer)} ${qxfEsc(p.model)}
+                            <span class="qxf-sub">${qxfEsc(p.type)} · ${p.modes.map(m => `${qxfEsc(m.name)} (${m.channels} ch)`).join(', ')}${p.patched.length ? ` · patched: ${p.patched.map(qxfEsc).join(', ')}` : ''}</span>
+                        </span>
+                        <button class="btn-secondary btn-tiny" data-id="${qxfEsc(p.id)}" onclick="qxfEdit(this.dataset.id)">Edit</button>
+                    </li>`).join('') + data.unreadable.map(p => `
+                    <li><span class="qxf-what">${qxfEsc(p.id)}<span class="qxf-sub">${qxfEsc(p.error)}</span></span></li>`).join('')
+                    || '<li><span class="qxf-what qxf-sub">No profiles of your own yet.</span></li>';
+            } catch (e) {
+                list.innerHTML = `<li><span class="qxf-what qxf-sub">Couldn't load profiles: ${qxfEsc(e.message)}</span></li>`;
+            }
+        }
+
+        function qxfToggleLibrary() {
+            const box = document.getElementById('qxfLibrary');
+            box.hidden = !box.hidden;
+            if (!box.hidden) document.getElementById('qxfSearch').focus();
+        }
+
+        function qxfSearchLibrary() {
+            clearTimeout(qxfSearchTimer);
+            qxfSearchTimer = setTimeout(async () => {
+                const q = document.getElementById('qxfSearch').value.trim();
+                const results = document.getElementById('qxfResults');
+                if (q.length < 2) { results.innerHTML = ''; return; }
+                const { data } = await qxfRequest(`/api/fixture_profiles/library?q=${encodeURIComponent(q)}`);
+                if (q !== document.getElementById('qxfSearch').value.trim()) return;
+                results.innerHTML = (data.fixtures || []).map(f => `
+                    <li>
+                        <span class="qxf-what">${qxfEsc(f.manufacturer)} ${qxfEsc(f.model)}
+                            <span class="qxf-sub">${f.modes.map(m => `${qxfEsc(m.name)} (${m.channels} ch)`).join(', ')}</span>
+                        </span>
+                        <button class="btn-secondary btn-tiny" data-man="${qxfEsc(f.manufacturer)}" data-model="${qxfEsc(f.model)}" onclick="qxfCopy(this.dataset.man, this.dataset.model)">Copy</button>
+                    </li>`).join('') || '<li><span class="qxf-what qxf-sub">Nothing found.</span></li>';
+            }, 250);
+        }
+
+        async function qxfCopy(manufacturer, model) {
+            const answer = await askName({
+                title: `Copy ${manufacturer} ${model}`, label: 'Model name', value: model, ok: 'Copy',
+                hint: 'Keep the name to replace the library definition for fixtures already patched with it.',
+            });
+            if (!answer) return;
+            const { ok, data, error } = await qxfRequest('/api/fixture_profiles/duplicate',
+                { method: 'POST', json: { manufacturer, model, new_model: answer.name } });
+            if (!ok) { toast(error, 'err'); return; }
+            document.getElementById('qxfLibrary').hidden = true;
+            loadFixtureProfiles();
+            qxfEdit(data.id);
+        }
+
+        async function qxfImport(input) {
+            const file = input.files[0];
+            input.value = '';
+            if (!file) return;
+            const send = query => {
+                const body = new FormData();
+                body.append('file', file);
+                return qxfRequest(`/api/fixture_profiles/import${query}`, { method: 'POST', body });
+            };
+            let result = await send('');
+            if (result.status === 409) {
+                const yes = await askConfirm({ title: 'Replace your profile?', ok: 'Replace',
+                    html: `<p>${qxfEsc(result.error)}. The one you have is kept as a .bak file.</p>` });
+                if (!yes) return;
+                result = await send('?replace=1');
+            }
+            if (!result.ok) { toast(`Import failed: ${result.error}`, 'err'); return; }
+            toast(`Imported ${result.data.profile.manufacturer} ${result.data.profile.model}`);
+            loadFixtureProfiles();
+            qxfEdit(result.data.id);
+        }
+
+        async function qxfApply(patched) {
+            const yes = await askConfirm({
+                title: 'Restart QLC+?', ok: 'Restart QLC+',
+                html: `<p>QLC+ reads fixture definitions only when it starts${patched ? `, and ${patched.map(qxfEsc).join(', ')} use this one` : ''}.</p>
+                       <p>The lights drop for a few seconds until the last look is put back. Don't do this during a show.</p>`,
+            });
+            if (!yes) return;
+            const { ok, error } = await qxfRequest('/api/fixture_profiles/apply', { method: 'POST' });
+            toast(ok ? 'QLC+ restarted' : error, ok ? 'ok' : 'err');
+        }
+
+        /* ── The editor ── */
+
+        async function qxfOpen(id, profile, extra = {}) {
+            if (!qxfOptions) await loadFixtureProfiles();
+            if (!qxfOptions) { toast("Couldn't load the editor's options", 'err'); return; }
+            try { qxfFixtures = (await qxfRequest('/api/fixtures')).data.fixtures || []; }
+            catch (e) { qxfFixtures = []; }
+            qxfEd = { id, profile, saved: JSON.stringify(profile), pane: 'channels', mode: 0, open: new Set(), patched: extra.patched || [] };
+            document.getElementById('qxfModal').classList.add('open');
+            qxfFillMeta();
+            qxfRender();
+            qxfShowIssues(extra.issues || [], extra.patch_warnings || []);
+            qxfTestFill(true);
+            document.getElementById('qxfManufacturer').focus();
+        }
+
+        function qxfNew() { qxfOpen(null, FixtureModel.blankProfile()); }
+
+        async function qxfEdit(id) {
+            const { ok, data, error } = await qxfRequest(qxfUrl(id));
+            if (!ok) { toast(error, 'err'); return; }
+            qxfOpen(data.id, data.profile, data);
+        }
+
+        async function qxfClose() {
+            if (!qxfEd) return;
+            qxfTestRelease();
+            if (JSON.stringify(qxfEd.profile) !== qxfEd.saved) {
+                const yes = await askConfirm({ title: 'Discard changes?', ok: 'Discard', html: '<p>The changes to this profile are not saved.</p>' });
+                if (!yes) return;
+            }
+            qxfEd = null;
+            document.getElementById('qxfModal').classList.remove('open');
+        }
+
+        function qxfFillMeta() {
+            const p = qxfEd.profile;
+            document.getElementById('qxfTitle').textContent = qxfEd.id ? `Edit ${p.manufacturer} ${p.model}` : 'New fixture profile';
+            document.getElementById('qxfManufacturer').value = p.manufacturer;
+            document.getElementById('qxfModel').value = p.model;
+            document.getElementById('qxfType').innerHTML = qxfSelectOptions(qxfOptions.types, p.type);
+            document.getElementById('qxfDelete').hidden = !qxfEd.id;
+            const download = document.getElementById('qxfDownload');
+            download.hidden = !qxfEd.id;
+            if (qxfEd.id) download.href = `${qxfUrl(qxfEd.id)}?download=1`;
+        }
+
+        function qxfShowIssues(issues, warnings) {
+            const box = document.getElementById('qxfIssues');
+            const errors = issues.filter(i => i.level === 'error').map(i => i.message);
+            const lines = errors.length ? errors : [...warnings, ...issues.map(i => i.message)];
+            box.classList.toggle('warn', !errors.length);
+            box.innerHTML = lines.slice(0, 20).map(m => `<li>${qxfEsc(m)}</li>`).join('')
+                + (lines.length > 20 ? `<li>…and ${lines.length - 20} more</li>` : '');
+            box.hidden = !lines.length;
+            if (!box.hidden) box.scrollIntoView({ block: 'nearest' });
+        }
+
+        function qxfChannelSummary(ch) {
+            if (ch.preset) return ch.preset;
+            const n = ch.capabilities.length;
+            return `${ch.group || 'Intensity'}${ch.colour ? ` · ${ch.colour}` : ''}${ch.byte === 1 ? ' · fine' : ''}${n ? ` · ${n} range${n > 1 ? 's' : ''}` : ''}`;
+        }
+
+        function qxfChannelHtml(ch, i) {
+            const open = qxfEd.open.has(ch);
+            const custom = ch.preset ? '' : `
+                <div class="qxf-meta">
+                    <label class="field-label">Group<select class="field-input" data-qxf="group" data-c="${i}">${qxfSelectOptions(qxfOptions.groups, ch.group, 'Not set')}</select></label>
+                    <label class="field-label">Colour<select class="field-input" data-qxf="colour" data-c="${i}">${qxfSelectOptions(qxfOptions.colours, ch.colour, 'None')}</select></label>
+                    <label class="field-label">Resolution<select class="field-input" data-qxf="byte" data-c="${i}">${qxfOption('0', 'Coarse (8-bit)', String(ch.byte))}${qxfOption('1', 'Fine (second byte)', String(ch.byte))}</select></label>
+                </div>
+                <div class="qxf-ranges">
+                    ${ch.capabilities.map((cap, j) => `
+                    <div class="qxf-range">
+                        <input type="number" class="field-input" min="0" max="255" value="${qxfEsc(cap.min)}" data-qxf="min" data-c="${i}" data-r="${j}" aria-label="From">
+                        <input type="number" class="field-input" min="0" max="255" value="${qxfEsc(cap.max)}" data-qxf="max" data-c="${i}" data-r="${j}" aria-label="To">
+                        <input type="text" class="field-input qxf-range-name" value="${qxfEsc(cap.name)}" placeholder="What it does" data-qxf="cap-name" data-c="${i}" data-r="${j}" aria-label="What this range does">
+                        <select class="field-input qxf-range-preset" data-qxf="cap-preset" data-c="${i}" data-r="${j}" aria-label="Range preset">${qxfSelectOptions(qxfOptions.capability_presets, cap.preset, 'No preset')}</select>
+                        <button type="button" class="btn-ghost btn-tiny" data-qxf-act="range-remove" data-c="${i}" data-r="${j}" aria-label="Remove range" title="Remove range">✕</button>
+                    </div>`).join('')}
+                    <button type="button" class="btn-secondary btn-tiny" data-qxf-act="range-add" data-c="${i}">+ Range</button>
+                </div>`;
+            return `
+                <details class="qxf-channel" data-c="${i}"${open ? ' open' : ''}>
+                    <summary><span class="qxf-name">${qxfEsc(ch.name || '(no name)')}</span><span class="qxf-sub">${qxfEsc(qxfChannelSummary(ch))}</span></summary>
+                    <div class="qxf-channel-body">
+                        <div class="qxf-meta">
+                            <label class="field-label">Name<input type="text" class="field-input" value="${qxfEsc(ch.name)}" data-qxf="channel-name" data-c="${i}" autocomplete="off"></label>
+                            <label class="field-label">Preset<select class="field-input" data-qxf="preset" data-c="${i}">${qxfSelectOptions(qxfOptions.channel_presets, ch.preset, 'Custom')}</select></label>
+                            <label class="field-label">Default level<input type="number" class="field-input" min="0" max="255" value="${qxfEsc(ch.default)}" data-qxf="default" data-c="${i}"></label>
+                        </div>
+                        ${custom}
+                        <div class="qxf-row" style="justify-content:flex-end;margin-top:0.5rem;">
+                            <button type="button" class="btn-danger btn-tiny" data-qxf-act="channel-remove" data-c="${i}">Remove channel</button>
+                        </div>
+                    </div>
+                </details>`;
+        }
+
+        function qxfModesHtml() {
+            const p = qxfEd.profile;
+            const mode = p.modes[qxfEd.mode];
+            const picker = `<div class="qxf-row qxf-modes">
+                ${p.modes.map((m, i) => `<button type="button" class="btn-secondary btn-tiny" data-qxf-act="mode-pick" data-m="${i}" aria-pressed="${i === qxfEd.mode}">${qxfEsc(m.name || '(no name)')} · ${m.channels.length}</button>`).join('')}
+                <button type="button" class="btn-ghost btn-tiny" data-qxf-act="mode-add">+ Mode</button>
+            </div>`;
+            if (!mode) return picker;
+            const unused = p.channels.filter(c => !mode.channels.some(e => e.name === c.name));
+            return `${picker}
+                <label class="field-label">Mode name<input type="text" class="field-input" value="${qxfEsc(mode.name)}" data-qxf="mode-name" autocomplete="off"></label>
+                <div>${mode.channels.map((e, i) => `
+                    <div class="qxf-slot">
+                        <span class="qxf-num">${i + 1}</span>
+                        <span>${qxfEsc(e.name)}</span>
+                        <span class="qxf-acts">
+                            <button type="button" class="btn-secondary btn-tiny" data-qxf-act="slot-test" data-s="${i}" title="Drive this channel on the fixture below">Test</button>
+                            <button type="button" class="btn-ghost btn-tiny" data-qxf-act="slot-up" data-s="${i}" aria-label="Move up" title="Move up">↑</button>
+                            <button type="button" class="btn-ghost btn-tiny" data-qxf-act="slot-down" data-s="${i}" aria-label="Move down" title="Move down">↓</button>
+                            <button type="button" class="btn-ghost btn-tiny" data-qxf-act="slot-remove" data-s="${i}" aria-label="Take out of the mode" title="Take out of the mode">✕</button>
+                        </span>
+                    </div>`).join('')}
+                </div>
+                <div class="qxf-row" style="margin-top:0.6rem;">
+                    <select class="field-input" data-qxf="slot-add" aria-label="Add a channel to the mode">
+                        <option value="">Add a channel…</option>
+                        ${unused.map(c => `<option value="${qxfEsc(c.name)}">${qxfEsc(c.name)}</option>`).join('')}
+                    </select>
+                    <button type="button" class="btn-ghost btn-tiny" data-qxf-act="mode-copy">Copy mode</button>
+                    <button type="button" class="btn-danger btn-tiny" data-qxf-act="mode-remove">Remove mode</button>
+                </div>
+                ${mode.heads.length ? `<p class="hint">${mode.heads.length} heads in this mode. They follow their channels; edit them in QLC+'s fixture editor.</p>` : ''}
+                ${mode.physical ? '<p class="hint">This mode has its own physical data, which is kept.</p>' : ''}`;
+        }
+
+        const QXF_PHYSICAL = [
+            ['Bulb', 'Type', 'Bulb type', ''], ['Bulb', 'Lumens', 'Lumens', '0'], ['Bulb', 'ColourTemperature', 'Colour temperature (K)', '0'],
+            ['Dimensions', 'Weight', 'Weight (kg)', '0'], ['Dimensions', 'Width', 'Width (mm)', '0'], ['Dimensions', 'Height', 'Height (mm)', '0'], ['Dimensions', 'Depth', 'Depth (mm)', '0'],
+            ['Lens', 'Name', 'Lens', 'Other'], ['Lens', 'DegreesMin', 'Beam angle, min (°)', '0'], ['Lens', 'DegreesMax', 'Beam angle, max (°)', '0'],
+            ['Focus', 'Type', 'Focus type', 'Fixed'], ['Focus', 'PanMax', 'Pan range (°)', '0'], ['Focus', 'TiltMax', 'Tilt range (°)', '0'],
+            ['Technical', 'PowerConsumption', 'Power (W)', '0'], ['Technical', 'DmxConnector', 'DMX connector', '3-pin'],
+        ];
+
+        function qxfPhysicalHtml() {
+            const physical = qxfEd.profile.physical;
+            if (!physical) return `<p class="hint">No physical data. QLC+ works without it.</p>
+                <button type="button" class="btn-secondary btn-tiny" data-qxf-act="physical-add">Add physical data</button>`;
+            return `<div class="qxf-physical">${QXF_PHYSICAL.map(([el, key, label]) => {
+                const value = (physical[el] || {})[key];
+                const attrs = `class="field-input" data-qxf="physical" data-el="${el}" data-key="${key}"`;
+                return `<label class="field-label">${label}${key === 'DmxConnector'
+                    ? `<select ${attrs}>${qxfSelectOptions(qxfOptions.connectors, value, 'Not set')}</select>`
+                    : `<input type="text" ${attrs} value="${qxfEsc(value)}">`}</label>`;
+            }).join('')}</div>`;
+        }
+
+        function qxfRender() {
+            if (!qxfEd) return;
+            qxfEd.mode = Math.max(0, Math.min(qxfEd.mode, qxfEd.profile.modes.length - 1));
+            document.querySelectorAll('#qxfModal .qxf-tabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.pane === qxfEd.pane));
+            const pane = document.getElementById('qxfPane');
+            if (qxfEd.pane === 'channels') {
+                pane.innerHTML = qxfEd.profile.channels.map(qxfChannelHtml).join('')
+                    + '<button type="button" class="btn-secondary btn-tiny" data-qxf-act="channel-add">+ Channel</button>';
+                pane.querySelectorAll('details.qxf-channel').forEach(d => d.addEventListener('toggle', () => {
+                    const ch = qxfEd && qxfEd.profile.channels[+d.dataset.c];
+                    if (ch) qxfEd.open[d.open ? 'add' : 'delete'](ch);
+                }));
+            } else {
+                pane.innerHTML = qxfEd.pane === 'modes' ? qxfModesHtml() : qxfPhysicalHtml();
+            }
+            qxfTestFill(false);
+        }
+
+        function qxfClick(e) {
+            const button = e.target.closest('[data-qxf-act]');
+            if (!button || !qxfEd) return;
+            const p = qxfEd.profile, M = FixtureModel, d = button.dataset;
+            const mode = p.modes[qxfEd.mode], slot = +d.s;
+            const channel = p.channels[+d.c];
+            switch (d.qxfAct) {
+                case 'pane': qxfEd.pane = d.pane; break;
+                case 'channel-add': qxfEd.open.add(M.addChannel(p)); break;
+                case 'channel-remove': M.removeChannel(p, +d.c); break;
+                case 'range-add': {
+                    const gap = M.nextRange(channel.capabilities);
+                    if (!gap) { toast('The ranges already cover 0–255; shorten one first', 'info'); return; }
+                    channel.capabilities.push(M.newCapability(gap.min, gap.max));
+                    break;
+                }
+                case 'range-remove': channel.capabilities.splice(+d.r, 1); break;
+                case 'mode-pick': qxfEd.mode = +d.m; break;
+                case 'mode-add': M.addMode(p); qxfEd.mode = p.modes.length - 1; break;
+                case 'mode-copy': M.addMode(p, qxfEd.mode); qxfEd.mode = p.modes.length - 1; break;
+                case 'mode-remove': M.removeMode(p, qxfEd.mode); break;
+                case 'slot-up': qxfTestRelease(); M.moveInMode(mode, slot, -1); break;
+                case 'slot-down': qxfTestRelease(); M.moveInMode(mode, slot, 1); break;
+                case 'slot-remove': qxfTestRelease(); M.removeFromMode(mode, slot); break;
+                case 'slot-test': document.getElementById('qxfTestChannel').value = String(slot); qxfTestDrive(); return;
+                case 'physical-add':
+                    p.physical = {};
+                    QXF_PHYSICAL.forEach(([el, key, , blank]) => { (p.physical[el] = p.physical[el] || {})[key] = blank; });
+                    break;
+            }
+            qxfRender();
+        }
+
+        async function qxfChange(e) {
+            const input = e.target.closest('[data-qxf]');
+            if (!input || !qxfEd) return;
+            const p = qxfEd.profile, M = FixtureModel, d = input.dataset;
+            const channel = p.channels[+d.c];
+            const cap = channel && channel.capabilities[+d.r];
+            const value = input.value;
+            const number = value.trim() === '' ? null : Number(value);
+            const typing = e.type === 'input';
+            // Renames and choices that redraw wait for the field to be left.
+            const onChange = ['channel-name', 'mode-name', 'preset', 'slot-add', 'group', 'colour', 'byte'];
+            if (typing === onChange.includes(d.qxf)) return;
+            switch (d.qxf) {
+                case 'manufacturer': case 'model': case 'type': p[d.qxf] = value; return;
+                case 'default': channel.default = number; return;
+                case 'min': case 'max': cap[d.qxf] = number; return;
+                case 'cap-name': cap.name = value; return;
+                case 'cap-preset': cap.preset = value || null; cap.res1 = cap.res2 = null; return;
+                case 'physical': {
+                    const el = (p.physical[d.el] = p.physical[d.el] || {});
+                    el[d.key] = value;
+                    return;
+                }
+                case 'channel-name':
+                    if (!M.renameChannel(p, +d.c, value.trim())) toast(`Another channel is called "${value.trim()}"`, 'err');
+                    break;
+                case 'mode-name':
+                    if (!M.renameMode(p, qxfEd.mode, value.trim())) toast(`Another mode is called "${value.trim()}"`, 'err');
+                    break;
+                case 'preset':
+                    if (value && channel.capabilities.length && !await askConfirm({ title: 'Use a preset?', ok: 'Use preset',
+                            html: `<p>A preset replaces this channel's group, colour and ${channel.capabilities.length} ranges.</p>` })) break;
+                    M.setPreset(channel, value);
+                    break;
+                case 'group': channel.group = value || null; break;
+                case 'colour': channel.colour = value || null; break;
+                case 'byte': channel.byte = Number(value); break;
+                case 'slot-add': if (value) M.addToMode(p.modes[qxfEd.mode], value); break;
+            }
+            // Redraw after the click that moved focus away has landed.
+            setTimeout(qxfRender, 0);
+        }
+
+        async function qxfSave() {
+            if (!qxfEd) return;
+            const ed = qxfEd;
+            const button = document.getElementById('qxfSave');
+            button.disabled = true;
+            try {
+                const sent = JSON.stringify(ed.profile);
+                const { ok, data, error } = await qxfRequest(ed.id ? qxfUrl(ed.id) : '/api/fixture_profiles',
+                    { method: ed.id ? 'PUT' : 'POST', json: { profile: JSON.parse(sent) } });
+                if (!ok) { qxfShowIssues(data.issues || [{ level: 'error', message: error }], []); return; }
+                ed.id = data.id;
+                ed.saved = sent;
+                ed.patched = data.patched;
+                if (qxfEd !== ed) return;
+                qxfFillMeta();
+                qxfShowIssues(data.issues, data.patch_warnings);
+                toast('Profile saved');
+                loadFixtureProfiles();
+                if (data.patched.length) qxfApply(data.patched);
+            } catch (e) {
+                qxfShowIssues([{ level: 'error', message: `Couldn't save: ${e.message}` }], []);
+            } finally {
+                button.disabled = false;
+            }
+        }
+
+        async function qxfDelete() {
+            const ed = qxfEd;
+            if (!ed || !ed.id) return;
+            const used = ed.patched.length ? `<p>Patched fixtures use it: ${ed.patched.map(qxfEsc).join(', ')}.</p>` : '';
+            const yes = await askConfirm({ title: 'Delete this profile?', html: `${used}<p>The file is kept as a .bak beside the others.</p>` });
+            if (!yes) return;
+            const { ok, error } = await qxfRequest(`${qxfUrl(ed.id)}?force=1`, { method: 'DELETE' });
+            if (!ok) { toast(error, 'err'); return; }
+            ed.saved = JSON.stringify(ed.profile);
+            qxfClose();
+            loadFixtureProfiles();
+            toast('Profile deleted');
+        }
+
+        /* ── Live channel test ── */
+        // Requests run one at a time, so a release can't overtake a level
+        // still on its way; slider moves in between collapse into the latest.
+        let qxfTestQueue = Promise.resolve();
+        let qxfTestWanted = null;      // the level not yet sent
+        let qxfTestOn = false;
+        let qxfTestBeat = null;
+
+        function qxfTestFill(reset) {
+            if (!qxfEd) return;
+            const p = qxfEd.profile;
+            const fixtureSelect = document.getElementById('qxfTestFixture');
+            const channelSelect = document.getElementById('qxfTestChannel');
+            const mine = f => f.manufacturer.trim().toLowerCase() === p.manufacturer.trim().toLowerCase()
+                && f.model.trim().toLowerCase() === p.model.trim().toLowerCase();
+            const before = reset ? '' : fixtureSelect.value;
+            const ordered = [...qxfFixtures].sort((a, b) => mine(b) - mine(a));
+            fixtureSelect.innerHTML = ordered.map(f => qxfOption(String(f.id),
+                `${f.name} (DMX ${f.address + 1}–${f.address + f.channels})`, before)).join('')
+                || '<option value="">No patched fixtures</option>';
+            const fixture = qxfFixtures.find(f => String(f.id) === fixtureSelect.value);
+            const mode = p.modes[qxfEd.mode];
+            const count = Math.max(fixture ? fixture.channels : 0, mode ? mode.channels.length : 0);
+            const at = reset ? '0' : channelSelect.value;
+            if (reset) {
+                document.getElementById('qxfTestLevel').value = '128';
+                document.getElementById('qxfTestValue').textContent = '128';
+            }
+            channelSelect.innerHTML = Array.from({ length: count }, (_, i) => qxfOption(String(i),
+                `${i + 1} · ${mode && mode.channels[i] ? mode.channels[i].name : 'not in this mode'}`, at)).join('');
+            document.getElementById('qxfTestLevel').disabled = !fixture || !count;
+            if (!qxfTestOn) document.getElementById('qxfTestStatus').textContent = fixture
+                ? 'Move the level to drive one channel and watch the light. It is put back when you release or close.'
+                : 'Patch a fixture in QLC+ to try channels on it.';
+        }
+
+        function qxfTestDescribe(value) {
+            const mode = qxfEd && qxfEd.profile.modes[qxfEd.mode];
+            const entry = mode && mode.channels[+document.getElementById('qxfTestChannel').value];
+            const channel = entry && qxfEd.profile.channels.find(c => c.name === entry.name);
+            const cap = FixtureModel.capabilityAt(channel, value);
+            return `${entry ? entry.name : 'Unnamed channel'}${cap && cap.name ? `: ${cap.name}` : ''}`;
+        }
+
+        function qxfTestPick() {
+            const wasOn = qxfTestOn;
+            qxfTestFill(false);
+            if (wasOn) qxfTestDrive();
+        }
+
+        function qxfTestDrive() {
+            const value = Number(document.getElementById('qxfTestLevel').value);
+            document.getElementById('qxfTestValue').textContent = value;
+            const fixtureId = document.getElementById('qxfTestFixture').value;
+            const channel = document.getElementById('qxfTestChannel').value;
+            if (!qxfEd || fixtureId === '' || channel === '') return;
+            const queued = qxfTestWanted !== null;
+            qxfTestWanted = { fixture_id: Number(fixtureId), channel: Number(channel), value };
+            qxfTestShow(true);
+            if (queued) return;
+            qxfTestQueue = qxfTestQueue.then(async () => {
+                const wanted = qxfTestWanted;
+                qxfTestWanted = null;
+                if (!wanted) return;
+                const { ok, data, error } = await qxfRequest('/api/fixture_test', { method: 'POST', json: wanted });
+                const status = document.getElementById('qxfTestStatus');
+                if (!ok) status.textContent = error;
+                else status.textContent = `Driving DMX ${data.address} at ${data.value} · ${qxfTestDescribe(data.value)}`;
+            }).catch(e => { document.getElementById('qxfTestStatus').textContent = `Test failed: ${e.message}`; });
+        }
+
+        function qxfTestShow(on) {
+            qxfTestOn = on;
+            document.getElementById('qxfTest').classList.toggle('live', on);
+            document.getElementById('qxfTestRelease').disabled = !on;
+            clearInterval(qxfTestBeat);
+            qxfTestBeat = on ? setInterval(() => {
+                qxfRequest('/api/fixture_test', { method: 'POST', json: { keepalive: true } }).catch(() => {});
+            }, 5000) : null;
+        }
+
+        function qxfTestRelease() {
+            if (!qxfTestOn) return;
+            qxfTestWanted = null;
+            qxfTestShow(false);
+            qxfTestQueue = qxfTestQueue.then(async () => {
+                const { ok, error } = await qxfRequest('/api/fixture_test', { method: 'DELETE' });
+                document.getElementById('qxfTestStatus').textContent = ok ? 'Released.' : error;
+            }).catch(() => {});
+        }
+
+        (() => {
+            const modal = document.getElementById('qxfModal');
+            modal.addEventListener('click', qxfClick);
+            modal.addEventListener('input', qxfChange);
+            modal.addEventListener('change', qxfChange);
+            modal.addEventListener('keydown', e => {
+                e.stopPropagation();          // typing here isn't a show shortcut
+                if (e.key === 'Escape') qxfClose();
+            });
+            // Leaving the page: the server's lease would release it, this is sooner.
+            window.addEventListener('pagehide', () => {
+                if (qxfTestOn) fetch('/api/fixture_test', { method: 'DELETE', keepalive: true });
+            });
         })();
     </script>
 </body>

@@ -415,6 +415,8 @@ cp .env.example .env
 | `QLC_HOST`              | `localhost`              | Host of the QLC+ web socket; the port is `QLC_PORT` (Pi `.env`) |
 | `QLC_WORKSPACE`         | _(studio workspace)_     | Path to the `.qxw` workspace to use (Pi `.env`) |
 | `QLC_FIXTURE_DIR`       | _(none)_                 | Extra directory searched for `.qxf` fixture definitions (Pi `.env`) |
+| `QLC_USER_FIXTURE_DIR`  | _(QLC+'s user folder)_   | Where your own definitions are read and saved (Pi `.env`) |
+| `QLC_SYSTEM_FIXTURE_DIR` | _(QLC+'s library)_      | Where QLC+'s shipped definitions are (Pi `.env`) |
 | `MOCK_DMX_PERSIST`      | `0`                      | With `MOCK_DMX=1`, keep the scratch workspace between runs (Pi `.env`) |
 | `CONTROL_TLS_PORT`      | `5443`                   | HTTPS port added to the allowed origins for `tailscale-https` (Pi `.env`) |
 

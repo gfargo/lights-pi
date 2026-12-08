@@ -181,6 +181,11 @@ class Host:
         """QLC+ stopped answering: restart the process."""
         return self.restart_qlc()
 
+    def respawn_qlc(self) -> dict:
+        """Start a new QLC+ process, which re-reads what it only reads at
+        start, such as fixture definitions."""
+        return self.restart_qlc()
+
     def qlc_process(self) -> dict | None:
         """{"state", "error", "restarts"} when the host runs QLC+ itself."""
         return None
