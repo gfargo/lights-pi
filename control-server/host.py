@@ -9,6 +9,8 @@ pure modules decide what the output means.
   nmcli, iw). Also covers a workstation pointed at a Pi, where most of it is
   unavailable (``is_local`` is False).
 - :class:`MockHost`: ``MOCK_DMX=1`` and tests. Runs nothing.
+- ``DesktopHost`` (desktop_host.py): macOS or Linux with no QLC+ service; the
+  server runs QLC+ as its own child process.
 
 ``LIGHTS_HOST`` picks one by name; without it, mock DMX gets the mock host
 and everything else the Pi host.
@@ -17,6 +19,7 @@ Command results are ``{"success": bool, "output": str, "error": str}``, the
 shape of app.py's ``execute_command``. This module has no Flask, eventlet or
 app.py import.
 """
+import base64
 import glob
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -39,7 +42,7 @@ POWER_LOG_CMD = ('journalctl -k -b --no-pager -o short-unix --since "-24 hours" 
                  '-g "Undervoltage detected|Voltage normalised"')
 STORAGE_LOG_CMD = "journalctl -k -b --no-pager -o short-unix -p warning"
 
-HOST_NAMES = ("pi", "mock")
+HOST_NAMES = ("pi", "mock", "desktop")
 
 # What a host may or may not be able to do, as /api/status reports it. The UI
 # hides what is False.
@@ -59,6 +62,12 @@ def choose_host(env: Mapping, mock_dmx: bool) -> str:
     if wanted not in HOST_NAMES:
         raise ValueError(f"LIGHTS_HOST={wanted!r}: use one of {', '.join(HOST_NAMES)}")
     return wanted
+
+
+def basic_auth_headers(user: str, password: str) -> dict:
+    """HTTP Basic credentials, for a QLC+ run with ``--web-auth``."""
+    token = base64.b64encode(f"{user}:{password}".encode()).decode()
+    return {"Authorization": f"Basic {token}"}
 
 
 def parse_systemd_load_state(output: str) -> str:
@@ -140,6 +149,9 @@ class Host:
     units: Mapping[str, str] = {}
     log_sources: Mapping[str, str] = {}
     usb_sysfs_root = ""
+    # Set by a host that runs QLC+ itself: its web port and (user, password).
+    qlc_port: int | None = None
+    qlc_auth: tuple[str, str] | None = None
 
     def capabilities(self) -> dict:
         return dict.fromkeys(CAPABILITIES, False)
@@ -147,10 +159,31 @@ class Host:
     def can(self, capability: str) -> bool:
         return self.capabilities()[capability]
 
+    # ── The server's own life ──
+
+    def start(self, spawn: Callable[[Callable[[], None]], object]) -> None:
+        """Called once as the server starts; *spawn* runs a background loop."""
+
+    def stop(self) -> None:
+        """Called as the server stops."""
+
+    def keep_awake(self) -> bool:
+        """Hold off idle sleep while the server runs; False if not done."""
+        return False
+
     # ── QLC+ ──
 
     def restart_qlc(self) -> dict:
+        """Make QLC+ load the workspace afresh."""
         return _unavailable("Restarting QLC+")
+
+    def recover_qlc(self) -> dict:
+        """QLC+ stopped answering: restart the process."""
+        return self.restart_qlc()
+
+    def qlc_process(self) -> dict | None:
+        """{"state", "error", "restarts"} when the host runs QLC+ itself."""
+        return None
 
     def qlc_status(self) -> tuple[bool, str]:
         """(running, detail) for /api/status."""
@@ -180,6 +213,11 @@ class Host:
 
     def uptime_s(self) -> float | None:
         return None
+
+    def boot_age_s(self) -> float | None:
+        """Seconds since QLC+ would last have started dark with the machine,
+        for the boot-time look restore."""
+        return self.uptime_s()
 
     def cpu_temp_c(self) -> float | None:
         return None

@@ -76,6 +76,9 @@ control-server/         Flask app — the single writer to QLC+.
   gunicorn.conf.py      Production run config (one eventlet worker).
   host.py               Machine-specific operations (Pi, mock): systemd,
                         journalctl, health. app.py never runs them itself.
+  desktop_host.py, qlc_process.py
+                        LIGHTS_HOST=desktop: runs and supervises QLC+ as a child.
+  serve.py              Entry point off the Pi: --host/--port, READY line.
   preview_sim.py        Virtual rig simulator (pure) behind /api/preview/frames.
   extensions.py         Loader for installed extension packages (docs/EXTENSIONS.md).
   static/               Per-install logo.* / theme.css (deploy.sh skips them);
