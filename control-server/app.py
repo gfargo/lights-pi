@@ -15380,7 +15380,8 @@ def _anthropic_chat_loop(messages: list, tools: list, model: str, api_key: str, 
         }
 
     *system* replaces the Chat prompt; tool_choice "any" makes every reply a
-    tool call; *stop_when* (no arguments) is asked after each round of tool
+    tool call (sent as "auto" to models that refuse forced tool use, see
+    ai_models.anthropic_tool_choice); *stop_when* (no arguments) is asked after each round of tool
     calls and ends the loop with stop_reason "stopped" when it says so.
     """
     import requests
@@ -15405,8 +15406,9 @@ def _anthropic_chat_loop(messages: list, tools: list, model: str, api_key: str, 
             "messages": messages,
             "tools": anthropic_tools,
         }
-        if tool_choice:
-            payload["tool_choice"] = {"type": tool_choice}
+        choice = ai_models.anthropic_tool_choice(tool_choice, model)
+        if choice:
+            payload["tool_choice"] = choice
         try:
             resp = requests.post(
                 "https://api.anthropic.com/v1/messages",

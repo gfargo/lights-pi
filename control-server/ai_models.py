@@ -116,6 +116,24 @@ def openai_extra_params(model: str) -> dict:
     return {}
 
 
+# These models answer 400 to tool_choice "any" and "tool"; "auto" works, and
+# the prompts that need a tool call (cue_edit, look_tweak) already ask for one.
+_NO_FORCED_TOOLS_RE = re.compile(r"claude-(?:sonnet-5-5|opus-5-5|fable-5-[12]|mythos-5-[12])(?![0-9])")
+
+
+def refuses_forced_tool_use(model: str) -> bool:
+    return bool(_NO_FORCED_TOOLS_RE.search(model or ""))
+
+
+def anthropic_tool_choice(tool_choice: str | None, model: str) -> dict | None:
+    """The Messages API's tool_choice for what the caller wants."""
+    if not tool_choice:
+        return None
+    if tool_choice == "any" and refuses_forced_tool_use(model):
+        return {"type": "auto"}
+    return {"type": tool_choice}
+
+
 def api_error_message(body) -> str:
     """The provider's own error text from a JSON error body, or ''."""
     if isinstance(body, dict):
