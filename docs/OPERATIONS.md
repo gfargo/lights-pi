@@ -410,7 +410,7 @@ cp .env.example .env
 | `AI_PROVIDER_FAILOVER`  | _(none)_                 | Comma-separated provider order to try on failure, e.g. `anthropic,openai` |
 | `AI_SCENE_STYLE`        | `complete`               | Default scene style                  |
 | `AI_SCENE_VARIATIONS`   | `1`                      | Default number of variations         |
-| `LIGHTS_PASSWORD`       | _(none)_                 | Shared login password. Unset = open mode (no auth) |
+| `LIGHTS_PASSWORD`       | _(none)_                 | Shared login password. Unset = open mode (no auth). Set it with `./lightsctl.sh set-password` |
 | `FLASK_SECRET_KEY`      | _(random per restart)_   | Session-signing key — set this alongside `LIGHTS_PASSWORD` so restarts don't log everyone out |
 | `LIGHTS_ALLOWED_HOSTS`  | _(none)_                 | Extra host names the server answers to, comma-separated; `*` turns the check off (Pi `.env`) |
 | `TAILSCALE_HOST`        | _(none)_                 | The Pi's Tailscale name, added to the allowed origins and host names (Pi `.env`) |
@@ -439,11 +439,25 @@ for branding.
 ### Authentication
 
 By default the control server is **open** — anyone on the network (or
-Tailscale tailnet, or Funnel) can drive the rig. Set `LIGHTS_PASSWORD` in
-`.env` to require a login:
+Tailscale tailnet, or Funnel) can drive the rig. To require a login, run
+this from your workstation:
 
 ```bash
-LIGHTS_PASSWORD=some-shared-secret
+./lightsctl.sh set-password
+```
+
+It asks for the password twice, writes `LIGHTS_PASSWORD` into
+`~/control-server/.env` and `~/mcp-server/.env` on the Pi (adding a
+`FLASK_SECRET_KEY` so restarts don't sign everyone out), restarts both
+services and checks the control server now asks for a login. The password
+goes over ssh on stdin, never on a command line. `--clear` turns the login
+off again. Passwords need 8 or more plain ASCII characters and no `'`.
+
+To set it by hand instead, put the same line in both files and restart
+`lighting-control` and `lighting-mcp`:
+
+```bash
+LIGHTS_PASSWORD='some-shared-secret'
 FLASK_SECRET_KEY=$(openssl rand -hex 32)   # keeps sessions alive across restarts
 ```
 

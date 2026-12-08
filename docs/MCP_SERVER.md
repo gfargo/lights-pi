@@ -407,8 +407,9 @@ MCP server, which also connects from 127.0.0.1. Two things follow:
 
 - **Set the same `LIGHTS_PASSWORD` in both `.env` files**
   (`~/control-server/.env` and `~/mcp-server/.env`), then restart both
-  services. If the control server has a password and the MCP server
-  doesn't, every tool returns `success: false` with `status_code: 401`.
+  services; `./lightsctl.sh set-password` does all of that. If the
+  control server has a password and the MCP server doesn't, every tool
+  returns `success: false` with `status_code: 401`.
 - `MCP_BEARER_TOKEN` only guards `/mcp`. It is never sent to the control
   server, so it can't stand in for `LIGHTS_PASSWORD` there.
 
