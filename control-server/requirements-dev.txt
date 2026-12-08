@@ -3,3 +3,7 @@ pytest==9.2.0
 ruff==0.15.16
 mcp[cli]>=1.2.0,<2.0.0
 httpx>=0.27.0
+# Ed25519 for the licence check prototype (licence.py, docs/LICENSING.md).
+# Test-only until the check is wired into the app; then it moves to
+# requirements.txt (Pi OS trixie also packages it as python3-cryptography).
+cryptography>=42
