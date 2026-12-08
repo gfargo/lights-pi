@@ -159,8 +159,8 @@ audio react, the virtual rig and AI all work as usual.
 
 - `POST /api/output/patch` answers 409.
 - The UI and `/show` say "Preview: DMX output is off". `LIGHTS_OUTPUT_NOTE`
-  adds a sentence to the banner and `LIGHTS_OUTPUT_LINK` an http(s) link.
-  `/api/status` carries all three as `output`.
+  adds a sentence to the main UI's banner and `LIGHTS_OUTPUT_LINK` an http(s)
+  link. `/api/status` carries the mode, note and link as `output`.
 - The saved workspace keeps its patch. How QLC+ is kept unpatched depends on
   who starts it:
 
