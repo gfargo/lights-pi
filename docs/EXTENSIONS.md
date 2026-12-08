@@ -1,0 +1,384 @@
+# Extensions
+
+**Status:** accepted, with a working prototype (`control-server/extensions.py`,
+`examples/hello-extension/`). Written 2026-12-07.
+
+## Context
+
+Some features belong in separately installed packages rather than in this
+repo: features with their own release cycle, their own dependencies, or their
+own distribution terms. The server needs a way for such a package to plug in
+without the core importing it, knowing its name, or changing behaviour when
+it is absent.
+
+Constraints from the code as it is:
+
+- `app.py` is one Flask app whose routes are declared at import time, run
+  under gunicorn with one eventlet worker (see
+  [CONTROL_SERVER_ARCHITECTURE.md](CONTROL_SERVER_ARCHITECTURE.md#run-model-gunicorn--eventlet-issue-47)).
+- The Flask process is the single writer to QLC+. Nothing else may open the
+  QLC+ WebSocket or run code on the QLC+ loop thread.
+- The UI is one template, `templates/index.html`, with no build step. Tabs
+  are hard-coded buttons plus `<div id="<tab>-tab" class="tab-content">`
+  panels, routed through `switchTab()`.
+- The MCP server is a separate process (`mcp-server/server.py`) that calls
+  the control server over HTTP.
+- A host layer (`host.py`: Pi, Desktop attach, Desktop managed, Mock) is
+  planned in [DESKTOP_APP_OPTIONS.md](DESKTOP_APP_OPTIONS.md#gating-the-pi-only-code).
+
+## Decision
+
+An extension is an installed Python package that declares an entry point.
+At import time `app.py` finds every entry point in the `lightspi.extensions`
+group, calls each one's `register(ctx)`, and mounts what it declared. The MCP
+server does the same with the `lightspi.mcp` group. The core ships no
+extension and works the same with none installed.
+
+```toml
+# the extension's pyproject.toml
+[project.entry-points."lightspi.extensions"]
+hello = "lightspi_hello:register"
+
+[project.entry-points."lightspi.mcp"]
+hello = "lightspi_hello.mcp:register"
+```
+
+```python
+# lightspi_hello/__init__.py
+from flask import Blueprint, jsonify
+
+LIGHTS_API = 1
+
+def register(ctx):
+    bp = Blueprint("hello", __name__)
+
+    @bp.get("/ping")                       # → GET /api/ext/hello/ping
+    def ping():
+        return jsonify(greeting=ctx.settings()["greeting"])
+
+    ctx.add_blueprint(bp)
+    ctx.add_panel("hello", "Hello", "panel.js")   # → a "Hello" tab
+    ctx.add_setting("greeting", label="Greeting", default="Hello")
+    ctx.add_flag("ready", True)                   # → flags["hello.ready"]
+```
+
+The full, runnable version is in
+[`examples/hello-extension/`](../examples/hello-extension/).
+
+## Discovery
+
+- **Entry points** through `importlib.metadata.entry_points(group=...)`. Any
+  installer that writes package metadata works (pip, uv, a wheel copied
+  into the venv). The entry point's name is the extension's name: lower
+  case, `a-z0-9_-`, at most 32 characters. It becomes the URL segment, the
+  tab id and the settings file name. Two packages claiming the same name:
+  the first by sort order loads, the second is reported as failed.
+- The entry point resolves to a `register(ctx)` function or to a module that
+  has one.
+- **Contract version.** The module (or the function) may set
+  `LIGHTS_API = 1`. The core provides `extensions.API_VERSION`. An extension
+  that asks for a different major version is refused with a clear message
+  rather than half-loaded. Additions that keep old extensions working do not
+  bump it.
+- **When.** Once, at the end of `app.py`'s import, after every core route is
+  declared and before the first request (Flask refuses new blueprints after
+  that). Under gunicorn the worker imports `app.py` after eventlet's
+  monkey-patch, so extensions see the patched world, the same as the core.
+- **Switches.** `LIGHTS_EXTENSIONS=off` loads nothing (safe mode).
+  `LIGHTS_EXTENSIONS_DISABLED=a,b` skips the named ones. Both are read from
+  the environment, so they go in `.env` on the Pi.
+- **Desktop builds.** A frozen (PyInstaller) build must bundle the
+  extension's `*.dist-info` (`--copy-metadata <package>`), or
+  `importlib.metadata` will not see it.
+
+## The contract: `ExtensionContext`
+
+`register(ctx)` only *declares*. The context collects the declarations and
+the loader applies them after `register` returns; if `register` raises,
+nothing it declared is mounted.
+
+| Call | What it does |
+|---|---|
+| `ctx.add_blueprint(bp)` | Mounts a Flask blueprint under `/api/ext/<name>`. All of an extension's blueprints are nested in one parent blueprint, and names are checked before anything is registered, so a clash fails the whole extension before any of its routes exist. |
+| `ctx.add_panel(id, title, script, hint=)` | Adds a tab. `script` is an ES module served by the extension itself, under `/api/ext/<name>/` (a relative path is resolved there; anything else is refused). |
+| `ctx.add_setting(key, label=, type=, default=, help=)` | Declares a setting (`string`, `bool` or `number`). The core stores it and edits it in Settings → Extensions. |
+| `ctx.add_flag(name, value_or_callable)` | A feature flag the UI reads as `flags["<ext>.<name>"]`. A callable is evaluated on each manifest request; if it raises, the flag reads false. |
+| `ctx.add_service(name, target, native=False)` | A background loop, started after the core runtime is up. See [threads](#threads-eventlet-and-the-qlc-loop). |
+| `ctx.settings()` | Current setting values, defaults filled in. |
+| `ctx.call_core(method, path, body)` | An in-process call to the core's own API (`_call_self`, the same path the chat agent uses). **The only way an extension changes the lights.** |
+| `ctx.call_on_hub(fn, ...)` | Hand work from a native thread to the eventlet hub. |
+| `ctx.run_blocking(fn, ...)` | Run a blocking call in eventlet's thread pool and wait for it without freezing other greenlets. |
+| `ctx.data_dir` | `~/.qlcplus/extensions/<name>/`, created on first use (`LIGHTS_EXTENSIONS_DATA_DIR` moves the parent). |
+| `ctx.log` | The server's structlog logger, bound to `extension=<name>`. |
+
+Extensions must not import `app` or use its private names. The context is the
+whole API, and only the context is kept stable across releases.
+
+## What an extension can add
+
+### Routes
+
+Blueprints are mounted at `/api/ext/<name>/...`. Living under `/api/` gives
+them the core's behaviour for free:
+
+- `_require_auth` gates them when `LIGHTS_PASSWORD` is set (401 JSON, or a
+  bearer token for programmatic callers);
+- the JSON 413 handler, CORS, the security headers and gzip apply.
+
+An extension never shadows a core route, because the core owns everything
+outside `/api/ext/`.
+
+### UI panels, through a manifest
+
+`GET /api/extensions` returns the manifest the page reads at start-up:
+
+```json
+{
+  "api_version": 1,
+  "enabled": true,
+  "extensions": [{"name": "hello", "version": "0.1.0", "status": "loaded",
+                  "error": null, "panels": ["ext-hello-hello"],
+                  "settings": [...], "services": [...]}],
+  "panels": [{"id": "ext-hello-hello", "extension": "hello", "title": "Hello",
+              "script": "/api/ext/hello/panel.js", "api": "/api/ext/hello"}],
+  "flags": {"hello.ready": true}
+}
+```
+
+For each panel the page adds a tab button (and a More-sheet entry on phones),
+an empty `<div id="ext-<ext>-<panel>-tab" class="tab-content">`, and the id
+to `VALID_TABS`, so `?tab=` deep links work. The first time the tab opens,
+`switchTab()` runs `import(script)` and calls the module's
+`mount(element, api)`:
+
+```js
+export async function mount(el, api) {
+  const data = await api.fetchJSON('/ping');   // GET /api/ext/hello/ping
+  el.textContent = data.greeting;
+}
+```
+
+`api` carries `extension`, `panel`, `api` (the URL prefix),
+`fetchJSON(path, options)` (prefixed, JSON in and out, throws on HTTP
+errors), `flag(name)` and `settings()`.
+
+Panels use the template's own classes (`tool-panel`, `field-input`,
+`btn-primary`, `result-bar`) and CSS tokens (`var(--ink)`,
+`var(--amber-tungsten)`), so they follow the install's branding. They should
+not restyle anything outside their own element.
+
+Only tabs are a placement today. Panels inside existing tabs (a card in
+Check, a section in Settings) can be added later as a `placement` field
+without changing the contract.
+
+### Settings
+
+Declared settings are stored by the core in
+`~/.qlcplus/extensions/<name>.settings.json` (written atomically) and served
+by `GET/PUT /api/extensions/<name>/settings`. Settings → Extensions renders
+the form, which also lists every installed extension with its version and
+status. Stored values that no longer fit the schema (an extension changed a
+type) fall back to the default instead of failing.
+
+Secrets (API keys, tokens) should not be plain settings: anyone who can open
+the page can read them. Keep them in the extension's `data_dir` or the OS
+keychain, and expose only "configured: yes/no".
+
+### Feature flags
+
+Flags let the UI, and other clients, ask "is this capability on?" without
+knowing anything about the extension. They are read-only from the outside
+and computed by the extension. The core reports them and never changes its
+own behaviour because of them.
+
+### Background services
+
+`ctx.add_service(name, target)` runs `target()` on its own thread once
+`init_runtime()` has started the QLC+ link, restored the show, and started
+audio, MIDI and OSC. A service that returns is `stopped`; one that raises is
+`failed`, with the error in the manifest. Nothing restarts it: a service
+that should run forever loops and handles its own errors.
+
+### MCP tools
+
+The MCP server runs in its own process, so an extension adds tools through a
+second entry point, `lightspi.mcp`, that resolves to `register(mcp, control)`:
+
+```python
+def register(mcp, control):
+    @mcp.tool()
+    def hello_ping() -> dict:
+        """Ask the hello extension for its greeting."""
+        return control.get("/api/ext/hello/ping")
+```
+
+`control` holds the MCP server's helpers (`get`, `post`, `patch`, `delete`,
+`q`), so tools call the extension's own routes over HTTP with the same auth
+as every other tool. `load_mcp_extensions()` runs in `main()`, before the
+server starts; a failure is printed to stderr and skipped. Unlike the Flask
+side this is not all-or-nothing: tools registered before a `register` raised
+stay registered.
+
+The in-app Chat agent's catalog (`mcp_tools.py`, generated from `server.py`)
+does not include extension tools yet. Adding them is a later step: a
+`ctx.add_chat_tool()` that feeds `_build_chat_tools()`.
+
+## Licence and activation checks
+
+**An extension checks its own licence. The core never does.** Any check in
+open code can be deleted by whoever builds it, so a check in the core would
+protect nothing and would put licence logic in the path of the show. The
+extension decides, in its own code:
+
+- in `register()`: register nothing, or register only an "activate" panel;
+- in its routes: answer `403` with a message the panel shows;
+- in a flag: `ctx.add_flag("active", is_activated)`, where `is_activated` is
+  the extension's own check, so its panel can switch between "activate" and
+  the feature.
+
+Rules that follow from it:
+
+- A licence state never changes what the core does. In particular it never
+  stops DMX output, never hides core features and never blocks start-up.
+- A licence check that fails (no network, a corrupt file) is the extension's
+  error to handle. If it raises out of `register`, the extension is marked
+  failed and the core carries on.
+- Licence-checking code lives in the extension package. Nothing in
+  `control-server/` implements or imports it.
+
+## Failure handling
+
+A broken extension must never stop the core or the lights.
+
+| Where it breaks | What happens |
+|---|---|
+| Import fails (missing dependency, syntax error, `sys.exit()`) | Status `failed`, `"import failed: ..."`, logged. The core loads on. |
+| Wrong `LIGHTS_API` | Status `failed` with both versions named. Nothing of it runs. |
+| `register()` raises | Status `failed`. Nothing it declared is mounted. |
+| `register()` is slow | It blocks start-up, so it must only declare. Over 1 s is logged as `extension_register_slow`. Do I/O in a service. |
+| Invalid declaration (bad panel id, a script outside its prefix, a bad setting type) | `ExtensionError` inside `register()`, so the extension fails as above. |
+| Blueprint clash when mounting | Status `failed`, none of its routes exist. |
+| A route raises | Flask returns 500 for that request only. |
+| A flag callable raises | That flag reads false. |
+| A service raises | Status `failed`, error logged through the hub. Not restarted. |
+| A panel's script fails to import or `mount()` throws | The error shows inside that tab only. Other tabs are untouched. |
+| It hangs the process anyway (an endless CPU loop on the hub) | Not preventable in-process. `LIGHTS_EXTENSIONS=off` or `LIGHTS_EXTENSIONS_DISABLED=<name>` in `.env`, then `sudo systemctl restart lighting-control`. QLC+ keeps the last look throughout. |
+
+Services start last in `init_runtime()`, so an extension can never delay the
+QLC+ link, the boot look restore or the show-resume state. The
+`/healthz` and `/api/status` payloads ignore extensions, so a failed
+extension never turns the systemd watchdog or the pre-show check red.
+
+## Threads, eventlet and the QLC+ loop
+
+These are the core's own rules (see the bridge note above `_qlc_loop` in
+`app.py`), restated for code the core does not control:
+
+1. **Never talk to QLC+ directly.** No WebSocket to port 9999, no HTTP to
+   QLC+, no `_qlc_*` names. Use `ctx.call_core()` and the documented API
+   (`/api/action`, `/api/channel_values`, `/api/scenes/<id>/activate`, ...).
+   The Flask process stays the single writer.
+2. **Never run code on the QLC+ loop thread** and never schedule work on its
+   asyncio loop.
+3. **Default services are green threads.** Under eventlet they share one OS
+   thread with every request. They may block only on things eventlet
+   patches: `time.sleep`, sockets, `requests`/`httpx` over patched sockets.
+   CPU work, C libraries that block (serial, USB, audio, some database
+   drivers) and long loops without a sleep freeze every request and every
+   cue. Wrap those in `ctx.run_blocking(fn, ...)`, which uses
+   `eventlet.tpool`.
+4. **Native services (`native=True`) are real OS threads.** They must not
+   touch green primitives: `threading.Lock`/`Queue` created after the patch,
+   the logger, the SSE event bus, Flask, or `ctx.call_core`. Hand results to
+   the hub with `ctx.call_on_hub(fn, ...)`, which is fire-and-forget. This is
+   the class of bug that froze production in November 2026 (PR #117).
+5. **Routes run on the hub,** like every core route: the same rules as
+   green services.
+6. **Test under a real patch.** `tests/_eventlet_stress.py` shows how. A
+   service that blocks the hub shows up as stalled QLC+ calls and in
+   `/api/diagnostics/response_times`.
+
+In the planned threading run mode (DESKTOP_APP_OPTIONS.md, Phase 2)
+`call_on_hub` and `run_blocking` become direct calls, and extensions that
+followed these rules need no change.
+
+## Running with no extensions
+
+A stock install has nothing installed, and that is also the default for
+every developer and every test run:
+
+- `GET /api/extensions` returns `{"enabled": true, "extensions": [],
+  "panels": [], "flags": {}}`.
+- The page adds no tab, no More-sheet entry and no Settings panel; it looks
+  exactly as it did before extensions existed.
+- No extra thread starts, no file is written.
+- The core never branches on whether an extension is installed. A feature in
+  this repo works the same with or without extensions, and no core feature
+  moves into an extension through this mechanism.
+
+`control-server/tests/conftest.py` sets `LIGHTS_EXTENSIONS=off` so a package
+installed in a developer's venv cannot change the test suite.
+
+## Relationship to the host layer
+
+The host layer and extensions answer different questions and stay separate:
+
+| | Host layer (`host.py`) | Extensions |
+|---|---|---|
+| Question | *Where* is the server running? | *What else* does this install do? |
+| How many | Exactly one, chosen at start-up | Zero or more |
+| Lives in | The core (this repo) | Separately installed packages |
+| Examples | Restart QLC+, system health, logs, data and fixture dirs | Extra routes, tabs, settings, services, MCP tools |
+
+- Extensions don't implement or replace hosts. If a desktop shell needs a
+  different "restart QLC+", that is a host implementation in the core.
+- When the host layer lands, the context gains `ctx.host` (the capability
+  flags `/api/status` will report), so an extension can register only where
+  it makes sense, for example a service that needs `systemctl` only on the
+  Pi host. That is an addition, so `LIGHTS_API` stays 1.
+- `ctx.data_dir` follows the host's data dir when the host layer moves it
+  off `~/.qlcplus`.
+- Both are resolved before the first request: the host first, then
+  extensions, so `register()` can read `ctx.host`.
+
+## Security
+
+An extension runs in-process with the server's full rights: installing one
+means trusting its author as much as this repo's. The core does not sandbox
+it. What the core does guarantee:
+
+- extension routes sit behind the same password gate as core routes;
+- panel scripts load only from the extension's own same-origin prefix, never
+  from a remote URL;
+- settings and the manifest never carry secrets unless an extension puts
+  them there (see [Settings](#settings)).
+
+## Not in the prototype
+
+- Panels inside existing tabs (`placement`), and a Show-mode (`/show`) hook.
+- Extension tools in the in-app Chat agent (`ctx.add_chat_tool`).
+- `ctx.host` (waits for the host layer).
+- Subscribing to the SSE event bus (`ctx.on_event`). Today an extension can
+  poll the core API or open `/api/events` like the browser does.
+- Restarting failed services, and reloading extensions without a restart.
+- `deploy.sh` support: extensions are installed on the Pi by hand, into
+  `~/control-server-venv` (and `~/mcp-server-venv` if they add MCP tools),
+  then `sudo systemctl restart lighting-control lighting-mcp`. The
+  control server and the MCP server run from separate venvs, which is why
+  the two sides are separate entry-point groups.
+
+## Alternatives considered
+
+- **A plugins folder scanned for `.py` files.** No dependency management, no
+  versions, and it mixes extension files with ours. Entry points are the
+  standard Python answer and cost nothing.
+- **Extensions as separate processes behind a reverse proxy.** Strong
+  isolation, but every extension would reimplement auth, need its own
+  service unit and port, and still need a manifest for the UI. Worth
+  revisiting only if in-process failures become a real problem.
+- **An `if extension_installed(...)` check in core features.** Rejected: it
+  ties the core to specific extensions and lets an extension's absence change
+  core behaviour.
+- **Iframes for panels.** Strong isolation, but they lose the template's
+  tokens and branding and need their own auth handling. An ES module mounted
+  into a div is simpler and fits the no-build UI.

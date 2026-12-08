@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lightspi-hello-extension"
+version = "0.1.0"
+description = "A minimal Lights Pi extension: one route, one UI panel, one setting, one MCP tool."
+requires-python = ">=3.11"
+license = "AGPL-3.0-or-later"
+# Flask comes from the control server's own environment; don't pin it here.
+dependencies = []
+
+# The control server loads this (docs/EXTENSIONS.md#discovery).
+[project.entry-points."lightspi.extensions"]
+hello = "lightspi_hello:register"
+
+# The MCP server loads this, in its own venv.
+[project.entry-points."lightspi.mcp"]
+hello = "lightspi_hello.mcp:register"
+
+[tool.setuptools]
+packages = ["lightspi_hello"]
+
+[tool.setuptools.package-data]
+lightspi_hello = ["static/*.js"]

@@ -1786,11 +1786,65 @@ class _BearerAuthMiddleware:
 
 
 # ---------------------------------------------------------------------------
+# Extensions (docs/EXTENSIONS.md)
+# ---------------------------------------------------------------------------
+# Installed packages add tools through a `lightspi.mcp` entry point that
+# resolves to register(mcp, control). `control` carries the helpers above, so
+# their tools reach the control server (and the extension's own routes under
+# /api/ext/<name>) over HTTP with the same auth. This process has its own
+# venv, so it can't import control-server/extensions.py; the switches below
+# match it (LIGHTS_EXTENSIONS=off, LIGHTS_EXTENSIONS_DISABLED=a,b).
+
+MCP_EXTENSION_GROUP = "lightspi.mcp"
+_EXTENSIONS_OFF = frozenset({"0", "off", "false", "no", "none"})
+
+
+def load_mcp_extensions(entry_points=None, env=None, server: FastMCP | None = None) -> list[dict[str, Any]]:
+    """Let each installed extension register its tools. One that fails is
+    reported on stderr and skipped; it never stops the server. Tools it
+    registered before failing stay registered."""
+    import importlib.metadata
+    from types import SimpleNamespace
+
+    env = os.environ if env is None else env
+    server = mcp if server is None else server
+    if (env.get("LIGHTS_EXTENSIONS") or "").strip().lower() in _EXTENSIONS_OFF:
+        return []
+    disabled = {n.strip().lower() for n in (env.get("LIGHTS_EXTENSIONS_DISABLED") or "").split(",") if n.strip()}
+    if entry_points is None:
+        try:
+            entry_points = importlib.metadata.entry_points(group=MCP_EXTENSION_GROUP)
+        except Exception:
+            entry_points = []
+    control = SimpleNamespace(get=_get, post=_post, patch=_patch, delete=_delete, q=_q)
+    results: list[dict[str, Any]] = []
+    for ep in sorted(entry_points, key=lambda e: str(e.name)):
+        name = str(ep.name).strip().lower()
+        if name in disabled:
+            results.append({"name": name, "status": "disabled"})
+            continue
+        try:
+            register = ep.load()
+            register(server, control)
+        except KeyboardInterrupt:
+            raise
+        except BaseException as e:
+            error = f"{type(e).__name__}: {e}"
+            print(f"[mcp] extension {name} failed, skipped: {error}", file=sys.stderr)
+            results.append({"name": name, "status": "failed", "error": error})
+            continue
+        print(f"[mcp] extension {name} loaded", file=sys.stderr)
+        results.append({"name": name, "status": "loaded"})
+    return results
+
+
+# ---------------------------------------------------------------------------
 # Entrypoint
 # ---------------------------------------------------------------------------
 
 def main() -> None:
     print(f"[mcp] backend: {CONTROL_URL}", file=sys.stderr)
+    load_mcp_extensions()
     print(f"[mcp] listening: http://{MCP_HOST or '*'}:{MCP_PORT}{MCP_PATH}", file=sys.stderr)
 
     if MCP_BEARER_TOKEN:

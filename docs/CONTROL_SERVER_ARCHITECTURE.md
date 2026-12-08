@@ -350,6 +350,9 @@ on the SlimPAR Pro W when asked for "soft warm light".
 | GET/DELETE | `/api/snapshots/<file>` | Download / delete a snapshot |
 | POST | `/api/snapshots/<file>/restore` | Replace the whole show (`{"confirm": true}`); saves the current show first |
 | GET/POST | `/api/show/resume` | After a restart: what was interrupted / resume it (`{"dismiss": true}` forgets it) |
+| GET | `/api/extensions` | Installed extensions, their UI panels and feature flags (empty with none installed). See [EXTENSIONS.md](EXTENSIONS.md) |
+| GET/PUT | `/api/extensions/<name>/settings` | An extension's declared settings and values / save some (`~/.qlcplus/extensions/<name>.settings.json`) |
+| any | `/api/ext/<name>/...` | Routes an installed extension adds |
 | POST | `/api/chat` | Agentic chat — server-side tool-use loop over Anthropic/OpenAI with access to 62 tools |
 
 ### `/api/chat` — agentic conversation

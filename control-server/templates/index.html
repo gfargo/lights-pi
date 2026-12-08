@@ -564,6 +564,9 @@
         .sw-group { padding: 0.5rem 0.75rem 0.2rem; font-size: var(--fs-meta); color: var(--paper-50); }
         .form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.75rem; }
         input[type="checkbox"] { accent-color: var(--amber-tungsten); width: 18px; height: 18px; }
+        .ext-settings { padding: 0.6rem 0; border-top: 1px solid var(--rule); }
+        .tool-header + .ext-settings { border-top: 0; }
+        .ext-settings > .field-label { margin-top: 0; }
         .check-row {
             display: flex; align-items: center; gap: 0.6rem; min-height: 40px;
             font-size: var(--fs-small); color: var(--paper-80);
@@ -4104,6 +4107,7 @@
             else if (tabName === 'diag')  { swLiveRefresh(0); loadPreshow(); loadSnapshots(); loadSystemInfo(); loadResponseTimes(0); loadIntegrity(); loadSystemChecks(); loadVersion(); loadRfSettings(); }
             else if (tabName === 'settings') { loadWorkspaces(); loadOscStatus(); loadRfSettings(); loadChatToolSettings(); loadAiModels(); }
             else if (tabName === 'chat')  { renderChatHistory(); loadConversations(); loadChatToolsBadge(); }
+            else if (tabName.startsWith('ext-')) mountExtensionPanel(tabName);
             if (tabName === 'settings') startOscPolling(); else stopOscPolling();
             if (typeof syncSubnav === 'function') requestAnimationFrame(syncSubnav);
 
@@ -4254,6 +4258,179 @@
                 viewUrlSync('replace', { force: true });
             }
             return ok;
+        }
+
+        /* ── Extensions (docs/EXTENSIONS.md) ──
+           GET /api/extensions lists installed extensions. Each panel becomes
+           a tab (and a More-sheet entry) whose content an ES module served by
+           the extension mounts the first time the tab opens. Settings gains an
+           Extensions panel. With none installed this adds nothing to the page.
+           A panel that fails to load shows its error inside its own tab. */
+        const extState = { manifest: null, mounted: new Set() };
+
+        async function loadExtensions() {
+            try {
+                const r = await fetch('/api/extensions');
+                if (!r.ok) return;
+                extState.manifest = await r.json();
+            } catch (e) { return; }
+            const m = extState.manifest;
+            if (!Array.isArray(m.extensions) || !m.extensions.length) return;
+            (m.panels || []).forEach(addExtensionTab);
+            renderExtensionSettings();
+            // A ?tab= deep link to an extension tab came before the tab existed.
+            try {
+                const want = ViewUrl.parse(location.search, VALID_TABS);
+                if (want.tab && want.tab.startsWith('ext-') && want.tab !== currentTab) switchTab(want.tab);
+            } catch (e) { /* malformed URL — leave it */ }
+        }
+
+        function extEl(tag, className, text) {
+            const el = document.createElement(tag);
+            if (className) el.className = className;
+            if (text != null) el.textContent = text;
+            return el;
+        }
+
+        function addExtensionTab(p) {
+            if (!/^ext-[a-z0-9_-]+$/.test(p.id || '') || document.getElementById(p.id + '-tab')) return;
+            VALID_TABS.push(p.id);
+            const tabs = document.querySelector('.tabs');
+            const btn = extEl('button', 'tab tab-secondary');
+            btn.setAttribute('role', 'tab');
+            btn.setAttribute('aria-selected', 'false');
+            btn.setAttribute('onclick', `switchTab('${p.id}', this)`);  // switchTab() finds tabs by this
+            btn.appendChild(extEl('span', '', p.title));
+            tabs.insertBefore(btn, document.getElementById('tabMoreBtn'));
+
+            const sheet = document.getElementById('moreSheet');
+            const item = extEl('button', 'more-item');
+            item.dataset.tab = p.id;
+            item.addEventListener('click', () => switchTab(p.id));
+            const text = extEl('span', 'more-item-text');
+            text.append(extEl('span', '', p.title), extEl('span', 'more-item-hint', p.hint || 'Extension'));
+            const chev = extEl('span', 'more-item-chev', '›');
+            chev.setAttribute('aria-hidden', 'true');
+            item.append(text, chev);
+            sheet.insertBefore(item, sheet.lastElementChild);  // above "Fixture groups"
+
+            const content = extEl('div', 'tab-content');
+            content.id = p.id + '-tab';
+            content.append(extEl('div', 'section-title', p.title), extEl('div', 'ext-panel-body'));
+            document.getElementById('settings-tab').after(content);
+        }
+
+        function extensionPanelApi(p) {
+            return {
+                extension: p.extension,
+                panel: p.id,
+                api: p.api,
+                async fetchJSON(path, options = {}) {
+                    const r = await fetch(p.api + path, {
+                        ...options,
+                        headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+                    });
+                    const body = await r.json().catch(() => ({}));
+                    if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);
+                    return body;
+                },
+                flag: name => !!((extState.manifest || {}).flags || {})[`${p.extension}.${name}`],
+                settings: () => fetch(`/api/extensions/${encodeURIComponent(p.extension)}/settings`)
+                    .then(r => r.json()).then(b => b.values || {}),
+            };
+        }
+
+        async function mountExtensionPanel(tabId) {
+            if (extState.mounted.has(tabId)) return;
+            const p = ((extState.manifest || {}).panels || []).find(x => x.id === tabId);
+            const body = document.querySelector(`#${tabId}-tab .ext-panel-body`);
+            if (!p || !body) return;
+            extState.mounted.add(tabId);
+            try {
+                const mod = await import(p.script);
+                if (typeof mod.mount !== 'function') throw new Error('its script has no mount() export');
+                await mod.mount(body, extensionPanelApi(p));
+            } catch (e) {
+                const bar = extEl('div', 'result-bar err', `This panel could not load: ${e.message || e}. Reload the page to try again.`);
+                body.replaceChildren(bar);
+            }
+        }
+
+        function renderExtensionSettings() {
+            const m = extState.manifest;
+            const grid = document.querySelector('#settings-tab > .panel-grid');
+            if (!grid || document.getElementById('extensionsPanel')) return;
+            const panel = extEl('div', 'tool-panel span-2');
+            panel.id = 'extensionsPanel';
+            panel.dataset.eyebrow = 'Installed packages';
+            const head = extEl('div', 'tool-header');
+            head.append(extEl('span', 'tool-title', 'Extensions'),
+                        extEl('span', 'tool-value', `${m.extensions.length} installed`));
+            panel.appendChild(head);
+            m.extensions.forEach(x => panel.appendChild(extensionSettingsBlock(x)));
+            grid.appendChild(panel);
+            const nav = document.querySelector('#settings-tab > .subnav');
+            if (nav) {
+                const chip = extEl('button', 'subnav-chip', 'Extensions');
+                chip.type = 'button';
+                chip.dataset.target = panel.id;
+                nav.appendChild(chip);
+            }
+        }
+
+        function extensionSettingsBlock(x) {
+            const block = extEl('div', 'ext-settings');
+            const label = x.version ? `${x.name} ${x.version}` : x.name;
+            block.appendChild(extEl('div', 'field-label', `${label} · ${x.status}`));
+            if (x.error) block.appendChild(extEl('div', 'result-bar err', x.error));
+            if (x.status !== 'loaded' || !x.settings.length) return block;
+            const inputs = {};
+            x.settings.forEach(s => {
+                const row = extEl('label', s.type === 'bool' ? 'check-row' : 'field-label');
+                const input = document.createElement('input');
+                if (s.type === 'bool') {
+                    input.type = 'checkbox';
+                    row.append(input, document.createTextNode(' ' + s.label));
+                } else {
+                    input.type = s.type === 'number' ? 'number' : 'text';
+                    input.className = 'field-input';
+                    row.append(document.createTextNode(s.label), input);
+                }
+                inputs[s.key] = { input, type: s.type };
+                block.appendChild(row);
+                if (s.help) block.appendChild(extEl('p', 'hint', s.help));
+            });
+            const result = extEl('div', 'result-bar');
+            const save = extEl('button', 'btn-primary btn-tiny', 'Save');
+            const actions = extEl('div', 'tool-actions');
+            actions.appendChild(save);
+            block.append(actions, result);
+            const url = `/api/extensions/${encodeURIComponent(x.name)}/settings`;
+            const show = values => Object.entries(inputs).forEach(([k, f]) => {
+                if (f.type === 'bool') f.input.checked = !!values[k];
+                else f.input.value = values[k] ?? '';
+            });
+            fetch(url).then(r => r.json()).then(b => show(b.values || {})).catch(() => {});
+            save.addEventListener('click', async () => {
+                const update = {};
+                Object.entries(inputs).forEach(([k, f]) => {
+                    update[k] = f.type === 'bool' ? f.input.checked
+                        : f.type === 'number' ? Number(f.input.value) : f.input.value;
+                });
+                try {
+                    const r = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                                                 body: JSON.stringify(update) });
+                    const b = await r.json().catch(() => ({}));
+                    if (!r.ok) throw new Error(b.error || `HTTP ${r.status}`);
+                    show(b.values || {});
+                    result.className = 'result-bar ok';
+                    result.textContent = 'Saved.';
+                } catch (e) {
+                    result.className = 'result-bar err';
+                    result.textContent = `Not saved: ${e.message}`;
+                }
+            });
+            return block;
         }
 
         /* ── Jump links (Check, Settings) ──
@@ -15338,6 +15515,9 @@
                 (want.sub ? viewOpenFromUrl(want.sub, 'replace') : Promise.resolve())
                     .then(() => { if (want.look) viewOpenLookFromUrl(want.look, 'replace'); });
             } catch (e) { /* malformed URL — leave default */ }
+
+            // Extension tabs and settings (docs/EXTENSIONS.md); nothing when none are installed.
+            loadExtensions();
         })();
     </script>
 </body>
