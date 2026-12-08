@@ -91,6 +91,10 @@ import waveform
 from audio_engine import _engine as _audio_engine
 from audio_engine import bpm_to_interval_ms, device_label, input_device_present, parse_audio_settings
 from event_bus import EventBus, format_sse, parse_filter
+from host import USB_SYSFS_ROOT, Host, MockHost, PiHost, choose_host
+from host import parse_systemd_load_state as _parse_systemd_load_state  # noqa: F401  (tests)
+from host import parse_systemd_property as _parse_systemd_show_property  # noqa: F401  (tests)
+from host import systemd_unit_state as _systemd_unit_state  # noqa: F401  (tests)
 from osc_backend import (
     FEEDBACK_MODES,
     OscConfig,
@@ -723,6 +727,19 @@ def _is_local():
 
 
 IS_LOCAL = _is_local()
+
+
+def _make_host() -> Host:
+    """The machine we're on: every machine-specific operation goes through
+    this object (host.py)."""
+    if choose_host(os.environ, MOCK_DMX) == "mock":
+        return MockHost()
+    # Late-bound, so swapping IS_LOCAL or execute_command (tests) reaches it.
+    return PiHost(lambda command: execute_command(command), is_local=lambda: IS_LOCAL,
+                  lightsctl=LIGHTSCTL, service_name=SERVICE_NAME)
+
+
+HOST = _make_host()
 
 # ---------------------------------------------------------------------------
 # QLC+ WebSocket — single persistent connection on a background event loop
@@ -1723,8 +1740,8 @@ def _bust_scene_swatch_cache() -> None:
 
 
 def _restart_qlc() -> dict:
-    """Restart the qlcplus-web.service; only works when IS_LOCAL."""
-    if not IS_LOCAL:
+    """Restart QLC+, on a host that can."""
+    if not HOST.can("qlc_restart"):
         return {"success": False, "error": "not local — restart manually"}
     # QLC+ reads the even-master marks when it loads the workspace, so put
     # them in first (a switched or restored workspace may not have them).
@@ -1732,7 +1749,7 @@ def _restart_qlc() -> dict:
         _ensure_even_master()
     except Exception as e:
         print(f"even-master marks skipped: {type(e).__name__}: {e}")
-    result = execute_command("sudo systemctl restart qlcplus-web.service")
+    result = HOST.restart_qlc()
     if result.get("success"):
         _gm_file_update(even_pending_qlc_start=None)
     return result
@@ -1988,13 +2005,6 @@ BOOT_RESTORE_MAX_UPTIME_S = 600
 LAST_LOOK_SAVE_INTERVAL_S = 10
 
 
-def _proc_uptime_seconds() -> float | None:
-    try:
-        return float(Path("/proc/uptime").read_text().split()[0])
-    except Exception:
-        return None
-
-
 def _atomic_write_text(path, text: str) -> None:
     """Write *text* to *path* so a power cut leaves the old file or the new
     one, never half of one (#168): temp file in the same directory, fsync,
@@ -2098,25 +2108,10 @@ def _request_output_resend() -> None:
     _output_resend_gen += 1
 
 
-def _parse_systemd_show_property(output: str, key: str) -> str:
-    """Extract `key=value` from `systemctl show -p <key>` output. Pure."""
-    prefix = f"{key}="
-    for line in (output or "").splitlines():
-        line = line.strip()
-        if line.startswith(prefix):
-            return line[len(prefix):].strip()
-    return ""
-
-
 def _qlc_service_started_at() -> str:
-    """Monotonic start stamp of qlcplus-web — changes iff the service
-    (re)started. Empty string when unavailable."""
-    result = execute_command(
-        "systemctl show -p ActiveEnterTimestampMonotonic qlcplus-web.service"
-    )
-    return _parse_systemd_show_property(
-        result.get("output", ""), "ActiveEnterTimestampMonotonic"
-    )
+    """Start stamp of QLC+ — changes iff it (re)started. Empty string when
+    unavailable."""
+    return HOST.qlc_started_at()
 
 
 WRITE_FAIL_REMIND_S = 30
@@ -2266,7 +2261,7 @@ def _boot_restore_last_look():
         return
     deadline = time.time() + 180
     while time.time() < deadline:
-        uptime_s = _proc_uptime_seconds()
+        uptime_s = HOST.uptime_s()
         if uptime_s is not None and uptime_s > BOOT_RESTORE_MAX_UPTIME_S:
             print(f"boot-restore: uptime {int(uptime_s)}s > {BOOT_RESTORE_MAX_UPTIME_S}s — "
                   "service restart, not a boot; skipping")
@@ -3751,10 +3746,10 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
     *from_cue_list* is set when a running cue list fires the cue: fades then
     don't block, and a blackout cue doesn't pause the list that fired it.
 
-    When running locally on the Pi (IS_LOCAL=True), generated scenes are
-    rendered to a temporary XML file and applied immediately through QLC+
-    WebSocket channel updates. The workspace is not modified for runtime
-    commands.
+    When QLC+'s files are on this machine (HOST.is_local), generated scenes
+    are rendered to a temporary XML file and applied immediately through
+    QLC+ WebSocket channel updates. The workspace is not modified for
+    runtime commands.
 
     If target_groups is a non-empty list, the action is applied to each named
     group in sequence using group-scene / group-template instead of the
@@ -3767,7 +3762,7 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
         safe_desc = description.replace("'", "'\\''")
         if group_name:
             safe_group = group_name.replace("'", "'\\''")
-            if IS_LOCAL and WORKSPACE_PATH.exists():
+            if HOST.is_local and WORKSPACE_PATH.exists():
                 return (
                     f"{LIGHTSCTL} group-scene '{safe_group}' '{safe_desc}'"
                     f" --workspace '{WORKSPACE_PATH}'"
@@ -3776,7 +3771,7 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
             else:
                 return f"{LIGHTSCTL} group-scene '{safe_group}' '{safe_desc}' --add-to-workspace"
         else:
-            if IS_LOCAL and WORKSPACE_PATH.exists():
+            if HOST.is_local and WORKSPACE_PATH.exists():
                 return (
                     f"{LIGHTSCTL} generate-scene '{safe_desc}'"
                     f" --workspace '{WORKSPACE_PATH}'"
@@ -3796,11 +3791,11 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
     live = params.get("apply", True) not in (False, "false", "0", 0, "no")
 
     def _generate_and_apply_live(cmd, scene_file, keep_ids=None):
-        if not live and not (IS_LOCAL and WORKSPACE_PATH.exists()):
+        if not live and not (HOST.is_local and WORKSPACE_PATH.exists()):
             return {"success": False, "output": "",
                     "error": "Generating without applying needs the control server running on the Pi."}
         result = execute_command(cmd)
-        if not IS_LOCAL or not WORKSPACE_PATH.exists():
+        if not HOST.is_local or not WORKSPACE_PATH.exists():
             return result
         if not result["success"]:
             scene_file.unlink(missing_ok=True)
@@ -3830,7 +3825,7 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
     _names, _picked = _split_targets(target_groups)
 
     def _generate_for_picked(whole_rig_cmd):
-        if not IS_LOCAL or not WORKSPACE_PATH.exists():
+        if not HOST.is_local or not WORKSPACE_PATH.exists():
             return {"success": False, "output": "",
                     "error": "Targeting single fixtures needs the control server running on the Pi."}
         scene_file = _temp_scene_file()
@@ -3861,7 +3856,7 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
             for gname in groups:
                 safe_name = gname.replace("'", "'\\''")
                 scene_file = _temp_scene_file()
-                if IS_LOCAL and WORKSPACE_PATH.exists():
+                if HOST.is_local and WORKSPACE_PATH.exists():
                     cmd = (f"{LIGHTSCTL} group-template '{safe_name}' {template}"
                            f" --workspace '{WORKSPACE_PATH}'"
                            f" --output '{scene_file}'")
@@ -3872,7 +3867,7 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
                 if not result["success"]:
                     return result
             return {"success": True, "output": combined_output.strip(), "error": ""}
-        elif IS_LOCAL and WORKSPACE_PATH.exists():
+        elif HOST.is_local and WORKSPACE_PATH.exists():
             scene_file = _temp_scene_file()
             cmd = (f"{LIGHTSCTL} generate-from-template {template}"
                    f" --workspace '{WORKSPACE_PATH}'"
@@ -4269,7 +4264,7 @@ def handle_command():
                 "interpret_ms": interpret_ms,
                 "provider": AI_PROVIDER,
                 "model": AI_MODEL,
-                "is_local": IS_LOCAL,
+                "is_local": HOST.is_local,
             }
         }), 400
 
@@ -4292,7 +4287,7 @@ def handle_command():
             "total_ms": interpret_ms + execute_ms,
             "provider": AI_PROVIDER,
             "model": AI_MODEL,
-            "is_local": IS_LOCAL,
+            "is_local": HOST.is_local,
         }
     })
 
@@ -4342,7 +4337,7 @@ def handle_action():
         **{k: result[k] for k in ("scenes", "values", "applied") if k in result},
         "debug": {
             "execute_ms": execute_ms,
-            "is_local": IS_LOCAL,
+            "is_local": HOST.is_local,
         }
     })
 
@@ -4356,7 +4351,7 @@ def _dmx_device_readable(dev):
 
 # USB vendor:product of the FTDI FT232 inside the ENTTEC DMX USB Pro.
 DMX_USB_IDS = (("0403", "6001"),)
-_USB_SYSFS_ROOT = "/sys/bus/usb/devices"
+_USB_SYSFS_ROOT = USB_SYSFS_ROOT
 
 
 def _find_usb_device_sysfs(sysfs_root=_USB_SYSFS_ROOT, ids=DMX_USB_IDS):
@@ -4423,8 +4418,6 @@ def _healthz_status(
     WebSocket on a wedged loop still looks "connected", so this is what
     actually shows the bridge has stopped working.
     """
-    import glob as _glob
-
     if qlc_ws is _HEALTHZ_UNSET:
         qlc_ws = _qlc_ws
     # None (not the sentinel) means "read live": tests reload app.py, which
@@ -4454,7 +4447,7 @@ def _healthz_status(
         devices = (
             dmx_device_glob
             if dmx_device_glob is not None
-            else _glob.glob("/dev/ttyUSB*") + _glob.glob("/dev/ttyACM*")
+            else HOST.dmx_tty_devices()
         )
         if devices:
             dev = devices[0]
@@ -4465,7 +4458,7 @@ def _healthz_status(
         # No tty node is normal while QLC+ holds the FT232 via libftdi;
         # fall back to "is the ENTTEC enumerated on USB?".
         try:
-            usb_id = _find_usb_device_sysfs(usb_sysfs_root or _USB_SYSFS_ROOT)
+            usb_id = _find_usb_device_sysfs(usb_sysfs_root or HOST.usb_sysfs_root)
             if usb_id:
                 dmx_device = f"usb:{usb_id}"
         except Exception:
@@ -4629,16 +4622,7 @@ def get_status():
     qlc_running = False
     qlc_detail = "unknown"
     try:
-        if IS_LOCAL:
-            # Running on the Pi — check systemd directly, no SSH
-            result = execute_command(f"systemctl is-active {SERVICE_NAME}")
-            qlc_running = result["success"] and "active" in result.get("output", "").strip()
-            qlc_detail = result.get("output", "").strip() if result["success"] else "stopped"
-        else:
-            # Remote workstation — SSH via lightsctl
-            result = execute_command(f"{LIGHTSCTL} status")
-            qlc_running = result["success"] and "running" in result.get("output", "").lower()
-            qlc_detail = "running" if qlc_running else "stopped / unreachable"
+        qlc_running, qlc_detail = HOST.qlc_status()
     except Exception:
         qlc_detail = "check failed"
 
@@ -4669,7 +4653,10 @@ def get_status():
         # New rich status
         "ok": overall_ok,
         "services": services,
-        "is_local": IS_LOCAL,
+        "is_local": HOST.is_local,
+        "host": HOST.name,
+        "capabilities": HOST.capabilities(),
+        "log_sources": list(HOST.log_sources) if HOST.can("logs") else [],
         "active_workspace": _active_workspace_name(),
         "workspace_count": len(_list_workspace_files()),
     })
@@ -5035,7 +5022,7 @@ def apply_group_template(group_name):
         scene_file = tempfile.NamedTemporaryFile(prefix="qlc-group-template-", suffix=".xml", delete=False)
         scene_path = Path(scene_file.name)
         scene_file.close()
-        if IS_LOCAL and WORKSPACE_PATH.exists():
+        if HOST.is_local and WORKSPACE_PATH.exists():
             cmd = (f"{LIGHTSCTL} group-template '{safe_name}' {template}"
                    f" --workspace '{WORKSPACE_PATH}'"
                    f" --output '{scene_path}'")
@@ -5045,7 +5032,7 @@ def apply_group_template(group_name):
         result = execute_command(cmd)
 
         # If local, apply the generated template scene immediately with no QLC+ restart.
-        if IS_LOCAL and WORKSPACE_PATH.exists() and result["success"]:
+        if HOST.is_local and WORKSPACE_PATH.exists() and result["success"]:
             if scene_path.exists() and scene_path.read_text().strip():
                 apply_result = apply_scene_xml_live(scene_path.read_text())
                 result["success"] = apply_result["success"]
@@ -5559,7 +5546,7 @@ def create_workspace():
 
     Body: { "name": "venue-a", "copy_from": "studio" }
     """
-    if not IS_LOCAL:
+    if not HOST.is_local:
         return jsonify({"success": False, "error": "workspace ops require local mode"}), 503
 
     data = request.get_json(silent=True) or {}
@@ -5626,7 +5613,7 @@ def load_workspace(name):
     Copies <name>.qxw → default.qxw and autostart.qxw, updates the pointer
     file, busts the scene swatch cache, then attempts a QLC+ service restart.
     """
-    if not IS_LOCAL:
+    if not HOST.is_local:
         return jsonify({"success": False, "error": "workspace ops require local mode"}), 503
 
     if not name.endswith(".qxw"):
@@ -5674,7 +5661,7 @@ def load_workspace(name):
 @app.route("/api/workspaces/<name>", methods=["DELETE"])
 def delete_workspace(name):
     """Delete a named workspace. Refuses to delete the active workspace."""
-    if not IS_LOCAL:
+    if not HOST.is_local:
         return jsonify({"success": False, "error": "workspace ops require local mode"}), 503
 
     if not name.endswith(".qxw"):
@@ -5717,7 +5704,7 @@ def import_workspace():
     Multipart form: file field 'workspace', optional 'name' field (derived
     from filename when absent).
     """
-    if not IS_LOCAL:
+    if not HOST.is_local:
         return jsonify({"success": False, "error": "workspace ops require local mode"}), 503
 
     if "workspace" not in request.files:
@@ -6610,7 +6597,7 @@ def _even_master_pending() -> bool:
     """True while QLC+ is still running the workspace it loaded before the
     marks went in (it reads them on its next start)."""
     stamp = _gm_file_read().get("even_pending_qlc_start")
-    if not stamp or MOCK_DMX or not IS_LOCAL:
+    if not stamp or MOCK_DMX or not HOST.can("qlc_restart"):
         return False
     now = time.time()
     if now - _even_pending_cache["at"] < 10:
@@ -6629,7 +6616,7 @@ def _mark_even_master_at_startup() -> None:
     except Exception as e:
         print(f"even-master marks skipped: {type(e).__name__}: {e}")
         return
-    if changed and IS_LOCAL and not MOCK_DMX:
+    if changed and HOST.can("qlc_restart") and not MOCK_DMX:
         stamp = _qlc_service_started_at()
         if stamp:
             _gm_file_update(even_pending_qlc_start=stamp)
@@ -6657,7 +6644,7 @@ def apply_even_grand_master():
     """Restart QLC+ so it loads the even-master marks. The look comes back
     on its own after the restart (see _restore_after_qlc_restart)."""
     changed = _ensure_even_master()
-    if MOCK_DMX or not IS_LOCAL:
+    if MOCK_DMX or not HOST.can("qlc_restart"):
         return jsonify({"success": True, "marked": changed, "restarted": False})
     result = _restart_qlc()
     _even_pending_cache.update(at=0.0)
@@ -6950,76 +6937,21 @@ def diagnostics_test_dmx():
 # get_logs — read systemd journals (allowlisted services only)
 # ----------------------------------------------------------------------------
 
-LOG_ALLOWED_SERVICES = {
-    "qlcplus-web": "qlcplus-web.service",
-    "lighting-control": "lighting-control.service",
-    "lighting-mcp": "lighting-mcp.service",
-    "nginx": "nginx.service",
-    "dmx-monitor": "dmx-monitor.service",
-}
-
-
-def _parse_systemd_load_state(output: str) -> str:
-    """Extract the value of `LoadState=` from `systemctl show` output.
-
-    `systemctl show -p LoadState <unit>` returns a single key=value line on
-    its own line, e.g.:
-        LoadState=loaded
-        LoadState=not-found
-        LoadState=masked
-
-    Returns the value (without the prefix), or an empty string if the line
-    is missing / malformed. Pure / testable — no subprocess invocation.
-    """
-    for line in (output or "").splitlines():
-        line = line.strip()
-        if line.startswith("LoadState="):
-            return line.split("=", 1)[1].strip()
-    return ""
-
-
-def _systemd_unit_state(unit: str, exec_fn=execute_command) -> str:
-    """Return one of the diagnostic states for a systemd unit:
-
-      - "not_installed"  — unit file is missing (LoadState=not-found)
-      - "masked"         — unit file is masked (LoadState=masked)
-      - "active"         — running
-      - "inactive"       — loaded but stopped
-      - "failed"         — start failed
-      - "activating" / "deactivating"
-      - "unknown"        — couldn't determine
-
-    We check `LoadState` first because `systemctl is-active` returns
-    "inactive" for *both* a stopped unit AND a missing unit — which made
-    the UI's "lighting-mcp: inactive" warning indistinguishable from
-    "you never installed it." Now the UI can render those two cases
-    differently.
-    """
-    load = _parse_systemd_load_state(
-        exec_fn(f"systemctl show -p LoadState {unit}").get("output") or ""
-    )
-    if load == "not-found":
-        return "not_installed"
-    if load == "masked":
-        return "masked"
-    active = (exec_fn(f"systemctl is-active {unit}").get("output") or "").strip()
-    return active or "unknown"
-
-
 @app.route("/api/diagnostics/logs/<service>", methods=["GET"])
 def diagnostics_logs(service):
-    """Return the last N lines of a service's systemd journal.
+    """Return the last N lines of a service's log.
 
     Path: /api/diagnostics/logs/<service>?n=50
 
-    Allowed services: qlcplus-web, lighting-control, lighting-mcp, nginx.
-    Unknown service names are rejected (allowlist enforced — no shell
-    injection surface).
+    Allowed services are the host's log sources (on the Pi: qlcplus-web,
+    lighting-control, lighting-mcp, nginx, dmx-monitor). Unknown service
+    names are rejected (allowlist enforced — no shell injection surface).
     """
-    if service not in LOG_ALLOWED_SERVICES:
+    sources = HOST.log_sources
+    if service not in sources:
         return jsonify({
             "success": False,
-            "error": f"Unknown service '{service}'. Allowed: {sorted(LOG_ALLOWED_SERVICES.keys())}",
+            "error": f"Unknown service '{service}'. Allowed: {sorted(sources)}",
         }), 400
 
     try:
@@ -7028,9 +6960,9 @@ def diagnostics_logs(service):
         n = 50
     n = max(1, min(500, n))
 
-    unit = LOG_ALLOWED_SERVICES[service]
+    unit = sources[service]
 
-    if not IS_LOCAL:
+    if not HOST.can("logs"):
         # When running remotely (e.g. developer workstation pointed at a
         # remote rig) we can't read journals directly — bail out clearly.
         return jsonify({
@@ -7039,7 +6971,7 @@ def diagnostics_logs(service):
             "is_local": False,
         }), 503
 
-    result = execute_command(f"journalctl -u {unit} -n {n} --no-pager --output=short-iso")
+    result = HOST.read_log(service, n)
     raw = result.get("output", "")
     lines = [line for line in raw.splitlines() if line.strip()]
 
@@ -7057,29 +6989,6 @@ def diagnostics_logs(service):
 # ----------------------------------------------------------------------------
 # get_system_info — Pi-level health & inventory
 # ----------------------------------------------------------------------------
-
-def _read_first_line(path: str) -> str:
-    try:
-        return Path(path).read_text().strip().splitlines()[0]
-    except Exception:
-        return ""
-
-
-def _read_proc_meminfo() -> dict:
-    """Parse /proc/meminfo into kB integers. Returns {} on non-Linux."""
-    info = {}
-    try:
-        for line in Path("/proc/meminfo").read_text().splitlines():
-            if ":" not in line:
-                continue
-            key, _, rest = line.partition(":")
-            parts = rest.strip().split()
-            if parts and parts[0].isdigit():
-                info[key.strip()] = int(parts[0])  # kB
-    except Exception:
-        return {}
-    return info
-
 
 def _filter_dmx_usb_lines(lines: list[str]) -> list[str]:
     """Filter `lsusb` lines down to DMX-interface candidates.
@@ -7194,14 +7103,7 @@ _BOOT_HISTORY_CACHE: dict | None = None
 def _boot_history() -> dict:
     global _BOOT_HISTORY_CACHE
     if _BOOT_HISTORY_CACHE is None:
-        prev = execute_command("journalctl -b -1 -n 40 --no-pager -o cat 2>/dev/null")
-        kern = execute_command(
-            "journalctl -k -b 0 --no-pager -o cat 2>/dev/null"
-            " | grep -iE 'orphan cleanup|recovering journal|not properly unmounted'"
-        )
-        _BOOT_HISTORY_CACHE = _analyze_boot_history(
-            prev.get("output", ""), kern.get("output", "")
-        )
+        _BOOT_HISTORY_CACHE = _analyze_boot_history(*HOST.boot_journals())
     return _BOOT_HISTORY_CACHE
 
 
@@ -7218,14 +7120,13 @@ def diagnostics_system():
     import shutil as _shutil
 
     out: dict = {
-        "is_local": IS_LOCAL,
+        "is_local": HOST.is_local,
         "platform": sys.platform,
     }
 
     # CPU temperature — Linux only
     try:
-        millic = _read_first_line("/sys/class/thermal/thermal_zone0/temp")
-        out["cpu_temp_c"] = round(int(millic) / 1000.0, 1) if millic.isdigit() else None
+        out["cpu_temp_c"] = HOST.cpu_temp_c()
     except Exception:
         out["cpu_temp_c"] = None
 
@@ -7237,7 +7138,7 @@ def diagnostics_system():
         out["load_avg"] = None
 
     # Memory — /proc/meminfo (Linux only)
-    mem = _read_proc_meminfo()
+    mem = HOST.meminfo()
     if mem:
         total_kb = mem.get("MemTotal", 0)
         avail_kb = mem.get("MemAvailable", mem.get("MemFree", 0))
@@ -7270,9 +7171,8 @@ def diagnostics_system():
 
     # Uptime — /proc/uptime (Linux) seconds since boot
     try:
-        uptime_line = _read_first_line("/proc/uptime")
-        if uptime_line:
-            seconds = float(uptime_line.split()[0])
+        seconds = HOST.uptime_s()
+        if seconds is not None:
             out["uptime_seconds"] = int(seconds)
             # Human-readable summary
             d, rem = divmod(int(seconds), 86400)
@@ -7294,8 +7194,9 @@ def diagnostics_system():
         out["uptime_human"] = None
 
     # USB devices — filter to FTDI / ENTTEC related lines
-    if IS_LOCAL:
-        usb = execute_command("lsusb")
+    pi_health = HOST.can("pi_health")
+    if pi_health:
+        usb = HOST.usb_listing()
         if usb["success"]:
             all_lines = [ln for ln in usb["output"].splitlines() if ln.strip()]
             out["usb"] = {
@@ -7311,19 +7212,19 @@ def diagnostics_system():
     # Power health — undervoltage/throttle flags from the firmware. The
     # since-boot bits latch, so an intermittent brownout stays visible here
     # long after it happened.
-    if IS_LOCAL:
-        vc = execute_command("vcgencmd get_throttled")
+    if pi_health:
+        vc = HOST.power_flags()
         out["power"] = _decode_throttled(vc["output"]) if vc["success"] else None
     else:
         out["power"] = None
 
     # Previous-boot forensics — did the last boot end without a shutdown
     # sequence (power loss / watchdog reset / hang)?
-    out["boot"] = _boot_history() if IS_LOCAL else None
+    out["boot"] = _boot_history() if pi_health else None
 
     # Installed QLC+ package, and whether it has the web-server fix.
-    if IS_LOCAL:
-        q = execute_command("dpkg-query -W -f='${Version}' qlcplus")
+    if pi_health:
+        q = HOST.qlc_package_version()
         out["qlc"] = _qlc_package_status(q["output"]) if q["success"] else None
     else:
         out["qlc"] = None
@@ -7333,11 +7234,11 @@ def diagnostics_system():
     # (loaded but stopped) — see _systemd_unit_state. Lets the UI render
     # an "install MCP" affordance instead of just a red dot.
     services_status = {}
-    if IS_LOCAL:
-        for label, unit in LOG_ALLOWED_SERVICES.items():
+    if pi_health:
+        for label, unit in HOST.units.items():
             if label == "nginx":
                 continue  # nginx is optional and reporting failure noisy
-            services_status[label] = _systemd_unit_state(unit)
+            services_status[label] = HOST.unit_state(unit)
     out["services"] = services_status or None
 
     return jsonify({"success": True, **out})
@@ -7850,7 +7751,7 @@ def _read_rf_history(path: Path, limit: int = None) -> list[dict]:
 def _run_rf_scan():
     """Run `iw scan` and analyze it. Returns (access_points, analysis) or
     raises RuntimeError with the scan's error."""
-    result = execute_command("sudo -n iw dev wlan0 scan 2>/dev/null")
+    result = HOST.wifi_scan()
     if not result["success"]:
         raise RuntimeError(result.get("error") or "iw scan failed — is wlan0 up?")
     access_points = _parse_iw_scan_output(result["output"])
@@ -7877,7 +7778,7 @@ def diagnostics_rf_scan():
     recommended D-Fi channel and plain-language suggestions. Local-only —
     needs `iw` + the wlan0 radio.
     """
-    if not IS_LOCAL:
+    if not HOST.can("rf_scan"):
         return jsonify({
             "success": False,
             "error": "rf_scan is only available when running on the Pi itself",
@@ -13525,7 +13426,7 @@ def _qlc_watchdog_tick(now: float | None = None, *, probe=None, service_active=N
     now = time.time() if now is None else now
     ok = (probe or _qlc_reachable)()
     if service_active is None:
-        active = ok or execute_command("systemctl is-active qlcplus-web.service")["output"].strip() == "active"
+        active = ok or HOST.qlc_active()
     else:
         active = service_active
     was = _qlc_watch["wedged"]
@@ -13550,14 +13451,10 @@ def _qlc_watchdog_loop() -> None:
             print(f"qlc-watchdog error: {e}")
 
 
-VOLTAGE_LOG_CMD = ('journalctl -k -b --no-pager -o short-unix --since "-24 hours" '
-                   '-g "Undervoltage detected|Voltage normalised"')
-
-
 def _power_events_summary(now: float | None = None) -> dict | None:
     """Brown-outs in the kernel log. None when the log can't be read; no
-    matches makes journalctl exit 1 with nothing on stderr."""
-    result = execute_command(VOLTAGE_LOG_CMD)
+    matches makes the command fail with nothing on stderr."""
+    result = HOST.power_log()
     if not result["success"] and (result.get("error") or "").strip():
         return None
     events = preshow.parse_voltage_events(result.get("output") or "")
@@ -13574,8 +13471,7 @@ def _preshow_system_facts() -> dict:
     facts: dict = {"power": None, "temp_c": None, "disk": None, "services": None, "wifi": None,
                    "power_events": None, "qlc_web": None}
     try:
-        millic = _read_first_line("/sys/class/thermal/thermal_zone0/temp")
-        facts["temp_c"] = round(int(millic) / 1000.0, 1) if millic and millic.isdigit() else None
+        facts["temp_c"] = HOST.cpu_temp_c()
     except Exception:
         pass
     try:
@@ -13584,15 +13480,15 @@ def _preshow_system_facts() -> dict:
                          "used_pct": round(usage.used / usage.total * 100, 1)}
     except Exception:
         pass
-    if IS_LOCAL and not MOCK_DMX:
-        vc = execute_command("vcgencmd get_throttled")
+    if HOST.can("pi_health") and not MOCK_DMX:
+        vc = HOST.power_flags()
         facts["power"] = _decode_throttled(vc["output"]) if vc["success"] else None
         facts["power_events"] = _power_events_summary()
         if QLC_WATCHDOG_ENABLED:
             facts["qlc_web"] = {"wedged": _qlc_watch["wedged"], "since": _qlc_watch["since"]}
-        facts["services"] = {label: _systemd_unit_state(unit) for label, unit in LOG_ALLOWED_SERVICES.items()
+        facts["services"] = {label: HOST.unit_state(unit) for label, unit in HOST.units.items()
                              if label not in ("nginx", "dmx-monitor")}
-        wifi = execute_command("nmcli -t -f ACTIVE,SSID,SIGNAL dev wifi")
+        wifi = HOST.wifi_status()
         facts["wifi"] = preshow.parse_nmcli_wifi(wifi["output"]) if wifi["success"] else None
     return facts
 
@@ -13835,20 +13731,12 @@ DEPLOY_STAMP_FILE = Path(__file__).parent / ".deployed.json"   # written by scri
 SNAPSHOT_MATCH_LOOKBACK = 5
 # Where the browser looks up the latest release ("" turns the lookup off).
 RELEASES_REPO = os.getenv("RELEASES_REPO", "gfargo/lights-pi").strip()
-STORAGE_LOG_CMD = "journalctl -k -b --no-pager -o short-unix -p warning"
-
-
-def _uptime_s() -> float | None:
-    try:
-        return float(_read_first_line("/proc/uptime").split()[0])
-    except Exception:
-        return None
 
 
 def _clock_check() -> dict:
-    result = execute_command("timedatectl show")
+    result = HOST.clock_status()
     info = system_checks.parse_timedatectl(result["output"]) if result["success"] else None
-    return {**system_checks.clock_verdict(info, _uptime_s()), "info": info}
+    return {**system_checks.clock_verdict(info, HOST.uptime_s()), "info": info}
 
 
 def _storage_write_test() -> dict:
@@ -13875,12 +13763,10 @@ def _storage_write_test() -> dict:
 
 
 def _storage_check() -> dict:
-    log = execute_command(STORAGE_LOG_CMD) if IS_LOCAL and not MOCK_DMX else {"success": False}
+    log = HOST.storage_log() if HOST.can("pi_health") and not MOCK_DMX else {"success": False}
     errors = system_checks.parse_storage_errors(log.get("output") or "") if log.get("success") else None
-    try:
-        read_only = system_checks.root_read_only(Path("/proc/mounts").read_text())
-    except OSError:
-        read_only = None
+    mounts = HOST.mounts()
+    read_only = system_checks.root_read_only(mounts) if mounts is not None else None
     write = _storage_write_test()
     return {**system_checks.storage_verdict(errors, read_only, write),
             "errors": errors, "read_only": read_only, "write_test": write}
@@ -14148,7 +14034,8 @@ def _snapshot_restore(manifest: dict, files: dict, keep_output_patch: bool = Tru
         _osc_feedback.configure(settings["mode"], settings["host"], settings["port"])
     _bust_scene_swatch_cache()
     _preshow_walk["results"] = {}
-    restart = _restart_qlc() if IS_LOCAL and not MOCK_DMX else {"success": False, "error": "not on the Pi"}
+    can_restart = HOST.can("qlc_restart") and not MOCK_DMX
+    restart = _restart_qlc() if can_restart else {"success": False, "error": "not on the Pi"}
     _emit("group_modified", {"group_name": None, "action": "restored"})
     _emit_cue_stack_state()
     return {
@@ -16592,23 +16479,23 @@ def init_runtime() -> None:
         except Exception as e:
             print(f"show-resume: couldn't read the saved show state: {e}")
         threading.Thread(target=_show_state_saver_loop, daemon=True, name="show-state").start()
-    if QLC_WATCHDOG_ENABLED and IS_LOCAL and not MOCK_DMX:
+    if QLC_WATCHDOG_ENABLED and HOST.can("qlc_restart") and not MOCK_DMX:
         threading.Thread(target=_qlc_watchdog_loop, daemon=True, name="qlc-watchdog").start()
 
     # Boot-time look restore + rolling last-look snapshot (see the
     # boot-restore block near set_channel_values for the rules).
-    if BOOT_RESTORE_ENABLED and IS_LOCAL:
+    if BOOT_RESTORE_ENABLED and HOST.is_local:
         threading.Thread(target=_boot_restore_last_look, daemon=True,
                          name="boot-restore").start()
         threading.Thread(target=_last_look_saver_loop, daemon=True,
                          name="last-look-saver").start()
 
-    # Periodic background RF survey (see _rf_history_loop). Pi-only: it
-    # needs the wlan0 radio. RF_HISTORY_INTERVAL_S=0 turns it off.
+    # Periodic background RF survey (see _rf_history_loop). Needs the
+    # machine's wlan0 radio. RF_HISTORY_INTERVAL_S=0 turns it off.
     # Server pauses and QLC+ round trips for Diagnostics (see _response_time_loop).
     threading.Thread(target=_response_time_loop, daemon=True, name="response-times").start()
 
-    if IS_LOCAL and RF_HISTORY_INTERVAL_S > 0:
+    if HOST.can("rf_scan") and RF_HISTORY_INTERVAL_S > 0:
         threading.Thread(target=_rf_history_loop, daemon=True,
                          name="rf-history").start()
 
