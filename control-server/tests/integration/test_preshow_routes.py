@@ -132,6 +132,66 @@ class TestSnapshots:
         _ok(client.post(f"/api/snapshots/{auto['file']}/restore", json={"confirm": True}))
         assert "Added later" in _state(client)["scenes"]
 
+    def test_restore_keeps_this_devices_output_patch(self, client):
+        import app as app_module
+        ws = app_module.WORKSPACE_PATH
+
+        def patch(plugin):
+            text = ws.read_text()
+            start, end = text.find("<InputOutputMap"), text.find("</InputOutputMap>")
+            block = f'<InputOutputMap><Universe Name="U1" ID="0"><Output Plugin="{plugin}" Line="0"/></Universe>'
+            if start < 0:
+                text = text.replace("<Engine>", f"<Engine>{block}</InputOutputMap>", 1)
+            else:
+                text = text[:start] + block + text[end:]
+            ws.write_text(text)
+
+        patch("ArtNet")
+        snap = _ok(client.post("/api/snapshots", json={"name": "Laptop"}))["snapshot"]
+        patch("DMX USB")                                   # now on a device wired differently
+        result = _ok(client.post(f"/api/snapshots/{snap['file']}/restore", json={"confirm": True}))
+        assert result["output_patch_kept"]
+        assert "DMX USB" in ws.read_text() and "ArtNet" not in ws.read_text()
+        # The restored show still counts as saved in that snapshot.
+        _, files, _ = app_module.show_snapshot.unpack((app_module.SNAPSHOT_DIR / snap["file"]).read_bytes())
+        current, saved = app_module.show_snapshot.comparable(app_module._snapshot_collect(), files)
+        assert current["workspace.qxw"] == saved["workspace.qxw"]
+
+        result = _ok(client.post(f"/api/snapshots/{snap['file']}/restore",
+                                 json={"confirm": True, "keep_output_patch": False}))
+        assert not result["output_patch_kept"] and "ArtNet" in ws.read_text()
+
+    def test_custom_fixtures_travel_with_the_show(self, client):
+        import app as app_module
+        import fixture_definitions
+        fixture = app_module.get_workspace_fixtures()[0]
+        folder = fixture_definitions.USER_FIXTURE_DIR
+        folder.mkdir(parents=True)
+
+        def qxf(model, extra=""):
+            return (f'<FixtureDefinition xmlns="http://www.qlcplus.org/FixtureDefinition">'
+                    f'<Manufacturer>{fixture["manufacturer"]}</Manufacturer><Model>{model}</Model>{extra}'
+                    f'</FixtureDefinition>')
+
+        mine = folder / "mine.qxf"
+        mine.write_text(qxf(fixture["model"]))
+        (folder / "unused.qxf").write_text(qxf("Not in this show"))
+        snap = _ok(client.post("/api/snapshots", json={"name": "Custom"}))["snapshot"]
+        assert "Custom fixture definitions" in snap["contents"]
+        _, files, _ = app_module.show_snapshot.unpack((app_module.SNAPSHOT_DIR / snap["file"]).read_bytes())
+        assert [m for m in files if m.startswith("fixtures/")] == ["fixtures/mine.qxf"]
+
+        mine.unlink()                                      # a device that lacks it
+        result = _ok(client.post(f"/api/snapshots/{snap['file']}/restore", json={"confirm": True}))
+        assert result["fixtures_installed"] == 1 and mine.read_text() == qxf(fixture["model"])
+        assert (folder / "unused.qxf").exists()            # nothing is removed
+        assert fixture_definitions.get_definition(fixture["manufacturer"], fixture["model"])
+
+        mine.write_text(qxf(fixture["model"], "<Type>Other</Type>"))      # edited since
+        result = _ok(client.post(f"/api/snapshots/{snap['file']}/restore", json={"confirm": True}))
+        assert result["fixtures_installed"] == 1 and mine.read_text() == qxf(fixture["model"])
+        assert "Other" in (folder / "mine.qxf.bak").read_text()
+
     def test_download_upload_delete(self, client):
         snap = _ok(client.post("/api/snapshots", json={"name": "Keep"}))["snapshot"]
         download = client.get(f"/api/snapshots/{snap['file']}")

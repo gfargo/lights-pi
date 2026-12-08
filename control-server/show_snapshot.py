@@ -2,17 +2,23 @@
 
 A snapshot is a zip with a manifest and one member per piece of show state
 (workspace, cue lists and stacks, groups, MIDI bindings, OSC settings, the
-stage plan and its floor-plan image). Pure helpers only: app.py decides
-where each member lives on disk and what to reload after a restore.
+stage plan and its floor-plan image), plus any custom fixture definitions
+the workspace uses. Pure helpers only: app.py decides where each member
+lives on disk and what to reload after a restore.
+
+The DMX output setup belongs to the device, not the show: a restore carries
+the receiving workspace's InputOutputMap over to the restored one.
 
 Unpacking never trusts the zip: only known member names are read, each is
 size-capped, and nothing is written here, so a crafted archive can't reach
 outside the show's files.
 """
+import copy
 import io
 import json
 import re
 import time
+import xml.etree.ElementTree as ET
 import zipfile
 
 FORMAT = "lights-pi-show"
@@ -35,6 +41,12 @@ MEMBERS = {
     "chat_tools.json": ("Chat tools setting", True),
 }
 IMAGE_TYPES = ("png", "jpg", "webp")
+# Custom fixture definitions are stored as fixtures/<file>.qxf.
+FIXTURE_PREFIX = "fixtures/"
+FIXTURE_LABEL = "Custom fixture definitions"
+WORKSPACE_NS = "http://www.qlcplus.org/Workspace"
+_FIXTURE_MEMBER = re.compile(r"fixtures/(?!\.)[^/\\]{1,150}\.qxf")
+_DOCTYPE = "<!DOCTYPE Workspace>"
 MAX_MEMBER_BYTES = 16 * 1024 * 1024
 MAX_TOTAL_BYTES = 40 * 1024 * 1024
 MAX_NAME = 60
@@ -42,7 +54,18 @@ MAX_NOTE = 1000
 
 
 def allowed_member(name: str) -> bool:
-    return name in MEMBERS or name in {f"stage_background.{ext}" for ext in IMAGE_TYPES}
+    return (name in MEMBERS or name in {f"stage_background.{ext}" for ext in IMAGE_TYPES}
+            or is_fixture_member(name))
+
+
+def is_fixture_member(name: str) -> bool:
+    return bool(_FIXTURE_MEMBER.fullmatch(name)) and name.isprintable()
+
+
+def member_label(name: str) -> str:
+    if name in MEMBERS:
+        return MEMBERS[name][0]
+    return FIXTURE_LABEL if name.startswith(FIXTURE_PREFIX) else "Floor-plan image"
 
 
 def clean_name(raw) -> str:
@@ -155,7 +178,8 @@ def unpack(data: bytes) -> tuple[dict | None, dict | None, str | None]:
 
 
 def validate(files: dict) -> str | None:
-    """JSON members must parse; the workspace must look like a QLC+ file."""
+    """JSON members must parse; the workspace must look like a QLC+ file and
+    each fixture member like a fixture definition."""
     if "workspace.qxw" not in files:
         return "The snapshot has no workspace"
     head = files["workspace.qxw"][:4096].decode("utf-8", "replace")
@@ -167,6 +191,9 @@ def validate(files: dict) -> str | None:
                 json.loads(files[member])
             except (ValueError, UnicodeDecodeError):
                 return f"{member} in the snapshot is damaged"
+    for member, content in files.items():
+        if member.startswith(FIXTURE_PREFIX) and fixture_identity(content) is None:
+            return f"{member} in the snapshot isn't a fixture definition"
     return None
 
 
@@ -180,7 +207,7 @@ def describe(manifest: dict, file: str, size: int) -> dict:
         "created": manifest.get("created"),
         "workspace_name": manifest.get("workspace_name"),
         "size": size,
-        "contents": [MEMBERS[m][0] if m in MEMBERS else "Floor-plan image" for m in members],
+        "contents": list(dict.fromkeys(member_label(m) for m in members)),
     }
 
 
@@ -191,3 +218,177 @@ def read_manifest(data: bytes) -> dict | None:
     except (zipfile.BadZipFile, KeyError, ValueError, OSError):
         return None
     return manifest if isinstance(manifest, dict) and manifest.get("format") == FORMAT else None
+
+
+# ---------------------------------------------------------------------------
+# Custom fixture definitions
+# ---------------------------------------------------------------------------
+
+def _model_key(manufacturer, model) -> tuple:
+    return ((manufacturer or "").strip().lower(), (model or "").strip().lower())
+
+
+def fixture_identity(content: bytes) -> tuple | None:
+    """(manufacturer, model), lower-cased, of a .qxf; None if it isn't one."""
+    if b"<!ENTITY" in content:
+        return None
+    try:
+        root = ET.fromstring(content)
+    except (ET.ParseError, ValueError, LookupError):
+        return None
+    # Any or no namespace, as fixture_definitions.py reads them.
+    if root.tag.rsplit("}", 1)[-1] != "FixtureDefinition":
+        return None
+    key = _model_key(root.findtext("{*}Manufacturer"), root.findtext("{*}Model"))
+    return key if all(key) else None
+
+
+def workspace_models(workspace: bytes) -> set:
+    """The (manufacturer, model) pairs a workspace's fixtures use."""
+    try:
+        root = ET.fromstring(workspace)
+    except (ET.ParseError, ValueError, LookupError):
+        return set()
+    return {_model_key(f.findtext(f"{{{WORKSPACE_NS}}}Manufacturer"),
+                       f.findtext(f"{{{WORKSPACE_NS}}}Model"))
+            for f in root.iter(f"{{{WORKSPACE_NS}}}Fixture")}
+
+
+def fixture_members(workspace: bytes, definitions: dict) -> dict:
+    """Snapshot members for the custom definitions the workspace uses.
+    *definitions* maps a path under the user fixtures folder → bytes."""
+    wanted = workspace_models(workspace)
+    out: dict = {}
+    for path in sorted(definitions):
+        key = fixture_identity(definitions[path])
+        if key not in wanted or len(definitions[path]) > MAX_MEMBER_BYTES:
+            continue
+        wanted.discard(key)                  # one definition per model
+        stem = path.rsplit("/", 1)[-1].removesuffix(".qxf")
+        stem = "".join(c if c.isprintable() and c != "\\" else "_" for c in stem).lstrip(".")[:140]
+        out[_free_name(f"{FIXTURE_PREFIX}{stem or 'fixture'}.qxf", out)] = definitions[path]
+    return out
+
+
+def _free_name(name: str, taken) -> str:
+    stem, n, candidate = name.removesuffix(".qxf"), 1, name
+    while candidate in taken:
+        n += 1
+        candidate = f"{stem}-{n}.qxf"
+    return candidate
+
+
+def plan_fixture_install(files: dict, existing: dict) -> list:
+    """What a restore writes to the user fixtures folder, as
+    [(path under the folder, bytes, replaces an existing file)].
+
+    *existing* maps path → bytes for the definitions already there. A file
+    for the same model is replaced in place, so the show gets the definition
+    it was built with; a file for another model is never overwritten.
+    """
+    writes = []
+    taken = set(existing)
+    by_model: dict = {}
+    for path, content in existing.items():
+        by_model.setdefault(fixture_identity(content), []).append(path)
+    for member in sorted(files):
+        if not member.startswith(FIXTURE_PREFIX):
+            continue
+        content = files[member]
+        same_model = by_model.get(fixture_identity(content))
+        if same_model:
+            writes += [(path, content, True) for path in sorted(same_model) if existing[path] != content]
+            continue
+        path = _free_name(member[len(FIXTURE_PREFIX):], taken)
+        taken.add(path)
+        writes.append((path, content, False))
+    return writes
+
+
+# ---------------------------------------------------------------------------
+# The device's DMX output setup
+# ---------------------------------------------------------------------------
+
+def _parse_workspace(workspace: bytes):
+    """(root, Engine element) or (None, None)."""
+    try:
+        root = ET.fromstring(workspace)
+    except (ET.ParseError, ValueError, LookupError):
+        return None, None
+    return root, root.find(f"{{{WORKSPACE_NS}}}Engine")
+
+
+def _shape(element):
+    """An element's content, ignoring indentation."""
+    if element is None:
+        return None
+    return (element.tag, sorted(element.attrib.items()), (element.text or "").strip(),
+            [_shape(child) for child in element])
+
+
+def keep_output_patch(restored: bytes, local: bytes) -> tuple[bytes, bool]:
+    """*restored* (a snapshot's workspace) with the InputOutputMap of *local*
+    (the workspace on this device). Universes only the snapshot has are added
+    unpatched. Returns (workspace, kept); (restored, False) if either file
+    can't be read. An identical setup returns *restored* byte for byte.
+    """
+    root, engine = _parse_workspace(restored)
+    _, local_engine = _parse_workspace(local)
+    if engine is None or local_engine is None:
+        return restored, False
+    tag, universe = f"{{{WORKSPACE_NS}}}InputOutputMap", f"{{{WORKSPACE_NS}}}Universe"
+    theirs, ours = engine.find(tag), local_engine.find(tag)
+    if theirs is None and ours is None:
+        return restored, True
+    merged = copy.deepcopy(ours) if ours is not None else ET.Element(tag)
+    have = {u.get("ID") for u in merged.findall(universe)}
+    for extra in (theirs.findall(universe) if theirs is not None else []):
+        if extra.get("ID") not in have:
+            merged.append(ET.Element(universe, extra.attrib))
+    if _shape(merged) == _shape(theirs):
+        return restored, True
+    if theirs is None:
+        engine.insert(0, merged)
+        merged.tail = engine.text
+    else:
+        at = list(engine).index(theirs)
+        merged.tail = theirs.tail
+        engine.remove(theirs)
+        engine.insert(at, merged)
+    return _write_workspace(root, restored), True
+
+
+def _write_workspace(root, original: bytes) -> bytes:
+    ET.register_namespace("", WORKSPACE_NS)
+    body = ET.tostring(root, encoding="unicode")
+    doctype = f"{_DOCTYPE}\n" if _DOCTYPE.encode() in original[:4096] else ""
+    return f'<?xml version="1.0" encoding="UTF-8"?>\n{doctype}{body}\n'.encode()
+
+
+def _without_output_patch(workspace: bytes) -> bytes | None:
+    root, engine = _parse_workspace(workspace)
+    if engine is None:
+        return None
+    for element in engine.findall(f"{{{WORKSPACE_NS}}}InputOutputMap"):
+        engine.remove(element)
+    return ET.tostring(root)
+
+
+def comparable(current: dict, saved: dict) -> tuple[dict, dict]:
+    """Both sides of "is the show saved?", without the differences a restore
+    leaves on purpose: the device's output setup, and the file names custom
+    definitions were installed under."""
+    def fold(files):
+        out = {k: v for k, v in files.items() if not k.startswith(FIXTURE_PREFIX)}
+        fixtures = sorted(v for k, v in files.items() if k.startswith(FIXTURE_PREFIX))
+        if fixtures:
+            out[FIXTURE_PREFIX] = b"\0".join(fixtures)
+        return out
+
+    current, saved = fold(current), fold(saved)
+    ours, theirs = current.get("workspace.qxw"), saved.get("workspace.qxw")
+    if ours and theirs and ours != theirs:
+        stripped = _without_output_patch(ours)
+        if stripped is not None and stripped == _without_output_patch(theirs):
+            saved["workspace.qxw"] = ours
+    return current, saved
