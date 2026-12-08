@@ -436,3 +436,18 @@ def test_tweak_needs_a_look_cue(flask_client, provider):
     body = _ok(client.post(f"/api/cue_lists/{cl_id}/cues/0/suggest_edit",
                            json={"prompt": "warmer", "source": "tweak"}), 400)
     assert "palette or a scene" in body["error"]
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-5-5", "claude-opus-5-5"])
+def test_models_that_refuse_forced_tool_use_get_auto(flask_client, provider, model):
+    """Sonnet 5.5 and Opus 5.5 answer 400 to tool_choice "any": Ask AI and Tweak send "auto"."""
+    client, _ = flask_client
+    script, sent = provider
+    cl_id = _tweak_setup(client)
+    url = f"/api/cue_lists/{cl_id}/cues/1/suggest_edit"
+    script.append(_tool_use("propose_cue", {"palette": "Ice", "summary": "x"}))
+    _ok(client.post(url, json={"prompt": "ice", "model": model}))
+    script.append(_tool_use("propose_levels", {"changes": [{"ch": 1, "level": 140}], "summary": "x"}))
+    _ok(client.post(url, json={"prompt": "brighter", "source": "tweak", "model": model}))
+    assert [s["payload"]["model"] for s in sent] == [model, model]
+    assert [s["payload"]["tool_choice"] for s in sent] == [{"type": "auto"}] * 2
