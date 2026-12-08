@@ -78,3 +78,115 @@ def test_note_keeps_lines_and_long_text_is_refused():
     assert "1000" in ss.text_error("Show", "x" * 1001)
     assert "60" in ss.text_error("n" * 61, "")
     assert ss.clean_name("n" * 70) == "n" * 60          # uploads from elsewhere are still cut
+
+
+# ── Custom fixture definitions ──
+
+def _qxf(manufacturer="Acme", model="Wash 9", note=""):
+    return (f'<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE FixtureDefinition>'
+            f'<FixtureDefinition xmlns="{ss.FIXTURE_NS}"><Manufacturer>{manufacturer}</Manufacturer>'
+            f'<Model>{model}</Model><Type>Color Changer</Type>{note}</FixtureDefinition>').encode()
+
+
+def _workspace(io_map="", models=(("Acme", "Wash 9"),), doctype=True):
+    fixtures = "".join(f"<Fixture><Manufacturer>{m}</Manufacturer><Model>{n}</Model></Fixture>" for m, n in models)
+    head = "<!DOCTYPE Workspace>" if doctype else ""
+    return (f'<?xml version="1.0" encoding="UTF-8"?>\n{head}\n<Workspace xmlns="{ss.WORKSPACE_NS}">'
+            f'<Engine>{io_map}{fixtures}</Engine></Workspace>').encode()
+
+
+def test_fixture_members_round_trip():
+    files = _files(**{"fixtures/Acme-Wash 9.qxf": _qxf(), "fixtures/Acme-Spot.qxf": _qxf(model="Spot")})
+    data = ss.pack("x", files, created=1, workspace_name="d")
+    manifest, unpacked, err = ss.unpack(data)
+    assert err is None and unpacked == files
+    assert ss.describe(manifest, "f.zip", len(data))["contents"].count(ss.FIXTURE_LABEL) == 1
+
+
+@pytest.mark.parametrize("name", [
+    "fixtures/../app.qxf", "fixtures/a/b.qxf", "fixtures/..\\b.qxf", "fixtures/.hidden.qxf",
+    "fixtures/a.txt", "fixtures/.qxf", "fixtures/a\n.qxf", "../fixtures/a.qxf",
+    "fixtures/" + "n" * 151 + ".qxf",
+])
+def test_path_like_fixture_members_are_ignored(name):
+    assert not ss.allowed_member(name)
+    _, files, err = ss.unpack(_zip({ss.MANIFEST: _manifest(), "workspace.qxw": WS, name: _qxf()}))
+    assert err is None and set(files) == {"workspace.qxw"}
+
+
+@pytest.mark.parametrize("content", [
+    b"not xml", WS, _qxf(model=""),
+    b'<!DOCTYPE x [<!ENTITY a "b">]>' + _qxf().split(b"?>", 1)[1],
+])
+def test_a_fixture_member_must_be_a_definition(content):
+    data = _zip({ss.MANIFEST: _manifest(), "workspace.qxw": WS, "fixtures/a.qxf": content})
+    manifest, _, err = ss.unpack(data)
+    assert manifest is None and "isn't a fixture definition" in err
+
+
+def test_only_definitions_the_workspace_uses_are_collected():
+    definitions = {"Acme-Wash.qxf": _qxf(), "unused.qxf": _qxf(model="Spot"),
+                   "old/Acme-Wash.qxf": _qxf(note="<!-- older -->"), "junk.qxf": b"nope"}
+    assert ss.fixture_members(_workspace(), definitions) == {"fixtures/Acme-Wash.qxf": _qxf()}
+    # Same file name for two models in two folders: both are kept.
+    definitions = {"a/x.qxf": _qxf(), "b/x.qxf": _qxf(model="Spot")}
+    ws = _workspace(models=(("acme", "wash 9"), ("Acme", "Spot")))
+    assert set(ss.fixture_members(ws, definitions)) == {"fixtures/x.qxf", "fixtures/x-2.qxf"}
+
+
+def test_install_plan():
+    new = {"fixtures/Acme-Wash.qxf": _qxf(note="<!-- v2 -->")}
+    assert ss.plan_fixture_install(new, {}) == [("Acme-Wash.qxf", _qxf(note="<!-- v2 -->"), False)]
+    # The same model is replaced where it already is, and left alone if identical.
+    assert ss.plan_fixture_install(new, {"sub/mine.qxf": _qxf()}) == [("sub/mine.qxf", new["fixtures/Acme-Wash.qxf"], True)]
+    assert ss.plan_fixture_install(new, {"mine.qxf": new["fixtures/Acme-Wash.qxf"]}) == []
+    # Another model under the same file name is never overwritten.
+    plan = ss.plan_fixture_install(new, {"Acme-Wash.qxf": _qxf(model="Spot")})
+    assert plan == [("Acme-Wash-2.qxf", new["fixtures/Acme-Wash.qxf"], False)]
+
+
+# ── The device's output setup ──
+
+def _io(*universes):
+    return f"<InputOutputMap>{''.join(universes)}</InputOutputMap>"
+
+
+ENTTEC = '<Universe Name="Universe 1" ID="0"><Output Plugin="DMX USB" Line="0"/></Universe>'
+ARTNET = '<Universe Name="Universe 1" ID="0"><Output Plugin="ArtNet" Line="1"/></Universe>'
+SECOND = '<Universe Name="Stage right" ID="1"><Output Plugin="ArtNet" Line="2"/></Universe>'
+
+
+def test_the_local_output_patch_wins():
+    result, kept = ss.keep_output_patch(_workspace(_io(ARTNET, SECOND)), _workspace(_io(ENTTEC), models=()))
+    assert kept and b"DMX USB" in result and b"ArtNet" not in result
+    assert b'Name="Stage right" ID="1" />' in result          # the show's extra universe, unpatched
+    assert b"<!DOCTYPE Workspace>" in result and b"<Model>Wash 9</Model>" in result
+    assert b"ns0:" not in result
+
+
+def test_an_identical_patch_leaves_the_workspace_untouched():
+    snapshot = _workspace(_io(ENTTEC))
+    local = _workspace(_io("\n   " + ENTTEC + "\n  "), models=())
+    assert ss.keep_output_patch(snapshot, local) == (snapshot, True)
+
+
+def test_a_device_without_a_map_gets_no_outputs():
+    result, kept = ss.keep_output_patch(_workspace(_io(ARTNET)), _workspace())
+    assert kept and b"<Output" not in result and b'ID="0"' in result
+    added, kept = ss.keep_output_patch(_workspace(), _workspace(_io(ENTTEC)))
+    assert kept and b"DMX USB" in added
+
+
+def test_an_unreadable_workspace_is_restored_as_it_is():
+    snapshot = _workspace(_io(ARTNET))
+    assert ss.keep_output_patch(snapshot, b"<broken") == (snapshot, False)
+    assert ss.keep_output_patch(WS, snapshot) == (WS, False)          # no Engine
+
+
+def test_comparable_ignores_what_a_restore_changes_on_purpose():
+    saved = {"workspace.qxw": _workspace(_io(ARTNET)), "fixtures/a.qxf": _qxf()}
+    current = {"workspace.qxw": _workspace(_io(ENTTEC)), "fixtures/b.qxf": _qxf()}
+    ours, theirs = ss.comparable(current, saved)
+    assert ours == theirs
+    ours, theirs = ss.comparable({**current, "workspace.qxw": _workspace(_io(ENTTEC), models=())}, saved)
+    assert ours["workspace.qxw"] != theirs["workspace.qxw"]

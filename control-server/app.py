@@ -13894,6 +13894,7 @@ def _snapshot_check(now: float | None = None) -> dict:
                    reverse=True) if SNAPSHOT_DIR.is_dir() else []
     current = _snapshot_collect()
     labels = {m: label for m, (label, _json) in show_snapshot.MEMBERS.items()}
+    labels[show_snapshot.FIXTURE_PREFIX] = show_snapshot.FIXTURE_LABEL
     newest = matched = None
     changed: list = []
     for file in names[:SNAPSHOT_MATCH_LOOKBACK]:
@@ -13905,7 +13906,7 @@ def _snapshot_check(now: float | None = None) -> dict:
             continue
         info = {"file": file, "name": manifest.get("name"), "created": manifest.get("created"),
                 "note": manifest.get("note")}
-        diff = system_checks.changed_members(current, files, labels)
+        diff = system_checks.changed_members(*show_snapshot.comparable(current, files), labels)
         if newest is None:
             newest, changed = info, diff
         if not diff:
@@ -14011,7 +14012,35 @@ def _snapshot_collect() -> dict:
     background = _stage_background_file()
     if background is not None:
         files[background.name] = background.read_bytes()
+    if "workspace.qxw" in files:
+        files.update(show_snapshot.fixture_members(files["workspace.qxw"], _user_fixture_files()))
     return files
+
+
+def _user_fixture_files() -> dict:
+    """The .qxf files in the user fixtures folder: {path under it: bytes}."""
+    base = fixture_definitions.USER_FIXTURE_DIR
+    files = {}
+    for path in base.rglob("*.qxf") if base.is_dir() else []:
+        try:
+            files[path.relative_to(base).as_posix()] = path.read_bytes()
+        except OSError:
+            continue
+    return files
+
+
+def _install_snapshot_fixtures(files: dict) -> int:
+    """Put a snapshot's custom definitions in the user fixtures folder. A
+    replaced file is kept beside the new one as <name>.qxf.bak."""
+    writes = show_snapshot.plan_fixture_install(files, _user_fixture_files())
+    for name, content, replaces in writes:
+        path = fixture_definitions.USER_FIXTURE_DIR / name
+        if replaces:
+            _write_file_atomic(path.with_name(f"{path.name}.bak"), path.read_bytes())
+        _write_file_atomic(path, content)
+    if writes:
+        fixture_definitions.reload_definitions()
+    return len(writes)
 
 
 def _snapshot_save(name: str, note: str = "", auto: bool = False) -> dict:
@@ -14068,10 +14097,12 @@ def _write_file_atomic(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
-def _snapshot_restore(manifest: dict, files: dict) -> dict:
+def _snapshot_restore(manifest: dict, files: dict, keep_output_patch: bool = True) -> dict:
     """Put every piece of show state back from a validated snapshot.
     Members the snapshot doesn't have are cleared, so the result is exactly
-    the show as it was saved."""
+    the show as it was saved. The DMX output setup stays this device's own
+    unless *keep_output_patch* is false, and the snapshot's custom fixture
+    definitions are installed (none are removed)."""
     before = _snapshot_save(f"Before restoring {manifest.get('name') or 'a snapshot'}", auto=True)
 
     # Anything running would keep playing the old show.
@@ -14084,7 +14115,10 @@ def _snapshot_restore(manifest: dict, files: dict) -> dict:
     ws_name = str(manifest.get("workspace_name") or "default")
     if _safe_workspace_name(f"{ws_name}.qxw"):
         _set_active_workspace_name(ws_name)
-    workspace = files["workspace.qxw"]
+    workspace, patch_kept = files["workspace.qxw"], False
+    if keep_output_patch:
+        workspace, patch_kept = show_snapshot.keep_output_patch(workspace, WORKSPACE_PATH.read_bytes())
+    fixtures_installed = _install_snapshot_fixtures(files)    # before QLC+ restarts
     _write_file_atomic(WORKSPACE_PATH, workspace)
     autostart = WORKSPACE_DIR / "autostart.qxw"
     if autostart.exists():
@@ -14119,6 +14153,8 @@ def _snapshot_restore(manifest: dict, files: dict) -> dict:
         "restored": manifest.get("name"),
         "workspace_name": ws_name,
         "before": before,
+        "output_patch_kept": patch_kept,
+        "fixtures_installed": fixtures_installed,
         "qlc_restarted": bool(restart.get("success")),
     }
 
@@ -14193,7 +14229,9 @@ def delete_snapshot(file):
 @app.route("/api/snapshots/<file>/restore", methods=["POST"])
 def restore_snapshot(file):
     """Replace the whole show with a snapshot. Body must be {"confirm": true}.
-    The current show is saved as an automatic snapshot first."""
+    The current show is saved as an automatic snapshot first. This device's
+    DMX output setup is kept; send "keep_output_patch": false to take the
+    snapshot's instead."""
     body = request.get_json(silent=True) or {}
     if body.get("confirm") is not True:
         return jsonify({"success": False, "error": "Restoring replaces the whole show: send {\"confirm\": true}"}), 400
@@ -14204,7 +14242,8 @@ def restore_snapshot(file):
     if err:
         return jsonify({"success": False, "error": err}), 400
     try:
-        result = _snapshot_restore(manifest, files)
+        result = _snapshot_restore(manifest, files,
+                                   keep_output_patch=body.get("keep_output_patch") is not False)
     except OSError as e:
         return jsonify({"success": False, "error": f"Restore failed: {e}"}), 500
     return jsonify({"success": True, **result})

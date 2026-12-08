@@ -70,6 +70,7 @@ def patched_app(monkeypatch, tmp_path, test_workspace):
 
     import app as app_module
     import chat_store
+    import fixture_definitions
 
     # Everything the app keeps under ~/.qlcplus goes to tmp_path instead, so
     # a route test can create, save and delete without touching the
@@ -85,6 +86,8 @@ def patched_app(monkeypatch, tmp_path, test_workspace):
         if hasattr(app_module, name):
             original = getattr(app_module, name)
             monkeypatch.setattr(app_module, name, data_dir / Path(original).name)
+
+    monkeypatch.setattr(fixture_definitions, "USER_FIXTURE_DIR", data_dir / "fixtures")
 
     chat_db = data_dir / "chat_history.db"
     chat_store.init_db(chat_db)

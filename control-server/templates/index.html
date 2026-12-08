@@ -3652,8 +3652,13 @@
                 </div>
                 <div class="field-hint" style="margin-bottom:0.6rem;">
                     One file with the workspace (fixtures, scenes, chases), cue lists, cue stacks, groups, MIDI bindings,
-                    OSC settings and the stage plan. Restore puts all of it back and restarts QLC+.
+                    OSC settings, the stage plan and any custom fixtures it uses. Restore puts all of it back and
+                    restarts QLC+. This device keeps its own DMX output setup.
                 </div>
+                <label class="field-hint" style="display:flex;gap:0.45rem;align-items:center;margin-bottom:0.6rem;cursor:pointer">
+                    <input type="checkbox" id="snapshotRestorePatch">
+                    Restore the snapshot’s DMX output setup too (for rebuilding the same rig)
+                </label>
                 <div class="tool-actions">
                     <input type="text" id="snapshotName" class="field-input" maxlength="60" placeholder="Name, e.g. Opening night" style="flex:1;">
                     <button class="btn-primary" onclick="saveSnapshot()">Save snapshot</button>
@@ -4898,12 +4903,15 @@
 
         async function restoreSnapshot(file, btn) {
             const name = btn.dataset.name;
-            if (!confirm(`Restore “${name}”?\n\nThis replaces the whole show (workspace, cue lists, cue stacks, groups, MIDI, OSC, stage plan) and restarts QLC+. The current show is saved first as an automatic snapshot.`)) return;
+            const takePatch = document.getElementById('snapshotRestorePatch').checked;
+            const patchLine = takePatch ? 'The DMX output setup is replaced with the snapshot’s.' : 'This device’s DMX output setup is kept.';
+            if (!confirm(`Restore “${name}”?\n\nThis replaces the whole show (workspace, cue lists, cue stacks, groups, MIDI, OSC, stage plan) and restarts QLC+. ${patchLine} The current show is saved first as an automatic snapshot.`)) return;
             btn.disabled = true;
             snapResult('Restoring…');
             try {
                 const r = await fetch(`/api/snapshots/${encodeURIComponent(file)}/restore`, { method: 'POST',
-                    headers: { 'Content-Type': 'application/json' }, body: '{"confirm": true}' });
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ confirm: true, keep_output_patch: !takePatch }) });
                 const d = await r.json().catch(() => ({}));
                 if (!r.ok) { snapResult(d.error || 'Restore failed', false); return; }
                 snapResult(`Restored “${d.restored}”.` + (d.qlc_restarted ? ' QLC+ is restarting; give it a few seconds.' : ''), true);

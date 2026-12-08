@@ -348,7 +348,7 @@ on the SlimPAR Pro W when asked for "soft warm light".
 | GET/POST | `/api/snapshots` | List / save show snapshots (`name`, `note`) |
 | POST | `/api/snapshots/upload` | Add a snapshot file (multipart `file`, up to 40 MB) |
 | GET/DELETE | `/api/snapshots/<file>` | Download / delete a snapshot |
-| POST | `/api/snapshots/<file>/restore` | Replace the whole show (`{"confirm": true}`); saves the current show first |
+| POST | `/api/snapshots/<file>/restore` | Replace the whole show (`{"confirm": true}`); saves the current show first. Keeps this device's `InputOutputMap` unless `"keep_output_patch": false`, and installs the snapshot's `fixtures/*.qxf` into `~/.qlcplus/fixtures` (a replaced file is kept as `.qxf.bak`) |
 | GET/POST | `/api/show/resume` | After a restart: what was interrupted / resume it (`{"dismiss": true}` forgets it) |
 | GET | `/api/extensions` | Installed extensions, their UI panels and feature flags (empty with none installed). See [EXTENSIONS.md](EXTENSIONS.md) |
 | GET/PUT | `/api/extensions/<name>/settings` | An extension's declared settings and values / save some (`~/.qlcplus/extensions/<name>.settings.json`) |
