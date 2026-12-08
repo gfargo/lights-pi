@@ -100,9 +100,10 @@ pure modules decide what the output means.
 |---|---|---|
 | `PiHost` | Default | systemd, journalctl and the Pi's tools. With QLC+ on another machine (`QLC_HOST`), only the status check works, over SSH. |
 | `MockHost` | `MOCK_DMX=1` | Runs no commands. QLC+ is always "running" and a restart only counts itself. |
+| `DesktopHost` | `LIGHTS_HOST=desktop` | macOS or Linux with no QLC+ service: the server runs QLC+ as its own child (below). |
 
-`LIGHTS_HOST=pi|mock` overrides the choice, for example to see the Pi's UI
-on a laptop with mock DMX.
+`LIGHTS_HOST=pi|mock|desktop` overrides the choice, for example to see the
+Pi's UI on a laptop with mock DMX.
 
 `GET /api/status` reports `host`, `capabilities` (`qlc_restart`, `logs`,
 `pi_health`, `rf_scan`) and `log_sources`. The UI hides panels marked
@@ -110,6 +111,41 @@ on a laptop with mock DMX.
 
 A new machine-specific operation is a method on `Host` that answers
 "unavailable" by default, then an override on the hosts that can do it.
+
+### Desktop host
+
+```bash
+cd control-server && LIGHTS_HOST=desktop python serve.py
+```
+
+`serve.py` listens on `127.0.0.1` on a free port unless `--host` / `--port`
+say otherwise, and prints `READY port=<n>` once it is up. It refuses any other
+address unless `LIGHTS_PASSWORD` is set. SIGTERM, SIGINT and SIGHUP stop it
+and QLC+.
+
+`desktop_host.py` starts QLC+ with `--nogui --web --web-auth` on a free port
+(never 9999), with a password file written afresh each start (mode 0600), and
+sends that login on the WebSocket and `/loadProject`. It also passes
+`--web-bind 127.0.0.1`, which stock QLC+ ignores: it listens on every
+interface, so the password is what keeps others out. The module docstring
+lists the settings (`QLC_BIN`, `QLC_PORT`, log and run directories).
+
+`qlc_process.py` supervises the child:
+
+| Event | What happens |
+|---|---|
+| QLC+ exits | Started again after 1, 2, 5, then 10 s. The last look is restored and the UI says so. |
+| Five restarts in five minutes | No more tries; the UI says QLC+ keeps stopping. |
+| QLC+ stops answering | The same watchdog as on the Pi, which kills and restarts it. |
+| `restart_qlc()` (workspace switch, snapshot restore) | The workspace is loaded through `/loadProject`; a restart only if that fails. |
+| The server stops | SIGTERM, then SIGKILL after 3 s. |
+| A QLC+ left by a crashed server | Stopped on the next start (pid file, and its command line must be ours). |
+
+On macOS, `caffeinate` holds off idle sleep while the server runs. A closed
+lid on battery still sleeps.
+
+A QLC+ you run yourself with `--web-auth` also works with the Pi host: set
+`QLC_WEB_USER` and `QLC_WEB_PASSWORD`.
 
 ## Why a Single Persistent WebSocket
 

@@ -113,7 +113,8 @@ def test_mock_host_runs_no_commands(monkeypatch):
     for name in dir(Host):
         if name.startswith("_") or not callable(getattr(Host, name)):
             continue
-        args = {"can": ("logs",), "unit_state": ("x",), "read_log": ("x", 1)}.get(name, ())
+        args = {"can": ("logs",), "unit_state": ("x",), "read_log": ("x", 1),
+                "start": (boom,)}.get(name, ())
         getattr(mock, name)(*args)
 
 

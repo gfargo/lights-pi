@@ -3983,9 +3983,27 @@
             });
             const sources = data.log_sources || [];
             const select = document.getElementById('logService');
+            // Only the Pi reads its logs from the journal.
+            if (data.host !== 'pi') select.closest('.tool-panel').dataset.eyebrow = 'Log files';
             if (!sources.length) return;
             [...select.options].forEach(o => { o.hidden = o.disabled = !sources.includes(o.value); });
             if (!sources.includes(select.value)) select.value = sources[0];
+        }
+
+        // A server that runs QLC+ itself reports `qlc_process`: say when QLC+
+        // stopped and was started again, or stays down.
+        let qlcProcessSeen = null;
+        function noticeQlcProcess(proc) {
+            if (!proc) return;
+            const seen = qlcProcessSeen;
+            qlcProcessSeen = proc;
+            if (proc.state === 'failed') {
+                if (seen?.state === 'failed') return;
+                const why = proc.restarts ? 'QLC+ keeps stopping' : `QLC+ didn't start: ${proc.error}`;
+                toast(`${why}. The lights are not being driven; see Service logs in Check.`, 'err');
+            } else if (seen && proc.restarts > seen.restarts) {
+                toast('QLC+ stopped and was started again.');
+            }
         }
 
         async function checkStatus() {
@@ -3994,6 +4012,7 @@
                 const data = await r.json();
                 renderHealth(data);
                 applyHostCapabilities(data);
+                noticeQlcProcess(data.qlc_process);
             } catch (e) {
                 renderHealth({ services: { server: { name: 'Control Server', ok: false, detail: 'unreachable' } } });
             }
