@@ -112,6 +112,14 @@ Pi's UI on a laptop with mock DMX.
 A new machine-specific operation is a method on `Host` that answers
 "unavailable" by default, then an override on the hosts that can do it.
 
+### Data directory
+
+`data_paths.py` says where data lives: `LIGHTS_DATA_DIR`, else `~/.qlcplus`
+([OPERATIONS.md](OPERATIONS.md#data-directory)). A new store uses
+`data_path("name.json")`, or sits next to the workspace in `WORKSPACE_DIR`
+(a test fails if a module spells out `.qlcplus` itself). Paths written as
+`~/.qlcplus/…` in this file mean that directory.
+
 ### Desktop host
 
 ```bash

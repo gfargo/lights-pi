@@ -5,7 +5,7 @@
 set -euo pipefail
 
 # Configuration
-GROUPS_FILE="${GROUPS_FILE:-${HOME}/.qlcplus/fixture_groups.json}"
+GROUPS_FILE="${GROUPS_FILE:-${LIGHTS_DATA_DIR:-${HOME}/.qlcplus}/fixture_groups.json}"
 
 # Python helper for all groups JSON operations (jq-free)
 _groups_py() {

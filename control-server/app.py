@@ -93,6 +93,7 @@ import system_checks
 import waveform
 from audio_engine import _engine as _audio_engine
 from audio_engine import bpm_to_interval_ms, device_label, input_device_present, parse_audio_settings
+from data_paths import data_dir, data_path
 from desktop_host import DesktopHost
 from event_bus import EventBus, format_sse, parse_filter
 from host import USB_SYSFS_ROOT, Host, MockHost, PiHost, basic_auth_headers, choose_host
@@ -512,10 +513,11 @@ if MOCK_DMX:
     import mock_dmx as _mock_dmx
     print("⚠  MOCK_DMX mode enabled — no QLC+ WebSocket will be opened")
 
-# Default to ~/.qlcplus/default.qxw, but can be overridden via env var.
+# Default to default.qxw in the data directory (LIGHTS_DATA_DIR, else
+# ~/.qlcplus); QLC_WORKSPACE overrides it.
 # In mock mode, fall back to a scratch copy of the bundled sample workspace when no
 # real one exists — writes must never land on the git-tracked fixture (see #66).
-_default_ws = Path.home() / ".qlcplus" / "default.qxw"
+_default_ws = data_path("default.qxw")
 if MOCK_DMX and not _default_ws.exists() and not os.getenv("QLC_WORKSPACE"):
     _fixture_ws = Path(__file__).parent / "tests" / "fixtures" / "sample.qxw"
     # Namespaced by uid so concurrent MOCK_DMX sessions from different users on a
@@ -543,25 +545,25 @@ if MOCK_DMX and not _default_ws.exists() and not os.getenv("QLC_WORKSPACE"):
 else:
     WORKSPACE_PATH = Path(os.getenv("QLC_WORKSPACE", str(_default_ws)))
 
-WORKSPACE_DIR = WORKSPACE_PATH.parent  # ~/.qlcplus/
+WORKSPACE_DIR = WORKSPACE_PATH.parent  # the data directory, unless QLC_WORKSPACE says otherwise
 _WORKSPACE_POINTER = WORKSPACE_DIR / "current_workspace"  # stores active workspace stem
 GROUPS_FILE = WORKSPACE_DIR / "fixture_groups.json"
 CUE_LISTS_FILE = WORKSPACE_DIR / "cue_lists.json"
 REHEARSAL_MARKS_FILE = WORKSPACE_DIR / "rehearsal_marks.json"
-AUDIO_CHASES_FILE = Path.home() / ".qlcplus" / "audio_chases.json"
-AUDIO_SETTINGS_FILE = Path.home() / ".qlcplus" / "audio.json"
-CUE_AUDIO_DIR = Path.home() / ".qlcplus" / "audio"
-STAGE_LAYOUT_FILE = Path.home() / ".qlcplus" / "stage_layout.json"
-GRAND_MASTER_FILE = Path.home() / ".qlcplus" / "grand_master.json"
-MIDI_MAPPINGS_FILE = Path.home() / ".qlcplus" / "midi_mappings.json"
+AUDIO_CHASES_FILE = data_path("audio_chases.json")
+AUDIO_SETTINGS_FILE = data_path("audio.json")
+CUE_AUDIO_DIR = data_path("audio")
+STAGE_LAYOUT_FILE = data_path("stage_layout.json")
+GRAND_MASTER_FILE = data_path("grand_master.json")
+MIDI_MAPPINGS_FILE = data_path("midi_mappings.json")
 
 # Registry of audio-BPM-driven chases currently running.
 # Shape: { chase_key: { 'task': concurrent.futures.Future, 'react_to': str } }
 _active_audio_chases: dict[str, dict] = {}
 _active_audio_chases_lock = threading.Lock()
 
-RF_SETTINGS_FILE = Path.home() / ".qlcplus" / "rf_settings.json"
-CHAT_DB_PATH = Path(os.getenv("CHAT_DB_PATH", str(Path.home() / ".qlcplus" / "chat_history.db")))
+RF_SETTINGS_FILE = data_path("rf_settings.json")
+CHAT_DB_PATH = Path(os.getenv("CHAT_DB_PATH", str(data_path("chat_history.db"))))
 CHAT_SUMMARIZE_EVERY = int(os.getenv("CHAT_SUMMARIZE_EVERY", "20"))
 
 # Serializes every workspace read-modify-write cycle (scene/chase saves, tempo
@@ -641,9 +643,9 @@ def _parse_failover_chain(raw: str, default_provider: str) -> list:
     return seen if seen else ([default_provider] if default_provider in _VALID else [])
 
 
-AI_MODELS_FILE = Path.home() / ".qlcplus" / "ai_models.json"
+AI_MODELS_FILE = data_path("ai_models.json")
 # The order AI providers are tried in, when extensions add some (Settings → AI models).
-AI_CHAIN_FILE = Path.home() / ".qlcplus" / "ai_chain.json"
+AI_CHAIN_FILE = data_path("ai_chain.json")
 
 
 def _load_ai_models() -> dict:
@@ -697,6 +699,9 @@ def _breaker_record_success(state: dict, provider: str) -> None:
 
 
 SERVICE_NAME = os.getenv("SERVICE", "qlcplus-web.service")
+
+# A LIGHTS_DATA_DIR that doesn't exist yet is made here, before anything saves.
+data_dir().mkdir(parents=True, exist_ok=True)
 
 # Initialise the chat history database on startup (idempotent).
 chat_store.init_db(CHAT_DB_PATH)
@@ -2053,7 +2058,7 @@ def get_current_channel_values(max_ch=None):
 #     read); a failed/empty QLC+ fetch is retried, never treated as dark.
 # ----------------------------------------------------------------------------
 
-LAST_LOOK_FILE = Path.home() / ".qlcplus" / "last_look.json"
+LAST_LOOK_FILE = data_path("last_look.json")
 BOOT_RESTORE_ENABLED = os.getenv("BOOT_RESTORE", "1").lower() not in ("0", "false", "no")
 BOOT_RESTORE_MAX_UPTIME_S = 600
 LAST_LOOK_SAVE_INTERVAL_S = 10
@@ -7931,7 +7936,7 @@ def _analyze_rf_channels(access_points: list[dict], transmitter: dict = None) ->
 # file. Runs as a plain threading.Thread with time.sleep — both green under
 # gunicorn's eventlet monkey-patching (same pattern as the last-look saver),
 # and execute_command's subprocess call is the same one the route makes.
-RF_HISTORY_FILE = Path.home() / ".qlcplus" / "rf_history.jsonl"
+RF_HISTORY_FILE = data_path("rf_history.jsonl")
 RF_HISTORY_INTERVAL_S = int(os.getenv("RF_HISTORY_INTERVAL_S", "900"))  # 0 disables
 RF_HISTORY_MAX_ENTRIES = 7 * 24 * 4  # a week at 15-minute spacing
 
@@ -15395,7 +15400,7 @@ def _q(name) -> str:
 # tools Chat gets is a setting (chat_tools.json); chat_tools.py holds the
 # sections, presets and the filter.
 
-CHAT_TOOLS_FILE = Path.home() / ".qlcplus" / "chat_tools.json"
+CHAT_TOOLS_FILE = data_path("chat_tools.json")
 
 
 def _chat_tool_transport(method: str, path: str, body: dict | None, params: dict | None) -> dict:
@@ -16423,7 +16428,7 @@ class _OscActions:
 
 
 # OSC runtime state, shared by init_runtime() and the /api/osc routes.
-OSC_SETTINGS_FILE = Path.home() / ".qlcplus" / "osc.json"
+OSC_SETTINGS_FILE = data_path("osc.json")
 _osc_config = OscConfig.from_env()
 _osc_monitor = OscMonitor()
 _osc_feedback = None    # OscFeedbackClient once the backend starts
@@ -16593,7 +16598,7 @@ def osc_test():
 # and never stops the core. With none installed this adds two routes and
 # nothing else.
 EXTENSIONS_DATA_DIR = Path(os.getenv("LIGHTS_EXTENSIONS_DATA_DIR",
-                                     str(Path.home() / ".qlcplus" / "extensions")))
+                                     str(data_path("extensions"))))
 
 
 def _run_blocking(fn, *args, **kwargs):
