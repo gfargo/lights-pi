@@ -89,6 +89,9 @@ def parse_update(body) -> tuple[dict | None, list[str]]:
                 continue
             elif not isinstance(value, str) or not valid_model(value.strip()):
                 errors.append(f"{provider} {purpose}: {value!r} isn't a model ID.")
+            elif provider == "openai" and openai_refuses_reasoning_off(value):
+                errors.append(f"openai {purpose}: {value.strip()} can't call tools on Chat Completions "
+                              f"(it refuses reasoning_effort \"none\"). Pick {TOOL_MODELS_HINT}.")
             else:
                 out[provider][purpose] = value.strip()
     return (None, errors) if errors else (out, [])
@@ -109,8 +112,34 @@ def env_model(provider: str, purpose: str, env: dict, base: str) -> str:
 _OPENAI_REASONING_RE = re.compile(r"^(gpt-[5-9]|gpt-\d{2,}|o\d)", re.IGNORECASE)
 
 
+# A few answer 400 to reasoning_effort "none", so they can't call tools on
+# /v1/chat/completions at all: OpenAI's reasoning guide says so for GPT-6
+# Astra and GPT-6.1 Sol, and GPT-6.2 Sol / GPT-6.2 Astra "reject requests
+# that set reasoning effort to none". Their tool calls need the Responses
+# API, which this server doesn't speak. Checked against OpenAI's docs on
+# 2026-12-08.
+_OPENAI_NO_NONE_RE = re.compile(r"^(?:gpt-6-astra|gpt-6\.1-sol|gpt-6\.2-sol|gpt-6\.2-astra)(?![0-9a-z.])",
+                                re.IGNORECASE)
+TOOL_MODELS_HINT = "gpt-6.1-terra or gpt-6-luna"
+
+
+def openai_refuses_reasoning_off(model: str) -> bool:
+    return bool(_OPENAI_NO_NONE_RE.match((model or "").strip()))
+
+
+def openai_tools_refusal(model: str) -> str:
+    """Why *model* can't run Chat or Ask AI on Chat Completions, or ''."""
+    if not openai_refuses_reasoning_off(model):
+        return ""
+    return (f"{model.strip()} can't call tools on OpenAI's Chat Completions API, which Chat and "
+            f"Ask AI use: it refuses reasoning_effort \"none\". Pick {TOOL_MODELS_HINT} "
+            f"in Tools → AI models.")
+
+
 def openai_extra_params(model: str) -> dict:
     """Extra Chat Completions parameters a model needs to call tools."""
+    if openai_refuses_reasoning_off(model):
+        return {}
     if _OPENAI_REASONING_RE.match((model or "").strip()):
         return {"reasoning_effort": "none"}
     return {}
