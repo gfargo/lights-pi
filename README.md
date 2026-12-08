@@ -334,6 +334,12 @@ Long-form guides also live on the [wiki](https://github.com/gfargo/lights-pi/wik
 The [releases page](https://github.com/gfargo/lights-pi/releases) has every
 release with full notes.
 
+**v2.43.0: Flash buttons, fixture profiles and the Pi 5.** Hold a group at
+full while a button is down and let go back to the look underneath, from the
+UI, OSC or MCP. Create and edit fixture profiles in the browser with a live
+channel test. Adds Raspberry Pi 5 support, a flashable SD card image, a preview
+mode that sends no DMX, and LAN hardening for installs without a password.
+
 **v2.42.0: Moving shows between devices.** Restoring a show snapshot keeps the
 device's own DMX output setup, and snapshots carry the custom fixtures the
 show uses. Extensions can add Settings cards and header badges.
