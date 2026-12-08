@@ -4414,8 +4414,15 @@
             save.addEventListener('click', async () => {
                 const update = {};
                 Object.entries(inputs).forEach(([k, f]) => {
-                    update[k] = f.type === 'bool' ? f.input.checked
-                        : f.type === 'number' ? Number(f.input.value) : f.input.value;
+                    if (f.type === 'number') {
+                        // An empty number field keeps the saved value rather than
+                        // saving 0; the field refills from the reply below.
+                        if (f.input.value.trim() !== '' || f.input.validity.badInput) {
+                            update[k] = f.input.validity.badInput ? f.input.value : Number(f.input.value);
+                        }
+                    } else {
+                        update[k] = f.type === 'bool' ? f.input.checked : f.input.value;
+                    }
                 });
                 try {
                     const r = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
