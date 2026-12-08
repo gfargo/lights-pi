@@ -3,10 +3,15 @@
 The control server is a single-file Flask app (control-server/app.py) — to
 import it from tests/, the parent directory needs to be on sys.path.
 """
+import os
 import sys
 from pathlib import Path
 
 import pytest
+
+# Extension packages installed in a developer's venv must not change the
+# suite (docs/EXTENSIONS.md). Set before any test imports app.py.
+os.environ["LIGHTS_EXTENSIONS"] = "off"
 
 # Add the control-server directory to sys.path so `import app` works
 _HERE = Path(__file__).resolve().parent

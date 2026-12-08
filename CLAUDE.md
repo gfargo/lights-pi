@@ -75,6 +75,7 @@ control-server/         Flask app — the single writer to QLC+.
                         Audio-reactive, MIDI and OSC inputs.
   gunicorn.conf.py      Production run config (one eventlet worker).
   preview_sim.py        Virtual rig simulator (pure) behind /api/preview/frames.
+  extensions.py         Loader for installed extension packages (docs/EXTENSIONS.md).
   static/               Per-install logo.* / theme.css (deploy.sh skips them);
                         vendor/three/ is three.js for the virtual rig's 3D view
                         (refresh with scripts/vendor_three.sh, never a CDN).
@@ -91,6 +92,7 @@ lightsctl.sh            Workstation-side SSH/ops swiss-army knife.
 docs/                   Architecture + roadmap + MCP server docs.
 .github/workflows/      CI (test.yml) and the release-triggered www deploy.
 landing/                Static landing page served by nginx on the Pi.
+examples/               Example extension package (hello-extension).
 workspaces/             Versioned `.qxw` workspace files.
 scenes/                 AI-saved / hand-built scene library.
 studio.qxw              Canonical studio workspace used by default.

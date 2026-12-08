@@ -68,6 +68,7 @@ import cue_edit
 import cue_stack
 import cue_transport
 import effects
+import extensions
 import fixture_definitions
 import grand_master
 import integrity
@@ -16438,6 +16439,62 @@ def osc_test():
     return jsonify({"success": True, "sent_to": f"{dest[0]}:{dest[1]}"})
 
 
+# ---------------------------------------------------------------------------
+# Extensions (docs/EXTENSIONS.md)
+# ---------------------------------------------------------------------------
+# Installed packages with a `lightspi.extensions` entry point add routes under
+# /api/ext/<name>, UI tabs, settings, flags and background services. Loaded
+# here, after every core route exists and before the first request; services
+# start at the end of init_runtime(). A broken extension is recorded as failed
+# and never stops the core. With none installed this adds two routes and
+# nothing else.
+EXTENSIONS_DATA_DIR = Path(os.getenv("LIGHTS_EXTENSIONS_DATA_DIR",
+                                     str(Path.home() / ".qlcplus" / "extensions")))
+
+
+def _run_blocking(fn, *args, **kwargs):
+    """Run a blocking call off the hub (eventlet's thread pool) and wait."""
+    if _eventlet_active():
+        import eventlet.tpool
+        return eventlet.tpool.execute(fn, *args, **kwargs)
+    return fn(*args, **kwargs)
+
+
+EXTENSIONS = extensions.load_all(
+    app,
+    extensions.Core(data_dir=EXTENSIONS_DATA_DIR, call_core=_call_self, call_on_hub=_call_on_hub,
+                    run_blocking=_run_blocking, log=log),
+    os.environ,
+)
+
+
+@app.route("/api/extensions", methods=["GET"])
+def list_extensions():
+    """The extension manifest: installed extensions, their panels and flags."""
+    return jsonify(EXTENSIONS.manifest())
+
+
+@app.route("/api/extensions/<name>/settings", methods=["GET", "PUT"])
+def extension_settings(name):
+    """An extension's declared settings and their values; PUT saves some."""
+    if request.method == "GET":
+        found = EXTENSIONS.settings(name)
+        if found is None:
+            return jsonify({"success": False, "error": f"No loaded extension named {name}"}), 404
+        schema, values = found
+        return jsonify({"success": True, "settings": [s.to_json() for s in schema], "values": values})
+    try:
+        result = EXTENSIONS.update_settings(name, request.get_json(silent=True))
+    except OSError as e:
+        return jsonify({"success": False, "error": f"Could not save the settings: {e}"}), 500
+    if result is None:
+        return jsonify({"success": False, "error": f"No loaded extension named {name}"}), 404
+    values, errors = result
+    if errors:
+        return jsonify({"success": False, "error": "; ".join(errors), "values": values}), 400
+    return jsonify({"success": True, "values": values})
+
+
 _runtime_initialized = False
 
 
@@ -16542,6 +16599,17 @@ def init_runtime() -> None:
             ).start()
         except Exception as e:
             log.warning("osc_backend_start_failed", error=str(e))
+
+    # Extension services start last, once the QLC+ link, the look and the
+    # show state are back, so no extension can delay them (docs/EXTENSIONS.md).
+    try:
+        EXTENSIONS.start_services(
+            spawn=lambda fn, name: threading.Thread(target=fn, daemon=True, name=name).start(),
+            spawn_native=lambda fn, name: _native_threading_module().Thread(
+                target=fn, daemon=True, name=name).start(),
+        )
+    except Exception as e:
+        log.error("extension_services_failed", error=str(e))
 
 
 if __name__ == "__main__":

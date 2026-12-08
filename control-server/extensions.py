@@ -1,0 +1,627 @@
+"""Extensions: optional packages that plug into the control server.
+
+An extension is an installed Python package that declares an entry point in
+the ``lightspi.extensions`` group. The entry point resolves to a
+``register(ctx)`` function (or a module that has one). ``register`` receives
+an :class:`ExtensionContext` and declares what it adds:
+
+- Flask blueprints, mounted under ``/api/ext/<name>``;
+- UI panels (a tab whose content an ES module mounts);
+- settings, stored by the core and edited in Settings → Extensions;
+- feature flags the UI can read from ``GET /api/extensions``;
+- background services, started after the core runtime is up.
+
+MCP tools live in the MCP server process, through a second entry-point group
+(``lightspi.mcp``) loaded by ``mcp-server/server.py``.
+
+The design, and the rules an extension must follow (eventlet, the QLC+ loop
+thread, failure handling, licence checks), are in docs/EXTENSIONS.md.
+
+Everything here except :func:`load_all`'s blueprint commit is plain Python
+with no Flask, eventlet or app.py import, so it is tested with fake entry
+points (tests/test_extensions.py). A broken extension never raises out of
+this module: it is recorded as ``failed`` and skipped.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.metadata
+import inspect
+import json
+import math
+import os
+import re
+import tempfile
+import time
+import types
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+# The contract version. An extension may declare ``LIGHTS_API = <int>`` in
+# its module (or on its register function); one that asks for another major
+# version is refused instead of being half-loaded. Additions that keep old
+# extensions working do not change it.
+API_VERSION = 1
+
+ENTRY_POINT_GROUP = "lightspi.extensions"
+MCP_ENTRY_POINT_GROUP = "lightspi.mcp"
+URL_PREFIX = "/api/ext"
+
+# register() runs at import time, before the first request, so it must only
+# declare things. Slower than this and the load is logged as a warning.
+SLOW_REGISTER_S = 1.0
+
+STATUS_LOADED = "loaded"
+STATUS_FAILED = "failed"
+STATUS_DISABLED = "disabled"
+
+SETTING_TYPES = ("string", "bool", "number")
+MAX_STRING_SETTING = 500
+
+_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+_OFF_VALUES = frozenset({"0", "off", "false", "no", "none"})
+
+
+class ExtensionError(ValueError):
+    """An extension asked the context for something it can't have."""
+
+
+# ---------------------------------------------------------------------------
+# Configuration and discovery
+# ---------------------------------------------------------------------------
+
+def parse_env(env: Mapping[str, str]) -> tuple[bool, frozenset[str]]:
+    """(enabled, disabled names) from the environment.
+
+    ``LIGHTS_EXTENSIONS=off`` (or 0/false/no/none) loads nothing: the safe
+    mode to fall back to when an extension misbehaves.
+    ``LIGHTS_EXTENSIONS_DISABLED=a,b`` skips the named extensions only.
+    """
+    raw = (env.get("LIGHTS_EXTENSIONS") or "").strip().lower()
+    enabled = raw not in _OFF_VALUES
+    names = (env.get("LIGHTS_EXTENSIONS_DISABLED") or "").split(",")
+    return enabled, frozenset(n.strip().lower() for n in names if n.strip())
+
+
+def valid_name(name: str) -> bool:
+    """Extension and panel names: lower-case, URL- and DOM-id-safe."""
+    return bool(_NAME_RE.match(name or ""))
+
+
+def discover(group: str = ENTRY_POINT_GROUP, entry_points_fn: Callable[..., Iterable[Any]] | None = None) -> list[Any]:
+    """Installed entry points in *group*, sorted by name. Never raises."""
+    fn = entry_points_fn or importlib.metadata.entry_points
+    try:
+        found = list(fn(group=group))
+    except Exception:
+        return []
+    return sorted(found, key=lambda ep: str(getattr(ep, "name", "")))
+
+
+def api_compatible(required: Any) -> bool:
+    """True when an extension built for contract *required* can run here."""
+    return isinstance(required, int) and not isinstance(required, bool) and required == API_VERSION
+
+
+def _required_api(obj: Any) -> Any:
+    """LIGHTS_API from the register function, else from its module, else 1."""
+    if hasattr(obj, "LIGHTS_API"):
+        return obj.LIGHTS_API
+    module = obj if isinstance(obj, types.ModuleType) else inspect.getmodule(obj)
+    return getattr(module, "LIGHTS_API", 1)
+
+
+def _resolve_register(obj: Any) -> Callable[[Any], Any] | None:
+    """The register callable an entry point names: the object itself, or
+    ``register`` on a module."""
+    if isinstance(obj, types.ModuleType):
+        obj = getattr(obj, "register", None)
+    return obj if callable(obj) else None
+
+
+def _dist_info(ep: Any) -> tuple[str | None, str | None]:
+    dist = getattr(ep, "dist", None)
+    try:
+        return (dist.name, dist.version) if dist is not None else (None, None)
+    except Exception:
+        return None, None
+
+
+def _describe(exc: BaseException) -> str:
+    text = str(exc).strip()
+    return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+
+
+# ---------------------------------------------------------------------------
+# Settings (pure)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Setting:
+    key: str
+    label: str
+    type: str = "string"
+    default: Any = None
+    help: str = ""
+
+    def to_json(self) -> dict[str, Any]:
+        return {"key": self.key, "label": self.label, "type": self.type,
+                "default": self.default, "help": self.help}
+
+
+def coerce_setting(setting: Setting, value: Any) -> Any:
+    """*value* checked against *setting*'s type. Raises ValueError."""
+    if setting.type == "bool":
+        if not isinstance(value, bool):
+            raise ValueError(f"{setting.key} must be true or false")
+        return value
+    if setting.type == "number":
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError(f"{setting.key} must be a number")
+        return value
+    if not isinstance(value, str):
+        raise ValueError(f"{setting.key} must be text")
+    if len(value) > MAX_STRING_SETTING:
+        raise ValueError(f"{setting.key} is longer than {MAX_STRING_SETTING} characters")
+    return value
+
+
+def merge_settings(schema: Iterable[Setting], stored: Any) -> dict[str, Any]:
+    """Defaults overlaid with the stored values that still fit the schema.
+    Unknown keys and values of the wrong type are dropped, so a schema change
+    in a new version of an extension never breaks it."""
+    values: dict[str, Any] = {}
+    stored = stored if isinstance(stored, dict) else {}
+    for s in schema:
+        values[s.key] = s.default
+        if s.key in stored:
+            try:
+                values[s.key] = coerce_setting(s, stored[s.key])
+            except ValueError:
+                pass
+    return values
+
+
+def apply_settings_update(schema: Iterable[Setting], current: dict[str, Any],
+                          update: Any) -> tuple[dict[str, Any], list[str]]:
+    """(new values, errors). On any error nothing changes."""
+    if not isinstance(update, dict):
+        return dict(current), ["expected a JSON object of setting values"]
+    by_key = {s.key: s for s in schema}
+    new, errors = dict(current), []
+    for key, value in update.items():
+        setting = by_key.get(key)
+        if setting is None:
+            errors.append(f"unknown setting: {key}")
+            continue
+        try:
+            new[key] = coerce_setting(setting, value)
+        except ValueError as e:
+            errors.append(str(e))
+    return (dict(current), errors) if errors else (new, [])
+
+
+def read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def write_json_atomic(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+# ---------------------------------------------------------------------------
+# What the core gives an extension
+# ---------------------------------------------------------------------------
+
+def _direct(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    return fn(*args, **kwargs)
+
+
+@dataclass
+class Core:
+    """The core's side of the contract, filled in by app.py.
+
+    ``call_core(method, path, body)`` is the only way an extension changes
+    the lights: an in-process request to the core's own API, so QLC+ keeps
+    one writer. ``call_on_hub`` and ``run_blocking`` are the eventlet bridge
+    (docs/EXTENSIONS.md#threads-eventlet-and-the-qlc-loop).
+    """
+    data_dir: Path
+    call_core: Callable[[str, str, dict | None], dict] = lambda method, path, body=None: {}
+    call_on_hub: Callable[..., None] = _direct
+    run_blocking: Callable[..., Any] = _direct
+    log: Any = None
+
+
+@dataclass(frozen=True)
+class Panel:
+    id: str          # DOM/tab id: ext-<extension>-<panel>
+    extension: str
+    title: str
+    script: str      # same-origin URL of the ES module that mounts it
+    hint: str = ""
+
+    def to_json(self) -> dict[str, Any]:
+        return {"id": self.id, "extension": self.extension, "title": self.title,
+                "script": self.script, "hint": self.hint,
+                "api": f"{URL_PREFIX}/{self.extension}"}
+
+
+@dataclass
+class Service:
+    name: str
+    target: Callable[[], Any]
+    native: bool = False
+    status: str = "pending"   # pending → running → stopped | failed
+    error: str | None = None
+
+    def to_json(self) -> dict[str, Any]:
+        return {"name": self.name, "native": self.native, "status": self.status, "error": self.error}
+
+
+class ExtensionContext:
+    """Handed to ``register(ctx)``. Collects what the extension adds; the
+    loader applies it only if ``register`` returns without raising."""
+
+    def __init__(self, name: str, core: Core):
+        self.name = name
+        self.url_prefix = f"{URL_PREFIX}/{name}"
+        self.api_version = API_VERSION
+        self._core = core
+        self.blueprints: list[Any] = []
+        self.panels: list[Panel] = []
+        self.settings_schema: list[Setting] = []
+        self.flags: dict[str, Any] = {}
+        self.services: list[Service] = []
+
+    # -- declarations -------------------------------------------------------
+
+    def add_blueprint(self, blueprint: Any) -> None:
+        """Mount a Flask blueprint under ``/api/ext/<name>``. Give it no
+        url_prefix of its own (or a relative one)."""
+        if not (hasattr(blueprint, "register") and hasattr(blueprint, "name")):
+            raise ExtensionError("add_blueprint() needs a flask.Blueprint")
+        self.blueprints.append(blueprint)
+
+    def add_panel(self, panel_id: str, title: str, script: str, *, hint: str = "") -> None:
+        """A tab in the UI. *script* is an ES module served by this
+        extension (a path relative to ``/api/ext/<name>/``, or that absolute
+        path) exporting ``mount(element, api)``."""
+        if not valid_name(panel_id):
+            raise ExtensionError(f"bad panel id {panel_id!r}: use a-z, 0-9, - and _")
+        tab_id = f"ext-{self.name}-{panel_id}"
+        if any(p.id == tab_id for p in self.panels):
+            raise ExtensionError(f"panel {panel_id!r} declared twice")
+        title = " ".join(str(title or "").split())[:40]
+        if not title:
+            raise ExtensionError("a panel needs a title")
+        self.panels.append(Panel(tab_id, self.name, title, self._own_url(script), " ".join(str(hint).split())[:80]))
+
+    def add_setting(self, key: str, *, label: str, type: str = "string", default: Any = None,
+                    help: str = "") -> None:
+        if not valid_name(key):
+            raise ExtensionError(f"bad setting key {key!r}")
+        if type not in SETTING_TYPES:
+            raise ExtensionError(f"setting type must be one of {', '.join(SETTING_TYPES)}")
+        if any(s.key == key for s in self.settings_schema):
+            raise ExtensionError(f"setting {key!r} declared twice")
+        setting = Setting(key, str(label or key), type, default, str(help or ""))
+        if default is not None:
+            try:
+                coerce_setting(setting, default)
+            except ValueError as e:
+                raise ExtensionError(f"default for {key!r}: {e}") from e
+        self.settings_schema.append(setting)
+
+    def add_flag(self, flag: str, value: bool | Callable[[], bool]) -> None:
+        """A feature flag the UI reads as ``flags["<name>.<flag>"]``. A
+        callable is evaluated on every ``GET /api/extensions``; if it raises,
+        the flag reads false."""
+        if not valid_name(flag):
+            raise ExtensionError(f"bad flag name {flag!r}")
+        self.flags[flag] = value
+
+    def add_service(self, name: str, target: Callable[[], Any], *, native: bool = False) -> None:
+        """A background loop started after the core runtime is up.
+
+        ``native=False`` (the default) runs it as a green thread under
+        eventlet: it must block only on things eventlet patches (sleep,
+        sockets) or go through :meth:`run_blocking`. ``native=True`` runs it
+        on a real OS thread: it must not touch green primitives (locks,
+        queues, logging) and hands work back with :meth:`call_on_hub`.
+        """
+        if not valid_name(name):
+            raise ExtensionError(f"bad service name {name!r}")
+        if not callable(target):
+            raise ExtensionError("a service needs a callable target")
+        self.services.append(Service(name, target, native))
+
+    # -- facilities ---------------------------------------------------------
+
+    @property
+    def data_dir(self) -> Path:
+        """This extension's own folder for its files (created on first use)."""
+        path = self._core.data_dir / self.name
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    @property
+    def log(self) -> Any:
+        log = self._core.log
+        return log.bind(extension=self.name) if hasattr(log, "bind") else log
+
+    def settings(self) -> dict[str, Any]:
+        """Current setting values (defaults for anything not saved)."""
+        return merge_settings(self.settings_schema, read_json(settings_path(self._core.data_dir, self.name)))
+
+    def call_core(self, method: str, path: str, body: dict | None = None) -> dict:
+        """Call the core's own API in-process, e.g.
+        ``ctx.call_core("POST", "/api/blackout", {})``. Hub side only."""
+        return self._core.call_core(method, path, body)
+
+    def call_on_hub(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
+        self._core.call_on_hub(fn, *args, **kwargs)
+
+    def run_blocking(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        """Run a blocking call (C library, CPU work, non-patched I/O) off
+        the hub and wait for it without freezing the other greenlets."""
+        return self._core.run_blocking(fn, *args, **kwargs)
+
+    def _own_url(self, script: str) -> str:
+        script = str(script or "").strip()
+        if not script or ".." in script or "//" in script or ":" in script or "\\" in script:
+            raise ExtensionError(f"bad panel script {script!r}: use a path under {self.url_prefix}/")
+        if script.startswith("/"):
+            if not script.startswith(self.url_prefix + "/"):
+                raise ExtensionError(f"panel script must be served under {self.url_prefix}/")
+            return script
+        return f"{self.url_prefix}/{script}"
+
+
+def settings_path(data_dir: Path, name: str) -> Path:
+    return data_dir / f"{name}.settings.json"
+
+
+# ---------------------------------------------------------------------------
+# Loading
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ExtensionRecord:
+    name: str
+    status: str
+    package: str | None = None
+    version: str | None = None
+    error: str | None = None
+    load_ms: int | None = None
+    context: ExtensionContext | None = field(default=None, repr=False)
+
+    def to_json(self) -> dict[str, Any]:
+        ctx = self.context
+        return {
+            "name": self.name, "package": self.package, "version": self.version,
+            "status": self.status, "error": self.error, "load_ms": self.load_ms,
+            "panels": [p.id for p in ctx.panels] if ctx else [],
+            "settings": [s.to_json() for s in ctx.settings_schema] if ctx else [],
+            "services": [s.to_json() for s in ctx.services] if ctx else [],
+        }
+
+
+def _log(core: Core, level: str, event: str, **kw: Any) -> None:
+    fn = getattr(core.log, level, None)
+    if fn is None:
+        return
+    try:
+        fn(event, **kw)
+    except Exception:
+        pass
+
+
+def load_one(ep: Any, core: Core, disabled: frozenset[str], seen: set[str],
+             mount: Callable[[ExtensionContext], None]) -> ExtensionRecord:
+    """Load, register and mount one entry point. Never raises (except
+    KeyboardInterrupt)."""
+    name = str(getattr(ep, "name", "") or "").strip().lower()
+    package, version = _dist_info(ep)
+    rec = ExtensionRecord(name or "?", STATUS_FAILED, package, version)
+    if not valid_name(name):
+        rec.error = "invalid extension name (use a-z, 0-9, - and _, at most 32 characters)"
+        return rec
+    if name in seen:
+        rec.error = "another installed extension already uses this name"
+        return rec
+    seen.add(name)
+    if name in disabled:
+        rec.status = STATUS_DISABLED
+        return rec
+
+    try:
+        obj = ep.load()
+    except KeyboardInterrupt:
+        raise
+    except BaseException as e:  # ImportError, SyntaxError, SystemExit, ...
+        rec.error = f"import failed: {_describe(e)}"
+        _log(core, "error", "extension_import_failed", extension=name, error=rec.error)
+        return rec
+
+    register = _resolve_register(obj)
+    if register is None:
+        rec.error = "entry point is neither a register(ctx) function nor a module with one"
+        return rec
+    required = _required_api(obj)
+    if not api_compatible(required):
+        rec.error = f"built for extension API {required!r}; this server provides {API_VERSION}"
+        return rec
+
+    ctx = ExtensionContext(name, core)
+    started = time.monotonic()
+    try:
+        register(ctx)
+    except KeyboardInterrupt:
+        raise
+    except BaseException as e:
+        rec.error = f"register() failed: {_describe(e)}"
+        _log(core, "error", "extension_register_failed", extension=name, error=rec.error)
+        return rec
+    elapsed = time.monotonic() - started
+    rec.load_ms = round(elapsed * 1000)
+    if elapsed > SLOW_REGISTER_S:
+        _log(core, "warning", "extension_register_slow", extension=name, ms=rec.load_ms)
+
+    try:
+        mount(ctx)
+    except Exception as e:
+        rec.error = f"could not mount routes: {_describe(e)}"
+        _log(core, "error", "extension_mount_failed", extension=name, error=rec.error)
+        return rec
+
+    rec.status, rec.context = STATUS_LOADED, ctx
+    _log(core, "info", "extension_loaded", extension=name, version=version, ms=rec.load_ms)
+    return rec
+
+
+def flask_mount(app: Any) -> Callable[[ExtensionContext], None]:
+    """Mount an extension's blueprints on *app* in one step: they are nested
+    in a single parent blueprint at ``/api/ext/<name>``, so a clash fails
+    the whole extension before any of its routes exist."""
+    def mount(ctx: ExtensionContext) -> None:
+        if not ctx.blueprints:
+            return
+        from flask import Blueprint
+
+        # Flask registers nested blueprints one at a time, so a clash found
+        # halfway would leave some routes behind. Check names first.
+        parent_name = f"ext_{ctx.name.replace('-', '_')}"
+        if parent_name in app.blueprints:
+            raise ExtensionError(f"blueprint {parent_name!r} is already registered")
+        names = [bp.name for bp in ctx.blueprints]
+        if len(set(names)) != len(names):
+            raise ExtensionError(f"two blueprints share a name: {', '.join(sorted(names))}")
+        parent = Blueprint(parent_name, __name__, url_prefix=ctx.url_prefix)
+        for bp in ctx.blueprints:
+            parent.register_blueprint(bp)
+        app.register_blueprint(parent)
+    return mount
+
+
+class Registry:
+    """What was loaded, for the API and for init_runtime."""
+
+    def __init__(self, records: list[ExtensionRecord], core: Core, enabled: bool = True):
+        self.records = records
+        self.core = core
+        self.enabled = enabled
+        self._services_started = False
+
+    @property
+    def loaded(self) -> list[ExtensionRecord]:
+        return [r for r in self.records if r.status == STATUS_LOADED]
+
+    def get(self, name: str) -> ExtensionRecord | None:
+        return next((r for r in self.records if r.name == name), None)
+
+    def flags(self) -> dict[str, bool]:
+        out: dict[str, bool] = {}
+        for rec in self.loaded:
+            for flag, value in rec.context.flags.items():
+                try:
+                    out[f"{rec.name}.{flag}"] = bool(value() if callable(value) else value)
+                except Exception:
+                    out[f"{rec.name}.{flag}"] = False
+        return out
+
+    def manifest(self) -> dict[str, Any]:
+        """``GET /api/extensions``: everything the page needs. With nothing
+        installed: no extensions, no panels, no flags."""
+        return {
+            "api_version": API_VERSION,
+            "enabled": self.enabled,
+            "extensions": [r.to_json() for r in self.records],
+            "panels": [p.to_json() for r in self.loaded for p in r.context.panels],
+            "flags": self.flags(),
+        }
+
+    def settings(self, name: str) -> tuple[list[Setting], dict[str, Any]] | None:
+        rec = self.get(name)
+        if rec is None or rec.context is None:
+            return None
+        return rec.context.settings_schema, rec.context.settings()
+
+    def update_settings(self, name: str, update: Any) -> tuple[dict[str, Any], list[str]] | None:
+        found = self.settings(name)
+        if found is None:
+            return None
+        schema, current = found
+        new, errors = apply_settings_update(schema, current, update)
+        if not errors:
+            write_json_atomic(settings_path(self.core.data_dir, name), new)
+        return new, errors
+
+    def start_services(self, spawn: Callable[[Callable[[], None], str], Any],
+                       spawn_native: Callable[[Callable[[], None], str], Any]) -> int:
+        """Start every loaded extension's services once. Returns how many
+        started. A service that raises is marked failed; nothing restarts it."""
+        if self._services_started:
+            return 0
+        self._services_started = True
+        started = 0
+        for rec in self.loaded:
+            for svc in rec.context.services:
+                runner = _guarded(svc, rec.name, self.core)
+                try:
+                    (spawn_native if svc.native else spawn)(runner, f"ext-{rec.name}-{svc.name}")
+                    started += 1
+                except Exception as e:
+                    svc.status, svc.error = "failed", f"could not start: {_describe(e)}"
+                    _log(self.core, "error", "extension_service_start_failed",
+                         extension=rec.name, service=svc.name, error=svc.error)
+        return started
+
+
+def _guarded(svc: Service, extension: str, core: Core) -> Callable[[], None]:
+    """The service's target, with its failure recorded instead of raised.
+    Logging goes through call_on_hub, since a native service runs on an OS
+    thread that must not touch the (green) logger itself."""
+    def run() -> None:
+        svc.status = "running"
+        try:
+            svc.target()
+        except BaseException as e:
+            svc.status, svc.error = "failed", _describe(e)
+            core.call_on_hub(_log, core, "error", "extension_service_failed",
+                             extension=extension, service=svc.name, error=svc.error)
+            return
+        svc.status = "stopped"
+    return run
+
+
+def load_all(app: Any, core: Core, env: Mapping[str, str],
+             entry_points: Iterable[Any] | None = None) -> Registry:
+    """Find, register and mount every installed extension.
+
+    Called once at import time of app.py, after the core's own routes exist
+    and before the first request. *entry_points* replaces discovery in tests.
+    """
+    enabled, disabled = parse_env(env)
+    if not enabled:
+        _log(core, "info", "extensions_off")
+        return Registry([], core, enabled=False)
+    eps = discover() if entry_points is None else sorted(entry_points, key=lambda ep: str(ep.name))
+    mount = flask_mount(app)
+    seen: set[str] = set()
+    return Registry([load_one(ep, core, disabled, seen, mount) for ep in eps], core)
