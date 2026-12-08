@@ -84,7 +84,7 @@ def test_note_keeps_lines_and_long_text_is_refused():
 
 def _qxf(manufacturer="Acme", model="Wash 9", note=""):
     return (f'<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE FixtureDefinition>'
-            f'<FixtureDefinition xmlns="{ss.FIXTURE_NS}"><Manufacturer>{manufacturer}</Manufacturer>'
+            f'<FixtureDefinition xmlns="http://www.qlcplus.org/FixtureDefinition"><Manufacturer>{manufacturer}</Manufacturer>'
             f'<Model>{model}</Model><Type>Color Changer</Type>{note}</FixtureDefinition>').encode()
 
 
@@ -132,6 +132,11 @@ def test_only_definitions_the_workspace_uses_are_collected():
     definitions = {"a/x.qxf": _qxf(), "b/x.qxf": _qxf(model="Spot")}
     ws = _workspace(models=(("acme", "wash 9"), ("Acme", "Spot")))
     assert set(ss.fixture_members(ws, definitions)) == {"fixtures/x.qxf", "fixtures/x-2.qxf"}
+
+
+def test_a_definition_without_a_namespace_still_counts():
+    bare = _qxf().replace(b' xmlns="http://www.qlcplus.org/FixtureDefinition"', b"")
+    assert ss.fixture_identity(bare) == ("acme", "wash 9")
 
 
 def test_install_plan():

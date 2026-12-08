@@ -14112,13 +14112,14 @@ def _snapshot_restore(manifest: dict, files: dict, keep_output_patch: bool = Tru
     for cl_id in running:
         _stop_cue_list(cl_id)
 
-    ws_name = str(manifest.get("workspace_name") or "default")
-    if _safe_workspace_name(f"{ws_name}.qxw"):
-        _set_active_workspace_name(ws_name)
     workspace, patch_kept = files["workspace.qxw"], False
     if keep_output_patch:
         workspace, patch_kept = show_snapshot.keep_output_patch(workspace, WORKSPACE_PATH.read_bytes())
     fixtures_installed = _install_snapshot_fixtures(files)    # before QLC+ restarts
+
+    ws_name = str(manifest.get("workspace_name") or "default")
+    if _safe_workspace_name(f"{ws_name}.qxw"):
+        _set_active_workspace_name(ws_name)
     _write_file_atomic(WORKSPACE_PATH, workspace)
     autostart = WORKSPACE_DIR / "autostart.qxw"
     if autostart.exists():

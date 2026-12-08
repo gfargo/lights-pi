@@ -45,7 +45,6 @@ IMAGE_TYPES = ("png", "jpg", "webp")
 FIXTURE_PREFIX = "fixtures/"
 FIXTURE_LABEL = "Custom fixture definitions"
 WORKSPACE_NS = "http://www.qlcplus.org/Workspace"
-FIXTURE_NS = "http://www.qlcplus.org/FixtureDefinition"
 _FIXTURE_MEMBER = re.compile(r"fixtures/(?!\.)[^/\\]{1,150}\.qxf")
 _DOCTYPE = "<!DOCTYPE Workspace>"
 MAX_MEMBER_BYTES = 16 * 1024 * 1024
@@ -237,10 +236,10 @@ def fixture_identity(content: bytes) -> tuple | None:
         root = ET.fromstring(content)
     except (ET.ParseError, ValueError, LookupError):
         return None
-    if root.tag != f"{{{FIXTURE_NS}}}FixtureDefinition":
+    # Any or no namespace, as fixture_definitions.py reads them.
+    if root.tag.rsplit("}", 1)[-1] != "FixtureDefinition":
         return None
-    key = _model_key(root.findtext(f"{{{FIXTURE_NS}}}Manufacturer"),
-                     root.findtext(f"{{{FIXTURE_NS}}}Model"))
+    key = _model_key(root.findtext("{*}Manufacturer"), root.findtext("{*}Model"))
     return key if all(key) else None
 
 
