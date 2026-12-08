@@ -202,6 +202,8 @@ def _classify_channel(name: str, preset: str | None, group: str | None, colour: 
 
 _definition_cache: dict[str, FixtureDefinition] = {}
 _system_cache: dict[str, FixtureDefinition] = {}
+_qlc_cache: dict[str, FixtureDefinition] = {}
+_extra_search_paths: list[Path] = []
 _index_built = False
 _cache_lock = threading.Lock()
 
@@ -416,28 +418,47 @@ def _scan(base: Path) -> dict[str, FixtureDefinition]:
     return found
 
 
+def _with_extras(definitions: dict) -> dict:
+    """*definitions* with the extra folders' (``QLC_FIXTURE_DIR``) over them,
+    the last folder added winning."""
+    merged = dict(definitions)
+    for base in reversed(_extra_search_paths):
+        merged.update(_scan(base))
+    return merged
+
+
 def _build_index(force: bool = False) -> None:
     """Walk fixture dirs and parse every .qxf into the cache. The cache is
     replaced whole, so a lookup never sees it half built."""
-    global _index_built, _definition_cache, _system_cache
+    global _index_built, _definition_cache, _system_cache, _qlc_cache
     with _cache_lock:
         if _index_built and not force:
             return
         _system_cache = _scan(SYSTEM_FIXTURE_DIR)
-        # User definitions override the system's
-        _definition_cache = {**_system_cache, **_scan(USER_FIXTURE_DIR)}
+        # What QLC+ reads: the user's definitions override its own
+        _qlc_cache = {**_system_cache, **_scan(USER_FIXTURE_DIR)}
+        _definition_cache = _with_extras(_qlc_cache)
         _index_built = True
 
 
 def reload_user_definitions() -> None:
     """Re-read only the user's definitions: parsing QLC+'s whole library again
     takes seconds on a Pi."""
-    global _definition_cache
+    global _definition_cache, _qlc_cache
     if not _index_built:
         _build_index()
         return
     with _cache_lock:
-        _definition_cache = {**_system_cache, **_scan(USER_FIXTURE_DIR)}
+        _qlc_cache = {**_system_cache, **_scan(USER_FIXTURE_DIR)}
+        _definition_cache = _with_extras(_qlc_cache)
+
+
+def get_qlc_definition(manufacturer: str, model: str) -> FixtureDefinition | None:
+    """The definition QLC+ itself would find: never one from QLC_FIXTURE_DIR,
+    which only this server reads."""
+    if not _index_built:
+        _build_index()
+    return _qlc_cache.get(_cache_key(manufacturer, model))
 
 
 def library_definitions() -> list[FixtureDefinition]:
@@ -481,22 +502,17 @@ def index_size() -> int:
 
 
 def add_search_path(path: Path) -> None:
-    """Add a custom .qxf search root and rebuild the index."""
-    global SYSTEM_FIXTURE_DIR, USER_FIXTURE_DIR
+    """Register a custom .qxf root; the next lookup rebuilds the index."""
+    global _index_built
     if not path.exists():
         return
     # Insert as user-priority directory, ahead of system defaults
     if path != USER_FIXTURE_DIR and path != SYSTEM_FIXTURE_DIR:
-        # We can't edit the constants in-place easily without a list, so
-        # rebuild the cache treating this path with priority by putting its
-        # entries in first.
         with _cache_lock:
-            for qxf_path in path.rglob("*.qxf"):
-                definition = _parse_qxf(qxf_path)
-                if definition is None:
-                    continue
-                key = _cache_key(definition.manufacturer, definition.model)
-                _definition_cache[key] = definition  # override
+            # Keep roots, not just their current contents, so reloads rescan them.
+            if path not in _extra_search_paths:
+                _extra_search_paths.insert(0, path)
+            _index_built = False
 
 
 # ---------------------------------------------------------------------------
@@ -517,7 +533,7 @@ def missing_definitions(workspace: bytes, lookup=None, also_present=()) -> list[
     port. Check a workspace with this before starting QLC+ on it.
 
     *lookup* is ``(manufacturer, model) -> FixtureDefinition | None``
-    (default: this module's cache). *also_present* holds lower-cased
+    (default: what QLC+ itself reads). *also_present* holds lower-cased
     ``(manufacturer, model)`` pairs that will be installed before QLC+ starts,
     such as a snapshot's custom definitions; their modes aren't checked.
 
@@ -525,7 +541,7 @@ def missing_definitions(workspace: bytes, lookup=None, also_present=()) -> list[
     one entry per definition (or mode) with the fixture names that use it.
     *problem* is ``"definition"`` or ``"mode"``. Unparseable XML returns [].
     """
-    lookup = lookup or get_definition
+    lookup = lookup or get_qlc_definition
     try:
         root = ET.fromstring(workspace)
     except (ET.ParseError, ValueError, LookupError):
