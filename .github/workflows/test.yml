@@ -17,9 +17,7 @@ jobs:
   # ──────────────────────────────────────────────────────────────────
   python:
     name: Python ${{ matrix.python-version }}
-    # Pinned: on ubuntu-26.04 (ubuntu-latest from Nov 2026) aubio 0.4.9's C
-    # extension fails to build from source, so pip install never finishes.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false

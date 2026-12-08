@@ -405,7 +405,7 @@ class TestMidiListenerNoHardware:
 
     def test_availability_reflects_import_success(self):
         # python-rtmidi isn't installed in this dev/CI environment (optional
-        # dependency, same story as aubio for the audio engine) — pin the
+        # dependency, same story as sounddevice for the audio engine) — pin the
         # expectation so a future install doesn't silently change behavior
         # without anyone noticing this test needs updating too.
         listener = MidiListener(dispatch_fn=lambda *a: None)

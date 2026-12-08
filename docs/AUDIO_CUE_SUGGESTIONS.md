@@ -252,7 +252,7 @@ options, and why none was a better fit:
 | [Essentia.js](https://mtg.github.io/essentia.js/) | AGPL-3.0 | The most complete: beat tracking, onset detection, key, danceability, as WebAssembly | AGPL would bind the whole app, which is MIT and serves the page; several MB of WASM for a Pi 3 to serve |
 | [Meyda](https://meyda.js.org/) | MIT | Per-frame audio features (RMS, spectral flux, centroid, MFCC) in the browser | Features only: no onset picking, tempo or beats, which is most of the work. Its spectral flux is what we compute per band |
 | [web-audio-beat-detector](https://github.com/chrisguttandin/web-audio-beat-detector) | MIT | Tempo and first-beat offset from an AudioBuffer | Tempo only; a low-pass and peak-interval method, less precise than autocorrelation plus beat tracking |
-| [aubio](https://aubio.org/) | GPL-3.0 | Onsets, tempo, beats in C, with Python bindings | Already on the Pi for the live mic, but analysing a track there means uploading it and slow work on a Pi 3 |
+| [aubio](https://aubio.org/) | GPL-3.0 | Onsets, tempo, beats in C, with Python bindings | GPL, no wheels, and analysing a track on the Pi means uploading it and slow work on a Pi 3. The live mic used it until `onset_detect.py` replaced it |
 | [librosa](https://librosa.org/) | ISC | The reference Python implementations of onset strength and `beat_track` | Python, so it would run on the Pi or a workstation, not the browser. The methods here follow it |
 | [madmom](https://github.com/CPJKU/madmom) | BSD (code), CC BY-NC-SA (models) | State-of-the-art neural beat and downbeat tracking | Python plus non-commercial models; too heavy for the Pi |
 

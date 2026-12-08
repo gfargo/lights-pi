@@ -11413,7 +11413,7 @@ def _cue_list_audio_info(cl: dict) -> dict:
 # =============================================================================
 #
 # Architecture:
-#   AudioEngine (audio_engine.py) owns the capture thread and aubio detectors.
+#   AudioEngine (audio_engine.py) owns the capture thread and the onset detector.
 #   It publishes {"type":"bpm"|"onset", ...} events to registered subscribers.
 #
 #   Two subscribers are wired at engine.start() time:
@@ -14562,7 +14562,7 @@ def get_audio_state():
     return jsonify({**_audio_engine.get_state(), "react": _audio_react_state()})
 
 
-AUDIO_UNAVAILABLE = ("Audio engine unavailable — install aubio, sounddevice, and numpy on the Pi. "
+AUDIO_UNAVAILABLE = ("Audio engine unavailable — install sounddevice and numpy on the Pi. "
                      "See scripts/provisioning/setup.sh for the apt packages.")
 
 
@@ -16507,9 +16507,9 @@ def init_runtime() -> None:
     _audio_engine.set_dispatch(lambda cb, event: _call_on_hub(cb, event))
     _audio_engine.subscribe(_audio_socketio_subscriber)
     if _audio_engine.available:
-        print("✓ Audio engine ready (aubio + sounddevice found)")
+        print("✓ Audio engine ready (numpy + sounddevice found)")
     else:
-        print("⚠ Audio engine unavailable — aubio/sounddevice not installed")
+        print("⚠ Audio engine unavailable — numpy/sounddevice not installed")
     # Mic settings from before the restart (see _restore_audio_settings).
     try:
         print(f"  Audio: saved mic settings restored (mic {_restore_audio_settings()})")

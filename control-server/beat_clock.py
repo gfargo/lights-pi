@@ -9,8 +9,9 @@ only 20% of the time, which is what random timing gives.
 
 This module tracks the beat's phase as well as its period:
 
-- ``BeatTracker`` is fed one onset-strength value per capture hop (aubio's
-  onset descriptor plus the low band's spectral flux, so the kick counts
+- ``BeatTracker`` is fed one onset-strength value per capture hop (the
+  onset detector's value, onset_detect.py, plus the low band's spectral
+  flux, so the kick counts
   double). Every quarter second it finds the period in the last 6 s by
   autocorrelation (leaning towards ~120 BPM, and towards the tempo it
   already has, so it doesn't flip octaves), then where the beats fall with
@@ -210,6 +211,7 @@ class BeatTracker:
         self.min_confidence = min_confidence
         self.clock = clock or BeatClock()
         self.bpm = 0.0
+        self.estimate = 0.0   # best tempo guess at the last update, locked or not
         self.confidence = 0.0
         self._odf_peak = 1e-9
         self._low_peak = 1e-9
@@ -267,6 +269,8 @@ class BeatTracker:
             if best is None or ac * w > best:
                 best, best_lag = ac * w, lag
         self.confidence = max(0.0, acs[best_lag])
+        if self.confidence > 0:
+            self.estimate = 60.0 / (best_lag * self.hop_s)
         if self.confidence < self.min_confidence:
             return
         lag = float(best_lag)

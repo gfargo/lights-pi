@@ -1,6 +1,9 @@
-"""Audio engine: USB mic → BPM + onset detection via aubio.
+"""Audio engine: USB mic → BPM + onset detection.
 
-Designed to import cleanly even when aubio/sounddevice are absent — all
+Onsets come from onset_detect.py (complex-domain onset detection in numpy,
+set up to behave as aubio did) and the tempo from beat_clock.py's tracker.
+
+Designed to import cleanly even when numpy/sounddevice are absent — all
 hardware-gated code lives inside the capture thread and is guarded by the
 `available` flag.  Pure helpers at module level are unit-testable with no
 hardware dependency.
@@ -192,7 +195,6 @@ class AudioEngine:
     @staticmethod
     def _check_deps() -> bool:
         try:
-            import aubio  # noqa: F401
             import numpy  # noqa: F401
             import sounddevice  # noqa: F401
             return True
@@ -461,9 +463,9 @@ class AudioEngine:
     def _capture_loop(self) -> None:
         """Background capture thread: read audio → detect BPM + onset → notify."""
         try:
-            import aubio
             import numpy as np
             import sounddevice as sd
+            from onset_detect import OnsetDetector
 
             def _accepts(rate):
                 sd.check_input_settings(device=self._device, channels=1,
@@ -496,8 +498,7 @@ class AudioEngine:
                 )
             print(f"[audio-engine] capturing at {sr} Hz")
             try:   # the stream is open: close it if setup fails
-                onset_det = aubio.onset("complex", buf, hop, sr)
-                tempo_det = aubio.tempo("specdiff", buf, hop, sr)
+                onset_det = OnsetDetector(buf, hop, sr)
 
                 # Hit classification looks at the last 2048 samples (~46 ms,
                 # ~21 Hz bins) so the kick band has enough resolution.
@@ -511,8 +512,9 @@ class AudioEngine:
                 bins = band_bins(sr, fft_size)
                 band_trackers = [LevelTracker(attack=0.6, release=0.15) for _ in BANDS]
                 band_scale = fft_size / 4   # Hann-windowed rfft magnitude → ~signal amplitude
-                # Beat phase from the onset curve (aubio's descriptor plus the
-                # low band's flux, computed with the band levels every other hop).
+                # Beat phase from the onset curve (the onset detector's value
+                # plus the low band's flux, computed with the band levels every
+                # other hop).
                 beat_tracker = BeatTracker(hop / sr)
                 low_a, low_b = bins["low"]
                 prev_low = None
@@ -570,15 +572,15 @@ class AudioEngine:
                         if len(self._recent_rms) > 200:
                             self._recent_rms = self._recent_rms[-200:]
 
-                    # Always feed detectors to maintain internal phase
-                    tempo_det(samples)
-                    onset_out = onset_det(samples)
-                    raw_bpm = float(tempo_det.get_bpm())
+                    # Always feed the detector to keep its phase history
+                    is_onset, odf = onset_det(samples)
 
                     # Beat phase: feed the tracker every hop (silence too, so
                     # its confidence falls and the clock coasts).
-                    odf = float(onset_det.get_descriptor()) if gate_open else 0.0
-                    beat_tracker.feed(odf, low_flux if gate_open else 0.0, read_at)
+                    beat_tracker.feed(odf if gate_open else 0.0,
+                                      low_flux if gate_open else 0.0, read_at)
+                    # Its best tempo guess, heard as a steady beat or not.
+                    raw_bpm = beat_tracker.estimate
                     self._beat = beat_tracker.clock.snapshot()
                     self._beat_confidence = beat_tracker.confidence
                     beat_locked = beat_tracker.locked
@@ -601,7 +603,7 @@ class AudioEngine:
                             self._notify({"type": "bpm", "bpm": round(self._bpm, 1)})
 
                     # Fire onset only when above noise gate
-                    if gate_open and onset_out[0] > 0:
+                    if gate_open and is_onset:
                         onset_ms = int(time.time() * 1000)
                         spectrum = np.abs(np.fft.rfft(ring * window))
                         kind = classify_hit(*band_energies(spectrum, sr, fft_size))

@@ -322,13 +322,12 @@ class TestPortAudioLock:
     def test_capture_opens_its_stream_under_the_lock(self, monkeypatch):
         eng = AudioEngine()
         sd = FakeSoundDevice(eng)
-        aubio = types.ModuleType("aubio")
+        import onset_detect
 
-        def onset(*a):
+        def detector(*a):
             raise RuntimeError("stop here")
-        aubio.onset = onset
+        monkeypatch.setattr(onset_detect, "OnsetDetector", detector)
         monkeypatch.setitem(sys.modules, "sounddevice", sd)
-        monkeypatch.setitem(sys.modules, "aubio", aubio)
         eng._running = True
         eng._capture_loop()
         assert sd.events == [("terminate", True), ("initialize", True), ("open", True)]

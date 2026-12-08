@@ -66,8 +66,8 @@ echo "[2/9] Packages"
 apt-get update
 apt-get -y upgrade
 apt-get install -y avahi-daemon tmux htop git curl ca-certificates usbutils wpasupplicant iw
-# Audio reactivity support (issue #28): USB mic via ALSA, aubio via portaudio
-apt-get install -y portaudio19-dev libaubio-dev python3-aubio
+# Audio reactivity support (issue #28): USB mic via ALSA and PortAudio
+apt-get install -y portaudio19-dev
 # Decoding songs attached to cue lists over MCP (#224); without it only WAV works
 apt-get install -y --no-install-recommends ffmpeg
 
