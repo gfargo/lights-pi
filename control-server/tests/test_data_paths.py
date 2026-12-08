@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import data_paths
+import fixture_definitions
 import integrity
 import pytest
 
@@ -80,7 +81,9 @@ def test_every_store_follows_the_data_directory(tmp_path, moved):
     assert paths["CHAT_DB_PATH"] == expected / "chat_history.db"
     assert paths["WORKSPACE_PATH"] == expected / "default.qxw"
     assert paths["SNAPSHOT_DIR"] == expected / "snapshots"
-    assert paths["USER_FIXTURE_DIR"] == expected / "fixtures"
+    # QLC+ owns this one and reads nowhere else, so it stays put.
+    fixtures = paths.pop("USER_FIXTURE_DIR")
+    assert fixtures == fixture_definitions.user_fixture_dir({}, sys.platform, home)
     assert paths["EXTENSIONS_DATA_DIR"] == expected / "extensions"
     outside = {name: p for name, p in paths.items() if p != expected and expected not in p.parents}
     assert outside == {}

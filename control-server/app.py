@@ -74,6 +74,7 @@ import dmx_discovery
 import effects
 import extensions
 import fixture_definitions
+import fixture_profiles
 import flash_layer
 import grand_master
 import integrity
@@ -88,6 +89,7 @@ import preshow
 import preview_sim
 import probes
 import qlc_watchdog
+import qxf
 import rehearsal_marks
 import scene_gen
 import scene_templates
@@ -2018,8 +2020,9 @@ def _bust_scene_swatch_cache() -> None:
     _scene_swatch_cache_mtime = 0.0
 
 
-def _restart_qlc(recover: bool = False) -> dict:
-    """Restart QLC+, on a host that can. *recover*: it stopped answering."""
+def _restart_qlc(recover: bool = False, fresh: bool = False) -> dict:
+    """Restart QLC+, on a host that can. *recover*: it stopped answering.
+    *fresh*: a new process, for what QLC+ only reads at start."""
     if not HOST.can("qlc_restart"):
         return {"success": False, "error": "not local — restart manually"}
     # QLC+ reads the even-master marks when it loads the workspace, so put
@@ -2031,7 +2034,10 @@ def _restart_qlc(recover: bool = False) -> dict:
     if _preview_unpatch:
         _preview_refresh_unpatch()      # the next workspace may have more universes
     level = _grand_master_level
-    result = HOST.recover_qlc() if recover else HOST.restart_qlc()
+    if recover:
+        result = HOST.recover_qlc()
+    else:
+        result = HOST.respawn_qlc() if fresh else HOST.restart_qlc()
     if result.get("success"):
         _gm_file_update(even_pending_qlc_start=None)
         if result.get("reloaded") and level != grand_master.FULL:
@@ -2531,7 +2537,7 @@ def _last_look_saver_loop():
             if not values or not any(values.values()):
                 continue  # never overwrite the saved look with a blackout
             # The look under running effects and audio react, not one frame of them.
-            values = {**values, **_effect_base_look()}
+            values = {**values, **_effect_base_look(), **_channel_test_look()}
             snap = {str(k): int(v) for k, v in sorted(values.items())}
             if snap == last_written:
                 continue
@@ -5855,6 +5861,333 @@ def reload_fixture_definitions():
         return jsonify({"success": False, "error": str(e)}), 500
 
 
+# ----------------------------------------------------------------------------
+# Fixture profile editor — QLC+ .qxf files in the user fixtures folder (see
+# qxf.py and fixture_profiles.py), plus a live test of one channel
+# ----------------------------------------------------------------------------
+
+_fixture_profile_lock = threading.Lock()   # one save/delete at a time
+
+
+def _profile_error(message: str, status: int = 400, **extra):
+    return jsonify({"success": False, "error": message, **extra}), status
+
+
+def _profile_patched(profile: dict) -> list:
+    return [f["name"] for f in fixture_profiles.patched(
+        get_workspace_fixtures(), profile["manufacturer"], profile["model"])]
+
+
+def _profile_detail(profile_id: str, profile: dict) -> dict:
+    fixtures = get_workspace_fixtures()
+    return {
+        "success": True, "id": profile_id, "profile": profile, "issues": qxf.validate(profile),
+        "patched": [f["name"] for f in fixture_profiles.patched(fixtures, profile["manufacturer"], profile["model"])],
+        "patch_warnings": fixture_profiles.patch_warnings(profile, fixtures),
+        "overrides_library": fixture_definitions.library_definition(
+            profile["manufacturer"], profile["model"]) is not None,
+    }
+
+
+def _profile_store(profile: dict, profile_id: str | None = None, *, allow_invalid: bool = False):
+    """Check a profile and save it over *profile_id* (None: a new file).
+    Returns the route's response. *allow_invalid*: a copy of a library file
+    with faults of its own is saved so the editor can fix them."""
+    errors = qxf.errors(qxf.validate(profile))
+    if errors and not allow_invalid:
+        return _profile_error(errors[0]["message"], issues=errors)
+    base = fixture_definitions.USER_FIXTURE_DIR
+    with _fixture_profile_lock:
+        if fixture_profiles.find(base, profile["manufacturer"], profile["model"], exclude=profile_id):
+            return _profile_error(
+                f"You already have a profile for {profile['manufacturer']} {profile['model']}", 409)
+        try:
+            saved_id = fixture_profiles.write(base, profile, profile_id)
+        except OSError as e:
+            return _profile_error(f"Couldn't save the profile: {e.strerror or e}", 500)
+    _fixture_definitions_changed()
+    return jsonify(_profile_detail(saved_id, profile))
+
+
+def _fixture_definitions_changed() -> None:
+    fixture_definitions.reload_user_definitions()
+    _bust_scene_swatch_cache()
+
+
+@app.route("/api/fixture_profiles", methods=["GET"])
+def list_fixture_profiles():
+    """The user's own fixture definitions, and the options a profile can use."""
+    base = fixture_definitions.USER_FIXTURE_DIR
+    profiles, unreadable = fixture_profiles.listing(base)
+    fixtures = get_workspace_fixtures()
+    for entry in profiles:
+        entry["patched"] = [f["name"] for f in fixture_profiles.patched(
+            fixtures, entry["manufacturer"], entry["model"])]
+    return jsonify({
+        "profiles": profiles, "unreadable": unreadable, "folder": str(base),
+        "options": {"types": qxf.TYPES, "groups": qxf.GROUPS, "colours": qxf.COLOURS,
+                    "channel_presets": qxf.CHANNEL_PRESETS, "capability_presets": qxf.CAPABILITY_PRESETS,
+                    "connectors": qxf.CONNECTORS},
+    })
+
+
+@app.route("/api/fixture_profiles/library", methods=["GET"])
+def search_fixture_library():
+    """Search the definitions QLC+ ships: ?q=chauvet slimpar"""
+    query = (request.args.get("q") or "").strip()
+    if len(query) < 2:
+        return jsonify({"fixtures": []})
+    return jsonify({"fixtures": fixture_profiles.search(fixture_definitions.library_definitions(), query)})
+
+
+@app.route("/api/fixture_profiles/files/<path:profile_id>", methods=["GET"])
+def get_fixture_profile(profile_id):
+    path = fixture_profiles.files(fixture_definitions.USER_FIXTURE_DIR).get(profile_id)
+    if path is None:
+        return _profile_error("No such profile", 404)
+    try:
+        profile = fixture_profiles.read(path)
+    except (qxf.ProfileError, OSError) as e:
+        return _profile_error(str(e), 422)
+    if request.args.get("download"):
+        return Response(path.read_bytes(), mimetype="application/xml", headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{urllib.parse.quote(path.name)}"})
+    return jsonify(_profile_detail(profile_id, profile))
+
+
+@app.route("/api/fixture_profiles", methods=["POST"])
+def create_fixture_profile():
+    """Save a new profile: {"profile": {...}} (shape in qxf.py)."""
+    try:
+        profile = qxf.normalize((request.get_json(silent=True) or {}).get("profile"))
+    except qxf.ProfileError as e:
+        return _profile_error(str(e))
+    return _profile_store(profile)
+
+
+@app.route("/api/fixture_profiles/files/<path:profile_id>", methods=["PUT"])
+def update_fixture_profile(profile_id):
+    if profile_id not in fixture_profiles.files(fixture_definitions.USER_FIXTURE_DIR):
+        return _profile_error("No such profile", 404)
+    try:
+        profile = qxf.normalize((request.get_json(silent=True) or {}).get("profile"))
+    except qxf.ProfileError as e:
+        return _profile_error(str(e))
+    return _profile_store(profile, profile_id)
+
+
+@app.route("/api/fixture_profiles/duplicate", methods=["POST"])
+def duplicate_fixture_profile():
+    """Copy a definition into the user folder:
+    {"manufacturer", "model", "new_manufacturer"?, "new_model"?, "from": "library"|"user"}.
+    Keeping a library definition's names makes the copy replace it."""
+    body = request.get_json(silent=True) or {}
+    manufacturer = str(body.get("manufacturer") or "").strip()
+    model = str(body.get("model") or "").strip()
+    if not manufacturer or not model:
+        return _profile_error("manufacturer and model are required")
+    lookup = (fixture_definitions.library_definition if body.get("from") != "user"
+              else fixture_definitions.get_definition)
+    definition = lookup(manufacturer, model)
+    if definition is None:
+        return _profile_error(f"No definition for {manufacturer} {model}", 404)
+    try:
+        profile = fixture_profiles.read(definition.source_path)
+    except (qxf.ProfileError, OSError) as e:
+        return _profile_error(str(e), 422)
+    profile["manufacturer"] = str(body.get("new_manufacturer") or "").strip() or profile["manufacturer"].strip()
+    profile["model"] = str(body.get("new_model") or "").strip() or profile["model"].strip()
+    return _profile_store(profile, allow_invalid=True)
+
+
+@app.route("/api/fixture_profiles/import", methods=["POST"])
+def import_fixture_profile():
+    """Add an uploaded .qxf (multipart "file"), such as the Open Fixture
+    Library's QLC+ export. ?replace=1 overwrites your profile of that name."""
+    upload = request.files.get("file")
+    if upload is None:
+        return _profile_error("Choose a .qxf file")
+    try:
+        profile = qxf.normalize(qxf.parse(upload.read()))
+    except qxf.ProfileError as e:
+        return _profile_error(f"That isn't a fixture definition: {e}")
+    existing = None
+    if request.args.get("replace"):
+        existing = fixture_profiles.find(
+            fixture_definitions.USER_FIXTURE_DIR, profile["manufacturer"], profile["model"])
+    return _profile_store(profile, existing)
+
+
+@app.route("/api/fixture_profiles/files/<path:profile_id>", methods=["DELETE"])
+def delete_fixture_profile(profile_id):
+    """Remove a user profile (kept as .qxf.bak). A profile patched fixtures
+    depend on, with no library definition behind it, needs ?force=1."""
+    base = fixture_definitions.USER_FIXTURE_DIR
+    path = fixture_profiles.files(base).get(profile_id)
+    if path is None:
+        return _profile_error("No such profile", 404)
+    try:
+        profile = fixture_profiles.read(path)
+    except (qxf.ProfileError, OSError):
+        profile = None
+    if profile is not None and not request.args.get("force"):
+        names = _profile_patched(profile)
+        if names and fixture_definitions.library_definition(profile["manufacturer"], profile["model"]) is None:
+            return _profile_error("Patched fixtures use this profile: " + ", ".join(names), 409, patched=names)
+    with _fixture_profile_lock:
+        try:
+            backup = fixture_profiles.remove(path)
+        except OSError as e:
+            return _profile_error(f"Couldn't delete the profile: {e.strerror or e}", 500)
+    _fixture_definitions_changed()
+    return jsonify({"success": True, "backup": backup})
+
+
+@app.route("/api/fixture_profiles/apply", methods=["POST"])
+def apply_fixture_profiles():
+    """Restart QLC+ so it reads the definitions again; it only does at start.
+    The output drops until the last look is put back. Refused (409,
+    ``missing_fixtures``) when a patched fixture's definition or mode is gone,
+    which would leave QLC+ stuck at start-up; {"force": true} goes ahead."""
+    if not HOST.can("qlc_restart"):
+        return _profile_error("This server can't restart QLC+; restart it yourself", 409)
+    try:
+        workspace = Path(WORKSPACE_PATH).read_bytes()
+    except OSError:
+        workspace = b""
+    missing = _workspace_missing_fixtures(workspace)
+    if missing and (request.get_json(silent=True) or {}).get("force") is not True:
+        return _missing_fixtures_response(missing, "Restarting")
+    _channel_test_release()
+    result = _restart_qlc(fresh=True)
+    if not result.get("success"):
+        return _profile_error(result.get("error") or "QLC+ didn't restart", 503)
+    return jsonify({"success": True})
+
+
+# The live test drives one channel at a time. It writes straight to QLC+, not
+# through set_channel_values(), so the looks effects and cue fades work from
+# stay as they were; releasing puts the old level back. A browser that goes
+# away without releasing is covered by the lease.
+CHANNEL_TEST_LEASE_S = 20.0
+_channel_test: dict | None = None
+_channel_test_lock = threading.RLock()
+
+
+def _channel_test_send(channel: int, value: int) -> bool:
+    commands = _channel_commands([(channel, value)])
+    try:
+        _qlc_run(_qlc_send_commands(commands), timeout=5)
+    except Exception as e:
+        print(f"channel test write failed: {type(e).__name__}: {e}")
+        return False
+    _emit("channel_change", _channel_change_payload(commands))
+    return True
+
+
+async def _flash_under_async(channel: int) -> int | None:
+    return _flash.under(channel) if channel in _flash.held_channels() else None
+
+
+def _channel_test_level(channel: int) -> int | None:
+    """The level *channel* is at, looking under a held flash: QLC+ would give
+    the flash's level, and putting that back would leave it on."""
+    try:
+        under = _qlc_run(_flash_under_async(channel), timeout=2)
+    except Exception as e:
+        print(f"channel test read failed: {type(e).__name__}: {e}")
+        return None
+    return under if under is not None else get_current_channel_values(channel).get(channel)
+
+
+def _channel_test_arm(hold: dict) -> None:
+    if hold.get("timer") is not None:
+        hold["timer"].cancel()
+    timer = threading.Timer(CHANNEL_TEST_LEASE_S, _channel_test_release, args=(hold["channel"],))
+    timer.daemon = True
+    hold["timer"] = timer
+    timer.start()
+
+
+def _channel_test_drop(channels: set | None = None) -> None:
+    """Forget the test without writing. With *channels*, only a test on one of them."""
+    global _channel_test
+    if _channel_test is None:
+        return
+    with _channel_test_lock:
+        hold = _channel_test
+        if hold is None or (channels is not None and hold["channel"] not in channels):
+            return
+        _channel_test = None
+        if hold.get("timer") is not None:
+            hold["timer"].cancel()
+
+
+def _channel_test_release(only_channel: int | None = None) -> bool:
+    """End the test, if one is running. Returns False when the old level
+    couldn't be written back (the hold is kept, to try again)."""
+    global _channel_test
+    with _channel_test_lock:
+        hold = _channel_test
+        if hold is None or (only_channel is not None and hold["channel"] != only_channel):
+            return True
+        current = _channel_test_level(hold["channel"])
+        level = fixture_profiles.release_level(hold["value"], hold["previous"], current)
+        if level is not None and not _channel_test_send(hold["channel"], level):
+            _channel_test_arm(hold)
+            return False
+        _channel_test_drop()
+        return True
+
+
+def _channel_test_look() -> dict:
+    """{channel: level} underneath the test, so it isn't saved as the look."""
+    hold = _channel_test
+    return {hold["channel"]: hold["previous"]} if hold else {}
+
+
+@app.route("/api/fixture_test", methods=["POST"])
+def start_channel_test():
+    """Drive one channel of a patched fixture: {"fixture_id", "channel"
+    (0-based offset), "value"}. {"keepalive": true} only renews the lease."""
+    global _channel_test
+    body = request.get_json(silent=True) or {}
+    if body.get("keepalive"):
+        with _channel_test_lock:
+            if _channel_test is None:
+                return jsonify({"success": True, "active": False})
+            _channel_test_arm(_channel_test)
+        return jsonify({"success": True, "active": True})
+    value = body.get("value")
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 255:
+        return _profile_error("value must be a whole number from 0 to 255")
+    channel, error = fixture_profiles.channel_test_target(
+        get_workspace_fixtures(), body.get("fixture_id"), body.get("channel"))
+    if error:
+        return _profile_error(error)
+    with _channel_test_lock:
+        if _channel_test is not None and _channel_test["channel"] != channel:
+            if not _channel_test_release():
+                return _profile_error("Couldn't release the channel under test", 503)
+        if _channel_test is None:
+            previous = _channel_test_level(channel)
+            if previous is None:   # nothing to put back later, so don't touch it
+                return _profile_error("Couldn't read that channel's level from QLC+", 503)
+            _channel_test = {"channel": channel, "previous": int(previous), "value": value, "timer": None}
+        _channel_test["value"] = value
+        _channel_test_arm(_channel_test)
+        if not _channel_test_send(channel, value):
+            return _profile_error("QLC+ didn't take the value", 503)
+    return jsonify({"success": True, "active": True, "address": channel, "value": value})
+
+
+@app.route("/api/fixture_test", methods=["DELETE"])
+def release_channel_test():
+    if not _channel_test_release():
+        return _profile_error("Couldn't release the channel under test", 503)
+    return jsonify({"success": True, "active": False})
+
+
 @app.route("/api/channel", methods=["POST"])
 def set_channel():
     """Set DMX channel value"""
@@ -7439,6 +7772,8 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
         for offset in range(int(fixture.get("channels", 0))):
             updates.append((_absolute_channel(fixture, offset), 0))
 
+    # A test on a channel going dark is over: releasing it later could light it again.
+    _channel_test_drop({channel for channel, _ in updates})
     success = set_channel_values(updates) if updates else True
     if target_groups is None:
         # Show mode shows BLACKOUT until a GO, a restore or any light comes back.

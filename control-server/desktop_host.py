@@ -214,6 +214,9 @@ class DesktopHost(Host):
         self.recoveries += 1
         return self._respawn()
 
+    def respawn_qlc(self) -> dict:
+        return self._respawn()
+
     def _respawn(self) -> dict:
         if self.supervisor.restart():
             return {"success": True, "output": "QLC+ restarted", "error": ""}

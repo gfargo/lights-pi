@@ -448,6 +448,8 @@ cp .env.example .env
 | `LIGHTS_DATA_DIR`       | `~/.qlcplus`             | Where the control server keeps its data, [below](#data-directory) (Pi `.env`) |
 | `QLC_WORKSPACE`         | _(`default.qxw` in the data directory)_ | Path to the `.qxw` workspace to use (Pi `.env`) |
 | `QLC_FIXTURE_DIR`       | _(none)_                 | Extra directory searched for `.qxf` fixture definitions (Pi `.env`) |
+| `QLC_USER_FIXTURE_DIR`  | _(QLC+'s user folder)_   | Where your own definitions are read and saved (Pi `.env`) |
+| `QLC_SYSTEM_FIXTURE_DIR` | _(QLC+'s library)_      | Where QLC+'s shipped definitions are (Pi `.env`) |
 | `MOCK_DMX_PERSIST`      | `0`                      | With `MOCK_DMX=1`, keep the scratch workspace between runs (Pi `.env`) |
 | `CONTROL_TLS_PORT`      | `5443`                   | HTTPS port added to the allowed origins for `tailscale-https` (Pi `.env`) |
 
@@ -460,8 +462,9 @@ for branding.
 
 `LIGHTS_DATA_DIR` moves everything the control server saves: the workspace and
 its sidecar files (groups, timelines, stacks, effects, palettes, snapshots,
-show state), settings, the chat database, cue audio, your `fixtures/` and
-`extensions/`. It is created if it doesn't exist. Nothing is moved for you.
+show state), settings, the chat database, cue audio and `extensions/`. It is
+created if it doesn't exist. Nothing is moved for you. Fixture definitions stay
+in QLC+'s own user folder, because that is the only place QLC+ reads them.
 
 `QLC_WORKSPACE`, `CHAT_DB_PATH` and `LIGHTS_EXTENSIONS_DATA_DIR` still win over
 it; the sidecar files sit next to the workspace, wherever that is.
