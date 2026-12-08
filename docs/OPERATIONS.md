@@ -639,6 +639,16 @@ Access the QLC+ designer at `http://lights.local:9999` to configure fixtures, DM
 ./lightsctl.sh pull-workspace workspaces/studio-updated.qxw
 ```
 
+Every fixture in a workspace needs its definition (`.qxf`) on the Pi. If one
+is missing, QLC+ 4.14.4 opens a load-error dialog even when headless, and
+its web server never starts: QLC+ runs, but nothing can connect, and the
+watchdog's restarts hit the same dialog. The control server checks for this
+before it switches workspaces or restores a snapshot, and refuses (409) with
+the missing definitions named. `deploy-workspace` doesn't check, so install
+custom fixtures first. QLC+ `4.14.4-0+lightspi2` and later log the errors
+instead of opening the dialog. To recover, switch to another workspace in
+the UI, or install the definition and `./lightsctl.sh restart`.
+
 ### Backups
 
 ```bash
