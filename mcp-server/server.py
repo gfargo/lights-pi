@@ -132,7 +132,10 @@ def _delete(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
 
 @mcp.tool()
 def get_status() -> dict:
-    """Return overall system health: AI provider, QLC+ service, workspace, WebSocket."""
+    """Return overall system health: AI provider, QLC+ service, workspace, WebSocket.
+
+    `output.mode` is "preview" when DMX output is off: commands work but no light changes.
+    """
     return _get("/api/status")
 
 

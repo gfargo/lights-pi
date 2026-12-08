@@ -1,0 +1,13 @@
+# Wi-Fi, read on the first boot. Ethernet works without touching this file.
+# Remove the leading "# " and fill in your network. Indentation matters.
+#
+# network:
+#   version: 2
+#   wifis:
+#     wlan0:
+#       dhcp4: true
+#       optional: true
+#       regulatory-domain: US
+#       access-points:
+#         "Your network name":
+#           password: "your Wi-Fi password"

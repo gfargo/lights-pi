@@ -274,7 +274,10 @@ WIFI2_SSID="StudioNet" WIFI2_PSK="studio-pass" \
 ```
 
 Add `AI_PROVIDER` and `AI_API_KEY` to the Pi's `.env` for Chat, Ask AI and
-scene generation. Everything else works without them.
+scene generation. Everything else works without them. Set
+`AI_PROVIDER_FAILOVER=anthropic,openai` (with a key for each) to fall back to a
+second provider; an [extension](docs/EXTENSIONS.md#ai-providers) can add its
+own.
 
 ### 4. Open it
 
@@ -314,6 +317,7 @@ health check. Hard-refresh open browsers afterwards (⌘⇧R or Ctrl⇧R).
 | Remote access with Tailscale | [docs/TAILSCALE.md](docs/TAILSCALE.md) |
 | Wi-Fi reliability | [docs/WIFI_RELIABILITY.md](docs/WIFI_RELIABILITY.md) |
 | Testing on the real rig | [docs/RIG_RUN_SHEET.md](docs/RIG_RUN_SHEET.md) |
+| Building the SD card image (Pi 4 and 5) | [image/README.md](image/README.md) |
 | Control server internals | [docs/CONTROL_SERVER_ARCHITECTURE.md](docs/CONTROL_SERVER_ARCHITECTURE.md) |
 | Roadmap | [docs/ROADMAP.md](docs/ROADMAP.md) |
 
@@ -325,6 +329,10 @@ Long-form guides also live on the [wiki](https://github.com/gfargo/lights-pi/wik
 
 The [releases page](https://github.com/gfargo/lights-pi/releases) has every
 release with full notes.
+
+**v2.42.0: Moving shows between devices.** Restoring a show snapshot keeps the
+device's own DMX output setup, and snapshots carry the custom fixtures the
+show uses. Extensions can add Settings cards and header badges.
 
 **v2.41.0: Extensions.** Installed Python packages can add routes, UI tabs,
 settings, feature flags, background services and MCP tools. A broken one is

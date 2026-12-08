@@ -30,6 +30,14 @@ scenarios:
            then a burst of packets; every one must be handled. A listener on a
            non-green serve_forever loop starved the hub in Sep 2026 (#109):
            the port bound but nothing was ever accepted.
+  desktop - the desktop host with a fake QLC+ child (fake_qlc.py): reloads
+           through /loadProject, crashes and restarts, while the loop thread
+           logs. The supervisor must bring QLC+ back, and the hub must stay
+           responsive (gaps under 1 s) and stop must leave no child.
+  preview - LIGHTS_OUTPUT=preview against a WebSocket server that keeps
+           dropping the connection, as a restarting QLC+ does: every new
+           connection must get the unpatch commands first, while an Art-Net
+           scan waits for replies without stalling the hub.
 """
 import socketserver  # noqa: F401  (imported before the patch, as gunicorn does via logging.config)
 
@@ -363,8 +371,125 @@ def _decode():
     return [eventlet.spawn(attacher), eventlet.spawn(ticker)]
 
 
+def _desktop():
+    import tempfile
+    from pathlib import Path
+
+    import fake_qlc
+
+    folder = Path(tempfile.mkdtemp(prefix="lights-desktop-"))
+    workspace = folder / "workspace.qxw"
+    workspace.write_text("<Workspace/>\n")
+    host = app.DesktopHost(workspace=workspace, run_dir=folder / "qlc",
+                           env={"QLC_BIN": str(fake_qlc.install(folder / "bin"))},
+                           on_event=app._qlc_process_event,
+                           stop_sleep=lambda s: app._native_time_module().sleep(s))
+    app.HOST = host
+    host.start(spawn=lambda loop: eventlet.spawn(loop))
+    stats.update(reloads=0, crashes=0, max_gap_ms=0)
+
+    def driver():
+        while time.monotonic() < deadline:
+            eventlet.sleep(0.4)
+            if app._restart_qlc().get("reloaded"):
+                stats["reloads"] += 1
+        before = host.supervisor.starts
+        host.supervisor._proc.kill()
+        while host.supervisor.starts == before and time.monotonic() < deadline + 10:
+            eventlet.sleep(0.05)
+        stats["crashes"] = host.supervisor.crashes
+        stats["ok"] = int(host.supervisor.starts > before)
+        child = host.supervisor._proc
+        host.stop()
+        stats["child_left"] = child.poll() is None
+
+    def ticker():
+        last = time.monotonic()
+        while time.monotonic() < deadline:
+            eventlet.sleep(0.01)
+            now = time.monotonic()
+            stats["max_gap_ms"] = max(stats["max_gap_ms"], round((now - last) * 1000))
+            last = now
+
+    async def chatter():
+        while time.monotonic() < deadline:
+            app._call_on_hub(app.log.info, "desktop_stress")
+            await asyncio.sleep(0.01)
+
+    asyncio.run_coroutine_threadsafe(chatter(), app._qlc_loop)
+    return [eventlet.spawn(driver), eventlet.spawn(ticker)]
+
+
+FAKE_QLC_WS = """
+import asyncio, itertools, json, websockets
+numbers = itertools.count()
+
+async def handle(ws):
+    number = next(numbers)
+    async for message in ws:
+        print(json.dumps([number, message]), flush=True)
+        if message == "DROP":
+            await ws.close()
+
+async def main():
+    async with websockets.serve(handle, "127.0.0.1", 0) as server:
+        print(server.sockets[0].getsockname()[1], flush=True)
+        await asyncio.Future()
+
+asyncio.run(main())
+"""
+PREVIEW_DROPS = 2
+
+
+def _preview():
+    import json
+    import subprocess
+
+    server = subprocess.Popen([sys.executable, "-c", FAKE_QLC_WS], stdout=subprocess.PIPE, text=True)
+    app.QLC_WS_URL = f"ws://127.0.0.1:{int(server.stdout.readline())}/qlcplusWS"
+    app.MOCK_DMX = False
+    app._preview_refresh_unpatch()
+    unpatch = list(app._preview_unpatch)
+    stats.update(max_gap_ms=0, connections=0, unpatched_first=False)
+    scanning = [True]
+    eventlet.spawn(app._preview_keeper_loop)
+
+    def driver():
+        for _ in range(PREVIEW_DROPS):
+            app._qlc_run(app._qlc_send_commands(["CH|1|255", "DROP"]), timeout=5)
+            dropped = app._qlc_ws
+            while app._qlc_ws is dropped or app._qlc_ws is None:      # the keeper reconnects
+                eventlet.sleep(0.05)
+        app._qlc_run(app._qlc_send_commands(["CH|1|1", "END"]), timeout=5)
+        seen = {}
+        while True:
+            number, message = json.loads(server.stdout.readline())
+            seen.setdefault(number, []).append(message)
+            if message == "END":
+                break
+        server.kill()
+        stats["connections"] = len(seen)
+        stats["unpatched_first"] = all(messages[:len(unpatch)] == unpatch for messages in seen.values())
+        stats["ok"] = int(bool(unpatch))
+
+    def scanner():
+        app.dmx_discovery.scan_artnet([], timeout=1.5, targets=[("127.0.0.1", "127.0.0.1")], port=47999)
+        scanning[0] = False
+
+    def ticker():
+        last = time.monotonic()
+        while scanning[0]:
+            eventlet.sleep(0.01)
+            now = time.monotonic()
+            stats["max_gap_ms"] = max(stats["max_gap_ms"], round((now - last) * 1000))
+            last = now
+
+    return [eventlet.spawn(driver), eventlet.spawn(scanner), eventlet.spawn(ticker)]
+
+
 SCENARIOS = {"log": _log_from_loop, "emit": _emit_from_loop, "calls": _calls, "wedge": _wedge, "stack": _stack,
-             "fx": _fx, "strobe": _strobe, "osc": _osc, "decode": _decode}
+             "fx": _fx, "strobe": _strobe, "osc": _osc, "decode": _decode, "desktop": _desktop,
+             "preview": _preview}
 workers = SCENARIOS[scenario]()
 
 watch_end = deadline + 20
@@ -378,6 +503,12 @@ if scenario == "wedge":
     passed = passed and stats["ok"] == 1 and app._qlc_loop_restarts == 1
 if scenario == "osc":
     passed = passed and stats["ok"] == OSC_PACKETS
+if scenario == "desktop":
+    passed = (passed and stats["ok"] == 1 and stats["reloads"] > 0 and not stats["child_left"]
+              and stats["max_gap_ms"] < 1000)
+if scenario == "preview":
+    passed = (passed and stats["ok"] == 1 and stats["connections"] == PREVIEW_DROPS + 1
+              and stats["unpatched_first"] and stats["max_gap_ms"] < 500)
 if scenario == "decode":
     passed = passed and stats["ok"] == 1 and (stats.get("max_gap_ms") or 1e9) < DECODE_MAX_GAP_S * 1000
 print(f"RESULT scenario={scenario} passed={passed} loop_alive={alive} stuck={stuck} "

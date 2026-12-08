@@ -900,6 +900,7 @@
         }
         .resume-banner .resume-text { flex: 1 1 260px; }
         .resume-banner .resume-actions { display: flex; gap: 0.5rem; }
+        .resume-banner a { color: var(--amber-tungsten); text-decoration: underline; }
         .active-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; font-size: var(--fs-body); }
         .active-row .name { color: var(--signal-green); font-weight: 600; }
         .active-row .elapsed { color: var(--paper-80); font-family: var(--font-mono); font-size: var(--fs-small); }
@@ -1429,6 +1430,7 @@
         .pre-check.fail { border-color: var(--signal-red-deep); }
         .pre-check.fail .pc-mark { color: var(--signal-red); }
         .pre-check.skip .pc-mark, .pre-check.skip .pc-label { color: var(--paper-40); }
+        .pre-check .pre-fix { grid-column: 2; justify-self: start; margin-top: 0.35rem; }
         /* A tile with a deeper test opens it in a full-width row right below
            (the self-test, folded in). dense lets later tiles fill the gap. */
         #preshowChecks { grid-auto-flow: row dense; }
@@ -2533,6 +2535,12 @@
                 <span class="blackout-dot" aria-hidden="true"></span>
                 Blackout
             </button>
+        </div>
+
+        <!-- LIGHTS_OUTPUT=preview: nothing reaches the rig (`output` in /api/status). -->
+        <div id="previewBanner" class="resume-banner" role="status" style="display:none;">
+            <span class="resume-text"><strong>Preview: DMX output is off.</strong> <span id="previewNote"></span></span>
+            <a id="previewLink" target="_blank" rel="noopener noreferrer" hidden>Learn more</a>
         </div>
 
         <!-- After the server restarts mid-show: what came back by itself and
@@ -3673,7 +3681,7 @@
                 <div id="snapshotList" class="snap-list"></div>
             </div>
 
-            <div class="tool-panel span-2" data-eyebrow="System">
+            <div class="tool-panel span-2" data-eyebrow="System" data-capability="pi_health">
                 <div class="tool-header">
                     <span class="tool-title">Pi health</span>
                     <button class="btn-secondary btn-tiny" onclick="loadSystemInfo()">Refresh</button>
@@ -3683,7 +3691,7 @@
                 </div>
             </div>
 
-            <div class="tool-panel span-2" data-eyebrow="2.4 GHz, wireless DMX">
+            <div class="tool-panel span-2" data-eyebrow="2.4 GHz, wireless DMX" data-capability="rf_scan">
                 <div class="tool-header">
                     <span class="tool-title">RF environment</span>
                     <button class="btn-secondary btn-tiny" onclick="runRfScan()" id="rfScanBtn">Scan</button>
@@ -3717,7 +3725,7 @@
                 <div id="testDmxResult" class="result-bar"></div>
             </div>
 
-            <div class="tool-panel span-2" data-eyebrow="journalctl">
+            <div class="tool-panel span-2" data-eyebrow="journalctl" data-capability="logs">
                 <div class="tool-header">
                     <span class="tool-title">Service logs</span>
                     <button class="btn-secondary btn-tiny" id="logsCopyBtn" onclick="copyLogs()" title="Copy log output to clipboard">Copy</button>
@@ -3801,7 +3809,7 @@
                 </details>
             </div>
 
-            <div class="tool-panel span-2" data-eyebrow="2.4 GHz, wireless DMX" id="rfSettingsPanel">
+            <div class="tool-panel span-2" data-eyebrow="2.4 GHz, wireless DMX" id="rfSettingsPanel" data-capability="rf_scan">
                 <div class="tool-header">
                     <span class="tool-title">Wireless DMX transmitter</span>
                 </div>
@@ -3831,6 +3839,7 @@
                     a more capable one picks and makes better looks. Leave a box empty to use the one from <code>.env</code>.
                     Any model ID your provider accepts works; the list only suggests some.
                 </div>
+                <div id="aiOrderBody" hidden></div>
                 <div id="aiModelsBody"><p class="empty-state">Loading…</p></div>
                 <div id="aiModelsResult" class="result-bar"></div>
             </div>
@@ -3962,17 +3971,65 @@
             detailList.innerHTML = keys.map(k => {
                 const s = services[k];
                 let badges = '';
-                if (s.model) badges += `<span class="health-row-badge">${s.model}</span>`;
+                if (s.model) badges += `<span class="health-row-badge">${escHtml(s.model)}</span>`;
                 if (s.latency_ms != null) badges += `<span class="health-row-badge">${s.latency_ms}ms</span>`;
                 if (s.url) badges += `<span class="health-row-badge">${s.url}</span>`;
                 return `<div class="health-row"><span class="dot ${s.ok?'ok':'err'}"></span><span class="health-row-name">${s.name}</span><span class="health-row-detail">${s.detail}</span>${badges}</div>`;
             }).join('');
         }
 
+        // Panels that need something this machine can't do (`capabilities` in
+        // /api/status) are hidden, with their jump links and log choices.
+        function applyHostCapabilities(data) {
+            const caps = data.capabilities;
+            if (!caps) return;
+            document.querySelectorAll('.tool-panel[data-capability]').forEach(panel => {
+                panel.hidden = caps[panel.dataset.capability] === false;
+                const chip = panel.id && document.querySelector(`.subnav-chip[data-target="${panel.id}"]`);
+                if (chip) chip.hidden = panel.hidden;
+            });
+            const sources = data.log_sources || [];
+            const select = document.getElementById('logService');
+            // Only the Pi reads its logs from the journal.
+            if (data.host !== 'pi') select.closest('.tool-panel').dataset.eyebrow = 'Log files';
+            if (!sources.length) return;
+            [...select.options].forEach(o => { o.hidden = o.disabled = !sources.includes(o.value); });
+            if (!sources.includes(select.value)) select.value = sources[0];
+        }
+
+        function applyOutputMode(output) {
+            if (!output) return;
+            document.getElementById('previewBanner').style.display = output.mode === 'preview' ? '' : 'none';
+            document.getElementById('previewNote').textContent = output.note || '';
+            const link = document.getElementById('previewLink');
+            link.hidden = !output.link;
+            if (output.link) link.href = output.link;
+        }
+
+        // A server that runs QLC+ itself reports `qlc_process`: say when QLC+
+        // stopped and was started again, or stays down.
+        let qlcProcessSeen = null;
+        function noticeQlcProcess(proc) {
+            if (!proc) return;
+            const seen = qlcProcessSeen;
+            qlcProcessSeen = proc;
+            if (proc.state === 'failed') {
+                if (seen?.state === 'failed') return;
+                const why = proc.restarts ? 'QLC+ keeps stopping' : `QLC+ didn't start: ${proc.error}`;
+                toast(`${why}. The lights are not being driven; see Service logs in Check.`, 'err');
+            } else if (seen && proc.restarts > seen.restarts) {
+                toast('QLC+ stopped and was started again.');
+            }
+        }
+
         async function checkStatus() {
             try {
                 const r = await fetch('/api/status');
-                renderHealth(await r.json());
+                const data = await r.json();
+                renderHealth(data);
+                applyHostCapabilities(data);
+                applyOutputMode(data.output);
+                noticeQlcProcess(data.qlc_process);
             } catch (e) {
                 renderHealth({ services: { server: { name: 'Control Server', ok: false, detail: 'unreachable' } } });
             }
@@ -4559,16 +4616,17 @@
             const nav = document.querySelector('.tab-content.active > .subnav');
             if (!nav || !nav.children.length) return;
             const line = nav.getBoundingClientRect().bottom + 24;
-            let current = nav.children[0];
-            for (const chip of nav.children) {
+            const chips = [...nav.children].filter(c => !c.hidden);
+            let current = chips[0];
+            for (const chip of chips) {
                 const panel = document.getElementById(chip.dataset.target);
                 if (panel && panel.getBoundingClientRect().top <= line) current = chip;
             }
             // At the bottom of the page the last panels can't reach the line.
             if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) {
-                current = nav.children[nav.children.length - 1];
+                current = chips[chips.length - 1];
             }
-            if (!current.classList.contains('active')) markSubnav(nav, current);
+            if (current && !current.classList.contains('active')) markSubnav(nav, current);
         }
         window.addEventListener('scroll', () => { if (!subnavFrame) subnavFrame = requestAnimationFrame(syncSubnav); }, { passive: true });
         // A wheel, touch or key scroll is the user's own: the pin ends there.
@@ -4708,7 +4766,8 @@
             if (result.action && result.action.action && result.action.action !== 'error')
                 badges += `<span class="history-badge badge-action">${result.action.action}</span>`;
             if (groups && groups.length) badges += `<span class="history-badge badge-group">${groups.join(', ')}</span>`;
-            if (dbg.model) badges += `<span class="history-badge badge-model">${dbg.provider}/${dbg.model}</span>`;
+            if (dbg.model) badges += `<span class="history-badge badge-model">${escHtml(dbg.provider)}/${escHtml(dbg.model)}</span>`;
+            if (aiMetaText(dbg.provider_meta)) badges += `<span class="history-badge badge-model">${escHtml(aiMetaText(dbg.provider_meta))}</span>`;
             if (!ok) badges += `<span class="history-badge badge-error">error</span>`;
 
             const debugPayload = JSON.stringify({ action: result.action||null, debug: dbg, output: result.output||null, error: errMsg||null }, null, 2);
@@ -4838,8 +4897,28 @@
             return `<div class="pre-check ${c.status}${more}" data-check="${escHtml(c.id || '')}">` +
                 `<span class="pc-mark" aria-label="${c.status}">${PRE_MARK[c.status] || '?'}</span>` +
                 `<span class="pc-label">${escHtml(c.label)}</span><span class="pc-detail">${escHtml(c.detail)}</span>` +
+                (c.fix ? `<button type="button" class="btn-secondary btn-tiny pre-fix" data-url="${escHtml(c.fix.url)}">${escHtml(c.fix.label)}</button>` : '') +
                 (det ? '<span class="pc-more" aria-hidden="true"></span>' : '') + '</div>';
         }
+
+        // A check's one-tap fix (c.fix): POST it, then check again.
+        document.addEventListener('click', async e => {
+            const btn = e.target.closest('#preshowChecks .pre-fix');
+            if (!btn) return;
+            const was = btn.textContent;
+            btn.disabled = true;
+            btn.textContent = 'Working…';
+            try {
+                const r = await fetch(btn.dataset.url, { method: 'POST' });
+                const d = await r.json();
+                if (!r.ok || !d.success) throw new Error(d.error || r.status);
+                await loadPreshow();
+            } catch (err) {
+                btn.disabled = false;
+                btn.textContent = was;
+                btn.parentElement.querySelector('.pc-detail').textContent = err.message;
+            }
+        });
 
         function parkPreDetails() {
             const holder = document.getElementById('preshowDetailHolder');
@@ -9322,7 +9401,7 @@
                                 title="Show the proposal on the virtual rig. The real lights don't change.">${ask.preview ? 'Previewing on the virtual rig' : 'Preview on the virtual rig'}</button>
                             <button class="btn-ghost btn-tiny" onclick="timelineAskDiscard()">Discard</button>
                         </div>
-                        <p class="tl-ask-meta">${escHtml(r.provider || '')} ${escHtml(r.model || '')} · ${r.rounds} round${r.rounds === 1 ? '' : 's'} · ${secs} s</p>
+                        <p class="tl-ask-meta">${escHtml(r.provider || '')} ${escHtml(r.model || '')} · ${r.rounds} round${r.rounds === 1 ? '' : 's'} · ${secs} s${aiMetaText(r.provider_meta) ? ' · ' + escHtml(aiMetaText(r.provider_meta)) : ''}</p>
                     </div>`;
             }
             return `<div class="tl-ask">
@@ -9436,7 +9515,7 @@
                         ${open ? '' : `<button class="btn-secondary btn-tiny" onclick="tlAskTweakLoad()">Open in the level editor</button>`}
                         <button class="btn-ghost btn-tiny" onclick="timelineAskDiscard()">Discard</button>
                     </div>
-                    <p class="tl-ask-meta">${escHtml(r.provider || '')} ${escHtml(r.model || '')} · ${r.rounds} round${r.rounds === 1 ? '' : 's'} · ${secs} s</p>
+                    <p class="tl-ask-meta">${escHtml(r.provider || '')} ${escHtml(r.model || '')} · ${r.rounds} round${r.rounds === 1 ? '' : 's'} · ${secs} s${aiMetaText(r.provider_meta) ? ' · ' + escHtml(aiMetaText(r.provider_meta)) : ''}</p>
                 </div>`;
         }
 
@@ -14185,9 +14264,17 @@
         }
 
         /* ── AI models setting: per provider, Chat and Ask AI on a cue ── */
+        let aiHasExtensionProvider = false;
+
+        // The line an AI provider may attach to its answer.
+        function aiMetaText(meta) {
+            return meta && typeof meta.text === 'string' ? meta.text.slice(0, 200) : '';
+        }
+
         async function loadAiModels() {
             const box = document.getElementById('aiModelsBody');
             try {
+                await loadAiProviderOrder();
                 const view = await fetch('/api/ai/models').then(r => r.json());
                 if (!view.success) throw new Error(view.error || 'failed');
                 renderAiModels(view);
@@ -14196,6 +14283,7 @@
 
         function renderAiModels(view) {
             const box = document.getElementById('aiModelsBody');
+            if (!view.providers.length && aiHasExtensionProvider) { box.innerHTML = ''; return; }
             if (!view.providers.length) {
                 box.innerHTML = `<p class="empty-state">The AI provider is ${escHtml(view.provider)}. Chat tools and Ask AI need Anthropic or OpenAI (AI_PROVIDER in .env).</p>`;
                 return;
@@ -14212,6 +14300,43 @@
                 return `<datalist id="${list}">${opts}</datalist>
                     <div class="am-grid"><span class="am-provider">${escHtml(p.provider)}</span>${fields}</div>`;
             }).join('') + `<div class="tl-inspector-actions"><button class="btn-secondary btn-tiny" onclick="saveAiModels()">Save models</button></div>`;
+        }
+
+        async function loadAiProviderOrder() {
+            const view = await fetch('/api/ai/providers').then(r => r.json());
+            if (view.success) renderAiProviderOrder(view);
+        }
+
+        // "First choice" and "If that fails": shown when an extension has added
+        // a provider. With only the built-ins, .env sets the order.
+        function renderAiProviderOrder(view) {
+            const box = document.getElementById('aiOrderBody');
+            aiHasExtensionProvider = view.extensions;
+            box.hidden = !view.extensions;
+            if (!view.extensions) { box.innerHTML = ''; return; }
+            const choices = view.providers.filter(p => !p.builtin || p.available || view.order.includes(p.id));
+            const current = view.saved.length ? view.saved : view.order;
+            const options = picked => choices.map(p =>
+                `<option value="${escHtml(p.id)}"${p.id === picked ? ' selected' : ''}>${escHtml(p.label)}${p.available ? '' : ' (not available now)'}</option>`).join('');
+            box.innerHTML = `<div class="am-grid"><span class="am-provider">Order</span>
+                    <div><label class="field-label" for="aiFirst">First choice</label>
+                        <select id="aiFirst" class="field-input" onchange="saveAiProviderOrder()">${options(current[0])}</select></div>
+                    <div><label class="field-label" for="aiSecond">If that fails</label>
+                        <select id="aiSecond" class="field-input" onchange="saveAiProviderOrder()"><option value="">Nothing else</option>${options(current[1])}</select></div>
+                </div>`;
+        }
+
+        async function saveAiProviderOrder() {
+            const order = [...new Set([document.getElementById('aiFirst').value,
+                                       document.getElementById('aiSecond').value].filter(Boolean))];
+            const out = document.getElementById('aiModelsResult');
+            try {
+                const r = await fetch('/api/ai/providers', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ order }) });
+                const view = await r.json();
+                if (!view.success) { out.textContent = view.error || 'Save failed'; out.className = 'result-bar err'; return; }
+                renderAiProviderOrder(view);
+                out.textContent = 'Saved.'; out.className = 'result-bar ok';
+            } catch (e) { out.textContent = 'Save failed: ' + e.message; out.className = 'result-bar err'; }
         }
 
         async function saveAiModels() {
@@ -15194,8 +15319,16 @@
                 if (data.switched && data.provider) {
                     const notice = document.createElement('div');
                     notice.className = 'chat-switch-notice';
-                    notice.innerHTML = `<span class="history-badge badge-switch">switched to ${data.provider}</span>`;
+                    notice.innerHTML = `<span class="history-badge badge-switch">switched to ${escHtml(data.provider_label || data.provider)}</span>`;
                     document.getElementById('chatMessages').appendChild(notice);
+                    document.getElementById('chatPane').scrollTop = 1e9;
+                }
+                const said = aiMetaText(data.provider_meta);
+                if (said) {
+                    const note = document.createElement('div');
+                    note.className = 'chat-switch-notice';
+                    note.textContent = said;
+                    document.getElementById('chatMessages').appendChild(note);
                     document.getElementById('chatPane').scrollTop = 1e9;
                 }
 

@@ -74,7 +74,14 @@ control-server/         Flask app — the single writer to QLC+.
   audio_engine.py, midi_engine.py, osc_backend.py
                         Audio-reactive, MIDI and OSC inputs.
   gunicorn.conf.py      Production run config (one eventlet worker).
+  host.py               Machine-specific operations (Pi, mock): systemd,
+                        journalctl, health. app.py never runs them itself.
+  desktop_host.py, qlc_process.py
+                        LIGHTS_HOST=desktop: runs and supervises QLC+ as a child.
+  serve.py              Entry point off the Pi: --host/--port, READY line.
   preview_sim.py        Virtual rig simulator (pure) behind /api/preview/frames.
+  output_patch.py       LIGHTS_OUTPUT mode and the DMX output patch (pure).
+  dmx_discovery.py      USB DMX adapters and the Art-Net poll.
   extensions.py         Loader for installed extension packages (docs/EXTENSIONS.md).
   static/               Per-install logo.* / theme.css (deploy.sh skips them);
                         vendor/three/ is three.js for the virtual rig's 3D view

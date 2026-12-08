@@ -6,6 +6,7 @@ Also provides direct fixture/group controls with QLC+ WebSocket integration
 """
 
 import asyncio
+import atexit
 import base64
 import collections
 import concurrent.futures
@@ -61,6 +62,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 # Local QLC+ fixture definition parser (.qxf)
 sys.path.insert(0, str(Path(__file__).parent))
 import ai_models
+import ai_providers
 import audio_react
 import beat_clock
 import chat_store
@@ -68,6 +70,7 @@ import chat_tools
 import cue_edit
 import cue_stack
 import cue_transport
+import dmx_discovery
 import effects
 import extensions
 import fixture_definitions
@@ -77,12 +80,14 @@ import look_copy
 import look_tweak
 import mcp_tools
 import midi_engine
+import output_patch
 import palettes
 import preshow
 import preview_sim
 import probes
 import qlc_watchdog
 import rehearsal_marks
+import scene_gen
 import show_snapshot
 import show_state
 import stage_names
@@ -90,7 +95,12 @@ import system_checks
 import waveform
 from audio_engine import _engine as _audio_engine
 from audio_engine import bpm_to_interval_ms, device_label, input_device_present, parse_audio_settings
+from desktop_host import DesktopHost
 from event_bus import EventBus, format_sse, parse_filter
+from host import USB_SYSFS_ROOT, Host, MockHost, PiHost, basic_auth_headers, choose_host
+from host import parse_systemd_load_state as _parse_systemd_load_state  # noqa: F401  (tests)
+from host import parse_systemd_property as _parse_systemd_show_property  # noqa: F401  (tests)
+from host import systemd_unit_state as _systemd_unit_state  # noqa: F401  (tests)
 from osc_backend import (
     FEEDBACK_MODES,
     OscConfig,
@@ -177,6 +187,8 @@ _pi_host = os.getenv("PI_HOST", "")
 if _pi_host and _pi_host not in ("lights.local", _ts_host):
     _ALLOWED_ORIGINS.append(f"http://{_pi_host}")
     _ALLOWED_ORIGINS.append(f"http://{_pi_host}:5000")
+# Further origins the UI is served on (serve.py: a chosen port, a LAN address).
+_ALLOWED_ORIGINS += [o.strip() for o in os.getenv("LIGHTS_ALLOWED_ORIGINS", "").split(",") if o.strip()]
 
 CORS(app, origins=_ALLOWED_ORIGINS)
 # async_mode pinned explicitly (issue #47): engineio would auto-select
@@ -677,6 +689,12 @@ if MOCK_DMX:
     import mock_dmx as _mock_dmx
     print("⚠  MOCK_DMX mode enabled — no QLC+ WebSocket will be opened")
 
+# LIGHTS_OUTPUT=preview runs with DMX output off (output_patch.py).
+OUTPUT = output_patch.output_settings(os.environ)
+OUTPUT_PREVIEW = OUTPUT["mode"] == output_patch.PREVIEW
+if OUTPUT_PREVIEW:
+    print("⚠  Preview mode — DMX output is off")
+
 # Default to ~/.qlcplus/default.qxw, but can be overridden via env var.
 # In mock mode, fall back to a scratch copy of the bundled sample workspace when no
 # real one exists — writes must never land on the git-tracked fixture (see #66).
@@ -807,6 +825,8 @@ def _parse_failover_chain(raw: str, default_provider: str) -> list:
 
 
 AI_MODELS_FILE = Path.home() / ".qlcplus" / "ai_models.json"
+# The order AI providers are tried in, when extensions add some (Settings → AI models).
+AI_CHAIN_FILE = Path.home() / ".qlcplus" / "ai_chain.json"
 
 
 def _load_ai_models() -> dict:
@@ -899,6 +919,40 @@ def _is_local():
 
 IS_LOCAL = _is_local()
 
+
+def _make_host() -> Host:
+    """The machine we're on: every machine-specific operation goes through
+    this object (host.py)."""
+    wanted = choose_host(os.environ, MOCK_DMX)
+    if wanted == "mock":
+        return MockHost()
+    if wanted == "desktop":
+        # Stopping has to wait in a signal handler, so with the real sleep.
+        return DesktopHost(workspace=WORKSPACE_PATH, run_dir=WORKSPACE_DIR / "qlc", preview=OUTPUT_PREVIEW,
+                           on_event=lambda kind: _qlc_process_event(kind),
+                           stop_sleep=lambda seconds: _native_time_module().sleep(seconds))
+    # Late-bound, so swapping IS_LOCAL or execute_command (tests) reaches it.
+    return PiHost(lambda command: execute_command(command), is_local=lambda: IS_LOCAL,
+                  lightsctl=LIGHTSCTL, service_name=SERVICE_NAME)
+
+
+def _qlc_process_event(kind: str) -> None:
+    """Something happened to the QLC+ a host runs itself (qlc_process.py)."""
+    info = HOST.qlc_process() or {}
+    log.warning("qlc_process", what=kind, **info)
+    _emit("qlc_process", {"event": kind, **info})
+
+
+HOST = _make_host()
+
+if HOST.qlc_port:   # the host runs QLC+ itself, on a port it chose
+    QLC_HOST, QLC_PORT = "127.0.0.1", HOST.qlc_port
+    QLC_WS_URL = f"ws://{QLC_HOST}:{QLC_PORT}/qlcplusWS"
+# The login for a QLC+ run with --web-auth: the host's own, or from the settings.
+QLC_AUTH = HOST.qlc_auth or (
+    (os.environ["QLC_WEB_USER"], os.environ["QLC_WEB_PASSWORD"])
+    if os.getenv("QLC_WEB_USER") and os.getenv("QLC_WEB_PASSWORD") else None)
+
 # ---------------------------------------------------------------------------
 # QLC+ WebSocket — single persistent connection on a background event loop
 # ---------------------------------------------------------------------------
@@ -951,6 +1005,10 @@ _qlc_loop: asyncio.AbstractEventLoop = None  # type: ignore
 _qlc_loop_thread: threading.Thread = None  # type: ignore
 _qlc_loop_thread_ident: int = None  # type: ignore  # OS thread id of the loop thread
 _qlc_ws = None  # the actual websocket connection (lives on _qlc_loop)
+# Preview on a host that doesn't start QLC+ itself: sent on every new
+# connection, ahead of anything else, to unpatch the outputs QLC+ loaded.
+# Built on the hub (it reads the workspace), only read on the loop.
+_preview_unpatch: list = []
 _qlc_ws_lock: asyncio.Lock = None  # type: ignore
 _qlc_pending_responses = {}  # reply marker -> deque of Futures, oldest first
 _last_dmx_write_ts: float = None  # type: ignore  # set after each successful send
@@ -987,6 +1045,14 @@ def _native_threading_module():
         import eventlet.patcher
         return eventlet.patcher.original("threading")
     return threading
+
+
+def _native_time_module():
+    """The real (pre-monkey-patch) time module when under eventlet."""
+    if _eventlet_active():
+        import eventlet.patcher
+        return eventlet.patcher.original("time")
+    return time
 
 
 def _native_ident() -> int:
@@ -1336,9 +1402,12 @@ async def _ensure_qlc_ws():
                     ping_interval=20,
                     ping_timeout=10,
                     max_size=2 ** 20,
+                    **({"additional_headers": basic_auth_headers(*QLC_AUTH)} if QLC_AUTH else {}),
                 )
                 # Start a background reader so QLC+ pushes don't fill the recv buffer
                 asyncio.create_task(_qlc_reader(_qlc_ws))
+                for command in _preview_unpatch:
+                    await _qlc_ws.send(command)
                 # QLC+ forgets the grand master when it restarts; put it back.
                 if _grand_master_level != grand_master.FULL:
                     await _qlc_ws.send(grand_master.command(_grand_master_level))
@@ -1897,9 +1966,9 @@ def _bust_scene_swatch_cache() -> None:
     _scene_swatch_cache_mtime = 0.0
 
 
-def _restart_qlc() -> dict:
-    """Restart the qlcplus-web.service; only works when IS_LOCAL."""
-    if not IS_LOCAL:
+def _restart_qlc(recover: bool = False) -> dict:
+    """Restart QLC+, on a host that can. *recover*: it stopped answering."""
+    if not HOST.can("qlc_restart"):
         return {"success": False, "error": "not local — restart manually"}
     # QLC+ reads the even-master marks when it loads the workspace, so put
     # them in first (a switched or restored workspace may not have them).
@@ -1907,10 +1976,28 @@ def _restart_qlc() -> dict:
         _ensure_even_master()
     except Exception as e:
         print(f"even-master marks skipped: {type(e).__name__}: {e}")
-    result = execute_command("sudo systemctl restart qlcplus-web.service")
+    if _preview_unpatch:
+        _preview_refresh_unpatch()      # the next workspace may have more universes
+    level = _grand_master_level
+    result = HOST.recover_qlc() if recover else HOST.restart_qlc()
     if result.get("success"):
         _gm_file_update(even_pending_qlc_start=None)
+        if result.get("reloaded") and level != grand_master.FULL:
+            _restore_grand_master(level)
     return result
+
+
+def _restore_grand_master(level: int) -> None:
+    """Loading a project into a running QLC+ resets the grand master, and the
+    connection that would put it back stays open."""
+    global _grand_master_level
+    try:
+        _qlc_run(_qlc_send_commands([grand_master.command(level)]), timeout=5)
+    except Exception as e:
+        print(f"grand master not restored: {type(e).__name__}: {e}")
+        return
+    _grand_master_level = level
+    _save_grand_master(level)
 
 
 def _find_children(element, tag):
@@ -2163,13 +2250,6 @@ BOOT_RESTORE_MAX_UPTIME_S = 600
 LAST_LOOK_SAVE_INTERVAL_S = 10
 
 
-def _proc_uptime_seconds() -> float | None:
-    try:
-        return float(Path("/proc/uptime").read_text().split()[0])
-    except Exception:
-        return None
-
-
 def _atomic_write_text(path, text: str) -> None:
     """Write *text* to *path* so a power cut leaves the old file or the new
     one, never half of one (#168): temp file in the same directory, fsync,
@@ -2273,25 +2353,10 @@ def _request_output_resend() -> None:
     _output_resend_gen += 1
 
 
-def _parse_systemd_show_property(output: str, key: str) -> str:
-    """Extract `key=value` from `systemctl show -p <key>` output. Pure."""
-    prefix = f"{key}="
-    for line in (output or "").splitlines():
-        line = line.strip()
-        if line.startswith(prefix):
-            return line[len(prefix):].strip()
-    return ""
-
-
 def _qlc_service_started_at() -> str:
-    """Monotonic start stamp of qlcplus-web — changes iff the service
-    (re)started. Empty string when unavailable."""
-    result = execute_command(
-        "systemctl show -p ActiveEnterTimestampMonotonic qlcplus-web.service"
-    )
-    return _parse_systemd_show_property(
-        result.get("output", ""), "ActiveEnterTimestampMonotonic"
-    )
+    """Start stamp of QLC+ — changes iff it (re)started. Empty string when
+    unavailable."""
+    return HOST.qlc_started_at()
 
 
 WRITE_FAIL_REMIND_S = 30
@@ -2441,7 +2506,7 @@ def _boot_restore_last_look():
         return
     deadline = time.time() + 180
     while time.time() < deadline:
-        uptime_s = _proc_uptime_seconds()
+        uptime_s = HOST.boot_age_s()
         if uptime_s is not None and uptime_s > BOOT_RESTORE_MAX_UPTIME_S:
             print(f"boot-restore: uptime {int(uptime_s)}s > {BOOT_RESTORE_MAX_UPTIME_S}s — "
                   "service restart, not a boot; skipping")
@@ -3709,12 +3774,240 @@ def execute_command(command):
         }
 
 
-def interpret_command(user_input):
+# ----------------------------------------------------------------------------
+# AI providers
+# ----------------------------------------------------------------------------
+# Every AI request walks a chain of providers (ai_providers.py): the user's
+# own key (AI_PROVIDER / AI_PROVIDER_FAILOVER), with any provider an extension
+# registered ahead of it. These make blocking HTTP calls: hub side only, never
+# on the QLC+ loop thread.
+
+def _extension_ai_providers() -> list:
+    # EXTENSIONS is built at the end of this module, once every route exists.
+    registry = globals().get("EXTENSIONS")
+    return registry.ai_providers() if registry else []
+
+
+def _ai_registry(purpose: str) -> dict:
+    """Every provider there is, by id; the built-ins with their key and model."""
+    found = {}
+    for name in ("anthropic", "openai"):
+        model, key = _provider_config(name, purpose)
+        found[name] = ai_providers.builtin(name, key, model)
+    found["ollama"] = ai_providers.builtin("ollama", "", AI_MODEL)
+    found.update({p.id: p for p in _extension_ai_providers()})
+    return found
+
+
+def _load_ai_order() -> list:
+    try:
+        return ai_providers.normalize_order(json.loads(AI_CHAIN_FILE.read_text()))
+    except (OSError, ValueError):
+        return []
+
+
+def _ai_chain(purpose: str, need_tools: bool = False) -> list:
+    """The providers to try for *purpose*, in order."""
+    from_env = ai_providers.env_chain(purpose, _AI_FAILOVER_CHAIN, AI_PROVIDER, need_tools)
+    return ai_providers.resolve_chain(_ai_registry(purpose), from_env, _load_ai_order(), need_tools)
+
+
+def _ai_model(provider, purpose: str, override: str | None = None) -> str:
+    """The model to ask *provider* for: the caller's, the provider's own, or
+    the user's configured model for its wire format."""
+    if override:
+        return override
+    model = provider.model
+    if callable(model):
+        try:
+            model = model(purpose)
+        except Exception:
+            model = None
+    if model:
+        return str(model)
+    base = "anthropic" if provider.wire == ai_providers.ANTHROPIC_WIRE else "openai"
+    return _provider_config(base, purpose)[0]
+
+
+def _ai_error_parts(exc) -> tuple:
+    """(HTTP status, JSON body) of a failed request; None where there is none."""
+    response = getattr(exc, "response", None)
+    if response is None:
+        return None, None
+    try:
+        body = response.json()
+    except Exception:
+        body = None
+    return response.status_code, body
+
+
+def _ai_post(provider, purpose: str, body: dict, timeout: float, stream: bool = False) -> tuple:
+    """POST one request. Returns (reply JSON, reply headers); raises. A model
+    that refuses forced tool use is asked again with tool_choice "auto"."""
+    import requests
+
+    url = provider.endpoint()
+    headers = {"Content-Type": "application/json", **provider.headers(purpose)}
+    stream = stream and provider.wire == ai_providers.ANTHROPIC_WIRE
+    if stream:
+        body = {**body, "stream": True}
+
+    def send(payload):
+        resp = requests.post(url, headers=headers, json=payload, timeout=timeout,
+                             **({"stream": True} if stream else {}))
+        resp.raise_for_status()
+        reply_headers = requests.structures.CaseInsensitiveDict(getattr(resp, "headers", None) or {})
+        if not stream:
+            return resp.json(), reply_headers
+        late: dict = {}
+        data = ai_providers.assemble_anthropic_stream(resp.iter_lines(), late)
+        reply_headers.update(late)
+        return data, reply_headers
+
+    try:
+        return send(body)
+    except requests.HTTPError as e:
+        forced = (provider.wire == ai_providers.ANTHROPIC_WIRE
+                  and body.get("tool_choice") not in (None, {"type": "auto"}))
+        if forced and ai_providers.is_tool_choice_refusal(*_ai_error_parts(e)):
+            return send({**body, "tool_choice": {"type": "auto"}})
+        raise
+
+
+def _ai_failure(provider, exc) -> dict:
+    """The result fields for a request to *provider* that raised."""
+    import requests
+
+    status, body = _ai_error_parts(exc)
+    # No answer we can read (including a provider's own function raising):
+    # another provider may manage.
+    unreadable = isinstance(exc, ValueError) or not isinstance(exc, requests.RequestException)
+    retry = unreadable or _is_failover_error(exc) or (status == 401 and not provider.builtin)
+    network = isinstance(exc, (requests.ConnectionError, requests.Timeout))
+    if not provider.builtin:
+        error = ai_providers.error_text(provider.label, status, body,
+                                        "can't be reached" if network else f"failed ({type(exc).__name__})")
+    elif provider.id == "ollama" and network:
+        error = "Ollama not running. Start with: ollama serve"
+    else:
+        detail = ai_models.api_error_message(body)
+        error = f"{provider.label} API error: {exc}" + (f" ({detail})" if detail else "")
+    return {"error": error, "should_failover": retry, "http_status": status}
+
+
+def _ai_meta(provider, reply_headers: list) -> dict | None:
+    """What a provider says about its answer (shown in the UI), or None."""
+    if provider.meta is None or not reply_headers:
+        return None
+    try:
+        meta = provider.meta(reply_headers)
+        return json.loads(json.dumps(meta)) if isinstance(meta, dict) and meta else None
+    except Exception:
+        return None
+
+
+def _log_ai_usage(provider_id: str, purpose: str, model: str, usage) -> None:
+    if usage:
+        log.debug("ai_usage", provider=provider_id, purpose=purpose, model=model, usage=usage)
+
+
+def _run_ai_chain(chain: list, attempt) -> dict:
+    """ai_providers.run_chain with this process's circuit breaker."""
+    def breaker_open(pid):
+        with _breaker_lock:
+            return _breaker_is_open(_provider_breaker, pid, time.time())
+
+    def failed(pid):
+        with _breaker_lock:
+            _breaker_record_failure(_provider_breaker, pid, time.time())
+
+    def succeeded(pid):
+        with _breaker_lock:
+            _breaker_record_success(_provider_breaker, pid)
+
+    def warn(event, **kw):
+        if kw.get("reason") != "unavailable":  # an extension that isn't set up
+            logging.warning("%s: %s", event, kw)
+
+    return ai_providers.run_chain(chain, attempt, breaker_open=breaker_open, record_failure=failed,
+                                  record_success=succeeded, warn=warn)
+
+
+def _ai_request(purpose: str, *, messages: list, system: str | None = None, tools: list | None = None,
+                max_tokens: int | None = None, tool_choice: str | None = None, stream: bool = False,
+                timeout: float | None = None, cap_openai: bool = True) -> dict:
+    """One request (no tool loop) through the chain. Returns the reply
+    ({content, stop_reason, usage, model, provider_meta}) with served_by and
+    attempts; served_by None or stop_reason "error" means it failed.
+    *cap_openai* False leaves max_tokens off OpenAI requests, whose reasoning
+    models count their thinking against it."""
+    def attempt(provider):
+        try:
+            model = _ai_model(provider, purpose)
+            capped = max_tokens if cap_openai or provider.wire != ai_providers.OPENAI_WIRE else None
+            body = ai_providers.request_body(provider.wire, model, messages, system=system, tools=tools,
+                                             max_tokens=capped, tool_choice=tool_choice)
+            wait = timeout or (60 if provider.wire == ai_providers.OLLAMA_WIRE else 30)
+            data, headers = _ai_post(provider, purpose, body, wait, stream)
+            reply = ai_providers.parse_reply(provider.wire, data)
+        except Exception as e:
+            return {"stop_reason": "error", **_ai_failure(provider, e)}
+        served = model if provider.builtin else reply["model"] or model
+        _log_ai_usage(provider.id, purpose, served, reply["usage"])
+        return {**reply, "model": served, "provider_meta": _ai_meta(provider, [headers])}
+
+    result = _run_ai_chain(_ai_chain(purpose, bool(tools)), attempt)
+    if result["served_by"] is None and not any("error" in a for a in result["attempts"]):
+        result["error"] = "No AI provider is available."
+    return result
+
+
+def _ai_messages(purpose: str, *, messages: list, system: str | None = None, tools: list | None = None,
+                 max_tokens: int = 4096, tool_choice: str | None = None, stream: bool = False,
+                 timeout: float = 120) -> dict:
+    """ctx.ai_messages() for extensions (docs/EXTENSIONS.md). Never raises."""
+    try:
+        result = _ai_request(purpose, messages=messages, system=system, tools=tools, max_tokens=max_tokens,
+                             tool_choice=tool_choice, stream=stream, timeout=timeout)
+    except Exception as e:
+        log.warning("ai_messages_failed", purpose=purpose, error=str(e))
+        return {"success": False, "error": f"AI request failed: {e}", "status": None, "attempts": []}
+    if result["stop_reason"] == "error":
+        return {"success": False, "error": result.get("error"), "status": result.get("http_status"),
+                "attempts": result["attempts"]}
+    return {"success": True, "provider": result["served_by"],
+            **{k: result.get(k) for k in ("content", "stop_reason", "usage", "model", "provider_meta",
+                                          "attempts")}}
+
+
+def _generate_scene_xml(description: str, style: str, fixtures, timeout: float = 60) -> dict:
+    """One scene from the AI for *fixtures* (scene_gen.inventory). Returns
+    {success, scene_xml, provider, model, provider_meta}, or {success: False,
+    error, code}: code "ai_unavailable" means no AI is set up at all."""
+    reply = _ai_request(
+        "scene", system=scene_gen.system_prompt(style),
+        messages=[{"role": "user", "content": scene_gen.user_prompt(description, style, fixtures)}],
+        max_tokens=scene_gen.MAX_TOKENS, timeout=timeout, cap_openai=False)
+    if reply["stop_reason"] == "error":
+        nothing_set_up = (not _extension_ai_providers()
+                          and all("skipped" in a for a in reply["attempts"]))
+        return {"success": False, "error": reply.get("error") or "Scene generation failed",
+                "code": scene_gen.NO_AI if nothing_set_up else "ai_failed"}
+    xml = scene_gen.clean_response(ai_providers.text_of(reply["content"]))
+    problem = scene_gen.check_xml(xml)
+    if problem:
+        return {"success": False, "error": problem, "code": "ai_failed"}
+    return {"success": True, "scene_xml": xml, "provider": reply["served_by"], "model": reply["model"],
+            "provider_meta": reply["provider_meta"]}
+
+
+def interpret_command(user_input, info: dict | None = None):
     """
     Use AI to interpret natural language command and convert to lighting action
 
     Args:
         user_input: Natural language command from user
+        info: filled with who answered (provider, model, provider_meta)
 
     Returns:
         dict: Action data with action type, parameters, and explanation
@@ -3728,18 +4021,20 @@ def interpret_command(user_input):
         }
 
     # Check AI configuration
-    if AI_PROVIDER not in ["anthropic", "openai", "ollama"]:
+    from_extensions = _extension_ai_providers()
+    if not from_extensions and AI_PROVIDER not in ["anthropic", "openai", "ollama"]:
         return {
             "action": "error",
             "parameters": {},
             "explanation": f"Invalid AI provider: {AI_PROVIDER}"
         }
 
-    if AI_PROVIDER != "ollama" and not AI_API_KEY:
+    if not any(p.is_available() for p in _ai_chain("command")):
         return {
             "action": "error",
             "parameters": {},
-            "explanation": "AI_API_KEY not configured"
+            "explanation": ("No AI provider is available right now. Set an API key in .env."
+                            if from_extensions else "AI_API_KEY not configured")
         }
 
     # Build prompt for AI
@@ -3794,26 +4089,17 @@ Output: {"action": "activate_scene", "parameters": {"scene": "Red"},
 
     user_prompt = f"Convert this command: {user_input}"
 
-    # Call AI based on provider
-    try:
-        if AI_PROVIDER == "anthropic":
-            response = call_anthropic(system_prompt, user_prompt)
-        elif AI_PROVIDER == "openai":
-            response = call_openai(system_prompt, user_prompt)
-        elif AI_PROVIDER == "ollama":
-            response = call_ollama(system_prompt, user_prompt)
-        else:
-            return {
-                "action": "error",
-                "parameters": {},
-                "explanation": f"Unknown AI provider: {AI_PROVIDER}"
-            }
-    except Exception as e:
+    reply = _ai_request("command", system=system_prompt, messages=[{"role": "user", "content": user_prompt}],
+                        max_tokens=1024, cap_openai=False)
+    if reply["stop_reason"] == "error":
         return {
             "action": "error",
             "parameters": {},
-            "explanation": f"AI API error: {str(e)}"
+            "explanation": reply.get("error") or "AI request failed"
         }
+    if info is not None:
+        info.update(provider=reply["served_by"], model=reply["model"], provider_meta=reply["provider_meta"])
+    response = ai_providers.text_of(reply["content"])
 
     # Parse JSON response
     try:
@@ -3835,101 +4121,16 @@ Output: {"action": "activate_scene", "parameters": {"scene": "Red"},
         }
 
 
-def call_anthropic(system_prompt, user_prompt):
-    """Call Anthropic Claude API"""
-    import requests
-
-    try:
-        response = requests.post(
-            "https://api.anthropic.com/v1/messages",
-            headers={
-                "Content-Type": "application/json",
-                "x-api-key": AI_API_KEY,
-                "anthropic-version": "2023-06-01"
-            },
-            json={
-                "model": AI_MODEL,
-                "max_tokens": 1024,
-                "system": system_prompt,
-                "messages": [
-                    {"role": "user", "content": user_prompt}
-                ]
-            },
-            timeout=30
-        )
-        response.raise_for_status()
-        return response.json()["content"][0]["text"]
-    except requests.exceptions.RequestException as e:
-        raise Exception(f"Anthropic API error: {str(e)}") from e
-
-
-def call_openai(system_prompt, user_prompt):
-    """Call OpenAI API"""
-    import requests
-
-    try:
-        response = requests.post(
-            "https://api.openai.com/v1/chat/completions",
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {AI_API_KEY}"
-            },
-            json={
-                "model": AI_MODEL,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt}
-                ]
-            },
-            timeout=30
-        )
-        response.raise_for_status()
-        data = response.json()
-        text = data["choices"][0]["message"]["content"]
-        # Strip markdown code fences if present
-        if "```json" in text:
-            text = text.split("```json")[1].split("```")[0].strip()
-        elif "```" in text:
-            text = text.split("```")[1].split("```")[0].strip()
-        return text
-    except requests.exceptions.RequestException as e:
-        raise Exception(f"OpenAI API error: {str(e)}") from e
-
-
-def call_ollama(system_prompt, user_prompt):
-    """Call Ollama local API"""
-    import requests
-
-    combined_prompt = f"{system_prompt}\n\n{user_prompt}"
-
-    try:
-        response = requests.post(
-            "http://localhost:11434/api/generate",
-            json={
-                "model": AI_MODEL,
-                "prompt": combined_prompt,
-                "stream": False
-            },
-            timeout=60
-        )
-        response.raise_for_status()
-        return response.json()["response"]
-    except requests.exceptions.ConnectionError as e:
-        raise Exception("Ollama not running. Start with: ollama serve") from e
-    except requests.exceptions.RequestException as e:
-        raise Exception(f"Ollama API error: {str(e)}") from e
-
-
 def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=False):
     """Execute the interpreted lighting action.
 
     *from_cue_list* is set when a running cue list fires the cue: fades then
     don't block, and a blackout cue doesn't pause the list that fired it.
 
-    When running locally on the Pi (IS_LOCAL=True), generated scenes are
-    rendered to a temporary XML file and applied immediately through QLC+
-    WebSocket channel updates. The workspace is not modified for runtime
-    commands.
+    When QLC+'s files are on this machine (HOST.is_local), generated scenes
+    are rendered to a temporary XML file and applied immediately through
+    QLC+ WebSocket channel updates. The workspace is not modified for
+    runtime commands.
 
     If target_groups is a non-empty list, the action is applied to each named
     group in sequence using group-scene / group-template instead of the
@@ -3938,27 +4139,16 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
     action = action_data.get("action")
     params = action_data.get("parameters", {})
 
-    def _build_scene_cmd(description, output_file, group_name=None):
+    def _remote_scene_cmd(description, group_name=None):
+        """Not on the Pi: lightsctl builds the scene and deploys it. It must
+        not call back into this server, which is busy waiting for it."""
         safe_desc = description.replace("'", "'\\''")
         if group_name:
             safe_group = group_name.replace("'", "'\\''")
-            if IS_LOCAL and WORKSPACE_PATH.exists():
-                return (
-                    f"{LIGHTSCTL} group-scene '{safe_group}' '{safe_desc}'"
-                    f" --workspace '{WORKSPACE_PATH}'"
-                    f" --output '{output_file}'"
-                )
-            else:
-                return f"{LIGHTSCTL} group-scene '{safe_group}' '{safe_desc}' --add-to-workspace"
+            command = f"group-scene '{safe_group}' '{safe_desc}'"
         else:
-            if IS_LOCAL and WORKSPACE_PATH.exists():
-                return (
-                    f"{LIGHTSCTL} generate-scene '{safe_desc}'"
-                    f" --workspace '{WORKSPACE_PATH}'"
-                    f" --output '{output_file}'"
-                )
-            else:
-                return f"{LIGHTSCTL} generate-scene '{safe_desc}' --add-to-workspace"
+            command = f"generate-scene '{safe_desc}'"
+        return f"LIGHTS_SCENE_SERVER=off {LIGHTSCTL} {command} --add-to-workspace"
 
     def _temp_scene_file():
         fh = tempfile.NamedTemporaryFile(prefix="qlc-scene-", suffix=".xml", delete=False)
@@ -3971,11 +4161,11 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
     live = params.get("apply", True) not in (False, "false", "0", 0, "no")
 
     def _generate_and_apply_live(cmd, scene_file, keep_ids=None):
-        if not live and not (IS_LOCAL and WORKSPACE_PATH.exists()):
+        if not live and not (HOST.is_local and WORKSPACE_PATH.exists()):
             return {"success": False, "output": "",
                     "error": "Generating without applying needs the control server running on the Pi."}
         result = execute_command(cmd)
-        if not IS_LOCAL or not WORKSPACE_PATH.exists():
+        if not HOST.is_local or not WORKSPACE_PATH.exists():
             return result
         if not result["success"]:
             scene_file.unlink(missing_ok=True)
@@ -3984,15 +4174,17 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
             result["success"] = False
             result["error"] = "Scene file not created"
             return result
-        scene_xml_content = scene_file.read_text()
         try:
-            if keep_ids is not None:
-                scene_xml_content = _filter_scene_xml_fixtures(scene_xml_content, keep_ids)
-            if not live:
-                return _generated_scene_result(result, scene_xml_content)
-            apply_result = apply_scene_xml_live(scene_xml_content)
+            return _use_scene(result, scene_file.read_text(), keep_ids)
         finally:
             scene_file.unlink(missing_ok=True)
+
+    def _use_scene(result, scene_xml_content, keep_ids=None):
+        if keep_ids is not None:
+            scene_xml_content = _filter_scene_xml_fixtures(scene_xml_content, keep_ids)
+        if not live:
+            return _generated_scene_result(result, scene_xml_content)
+        apply_result = apply_scene_xml_live(scene_xml_content)
         result["success"] = apply_result["success"]
         result["output"] = (result.get("output", "") + "\n" + apply_result["output"]).strip()
         result["error"] = apply_result["error"] if not apply_result["success"] else result.get("error", "")
@@ -4000,12 +4192,45 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
         result["scene_xml"] = scene_xml_content
         return result
 
+    def _make_scene(description, group_name=None, keep_ids=None):
+        """generate_scene on the Pi: ask the AI from here."""
+        def failed(why):
+            return {"success": False, "output": "", "error": why}
+
+        fixture_ids = None
+        if group_name:
+            fixture_ids = _group_fixture_ids([group_name])
+            if not fixture_ids:
+                return failed(f"Group '{group_name}' has no fixtures")
+        style = "complete" if group_name else os.getenv("AI_SCENE_STYLE") or "complete"
+        try:
+            fixtures = scene_gen.inventory(WORKSPACE_PATH, keep_ids=fixture_ids)
+        except (OSError, ET.ParseError) as e:
+            return failed(f"Could not read the workspace: {e}")
+        # A cue fires on the thread that runs every cue: don't hold it long.
+        made = _generate_scene_xml(description, style, fixtures, timeout=30 if from_cue_list else 60)
+        if not made["success"]:
+            if made.get("code") != scene_gen.NO_AI or group_name:
+                return failed(made["error"])
+            # No AI set up at all: lightsctl's offline mock generator.
+            scene_file = _temp_scene_file()
+            safe_desc = description.replace("'", "'\\''")
+            cmd = (f"{LIGHTSCTL} generate-scene '{safe_desc}' --mock"
+                   f" --workspace '{WORKSPACE_PATH}' --output '{scene_file}'")
+            return _generate_and_apply_live(cmd, scene_file, keep_ids=keep_ids)
+        keep = keep_ids if keep_ids is not None else fixture_ids
+        note = f"Scene generated by {made['provider']} ({made['model']})"
+        result = _use_scene({"success": True, "output": note, "error": ""}, made["scene_xml"], keep)
+        if made.get("provider_meta"):
+            result["provider_meta"] = made["provider_meta"]
+        return result
+
     # Fixtures picked on the Stage tab can't go through the per-group
     # generators, so generate for the whole rig and keep only the targets.
     _names, _picked = _split_targets(target_groups)
 
     def _generate_for_picked(whole_rig_cmd):
-        if not IS_LOCAL or not WORKSPACE_PATH.exists():
+        if not HOST.is_local or not WORKSPACE_PATH.exists():
             return {"success": False, "output": "",
                     "error": "Targeting single fixtures needs the control server running on the Pi."}
         scene_file = _temp_scene_file()
@@ -4036,7 +4261,7 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
             for gname in groups:
                 safe_name = gname.replace("'", "'\\''")
                 scene_file = _temp_scene_file()
-                if IS_LOCAL and WORKSPACE_PATH.exists():
+                if HOST.is_local and WORKSPACE_PATH.exists():
                     cmd = (f"{LIGHTSCTL} group-template '{safe_name}' {template}"
                            f" --workspace '{WORKSPACE_PATH}'"
                            f" --output '{scene_file}'")
@@ -4047,7 +4272,7 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
                 if not result["success"]:
                     return result
             return {"success": True, "output": combined_output.strip(), "error": ""}
-        elif IS_LOCAL and WORKSPACE_PATH.exists():
+        elif HOST.is_local and WORKSPACE_PATH.exists():
             scene_file = _temp_scene_file()
             cmd = (f"{LIGHTSCTL} generate-from-template {template}"
                    f" --workspace '{WORKSPACE_PATH}'"
@@ -4059,15 +4284,21 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
 
     elif action == "generate_scene":
         description = params.get("description", "")
+        here = HOST.is_local and WORKSPACE_PATH.exists()
         if _picked:
-            return _generate_for_picked(lambda f: _build_scene_cmd(description, f))
+            if not here:
+                return {"success": False, "output": "",
+                        "error": "Targeting single fixtures needs the control server running on the Pi."}
+            return _make_scene(description, keep_ids=_group_fixture_ids(target_groups))
+        if not here and not live:
+            return {"success": False, "output": "",
+                    "error": "Generating without applying needs the control server running on the Pi."}
         groups = target_groups if target_groups else []
         if groups:
             combined_output, scenes, values = "", [], {}
             for gname in groups:
-                scene_file = _temp_scene_file()
-                cmd = _build_scene_cmd(description, scene_file, group_name=gname)
-                result = _generate_and_apply_live(cmd, scene_file)
+                result = (_make_scene(description, group_name=gname) if here
+                          else execute_command(_remote_scene_cmd(description, gname)))
                 combined_output += result.get("output", "") + "\n"
                 if not result["success"]:
                     return result
@@ -4082,9 +4313,7 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
             if values:
                 out["values"] = values
             return out
-        scene_file = _temp_scene_file()
-        cmd = _build_scene_cmd(description, scene_file)
-        return _generate_and_apply_live(cmd, scene_file)
+        return _make_scene(description) if here else execute_command(_remote_scene_cmd(description))
 
     elif action == "adjust_brightness":
         value = params.get("value", "+50")
@@ -4441,8 +4670,11 @@ def handle_command():
 
     # Interpret command using AI (with timing)
     t0 = _time.time()
-    action_data = interpret_command(user_input)
+    ai: dict = {}
+    action_data = interpret_command(user_input, ai)
     interpret_ms = round((_time.time() - t0) * 1000)
+    answered_by = {"provider": ai.get("provider") or AI_PROVIDER, "model": ai.get("model") or AI_MODEL,
+                   **({"provider_meta": ai["provider_meta"]} if ai.get("provider_meta") else {})}
 
     if action_data.get("action") == "error":
         return jsonify({
@@ -4451,9 +4683,8 @@ def handle_command():
             "action": action_data,
             "debug": {
                 "interpret_ms": interpret_ms,
-                "provider": AI_PROVIDER,
-                "model": AI_MODEL,
-                "is_local": IS_LOCAL,
+                **answered_by,
+                "is_local": HOST.is_local,
             }
         }), 400
 
@@ -4474,9 +4705,8 @@ def handle_command():
             "interpret_ms": interpret_ms,
             "execute_ms": execute_ms,
             "total_ms": interpret_ms + execute_ms,
-            "provider": AI_PROVIDER,
-            "model": AI_MODEL,
-            "is_local": IS_LOCAL,
+            **answered_by,
+            "is_local": HOST.is_local,
         }
     })
 
@@ -4526,7 +4756,7 @@ def handle_action():
         **{k: result[k] for k in ("scenes", "values", "applied") if k in result},
         "debug": {
             "execute_ms": execute_ms,
-            "is_local": IS_LOCAL,
+            "is_local": HOST.is_local,
         }
     })
 
@@ -4540,7 +4770,7 @@ def _dmx_device_readable(dev):
 
 # USB vendor:product of the FTDI FT232 inside the ENTTEC DMX USB Pro.
 DMX_USB_IDS = (("0403", "6001"),)
-_USB_SYSFS_ROOT = "/sys/bus/usb/devices"
+_USB_SYSFS_ROOT = USB_SYSFS_ROOT
 
 
 def _find_usb_device_sysfs(sysfs_root=_USB_SYSFS_ROOT, ids=DMX_USB_IDS):
@@ -4607,8 +4837,6 @@ def _healthz_status(
     WebSocket on a wedged loop still looks "connected", so this is what
     actually shows the bridge has stopped working.
     """
-    import glob as _glob
-
     if qlc_ws is _HEALTHZ_UNSET:
         qlc_ws = _qlc_ws
     # None (not the sentinel) means "read live": tests reload app.py, which
@@ -4638,7 +4866,7 @@ def _healthz_status(
         devices = (
             dmx_device_glob
             if dmx_device_glob is not None
-            else _glob.glob("/dev/ttyUSB*") + _glob.glob("/dev/ttyACM*")
+            else HOST.dmx_tty_devices()
         )
         if devices:
             dev = devices[0]
@@ -4649,7 +4877,7 @@ def _healthz_status(
         # No tty node is normal while QLC+ holds the FT232 via libftdi;
         # fall back to "is the ENTTEC enumerated on USB?".
         try:
-            usb_id = _find_usb_device_sysfs(usb_sysfs_root or _USB_SYSFS_ROOT)
+            usb_id = _find_usb_device_sysfs(usb_sysfs_root or HOST.usb_sysfs_root)
             if usb_id:
                 dmx_device = f"usb:{usb_id}"
         except Exception:
@@ -4782,6 +5010,14 @@ def get_status():
         "model": AI_MODEL,
         "latency_ms": ai_latency,
     }
+    ai_provider, ai_model = AI_PROVIDER, AI_MODEL
+    # An extension's provider that would answer next takes the .env one's place.
+    if _extension_ai_providers():
+        first = next((p for p in _ai_chain("command") if p.is_available()), None)
+        if first is not None and not first.builtin:
+            ai_provider, ai_model = first.id, _ai_model(first, "command")
+            services["ai"] = {"name": f"AI ({first.label})", "ok": True, "detail": "available",
+                              "model": ai_model, "latency_ms": None}
 
     # 2. QLC+ WebSocket health. Inspect our persistent connection rather than
     # opening a fresh TCP probe — under load, QLC+ may not accept new TCP
@@ -4813,16 +5049,7 @@ def get_status():
     qlc_running = False
     qlc_detail = "unknown"
     try:
-        if IS_LOCAL:
-            # Running on the Pi — check systemd directly, no SSH
-            result = execute_command(f"systemctl is-active {SERVICE_NAME}")
-            qlc_running = result["success"] and "active" in result.get("output", "").strip()
-            qlc_detail = result.get("output", "").strip() if result["success"] else "stopped"
-        else:
-            # Remote workstation — SSH via lightsctl
-            result = execute_command(f"{LIGHTSCTL} status")
-            qlc_running = result["success"] and "running" in result.get("output", "").lower()
-            qlc_detail = "running" if qlc_running else "stopped / unreachable"
+        qlc_running, qlc_detail = HOST.qlc_status()
     except Exception:
         qlc_detail = "check failed"
 
@@ -4848,12 +5075,17 @@ def get_status():
         "qlc_running": qlc_running,
         "workspace": str(WORKSPACE_PATH),
         "workspace_exists": ws_exists,
-        "ai_provider": AI_PROVIDER,
-        "ai_model": AI_MODEL,
+        "ai_provider": ai_provider,
+        "ai_model": ai_model,
         # New rich status
         "ok": overall_ok,
         "services": services,
-        "is_local": IS_LOCAL,
+        "is_local": HOST.is_local,
+        "host": HOST.name,
+        "capabilities": HOST.capabilities(),
+        "output": OUTPUT,
+        "log_sources": list(HOST.log_sources) if HOST.can("logs") else [],
+        **({"qlc_process": HOST.qlc_process()} if HOST.qlc_process() else {}),
         "active_workspace": _active_workspace_name(),
         "workspace_count": len(_list_workspace_files()),
     })
@@ -5219,7 +5451,7 @@ def apply_group_template(group_name):
         scene_file = tempfile.NamedTemporaryFile(prefix="qlc-group-template-", suffix=".xml", delete=False)
         scene_path = Path(scene_file.name)
         scene_file.close()
-        if IS_LOCAL and WORKSPACE_PATH.exists():
+        if HOST.is_local and WORKSPACE_PATH.exists():
             cmd = (f"{LIGHTSCTL} group-template '{safe_name}' {template}"
                    f" --workspace '{WORKSPACE_PATH}'"
                    f" --output '{scene_path}'")
@@ -5229,7 +5461,7 @@ def apply_group_template(group_name):
         result = execute_command(cmd)
 
         # If local, apply the generated template scene immediately with no QLC+ restart.
-        if IS_LOCAL and WORKSPACE_PATH.exists() and result["success"]:
+        if HOST.is_local and WORKSPACE_PATH.exists() and result["success"]:
             if scene_path.exists() and scene_path.read_text().strip():
                 apply_result = apply_scene_xml_live(scene_path.read_text())
                 result["success"] = apply_result["success"]
@@ -5717,6 +5949,148 @@ def remove_fixtures_from_group(group_name):
 # Workspace management — list / current / create / load / delete / import / export
 # ----------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# DMX output: the patch, the interfaces and the preview mode (output_patch.py,
+# dmx_discovery.py)
+# ---------------------------------------------------------------------------
+
+def _preview_refresh_unpatch() -> None:
+    global _preview_unpatch
+    try:
+        workspace = WORKSPACE_PATH.read_bytes()
+    except OSError:
+        workspace = None
+    _preview_unpatch = output_patch.preview_commands(workspace)
+
+
+def _preview_keeper_loop() -> None:
+    """QLC+ may restart on its own and load the patched workspace again:
+    reconnect promptly, which unpatches it (see _ensure_qlc_ws)."""
+    delay = 1.0
+    while True:
+        time.sleep(delay)
+        try:
+            if _qlc_ws is None:
+                _preview_refresh_unpatch()      # another workspace may have more universes
+                _qlc_run(_ensure_qlc_ws(), timeout=5)
+            delay = 1.0
+        except Exception:
+            delay = min(delay * 2, 15.0)
+
+
+def _qlc_output_lines() -> dict:
+    """QLC+'s output lines and live patch, from its configuration page."""
+    if MOCK_DMX:
+        raise output_patch.PatchError("There is no QLC+ to ask in mock mode", 503)
+    import requests
+
+    try:
+        response = requests.get(f"http://{QLC_HOST}:{QLC_PORT}/config", auth=QLC_AUTH, timeout=5)
+        response.raise_for_status()
+    except requests.RequestException as e:
+        raise output_patch.PatchError(f"QLC+ didn't answer: {type(e).__name__}", 503) from e
+    response.encoding = "utf-8"
+    return output_patch.parse_config_page(response.text)
+
+
+def _output_error(e: output_patch.PatchError):
+    return jsonify({"success": False, "error": str(e)}), e.status
+
+
+@app.route("/api/output", methods=["GET"])
+def get_output():
+    """The output mode and the patch saved in the workspace."""
+    try:
+        workspace = WORKSPACE_PATH.read_bytes()
+    except OSError:
+        workspace = None
+    return jsonify({"success": True, "output": OUTPUT, "universes": output_patch.read_universes(workspace)})
+
+
+@app.route("/api/output/lines", methods=["GET"])
+def get_output_lines():
+    """QLC+'s output plugins and lines, and what each universe goes to now."""
+    try:
+        return jsonify({"success": True, **_qlc_output_lines()})
+    except output_patch.PatchError as e:
+        return _output_error(e)
+
+
+@app.route("/api/output/interfaces", methods=["GET"])
+def get_output_interfaces():
+    """USB DMX adapters plugged into this machine."""
+    ports = dmx_discovery.serial_ports()
+    found = dmx_discovery.usb_interfaces(ports or [], dmx_discovery.sysfs_usb(HOST.usb_sysfs_root))
+    return jsonify({"success": True, "serial_ports": ports is not None, "interfaces": found})
+
+
+@app.route("/api/output/artnet/scan", methods=["POST"])
+def scan_artnet_nodes():
+    """Poll the network for Art-Net nodes. Body: {"timeout_s": 1.5}."""
+    body = request.get_json(silent=True)
+    timeout = body.get("timeout_s", 1.5) if isinstance(body, dict) else 1.5
+    if not isinstance(timeout, (int, float)) or not 0.2 <= timeout <= 5:
+        return jsonify({"success": False, "error": '"timeout_s" must be from 0.2 to 5'}), 400
+    local = [dmx_discovery.default_ipv4()]
+    try:     # QLC+ names its Art-Net lines after this machine's addresses
+        local += [line["name"] for plugin in _qlc_output_lines()["plugins"] if plugin["name"] == "ArtNet"
+                  for line in plugin["lines"]]
+    except output_patch.PatchError:
+        pass
+    try:
+        nodes = dmx_discovery.scan_artnet([ip for ip in local if ip], timeout=timeout)
+    except OSError as e:
+        return jsonify({"success": False, "error": f"Couldn't poll the network: {e.strerror or e}"}), 502
+    return jsonify({"success": True, "nodes": nodes})
+
+
+@app.route("/api/output/patch", methods=["POST"])
+def patch_output():
+    """Patch a universe to an output line, in QLC+ and in the workspace.
+    See output_patch.parse_patch_request for the body."""
+    if OUTPUT_PREVIEW:
+        return jsonify({"success": False, "error": output_patch.PREVIEW_REFUSAL, "output": OUTPUT}), 409
+    try:
+        wanted = output_patch.parse_patch_request(request.get_json(silent=True))
+        if not HOST.is_local or not WORKSPACE_PATH.exists():
+            raise output_patch.PatchError("There is no workspace on this machine to save the patch in", 409)
+        universe = wanted["universe"]
+        qlc = _qlc_output_lines()
+        if universe >= len(qlc["universes"]):
+            raise output_patch.PatchError(f"QLC+ has universes 0 to {len(qlc['universes']) - 1}", 404)
+        output = None
+        if not wanted["unpatch"]:
+            output = {**output_patch.resolve_line(qlc["plugins"], wanted), "parameters": wanted["parameters"]}
+        before = WORKSPACE_PATH.read_bytes()
+        output_patch.set_output(before, universe, output)   # an unreadable file fails before QLC+ changes
+        # Plugin parameters (an Art-Net node's address) have no WebSocket
+        # command: QLC+ takes them from the workspace as it loads it.
+        needs_reload = bool(wanted["parameters"])
+        if not needs_reload:
+            commands = output_patch.patch_commands(universe, output_patch.output_count(before, universe), output)
+            try:
+                _qlc_run(_qlc_send_commands(commands), timeout=5)
+            except Exception as e:
+                raise output_patch.PatchError(f"QLC+ didn't take it: {type(e).__name__}", 502) from e
+        with _WORKSPACE_LOCK:
+            updated = output_patch.set_output(WORKSPACE_PATH.read_bytes(), universe, output)
+            _write_file_atomic(WORKSPACE_PATH, updated)
+            autostart = WORKSPACE_DIR / "autostart.qxw"
+            if autostart.exists():
+                _write_file_atomic(autostart, updated)
+    except output_patch.PatchError as e:
+        return _output_error(e)
+    result = {"success": True, "universe": universe, "output": output, "applied": not needs_reload}
+    if needs_reload:
+        restart = _restart_qlc()
+        result["applied"] = bool(restart.get("success"))
+        if not result["applied"]:
+            result["warning"] = "Saved. Restart QLC+ to apply it."
+    log.info("output_patched", universe=universe, plugin=output and output["plugin"],
+             line=output and output["line"], applied=result["applied"])
+    return jsonify(result)
+
+
 @app.route("/api/workspaces", methods=["GET"])
 def list_workspaces():
     """List .qxw files in ~/.qlcplus/, excluding reserved aliases."""
@@ -5743,7 +6117,7 @@ def create_workspace():
 
     Body: { "name": "venue-a", "copy_from": "studio" }
     """
-    if not IS_LOCAL:
+    if not HOST.is_local:
         return jsonify({"success": False, "error": "workspace ops require local mode"}), 503
 
     data = request.get_json(silent=True) or {}
@@ -5810,7 +6184,7 @@ def load_workspace(name):
     Copies <name>.qxw → default.qxw and autostart.qxw, updates the pointer
     file, busts the scene swatch cache, then attempts a QLC+ service restart.
     """
-    if not IS_LOCAL:
+    if not HOST.is_local:
         return jsonify({"success": False, "error": "workspace ops require local mode"}), 503
 
     if not name.endswith(".qxw"):
@@ -5858,7 +6232,7 @@ def load_workspace(name):
 @app.route("/api/workspaces/<name>", methods=["DELETE"])
 def delete_workspace(name):
     """Delete a named workspace. Refuses to delete the active workspace."""
-    if not IS_LOCAL:
+    if not HOST.is_local:
         return jsonify({"success": False, "error": "workspace ops require local mode"}), 503
 
     if not name.endswith(".qxw"):
@@ -5901,7 +6275,7 @@ def import_workspace():
     Multipart form: file field 'workspace', optional 'name' field (derived
     from filename when absent).
     """
-    if not IS_LOCAL:
+    if not HOST.is_local:
         return jsonify({"success": False, "error": "workspace ops require local mode"}), 503
 
     if "workspace" not in request.files:
@@ -6794,7 +7168,7 @@ def _even_master_pending() -> bool:
     """True while QLC+ is still running the workspace it loaded before the
     marks went in (it reads them on its next start)."""
     stamp = _gm_file_read().get("even_pending_qlc_start")
-    if not stamp or MOCK_DMX or not IS_LOCAL:
+    if not stamp or MOCK_DMX or not HOST.can("qlc_restart"):
         return False
     now = time.time()
     if now - _even_pending_cache["at"] < 10:
@@ -6813,7 +7187,7 @@ def _mark_even_master_at_startup() -> None:
     except Exception as e:
         print(f"even-master marks skipped: {type(e).__name__}: {e}")
         return
-    if changed and IS_LOCAL and not MOCK_DMX:
+    if changed and HOST.can("qlc_restart") and not MOCK_DMX:
         stamp = _qlc_service_started_at()
         if stamp:
             _gm_file_update(even_pending_qlc_start=stamp)
@@ -6841,7 +7215,7 @@ def apply_even_grand_master():
     """Restart QLC+ so it loads the even-master marks. The look comes back
     on its own after the restart (see _restore_after_qlc_restart)."""
     changed = _ensure_even_master()
-    if MOCK_DMX or not IS_LOCAL:
+    if MOCK_DMX or not HOST.can("qlc_restart"):
         return jsonify({"success": True, "marked": changed, "restarted": False})
     result = _restart_qlc()
     _even_pending_cache.update(at=0.0)
@@ -7134,76 +7508,21 @@ def diagnostics_test_dmx():
 # get_logs — read systemd journals (allowlisted services only)
 # ----------------------------------------------------------------------------
 
-LOG_ALLOWED_SERVICES = {
-    "qlcplus-web": "qlcplus-web.service",
-    "lighting-control": "lighting-control.service",
-    "lighting-mcp": "lighting-mcp.service",
-    "nginx": "nginx.service",
-    "dmx-monitor": "dmx-monitor.service",
-}
-
-
-def _parse_systemd_load_state(output: str) -> str:
-    """Extract the value of `LoadState=` from `systemctl show` output.
-
-    `systemctl show -p LoadState <unit>` returns a single key=value line on
-    its own line, e.g.:
-        LoadState=loaded
-        LoadState=not-found
-        LoadState=masked
-
-    Returns the value (without the prefix), or an empty string if the line
-    is missing / malformed. Pure / testable — no subprocess invocation.
-    """
-    for line in (output or "").splitlines():
-        line = line.strip()
-        if line.startswith("LoadState="):
-            return line.split("=", 1)[1].strip()
-    return ""
-
-
-def _systemd_unit_state(unit: str, exec_fn=execute_command) -> str:
-    """Return one of the diagnostic states for a systemd unit:
-
-      - "not_installed"  — unit file is missing (LoadState=not-found)
-      - "masked"         — unit file is masked (LoadState=masked)
-      - "active"         — running
-      - "inactive"       — loaded but stopped
-      - "failed"         — start failed
-      - "activating" / "deactivating"
-      - "unknown"        — couldn't determine
-
-    We check `LoadState` first because `systemctl is-active` returns
-    "inactive" for *both* a stopped unit AND a missing unit — which made
-    the UI's "lighting-mcp: inactive" warning indistinguishable from
-    "you never installed it." Now the UI can render those two cases
-    differently.
-    """
-    load = _parse_systemd_load_state(
-        exec_fn(f"systemctl show -p LoadState {unit}").get("output") or ""
-    )
-    if load == "not-found":
-        return "not_installed"
-    if load == "masked":
-        return "masked"
-    active = (exec_fn(f"systemctl is-active {unit}").get("output") or "").strip()
-    return active or "unknown"
-
-
 @app.route("/api/diagnostics/logs/<service>", methods=["GET"])
 def diagnostics_logs(service):
-    """Return the last N lines of a service's systemd journal.
+    """Return the last N lines of a service's log.
 
     Path: /api/diagnostics/logs/<service>?n=50
 
-    Allowed services: qlcplus-web, lighting-control, lighting-mcp, nginx.
-    Unknown service names are rejected (allowlist enforced — no shell
-    injection surface).
+    Allowed services are the host's log sources (on the Pi: qlcplus-web,
+    lighting-control, lighting-mcp, nginx, dmx-monitor). Unknown service
+    names are rejected (allowlist enforced — no shell injection surface).
     """
-    if service not in LOG_ALLOWED_SERVICES:
+    sources = HOST.log_sources
+    if service not in sources:
         return jsonify({
             "success": False,
-            "error": f"Unknown service '{service}'. Allowed: {sorted(LOG_ALLOWED_SERVICES.keys())}",
+            "error": f"Unknown service '{service}'. Allowed: {sorted(sources)}",
         }), 400
 
     try:
@@ -7212,9 +7531,9 @@ def diagnostics_logs(service):
         n = 50
     n = max(1, min(500, n))
 
-    unit = LOG_ALLOWED_SERVICES[service]
+    unit = sources[service]
 
-    if not IS_LOCAL:
+    if not HOST.can("logs"):
         # When running remotely (e.g. developer workstation pointed at a
         # remote rig) we can't read journals directly — bail out clearly.
         return jsonify({
@@ -7223,7 +7542,7 @@ def diagnostics_logs(service):
             "is_local": False,
         }), 503
 
-    result = execute_command(f"journalctl -u {unit} -n {n} --no-pager --output=short-iso")
+    result = HOST.read_log(service, n)
     raw = result.get("output", "")
     lines = [line for line in raw.splitlines() if line.strip()]
 
@@ -7241,29 +7560,6 @@ def diagnostics_logs(service):
 # ----------------------------------------------------------------------------
 # get_system_info — Pi-level health & inventory
 # ----------------------------------------------------------------------------
-
-def _read_first_line(path: str) -> str:
-    try:
-        return Path(path).read_text().strip().splitlines()[0]
-    except Exception:
-        return ""
-
-
-def _read_proc_meminfo() -> dict:
-    """Parse /proc/meminfo into kB integers. Returns {} on non-Linux."""
-    info = {}
-    try:
-        for line in Path("/proc/meminfo").read_text().splitlines():
-            if ":" not in line:
-                continue
-            key, _, rest = line.partition(":")
-            parts = rest.strip().split()
-            if parts and parts[0].isdigit():
-                info[key.strip()] = int(parts[0])  # kB
-    except Exception:
-        return {}
-    return info
-
 
 def _filter_dmx_usb_lines(lines: list[str]) -> list[str]:
     """Filter `lsusb` lines down to DMX-interface candidates.
@@ -7378,14 +7674,7 @@ _BOOT_HISTORY_CACHE: dict | None = None
 def _boot_history() -> dict:
     global _BOOT_HISTORY_CACHE
     if _BOOT_HISTORY_CACHE is None:
-        prev = execute_command("journalctl -b -1 -n 40 --no-pager -o cat 2>/dev/null")
-        kern = execute_command(
-            "journalctl -k -b 0 --no-pager -o cat 2>/dev/null"
-            " | grep -iE 'orphan cleanup|recovering journal|not properly unmounted'"
-        )
-        _BOOT_HISTORY_CACHE = _analyze_boot_history(
-            prev.get("output", ""), kern.get("output", "")
-        )
+        _BOOT_HISTORY_CACHE = _analyze_boot_history(*HOST.boot_journals())
     return _BOOT_HISTORY_CACHE
 
 
@@ -7402,14 +7691,13 @@ def diagnostics_system():
     import shutil as _shutil
 
     out: dict = {
-        "is_local": IS_LOCAL,
+        "is_local": HOST.is_local,
         "platform": sys.platform,
     }
 
     # CPU temperature — Linux only
     try:
-        millic = _read_first_line("/sys/class/thermal/thermal_zone0/temp")
-        out["cpu_temp_c"] = round(int(millic) / 1000.0, 1) if millic.isdigit() else None
+        out["cpu_temp_c"] = HOST.cpu_temp_c()
     except Exception:
         out["cpu_temp_c"] = None
 
@@ -7421,7 +7709,7 @@ def diagnostics_system():
         out["load_avg"] = None
 
     # Memory — /proc/meminfo (Linux only)
-    mem = _read_proc_meminfo()
+    mem = HOST.meminfo()
     if mem:
         total_kb = mem.get("MemTotal", 0)
         avail_kb = mem.get("MemAvailable", mem.get("MemFree", 0))
@@ -7454,9 +7742,8 @@ def diagnostics_system():
 
     # Uptime — /proc/uptime (Linux) seconds since boot
     try:
-        uptime_line = _read_first_line("/proc/uptime")
-        if uptime_line:
-            seconds = float(uptime_line.split()[0])
+        seconds = HOST.uptime_s()
+        if seconds is not None:
             out["uptime_seconds"] = int(seconds)
             # Human-readable summary
             d, rem = divmod(int(seconds), 86400)
@@ -7478,8 +7765,9 @@ def diagnostics_system():
         out["uptime_human"] = None
 
     # USB devices — filter to FTDI / ENTTEC related lines
-    if IS_LOCAL:
-        usb = execute_command("lsusb")
+    pi_health = HOST.can("pi_health")
+    if pi_health:
+        usb = HOST.usb_listing()
         if usb["success"]:
             all_lines = [ln for ln in usb["output"].splitlines() if ln.strip()]
             out["usb"] = {
@@ -7495,19 +7783,19 @@ def diagnostics_system():
     # Power health — undervoltage/throttle flags from the firmware. The
     # since-boot bits latch, so an intermittent brownout stays visible here
     # long after it happened.
-    if IS_LOCAL:
-        vc = execute_command("vcgencmd get_throttled")
+    if pi_health:
+        vc = HOST.power_flags()
         out["power"] = _decode_throttled(vc["output"]) if vc["success"] else None
     else:
         out["power"] = None
 
     # Previous-boot forensics — did the last boot end without a shutdown
     # sequence (power loss / watchdog reset / hang)?
-    out["boot"] = _boot_history() if IS_LOCAL else None
+    out["boot"] = _boot_history() if pi_health else None
 
     # Installed QLC+ package, and whether it has the web-server fix.
-    if IS_LOCAL:
-        q = execute_command("dpkg-query -W -f='${Version}' qlcplus")
+    if pi_health:
+        q = HOST.qlc_package_version()
         out["qlc"] = _qlc_package_status(q["output"]) if q["success"] else None
     else:
         out["qlc"] = None
@@ -7517,11 +7805,11 @@ def diagnostics_system():
     # (loaded but stopped) — see _systemd_unit_state. Lets the UI render
     # an "install MCP" affordance instead of just a red dot.
     services_status = {}
-    if IS_LOCAL:
-        for label, unit in LOG_ALLOWED_SERVICES.items():
+    if pi_health:
+        for label, unit in HOST.units.items():
             if label == "nginx":
                 continue  # nginx is optional and reporting failure noisy
-            services_status[label] = _systemd_unit_state(unit)
+            services_status[label] = HOST.unit_state(unit)
     out["services"] = services_status or None
 
     return jsonify({"success": True, **out})
@@ -8034,7 +8322,7 @@ def _read_rf_history(path: Path, limit: int = None) -> list[dict]:
 def _run_rf_scan():
     """Run `iw scan` and analyze it. Returns (access_points, analysis) or
     raises RuntimeError with the scan's error."""
-    result = execute_command("sudo -n iw dev wlan0 scan 2>/dev/null")
+    result = HOST.wifi_scan()
     if not result["success"]:
         raise RuntimeError(result.get("error") or "iw scan failed — is wlan0 up?")
     access_points = _parse_iw_scan_output(result["output"])
@@ -8061,7 +8349,7 @@ def diagnostics_rf_scan():
     recommended D-Fi channel and plain-language suggestions. Local-only —
     needs `iw` + the wlan0 radio.
     """
-    if not IS_LOCAL:
+    if not HOST.can("rf_scan"):
         return jsonify({
             "success": False,
             "error": "rf_scan is only available when running on the Pi itself",
@@ -10058,6 +10346,77 @@ def update_cue_list(cl_id_or_name):
     _save_cue_lists(data)
     _cue_list_live_update(cl)
     return jsonify({"success": True, "cue_list": _serialize_cue_list(cl)})
+
+
+def _merged_scene_xml(scene_xmls: list, name: str) -> str:
+    """One scene called *name* from several (one per targeted group)."""
+    root = _scene_root_from_xml(scene_xmls[0])
+    for xml in scene_xmls[1:]:
+        for value in list(_scene_root_from_xml(xml)):
+            if str(value.tag).rsplit("}", 1)[-1] != "FixtureVal":
+                continue
+            for earlier in list(root):
+                if earlier.tag == value.tag and earlier.get("ID") == value.get("ID"):
+                    root.remove(earlier)
+            root.append(value)
+    root.set("Type", "Scene")
+    root.set("Name", name)
+    root.set("Path", "AI Generated")
+    return ET.tostring(root, encoding="unicode")
+
+
+@app.route("/api/cue_lists/<cl_id_or_name>/cues/<int:index>/save_as_scene", methods=["POST"])
+def cue_save_as_scene(cl_id_or_name, index):
+    """Generate the scene of a generate_scene cue now, save it to the
+    workspace and point the cue at it, so the cue needs no AI during a show
+    (the pre-show check's fix). Lights nothing."""
+    def find():
+        data, cl = _find_cue_list(cl_id_or_name)
+        if cl is None:
+            return None, None, None
+        cues = sorted(cl.get("cues", []), key=lambda c: c["at_ms"])
+        return data, cl, cues
+
+    def fail(error, status):
+        return jsonify({"success": False, "error": error}), status
+
+    _data, cl, cues = find()
+    if cl is None:
+        return fail(f"Cue list not found: {cl_id_or_name}", 404)
+    if not 0 <= index < len(cues) or cues[index].get("action") != "generate_scene":
+        return fail("That cue doesn't generate a scene. Run the check again.", 409)
+    cue = cues[index]
+    params = cue.get("parameters") or {}
+    # Without this the offline mock would be saved as if it were the AI's.
+    if not any(p.is_available() for p in _ai_chain("scene")):
+        return fail("No AI provider is available to generate the scene.", 503)
+
+    made = execute_lighting_action({"action": "generate_scene", "parameters": {**params, "apply": False}},
+                                   target_groups=cue.get("groups"))
+    xmls = [s["scene_xml"] for s in made.get("scenes") or []] or [made.get("scene_xml")]
+    if not made.get("success") or not xmls[0]:
+        return fail(made.get("error") or "Scene generation failed", 502)
+
+    # Generating takes a while; the cue list may have been edited meanwhile.
+    data, cl, cues = find()
+    if cl is None or index >= len(cues) or cues[index] != cue:
+        return fail("The cue changed while the scene was being made. Run the check again.", 409)
+
+    base = "AI: " + (" ".join(str(params.get("description") or "").split())[:40] or "scene")
+    taken = {s["name"] for s in get_workspace_scenes()}
+    name = next(n for n in (base if i == 1 else f"{base} {i}" for i in range(1, 1000)) if n not in taken)
+    with _WORKSPACE_LOCK:
+        scene_id = get_next_scene_id()
+        if not _inject_scene_into_workspace(_merged_scene_xml(xmls, name), scene_id):
+            return fail("Failed to save the scene to the workspace", 500)
+
+    fade = {k: params[k] for k in ("fade_ms", "fade") if k in params}
+    cues[index] = {**cue, "action": "activate_scene", "parameters": {"scene": name, **fade}, "groups": None}
+    cl["cues"] = cues
+    _save_cue_lists(data)
+    _cue_list_live_update(cl)
+    return jsonify({"success": True, "scene": {"id": scene_id, "name": name},
+                    "cue": _serialize_cue(cues[index])})
 
 
 def _cue_list_live_update(cl: dict) -> None:
@@ -13709,7 +14068,7 @@ def _qlc_watchdog_tick(now: float | None = None, *, probe=None, service_active=N
     now = time.time() if now is None else now
     ok = (probe or _qlc_reachable)()
     if service_active is None:
-        active = ok or execute_command("systemctl is-active qlcplus-web.service")["output"].strip() == "active"
+        active = ok or HOST.qlc_active()
     else:
         active = service_active
     was = _qlc_watch["wedged"]
@@ -13720,7 +14079,7 @@ def _qlc_watchdog_tick(now: float | None = None, *, probe=None, service_active=N
         _emit("qlc_watchdog", {"wedged": _qlc_watch["wedged"]})
     if action == "restart":
         log.warning("qlc_web_auto_restart", restarts=_qlc_watch["restarts"])
-        result = (restart or _restart_qlc)()
+        result = (restart or (lambda: _restart_qlc(recover=True)))()
         print(f"qlc-watchdog: QLC+ wasn't answering and the link was down; restarted it ok={result.get('success')}")
     return action
 
@@ -13734,14 +14093,10 @@ def _qlc_watchdog_loop() -> None:
             print(f"qlc-watchdog error: {e}")
 
 
-VOLTAGE_LOG_CMD = ('journalctl -k -b --no-pager -o short-unix --since "-24 hours" '
-                   '-g "Undervoltage detected|Voltage normalised"')
-
-
 def _power_events_summary(now: float | None = None) -> dict | None:
     """Brown-outs in the kernel log. None when the log can't be read; no
-    matches makes journalctl exit 1 with nothing on stderr."""
-    result = execute_command(VOLTAGE_LOG_CMD)
+    matches makes the command fail with nothing on stderr."""
+    result = HOST.power_log()
     if not result["success"] and (result.get("error") or "").strip():
         return None
     events = preshow.parse_voltage_events(result.get("output") or "")
@@ -13758,8 +14113,7 @@ def _preshow_system_facts() -> dict:
     facts: dict = {"power": None, "temp_c": None, "disk": None, "services": None, "wifi": None,
                    "power_events": None, "qlc_web": None}
     try:
-        millic = _read_first_line("/sys/class/thermal/thermal_zone0/temp")
-        facts["temp_c"] = round(int(millic) / 1000.0, 1) if millic and millic.isdigit() else None
+        facts["temp_c"] = HOST.cpu_temp_c()
     except Exception:
         pass
     try:
@@ -13768,17 +14122,26 @@ def _preshow_system_facts() -> dict:
                          "used_pct": round(usage.used / usage.total * 100, 1)}
     except Exception:
         pass
-    if IS_LOCAL and not MOCK_DMX:
-        vc = execute_command("vcgencmd get_throttled")
+    if HOST.can("pi_health") and not MOCK_DMX:
+        vc = HOST.power_flags()
         facts["power"] = _decode_throttled(vc["output"]) if vc["success"] else None
         facts["power_events"] = _power_events_summary()
         if QLC_WATCHDOG_ENABLED:
             facts["qlc_web"] = {"wedged": _qlc_watch["wedged"], "since": _qlc_watch["since"]}
-        facts["services"] = {label: _systemd_unit_state(unit) for label, unit in LOG_ALLOWED_SERVICES.items()
+        facts["services"] = {label: HOST.unit_state(unit) for label, unit in HOST.units.items()
                              if label not in ("nginx", "dmx-monitor")}
-        wifi = execute_command("nmcli -t -f ACTIVE,SSID,SIGNAL dev wifi")
+        wifi = HOST.wifi_status()
         facts["wifi"] = preshow.parse_nmcli_wifi(wifi["output"]) if wifi["success"] else None
     return facts
+
+
+def _ai_cues() -> list:
+    """Timeline cues that generate a scene when they fire; *index* counts the
+    cue list's cues in time order from 0."""
+    return [{"cue_list_id": cl["id"], "cue_list": cl["name"], "index": i}
+            for cl in _load_cue_lists()["cue_lists"]
+            for i, cue in enumerate(sorted(cl.get("cues", []), key=lambda c: c["at_ms"]))
+            if cue.get("action") == "generate_scene"]
 
 
 def _preshow_report() -> dict:
@@ -13801,6 +14164,7 @@ def _preshow_report() -> dict:
     facts["clock"] = _clock_check()
     facts["storage"] = _storage_check()
     facts["snapshot"] = _snapshot_check()
+    facts["ai_cues"] = _ai_cues()
     report = preshow.evaluate(facts)
     return {
         **report,
@@ -14019,20 +14383,12 @@ DEPLOY_STAMP_FILE = Path(__file__).parent / ".deployed.json"   # written by scri
 SNAPSHOT_MATCH_LOOKBACK = 5
 # Where the browser looks up the latest release ("" turns the lookup off).
 RELEASES_REPO = os.getenv("RELEASES_REPO", "gfargo/lights-pi").strip()
-STORAGE_LOG_CMD = "journalctl -k -b --no-pager -o short-unix -p warning"
-
-
-def _uptime_s() -> float | None:
-    try:
-        return float(_read_first_line("/proc/uptime").split()[0])
-    except Exception:
-        return None
 
 
 def _clock_check() -> dict:
-    result = execute_command("timedatectl show")
+    result = HOST.clock_status()
     info = system_checks.parse_timedatectl(result["output"]) if result["success"] else None
-    return {**system_checks.clock_verdict(info, _uptime_s()), "info": info}
+    return {**system_checks.clock_verdict(info, HOST.uptime_s()), "info": info}
 
 
 def _storage_write_test() -> dict:
@@ -14059,12 +14415,10 @@ def _storage_write_test() -> dict:
 
 
 def _storage_check() -> dict:
-    log = execute_command(STORAGE_LOG_CMD) if IS_LOCAL and not MOCK_DMX else {"success": False}
+    log = HOST.storage_log() if HOST.can("pi_health") and not MOCK_DMX else {"success": False}
     errors = system_checks.parse_storage_errors(log.get("output") or "") if log.get("success") else None
-    try:
-        read_only = system_checks.root_read_only(Path("/proc/mounts").read_text())
-    except OSError:
-        read_only = None
+    mounts = HOST.mounts()
+    read_only = system_checks.root_read_only(mounts) if mounts is not None else None
     write = _storage_write_test()
     return {**system_checks.storage_verdict(errors, read_only, write),
             "errors": errors, "read_only": read_only, "write_test": write}
@@ -14332,7 +14686,8 @@ def _snapshot_restore(manifest: dict, files: dict, keep_output_patch: bool = Tru
         _osc_feedback.configure(settings["mode"], settings["host"], settings["port"])
     _bust_scene_swatch_cache()
     _preshow_walk["results"] = {}
-    restart = _restart_qlc() if IS_LOCAL and not MOCK_DMX else {"success": False, "error": "not on the Pi"}
+    can_restart = HOST.can("qlc_restart") and not MOCK_DMX
+    restart = _restart_qlc() if can_restart else {"success": False, "error": "not on the Pi"}
     _emit("group_modified", {"group_name": None, "action": "restored"})
     _emit_cue_stack_state()
     return {
@@ -15514,18 +15869,18 @@ def put_chat_tool_settings():
 # ----------------------------------------------------------------------------
 
 def _is_failover_error(exc) -> bool:
-    """True when the exception indicates a transient provider failure worth retrying elsewhere.
+    """True when the exception indicates a provider failure worth retrying elsewhere.
 
     Timeouts and connection errors are always failover-eligible.
-    HTTP 5xx and 429 (rate-limit) are failover-eligible.
-    HTTP 4xx (except 429) are real errors — not retried.
+    HTTP 5xx, 429 (rate-limit), 402 and 403 are failover-eligible
+    (ai_providers.failover_status). Other 4xx are real errors — not retried.
     """
     import requests
     if isinstance(exc, (requests.Timeout, requests.ConnectionError)):
         return True
     if isinstance(exc, requests.HTTPError):
-        status = exc.response.status_code if exc.response is not None else 0
-        return status >= 500 or status == 429
+        status = exc.response.status_code if exc.response is not None else None
+        return ai_providers.failover_status(status)
     return False
 
 
@@ -15553,7 +15908,7 @@ _CHAT_SYSTEM_PROMPT = (
 
 def _anthropic_chat_loop(messages: list, tools: list, model: str, api_key: str, max_iters: int = 10,
                          system: str | None = None, tool_choice: str | None = None,
-                         stop_when=None) -> dict:
+                         stop_when=None, provider=None, purpose: str = "chat") -> dict:
     """Run Anthropic's tool_use loop against /v1/messages.
 
     Returns:
@@ -15564,64 +15919,42 @@ def _anthropic_chat_loop(messages: list, tools: list, model: str, api_key: str, 
         }
 
     *system* replaces the Chat prompt; tool_choice "any" makes every reply a
-    tool call; *stop_when* (no arguments) is asked after each round of tool
+    tool call (sent as "auto" to models that refuse forced tool use, see
+    ai_models.anthropic_tool_choice); *stop_when* (no arguments) is asked after each round of tool
     calls and ends the loop with stop_reason "stopped" when it says so.
+    *provider* says where to send the requests (default: Anthropic with
+    *api_key*); *purpose* is what they are for.
     """
-    import requests
-
-    anthropic_tools = [
-        {"name": t["name"], "description": t["description"], "input_schema": t["input_schema"]}
-        for t in tools
-    ]
+    provider = provider or ai_providers.builtin("anthropic", api_key, model)
     tool_handlers = {t["name"]: t["handler"] for t in tools}
     tool_calls_made = []
-    headers = {
-        "Content-Type": "application/json",
-        "x-api-key": api_key,
-        "anthropic-version": "2023-06-01",
-    }
+    reply_headers: list = []
+    response_model = None
+
+    def done(stop_reason, **extra):
+        return {"messages": messages, "tool_calls": tool_calls_made, "stop_reason": stop_reason,
+                "response_model": response_model, "provider_meta": _ai_meta(provider, reply_headers), **extra}
 
     for _ in range(max_iters):
-        payload = {
-            "model": model,
-            "max_tokens": 4096,
-            "system": system or _CHAT_SYSTEM_PROMPT,
-            "messages": messages,
-            "tools": anthropic_tools,
-        }
-        if tool_choice:
-            payload["tool_choice"] = {"type": tool_choice}
         try:
-            resp = requests.post(
-                "https://api.anthropic.com/v1/messages",
-                headers=headers, json=payload, timeout=60,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-        except requests.RequestException as e:
-            http_status = None
-            if hasattr(e, "response") and e.response is not None:
-                http_status = e.response.status_code
-            return {
-                "messages": messages,
-                "tool_calls": tool_calls_made,
-                "stop_reason": "error",
-                "error": f"Anthropic API error: {e}",
-                "should_failover": _is_failover_error(e),
-                "http_status": http_status,
-            }
+            payload = ai_providers.request_body(
+                ai_providers.ANTHROPIC_WIRE, model, messages, system=system or _CHAT_SYSTEM_PROMPT,
+                tools=tools, max_tokens=4096, tool_choice=tool_choice)
+            data, headers = _ai_post(provider, purpose, payload, 60)
+            reply = ai_providers.parse_reply(ai_providers.ANTHROPIC_WIRE, data)
+        except Exception as e:
+            return done("error", **_ai_failure(provider, e))
+        reply_headers.append(headers)
+        response_model = reply["model"]
+        _log_ai_usage(provider.id, purpose, response_model or model, reply["usage"])
 
         # Append assistant response (preserves tool_use blocks for protocol)
-        messages.append({"role": "assistant", "content": data.get("content", [])})
+        messages.append({"role": "assistant", "content": reply["content"]})
 
         # Find tool_use blocks
-        tool_use_blocks = [b for b in data.get("content", []) if b.get("type") == "tool_use"]
+        tool_use_blocks = [b for b in reply["content"] if b.get("type") == "tool_use"]
         if not tool_use_blocks:
-            return {
-                "messages": messages,
-                "tool_calls": tool_calls_made,
-                "stop_reason": data.get("stop_reason", "end_turn"),
-            }
+            return done(reply["stop_reason"])
 
         # Execute each requested tool call
         tool_results = []
@@ -15648,163 +15981,64 @@ def _anthropic_chat_loop(messages: list, tools: list, model: str, api_key: str, 
         # Feed tool results back as a user turn
         messages.append({"role": "user", "content": tool_results})
         if stop_when is not None and stop_when():
-            return {"messages": messages, "tool_calls": tool_calls_made, "stop_reason": "stopped"}
+            return done("stopped")
 
-    return {
-        "messages": messages,
-        "tool_calls": tool_calls_made,
-        "stop_reason": "max_iters",
-    }
+    return done("max_iters")
 
 
 # ----------------------------------------------------------------------------
 # OpenAI tool-calling loop (parallel path)
 # ----------------------------------------------------------------------------
 
-def _openai_error_detail(e) -> str:
-    """OpenAI's own reason for a refused request, e.g. an unsupported parameter."""
-    try:
-        msg = ai_models.api_error_message(e.response.json())
-    except Exception:
-        return ""
-    return f" ({msg})" if msg else ""
-
-
 def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max_iters: int = 10,
                       system: str | None = None, tool_choice: str | None = None,
-                      stop_when=None) -> dict:
+                      stop_when=None, provider=None, purpose: str = "chat") -> dict:
     """Run OpenAI's function-calling loop against /v1/chat/completions.
 
     Translates between OpenAI's message shape and our normalized shape on
     the way out — the client always sees Anthropic-style messages.
-    *system*, *tool_choice* and *stop_when* as for _anthropic_chat_loop
-    (tool_choice "any" is OpenAI's "required").
+    *system*, *tool_choice*, *stop_when*, *provider* and *purpose* as for
+    _anthropic_chat_loop (tool_choice "any" is OpenAI's "required").
     """
-    import requests
-
-    openai_tools = [
-        {
-            "type": "function",
-            "function": {
-                "name": t["name"],
-                "description": t["description"],
-                "parameters": t["input_schema"],
-            },
-        }
-        for t in tools
-    ]
+    provider = provider or ai_providers.builtin("openai", api_key, model)
     tool_handlers = {t["name"]: t["handler"] for t in tools}
     tool_calls_made = []
+    reply_headers: list = []
+    response_model = None
 
-    # Translate incoming history (Anthropic-style) to OpenAI-style
-    openai_messages = [{"role": "system", "content": system or _CHAT_SYSTEM_PROMPT}]
-    for m in messages:
-        if m["role"] == "user":
-            content = m["content"]
-            if isinstance(content, list):
-                # tool_result blocks from a previous turn — flatten to text
-                for block in content:
-                    if isinstance(block, dict) and block.get("type") == "tool_result":
-                        openai_messages.append({
-                            "role": "tool",
-                            "tool_call_id": block.get("tool_use_id"),
-                            "content": block.get("content", ""),
-                        })
-                    else:
-                        openai_messages.append({"role": "user", "content": str(block)})
-            else:
-                openai_messages.append({"role": "user", "content": content})
-        elif m["role"] == "assistant":
-            content = m["content"]
-            if isinstance(content, list):
-                # Anthropic-style content blocks — convert tool_use to tool_calls
-                text_parts = []
-                tool_calls = []
-                for block in content:
-                    if not isinstance(block, dict):
-                        continue
-                    if block.get("type") == "text":
-                        text_parts.append(block.get("text", ""))
-                    elif block.get("type") == "tool_use":
-                        tool_calls.append({
-                            "id": block.get("id"),
-                            "type": "function",
-                            "function": {
-                                "name": block.get("name"),
-                                "arguments": json.dumps(block.get("input", {}) or {}),
-                            },
-                        })
-                msg = {"role": "assistant", "content": "\n".join(text_parts) or None}
-                if tool_calls:
-                    msg["tool_calls"] = tool_calls
-                openai_messages.append(msg)
-            else:
-                openai_messages.append({"role": "assistant", "content": content})
+    def done(stop_reason, **extra):
+        return {"messages": messages, "tool_calls": tool_calls_made, "stop_reason": stop_reason,
+                "response_model": response_model, "provider_meta": _ai_meta(provider, reply_headers), **extra}
 
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {api_key}",
-    }
+    openai_messages = ai_providers.openai_messages(messages, system or _CHAT_SYSTEM_PROMPT)
 
     for _ in range(max_iters):
         try:
-            resp = requests.post(
-                "https://api.openai.com/v1/chat/completions",
-                headers=headers,
-                json={
-                    "model": model,
-                    "messages": openai_messages,
-                    "tools": openai_tools,
-                    # max_tokens is refused by OpenAI's reasoning models;
-                    # max_completion_tokens works for those and gpt-4.1 alike.
-                    "max_completion_tokens": 4096,
-                    **ai_models.openai_extra_params(model),
-                    **({"tool_choice": "required" if tool_choice == "any" else tool_choice}
-                       if tool_choice else {}),
-                },
-                timeout=60,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-        except requests.RequestException as e:
-            http_status = None
-            if hasattr(e, "response") and e.response is not None:
-                http_status = e.response.status_code
-            return {
-                "messages": messages,
-                "tool_calls": tool_calls_made,
-                "stop_reason": "error",
-                "error": f"OpenAI API error: {e}" + _openai_error_detail(e),
-                "should_failover": _is_failover_error(e),
-                "http_status": http_status,
-            }
+            data, headers = _ai_post(provider, purpose, {
+                "model": model,
+                "messages": openai_messages,
+                "tools": ai_providers.openai_tools(tools),
+                # max_tokens is refused by OpenAI's reasoning models;
+                # max_completion_tokens works for those and gpt-4.1 alike.
+                "max_completion_tokens": 4096,
+                **ai_models.openai_extra_params(model),
+                **({"tool_choice": ai_providers.openai_tool_choice(tool_choice)} if tool_choice else {}),
+            }, 60)
+            reply = ai_providers.parse_reply(ai_providers.OPENAI_WIRE, data)
+        except Exception as e:
+            return done("error", **_ai_failure(provider, e))
+        reply_headers.append(headers)
+        response_model = reply["model"]
+        _log_ai_usage(provider.id, purpose, response_model or model, reply["usage"])
 
         msg = data["choices"][0]["message"]
         openai_messages.append(msg)
 
         # Mirror into the Anthropic-style history we return
-        assistant_blocks = []
-        if msg.get("content"):
-            assistant_blocks.append({"type": "text", "text": msg["content"]})
-        for tc in msg.get("tool_calls") or []:
-            try:
-                tc_input = json.loads(tc["function"]["arguments"])
-            except (ValueError, KeyError):
-                tc_input = {}
-            assistant_blocks.append({
-                "type": "tool_use",
-                "id": tc["id"],
-                "name": tc["function"]["name"],
-                "input": tc_input,
-            })
-        messages.append({"role": "assistant", "content": assistant_blocks})
+        messages.append({"role": "assistant", "content": reply["content"]})
 
         if not msg.get("tool_calls"):
-            return {
-                "messages": messages,
-                "tool_calls": tool_calls_made,
-                "stop_reason": data["choices"][0].get("finish_reason", "end_turn"),
-            }
+            return done(data["choices"][0].get("finish_reason", "end_turn"))
 
         # Execute each tool call
         tool_result_blocks = []
@@ -15838,13 +16072,9 @@ def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max
         # Mirror into normalized history
         messages.append({"role": "user", "content": tool_result_blocks})
         if stop_when is not None and stop_when():
-            return {"messages": messages, "tool_calls": tool_calls_made, "stop_reason": "stopped"}
+            return done("stopped")
 
-    return {
-        "messages": messages,
-        "tool_calls": tool_calls_made,
-        "stop_reason": "max_iters",
-    }
+    return done("max_iters")
 
 
 # ----------------------------------------------------------------------------
@@ -15853,84 +16083,36 @@ def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max
 
 def _run_chat_with_failover(incoming_messages: list, tools: list, purpose: str = "chat",
                             model_override: str | None = None, **loop_kwargs) -> dict:
-    """Run one chat turn through the failover chain.
+    """Run one chat turn through the provider chain (_ai_chain).
 
-    Iterates _AI_FAILOVER_CHAIN; skips providers whose circuit breaker is open
-    or whose API key is missing. On a failover-eligible error records the failure
-    and continues to the next provider. Returns the loop result dict augmented
-    with 'served_by', 'served_model', 'switched', and 'attempts'. *purpose*
-    picks each provider's model (_provider_config); *model* overrides it for
-    every provider (*model_override*). *loop_kwargs* go to the provider loop (max_iters,
-    system, tool_choice, stop_when).
+    Skips providers that aren't available (no API key) or whose circuit
+    breaker is open; on a failover-eligible error records the failure and
+    continues with the next. Returns the loop result dict augmented with
+    'served_by', 'served_model', 'provider_label', 'switched', and
+    'attempts'. *purpose* picks each provider's model; *model_override*
+    replaces it for every provider. *loop_kwargs* go to the provider loop
+    (max_iters, system, tool_choice, stop_when).
     """
-    chain = _AI_FAILOVER_CHAIN
-    attempts: list = []
     messages_to_try = list(incoming_messages)
 
-    for provider in chain:
-        provider_model, api_key = _provider_config(provider, purpose)
-        model = model_override or provider_model
-        if not api_key:
-            logging.warning("chat_failover: skipping %s — no API key configured", provider)
-            attempts.append({"provider": provider, "skipped": "no_api_key"})
-            continue
-
-        # Skipping on an open breaker only makes sense if there's another
-        # provider left in the chain to fail over to. For a single-provider
-        # chain (the common case — AI_PROVIDER_FAILOVER unset), skipping
-        # would just manufacture a hard 60s outage window where pre-failover
-        # behavior would have kept retrying directly. Still attempt it; the
-        # breaker's failure count keeps accumulating for observability.
-        if len(chain) > 1:
-            with _breaker_lock:
-                if _breaker_is_open(_provider_breaker, provider, time.time()):
-                    logging.warning("chat_failover: skipping %s — circuit breaker open", provider)
-                    attempts.append({"provider": provider, "skipped": "breaker_open"})
-                    continue
-
-        if provider == "anthropic":
-            result = _anthropic_chat_loop(list(messages_to_try), tools, model, api_key, **loop_kwargs)
-        else:
-            result = _openai_chat_loop(list(messages_to_try), tools, model, api_key, **loop_kwargs)
-
-        if result.get("stop_reason") == "error" and result.get("should_failover"):
-            with _breaker_lock:
-                _breaker_record_failure(_provider_breaker, provider, time.time())
-            logging.warning(
-                "chat_failover: %s failed (http_status=%s), trying next provider. error=%s",
-                provider, result.get("http_status"), result.get("error"),
-            )
-            attempts.append({
-                "provider": provider,
-                "error": result.get("error"),
-                "http_status": result.get("http_status"),
-            })
+    def attempt(provider):
+        nonlocal messages_to_try
+        model = _ai_model(provider, purpose, model_override)
+        key = _provider_config(provider.id)[1] if provider.builtin else ""
+        loop = _anthropic_chat_loop if provider.wire == ai_providers.ANTHROPIC_WIRE else _openai_chat_loop
+        result = loop(list(messages_to_try), tools, model, key, provider=provider, purpose=purpose,
+                      **loop_kwargs)
+        if result.get("stop_reason") == "error":
             # Forward messages at the clean turn boundary to the next provider.
             messages_to_try = result.get("messages", messages_to_try)
-            continue
-
-        # Success or non-retryable error (e.g. 401) — return as-is.
-        if result.get("stop_reason") != "error":
-            with _breaker_lock:
-                _breaker_record_success(_provider_breaker, provider)
-
-        result["served_by"] = provider
-        result["served_model"] = model
-        result["switched"] = bool(chain) and provider != chain[0]
-        result["attempts"] = attempts
+        result["served_model"] = model if provider.builtin else result.get("response_model") or model
+        result["provider_label"] = provider.label
         return result
 
-    # All providers exhausted.
-    return {
-        "messages": incoming_messages,
-        "tool_calls": [],
-        "stop_reason": "error",
-        "error": "All providers in failover chain failed or are unavailable.",
-        "should_failover": False,
-        "served_by": None,
-        "switched": False,
-        "attempts": attempts,
-    }
+    result = _run_ai_chain(_ai_chain(purpose, need_tools=True), attempt)
+    if result["served_by"] is None:
+        result.update(messages=incoming_messages, tool_calls=[])
+    return result
 
 
 # ----------------------------------------------------------------------------
@@ -15976,13 +16158,13 @@ def _try_summarize(conv_id: str) -> None:
             "Be concise."
         )
         conv_text = "\n".join(lines)
-        if AI_PROVIDER == "anthropic" and AI_API_KEY:
-            summary = call_anthropic(system, conv_text)
-        elif AI_PROVIDER == "openai" and AI_API_KEY:
-            summary = call_openai(system, conv_text)
-        else:
+        reply = _ai_request("summary", system=system, messages=[{"role": "user", "content": conv_text}],
+                            max_tokens=1024, cap_openai=False)
+        if reply["stop_reason"] == "error":
             return
-        chat_store.update_summary(CHAT_DB_PATH, conv_id, summary.strip())
+        summary = ai_providers.text_of(reply["content"]).strip()
+        if summary:
+            chat_store.update_summary(CHAT_DB_PATH, conv_id, summary)
     except Exception:
         pass
 
@@ -16036,6 +16218,13 @@ def fork_conversation_route(conv_id):
     return jsonify({"id": new_id}), 201
 
 
+def _no_ai_error(chain: list, builtin_message: str) -> str:
+    """Why nothing in *chain* can be used."""
+    if all(p.builtin for p in chain):
+        return builtin_message
+    return "No AI provider is available right now. Set an API key in .env, or see Settings → AI models."
+
+
 # ----------------------------------------------------------------------------
 # /api/chat endpoint
 # ----------------------------------------------------------------------------
@@ -16068,7 +16257,8 @@ def handle_chat():
     if not isinstance(incoming_messages, list) or not incoming_messages:
         return jsonify({"success": False, "error": "messages must be a non-empty array"}), 400
 
-    if not _AI_FAILOVER_CHAIN:
+    chain = _ai_chain("chat", need_tools=True)
+    if not chain:
         return jsonify({
             "success": False,
             "error": (
@@ -16076,9 +16266,9 @@ def handle_chat():
                 "Ollama tool-calling is not supported yet."
             ),
         }), 400
-    usable = [p for p in _AI_FAILOVER_CHAIN if _provider_config(p)[1]]
-    if not usable:
-        return jsonify({"success": False, "error": "No API key configured for any provider in the failover chain"}), 400
+    if not any(p.is_available() for p in chain):
+        return jsonify({"success": False, "error": _no_ai_error(
+            chain, "No API key configured for any provider in the failover chain")}), 400
 
     # Resolve or create the conversation for persistence.
     conv_id = data.get("conversation_id") or None
@@ -16111,10 +16301,12 @@ def handle_chat():
         "tool_calls": result.get("tool_calls", []),
         "stop_reason": result.get("stop_reason"),
         "provider": served_by,
+        "provider_label": result.get("provider_label"),
+        "provider_meta": result.get("provider_meta"),
         "model": served_model,
         "conversation_id": conv_id,
         "switched": result.get("switched", False),
-        "failover_chain": _AI_FAILOVER_CHAIN,
+        "failover_chain": [p.id for p in chain],
         "attempts": result.get("attempts", []),
         **({"error": result["error"]} if result.get("error") else {}),
     })
@@ -16253,6 +16445,7 @@ def _suggest_look_tweak(cl: dict, cues: list, index: int, prompt: str, song, mod
     meta = {
         "provider": served_by,
         "model": result.get("served_model") or (_provider_config(served_by, "cue_edit")[0] if served_by else ""),
+        "provider_meta": result.get("provider_meta"),
         "source": "tweak",
         "rounds": sum(1 for m in result.get("messages", []) if m.get("role") == "assistant"),
         "elapsed_ms": elapsed_ms,
@@ -16298,6 +16491,59 @@ def put_ai_models():
     return jsonify({"success": True, "provider": AI_PROVIDER, **_ai_models_view(saved)})
 
 
+@app.route("/api/ai/scene", methods=["POST"])
+def ai_scene():
+    """Scene XML for a rig described in the request; lights nothing and
+    saves nothing. This is how lightsctl's generate-scene and group-scene use
+    the server's AI providers (scene_gen.py).
+
+    Body: {"description": "...", "style": "complete"?, "fixtures": {...}}.
+    """
+    body = request.get_json(silent=True) or {}
+    description = str(body.get("description") or "").strip()
+    fixtures = body.get("fixtures")
+    if not description or not isinstance(fixtures, dict):
+        return jsonify({"success": False, "code": "bad_request",
+                        "error": "Send a description and the fixture inventory."}), 400
+    made = _generate_scene_xml(description, str(body.get("style") or "complete"), fixtures, timeout=90)
+    if not made["success"]:
+        return jsonify(made), 503 if made["code"] == scene_gen.NO_AI else 502
+    return jsonify(made)
+
+
+def _ai_providers_view() -> dict:
+    """The providers there are and the order they are tried in. *order* is
+    what a plain request would use now; *saved* the user's choice."""
+    registry = _ai_registry("chat")
+    return {
+        "providers": [{"id": p.id, "label": p.label, "builtin": p.builtin, "tools": p.tools,
+                       "available": p.is_available()} for p in registry.values()],
+        "extensions": any(not p.builtin for p in registry.values()),
+        "order": [p.id for p in _ai_chain("command")],
+        "saved": _load_ai_order(),
+    }
+
+
+@app.route("/api/ai/providers", methods=["GET"])
+def get_ai_providers():
+    return jsonify({"success": True, **_ai_providers_view()})
+
+
+@app.route("/api/ai/providers", methods=["PUT", "POST"])
+def put_ai_providers():
+    """Save {"order": [first choice, if that fails, ...]}; [] goes back to
+    the default. Only matters when an extension has added a provider."""
+    if not _extension_ai_providers():
+        return jsonify({"success": False,
+                        "error": "Only the built-in providers are here: set AI_PROVIDER_FAILOVER in .env."}), 400
+    order, error = ai_providers.parse_order(request.get_json(silent=True), _ai_registry("chat"))
+    if error:
+        return jsonify({"success": False, "error": error}), 400
+    AI_CHAIN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write_text(AI_CHAIN_FILE, json.dumps({"order": order}, indent=2))
+    return jsonify({"success": True, **_ai_providers_view()})
+
+
 @app.route("/api/cue_lists/<cl_id_or_name>/cues/<int:index>/suggest_edit", methods=["POST"])
 def suggest_cue_edit(cl_id_or_name, index):
     """Ask the AI to change one cue. Stores nothing.
@@ -16333,15 +16579,17 @@ def suggest_cue_edit(cl_id_or_name, index):
     if not 0 <= index < len(cues):
         return jsonify({"success": False, "error": f"No cue {index + 1}: the list has {len(cues)}."}), 404
 
-    if not _AI_FAILOVER_CHAIN:
+    chain = _ai_chain("cue_edit", need_tools=True)
+    if not chain:
         return jsonify({
             "success": False,
             "error": (f"Ask AI needs AI_PROVIDER=anthropic or openai (it's {AI_PROVIDER!r}): "
                       "it picks and makes looks with tools, which Ollama can't call. "
                       "Edit the cue by hand, or set an Anthropic or OpenAI key in .env."),
         }), 400
-    if not any(_provider_config(p)[1] for p in _AI_FAILOVER_CHAIN):
-        return jsonify({"success": False, "error": "No API key is set for the AI provider."}), 400
+    if not any(p.is_available() for p in chain):
+        return jsonify({"success": False,
+                        "error": _no_ai_error(chain, "No API key is set for the AI provider.")}), 400
     model_override = body.get("model")
     if model_override is not None and not ai_models.valid_model(model_override):
         return jsonify({"success": False, "error": "model must be a model ID like gpt-6.1-terra."}), 400
@@ -16369,6 +16617,7 @@ def suggest_cue_edit(cl_id_or_name, index):
     meta = {
         "provider": served_by,
         "model": result.get("served_model") or (_provider_config(served_by, "cue_edit")[0] if served_by else ""),
+        "provider_meta": result.get("provider_meta"),
         "source": source,
         "rounds": sum(1 for m in result.get("messages", []) if m.get("role") == "assistant"),
         "elapsed_ms": elapsed_ms,
@@ -16701,7 +16950,7 @@ def _run_blocking(fn, *args, **kwargs):
 EXTENSIONS = extensions.load_all(
     app,
     extensions.Core(data_dir=EXTENSIONS_DATA_DIR, call_core=functools.partial(_call_self, with_status=True),
-                    call_on_hub=_call_on_hub, run_blocking=_run_blocking, log=log),
+                    call_on_hub=_call_on_hub, run_blocking=_run_blocking, log=log, ai_messages=_ai_messages),
     os.environ,
 )
 
@@ -16750,12 +16999,24 @@ def init_runtime() -> None:
         return
     _runtime_initialized = True
 
-    if not LIGHTSCTL.exists():
+    if isinstance(HOST, PiHost) and not LIGHTSCTL.exists():
         print(f"Error: lightsctl.sh not found at {LIGHTSCTL}")
         sys.exit(1)
 
     # Mark the workspace so the grand master dims every fixture evenly.
     _mark_even_master_at_startup()
+
+    # A host that runs QLC+ itself starts it now (after the marks above), and
+    # stops it on the way out.
+    if not MOCK_DMX:
+        HOST.start(spawn=lambda loop: threading.Thread(target=loop, daemon=True, name="qlc-supervisor").start())
+        atexit.register(HOST.stop)
+
+    # In preview, a QLC+ we didn't start has the patched workspace loaded:
+    # have the commands that unpatch it ready for the first connection.
+    preview_unpatches = OUTPUT_PREVIEW and not MOCK_DMX and not HOST.opens_preview_copy
+    if preview_unpatches:
+        _preview_refresh_unpatch()
 
     # Start the dedicated QLC+ WebSocket loop in a background thread.
     # All QLC+ comms go through this one persistent connection.
@@ -16765,6 +17026,8 @@ def init_runtime() -> None:
             _qlc_run(_ensure_qlc_ws(), timeout=5)
         except Exception as e:
             print(f"Warning: initial QLC+ connect failed (will retry on demand): {e}")
+    if preview_unpatches:
+        threading.Thread(target=_preview_keeper_loop, daemon=True, name="preview-output").start()
 
     # Where the show was before a restart (show_state.py). Read before the
     # boot restore below, which skips putting the look back after a blackout.
@@ -16774,23 +17037,23 @@ def init_runtime() -> None:
         except Exception as e:
             print(f"show-resume: couldn't read the saved show state: {e}")
         threading.Thread(target=_show_state_saver_loop, daemon=True, name="show-state").start()
-    if QLC_WATCHDOG_ENABLED and IS_LOCAL and not MOCK_DMX:
+    if QLC_WATCHDOG_ENABLED and HOST.can("qlc_restart") and not MOCK_DMX:
         threading.Thread(target=_qlc_watchdog_loop, daemon=True, name="qlc-watchdog").start()
 
     # Boot-time look restore + rolling last-look snapshot (see the
     # boot-restore block near set_channel_values for the rules).
-    if BOOT_RESTORE_ENABLED and IS_LOCAL:
+    if BOOT_RESTORE_ENABLED and HOST.is_local:
         threading.Thread(target=_boot_restore_last_look, daemon=True,
                          name="boot-restore").start()
         threading.Thread(target=_last_look_saver_loop, daemon=True,
                          name="last-look-saver").start()
 
-    # Periodic background RF survey (see _rf_history_loop). Pi-only: it
-    # needs the wlan0 radio. RF_HISTORY_INTERVAL_S=0 turns it off.
+    # Periodic background RF survey (see _rf_history_loop). Needs the
+    # machine's wlan0 radio. RF_HISTORY_INTERVAL_S=0 turns it off.
     # Server pauses and QLC+ round trips for Diagnostics (see _response_time_loop).
     threading.Thread(target=_response_time_loop, daemon=True, name="response-times").start()
 
-    if IS_LOCAL and RF_HISTORY_INTERVAL_S > 0:
+    if HOST.can("rf_scan") and RF_HISTORY_INTERVAL_S > 0:
         threading.Thread(target=_rf_history_loop, daemon=True,
                          name="rf-history").start()
 

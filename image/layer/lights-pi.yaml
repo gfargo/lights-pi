@@ -1,0 +1,59 @@
+# METABEGIN
+# X-Env-Layer-Name: lights-pi
+# X-Env-Layer-Category: app
+# X-Env-Layer-Desc: lights-pi on Raspberry Pi OS: QLC+, the control and MCP
+#  servers, networking, hardening and first-boot setup through cloud-init.
+# X-Env-Layer-Version: 1.0.0
+# X-Env-Layer-Requires: debian-trixie-arm64,rpi-debian-trixie,rpi-misc-utils,
+#  rpi-misc-skel,systemd-min,network-manager,openssh-server,systemd-timesyncd,
+#  wireless-regulatory
+# X-Env-Layer-RequiresProvider: device
+#
+# X-Env-VarPrefix: lightspi
+#
+# X-Env-Var-source:
+# X-Env-Var-source-Desc: A clean copy of the lights-pi repository
+#  (control-server/, mcp-server/, scripts/, lightsctl.sh). build.sh sets it
+#  from the committed tree, so no local .env or other untracked file gets in.
+# X-Env-Var-source-Required: n
+# X-Env-Var-source-Valid: string-or-empty
+# X-Env-Var-source-Set: y
+#
+# X-Env-Var-version: dev
+# X-Env-Var-version-Desc: Recorded as the deployed version (Check -> Version).
+# X-Env-Var-version-Required: n
+# X-Env-Var-version-Valid: string
+# X-Env-Var-version-Set: y
+# METAEND
+---
+mmdebstrap:
+  packages:
+    # First boot: user, SSH key, Wi-Fi from files on the boot partition, and
+    # growing the root partition to fill the card.
+    - cloud-init
+    - rpi-cloud-init-mods
+    - netplan.io
+    - cloud-guest-utils
+    # As scripts/provisioning/setup.sh
+    - avahi-daemon
+    - ca-certificates
+    - curl
+    - git
+    - htop
+    - iw
+    - rsync
+    - tmux
+    - usbutils
+    - wpasupplicant
+    - portaudio19-dev
+    - ffmpeg
+    # As scripts/provisioning/harden.sh
+    - ufw
+    - unattended-upgrades
+    # The servers' virtualenvs; some wheels are built from source on arm64,
+    # and `deploy.sh` runs pip again on the Pi.
+    - python3-venv
+    - python3-dev
+    - build-essential
+    - libasound2-dev
+    - pkg-config

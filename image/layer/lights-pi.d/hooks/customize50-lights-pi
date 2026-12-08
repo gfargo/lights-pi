@@ -1,0 +1,77 @@
+#!/bin/bash
+# What setup.sh, harden.sh, control-install and mcp-install do over SSH, done
+# to the image's filesystem instead. $1 is the root of that filesystem.
+set -euo pipefail
+
+root=$1
+src=${IGconf_lightspi_source:?build with image/build.sh, which sets it}
+user=$IGconf_device_user1
+home=/home/$user
+
+[[ -f $src/control-server/app.py ]] || { echo "lights-pi: no repository at $src" >&2; exit 1; }
+# The unit files in the overlay name the account.
+[[ $user == pi ]] || { echo "lights-pi: the account must be 'pi' (device.user1)" >&2; exit 1; }
+
+as_user() { chroot "$root" runuser -u "$user" -- env HOME="$home" "$@"; }
+
+echo "lights-pi: QLC+"
+install -m 0644 "$src/scripts/qlcplus/install-on-pi.sh" "$root/tmp/qlcplus-install.sh"
+chroot "$root" bash /tmp/qlcplus-install.sh
+rm -f "$root/tmp/qlcplus-install.sh"
+# The installer falls back to the distro package when the download fails, which
+# is right on a Pi and wrong for an image we publish.
+version=$(chroot "$root" dpkg-query -W -f='${Version}' qlcplus)
+[[ $version == *lightspi* ]] || { echo "lights-pi: got qlcplus $version, not the lights-pi build" >&2; exit 1; }
+
+echo "lights-pi: code"
+cp -r "$src/control-server" "$src/mcp-server" "$src/scripts" "$src/lightsctl.sh" "$root$home/"
+install -d "$root$home/.qlcplus"
+install -m 0644 "$src/default.qxw" "$root$home/.qlcplus/default.qxw"
+# A real copy: QLC+ 4.14.1 didn't follow a symlinked autostart workspace.
+install -m 0644 "$src/default.qxw" "$root$home/.qlcplus/autostart.qxw"
+cat > "$root$home/control-server/.env" <<'ENV'
+# The control server's settings and secrets. After editing:
+#   sudo systemctl restart lighting-control lighting-mcp
+# AI_PROVIDER=anthropic
+# AI_API_KEY=
+# LIGHTS_PASSWORD=
+ENV
+printf '# LIGHTS_PASSWORD=\n' > "$root$home/mcp-server/.env"
+chmod 600 "$root$home/control-server/.env" "$root$home/mcp-server/.env"
+chmod 755 "$root$home/lightsctl.sh"
+printf '{"describe": "%s", "commit": "", "branch": "main", "deployed_at": %s}\n' \
+  "$IGconf_lightspi_version" "${SOURCE_DATE_EPOCH:-$(date +%s)}" > "$root$home/control-server/.deployed.json"
+chroot "$root" chown -R "$user:$user" "$home"
+
+echo "lights-pi: Python environments"
+as_user python3 -m venv "$home/control-server-venv"
+as_user "$home/control-server-venv/bin/pip" install --no-cache-dir -r "$home/control-server/requirements.txt"
+as_user python3 -m venv "$home/mcp-server-venv"
+as_user "$home/mcp-server-venv/bin/pip" install --no-cache-dir -r "$home/mcp-server/requirements.txt"
+
+echo "lights-pi: services and system settings"
+install -m 0755 "$src/scripts/services/wifi-watchdog.sh" "$root/usr/local/bin/wifi-watchdog.sh"
+printf '%s ALL=(root) NOPASSWD: /bin/systemctl restart qlcplus-web.service\n' "$user" \
+  > "$root/etc/sudoers.d/lights-pi-qlc"
+chmod 0440 "$root/etc/sudoers.d/lights-pi-qlc"
+chroot "$root" visudo -cf /etc/sudoers.d/lights-pi-qlc
+
+# mDNS on the LAN only, never over a VPN interface (setup.sh).
+sed -i 's/^\[server\]/[server]\ndeny-interfaces=tailscale0/' "$root/etc/avahi/avahi-daemon.conf"
+
+# Keep the kernel's interface names (eth0, wlan0), which the scripts use.
+install -d "$root/etc/systemd/network"
+ln -sf /dev/null "$root/etc/systemd/network/99-default.link"
+
+# Firewall (harden.sh, plus the ports control-install and mcp-install open).
+# IGMP stays accepted, or lights.local stops resolving behind some routers.
+sed -i '/^# allow dhcp client to work/i # allow IGMP so mDNS keeps working behind IGMP-snooping routers\n-A ufw-before-input -p igmp -j ACCEPT\n' "$root/etc/ufw/before.rules"
+chroot "$root" ufw default deny incoming
+chroot "$root" ufw default allow outgoing
+for rule in 22/tcp 9999/tcp 5000/tcp 5001/tcp 8000/udp 5353/udp; do
+  chroot "$root" ufw allow "$rule"
+done
+sed -i 's/^ENABLED=.*/ENABLED=yes/' "$root/etc/ufw/ufw.conf"
+
+"$BDEBSTRAP_HOOKS/enable-units" "$root" \
+  avahi-daemon ufw qlcplus-web lighting-control lighting-mcp wifi-watchdog.timer
