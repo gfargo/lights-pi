@@ -12,6 +12,7 @@ an :class:`ExtensionContext` and declares what it adds:
   ES module mounts);
 - settings, stored by the core and edited in Settings → Extensions;
 - feature flags the UI can read from ``GET /api/extensions``;
+- AI providers the core can send its AI requests to;
 - background services, started after the core runtime is up.
 
 MCP tools live in the MCP server process, through a second entry-point group
@@ -21,7 +22,7 @@ The design, and the rules an extension must follow (eventlet, the QLC+ loop
 thread, failure handling, licence checks), are in docs/EXTENSIONS.md.
 
 Everything here except :func:`load_all`'s blueprint commit is plain Python
-with no Flask, eventlet or app.py import, so it is tested with fake entry
+(and :mod:`ai_providers`, also pure) with no Flask, eventlet or app.py import, so it is tested with fake entry
 points (tests/test_extensions.py). A broken extension never raises out of
 this module: it is recorded as ``failed`` and skipped.
 """
@@ -42,6 +43,8 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+import ai_providers
 
 # The contract version. An extension may declare ``LIGHTS_API = <int>`` in
 # its module (or on its register function); one that asks for another major
@@ -239,6 +242,10 @@ def _direct(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     return fn(*args, **kwargs)
 
 
+def _no_ai(purpose: str, **kwargs: Any) -> dict:
+    return {"success": False, "error": "AI isn't available here.", "status": None, "attempts": []}
+
+
 @dataclass
 class Core:
     """The core's side of the contract, filled in by app.py.
@@ -254,6 +261,7 @@ class Core:
     call_on_hub: Callable[..., None] = _direct
     run_blocking: Callable[..., Any] = _direct
     log: Any = None
+    ai_messages: Callable[..., dict] = _no_ai
 
 
 @dataclass(frozen=True)
@@ -316,6 +324,7 @@ class ExtensionContext:
         self.settings_schema: list[Setting] = []
         self.flags: dict[str, Any] = {}
         self.services: list[Service] = []
+        self.ai_providers: list[ai_providers.Provider] = []
 
     # -- declarations -------------------------------------------------------
 
@@ -402,6 +411,45 @@ class ExtensionContext:
             raise ExtensionError("a service needs a callable target")
         self.services.append(Service(name, target, native))
 
+    def add_ai_provider(self, name: str, *, label: str, wire: str,
+                        endpoint: Callable[[], str],
+                        headers: Callable[[str], Mapping[str, str]],
+                        available: Callable[[], bool],
+                        tools: bool = True,
+                        model: str | Callable[[str], str] | None = None,
+                        meta: Callable[[list], dict] | None = None) -> None:
+        """A place the core can send its AI requests, shown as
+        ``<extension>.<name>``. By default it goes ahead of the user's own
+        key in the chain; docs/EXTENSIONS.md#ai-providers has the rules.
+
+        *wire* is a format the core speaks: ``anthropic-messages`` or
+        ``openai-chat``. *endpoint* returns the URL and *headers* (given the
+        purpose) the request headers. *available* says whether to try it at
+        all and must not use the network. *model* is the model to ask for;
+        None means the user's configured one. *meta* gets the reply headers
+        (one mapping per request) and returns what the UI may show, with a
+        line of text under ``"text"``.
+        """
+        if not valid_name(name):
+            raise ExtensionError(f"bad provider name {name!r}: use a-z, 0-9, - and _")
+        if wire not in ai_providers.EXTENSION_WIRES:
+            raise ExtensionError(f"wire must be one of {', '.join(ai_providers.EXTENSION_WIRES)}")
+        for arg, value in (("endpoint", endpoint), ("headers", headers), ("available", available)):
+            if not callable(value):
+                raise ExtensionError(f"{arg} must be a function")
+        if not (model is None or isinstance(model, str) or callable(model)):
+            raise ExtensionError("model must be a model ID, a function of the purpose, or None")
+        if meta is not None and not callable(meta):
+            raise ExtensionError("meta must be a function")
+        label = " ".join(str(label or "").split())[:40]
+        if not label:
+            raise ExtensionError("a provider needs a label")
+        provider_id = f"{self.name}.{name}"
+        if any(p.id == provider_id for p in self.ai_providers):
+            raise ExtensionError(f"provider {name!r} declared twice")
+        self.ai_providers.append(ai_providers.Provider(
+            provider_id, label, wire, endpoint, headers, available, tools=bool(tools), model=model, meta=meta))
+
     # -- facilities ---------------------------------------------------------
 
     @property
@@ -427,6 +475,21 @@ class ExtensionContext:
         status added as ``status_code``; a route that answers with a JSON
         list returns the list. Hub side only."""
         return self._core.call_core(method, path, body)
+
+    def ai_messages(self, purpose: str, *, messages: list, system: str | None = None,
+                    tools: list | None = None, max_tokens: int = 4096, tool_choice: str | None = None,
+                    stream: bool = False, timeout: float = 120) -> dict:
+        """One AI request through the core's provider chain. Hub side only;
+        never raises. *messages* and *tools* are in the Anthropic shape
+        whichever provider answers, and tools are not run for you.
+
+        Returns ``{"success": True, "content", "stop_reason", "usage",
+        "model", "provider", "provider_meta", "attempts"}``, or
+        ``{"success": False, "error", "status", "attempts"}``.
+        """
+        return self._core.ai_messages(purpose, messages=messages, system=system, tools=tools,
+                                      max_tokens=max_tokens, tool_choice=tool_choice, stream=stream,
+                                      timeout=timeout)
 
     def call_on_hub(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
         self._core.call_on_hub(fn, *args, **kwargs)
@@ -474,6 +537,7 @@ class ExtensionRecord:
             "pages": [p.path for p in ctx.pages] if ctx else [],
             "settings": [s.to_json() for s in ctx.settings_schema] if ctx else [],
             "services": [s.to_json() for s in ctx.services] if ctx else [],
+            "ai_providers": [p.id for p in ctx.ai_providers] if ctx else [],
         }
 
 
@@ -603,6 +667,9 @@ class Registry:
 
     def get(self, name: str) -> ExtensionRecord | None:
         return next((r for r in self.records if r.name == name), None)
+
+    def ai_providers(self) -> list[ai_providers.Provider]:
+        return [p for r in self.loaded for p in r.context.ai_providers]
 
     def flags(self) -> dict[str, bool]:
         out: dict[str, bool] = {}

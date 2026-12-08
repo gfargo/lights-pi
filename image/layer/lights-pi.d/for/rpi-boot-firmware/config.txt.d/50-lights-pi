@@ -1,0 +1,2 @@
+# Hardware watchdog (as scripts/provisioning/harden.sh)
+dtparam=watchdog=on

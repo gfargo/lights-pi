@@ -1,0 +1,7 @@
+[Unit]
+Description=WiFi Watchdog - auto-recover dropped connections
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/wifi-watchdog.sh
