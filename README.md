@@ -326,6 +326,11 @@ Long-form guides also live on the [wiki](https://github.com/gfargo/lights-pi/wik
 The [releases page](https://github.com/gfargo/lights-pi/releases) has every
 release with full notes.
 
+**v2.41.0: Extensions.** Installed Python packages can add routes, UI tabs,
+settings, feature flags, background services and MCP tools. A broken one is
+skipped without affecting the show, and with none installed nothing changes.
+See [docs/EXTENSIONS.md](docs/EXTENSIONS.md) and `examples/hello-extension`.
+
 **v2.40.0: Effects that fade on their own.** An effect can have its own fade
 in and fade out, used by the Tools tab's Start and Stop, timeline cues left
 blank, cue stacks, MIDI and OSC. While one fades out, Stop now skips the rest.
