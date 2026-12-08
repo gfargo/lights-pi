@@ -293,6 +293,8 @@ They are the events the browser gets from `GET /api/events`, with the same
 | `grand_master` | The grand master moves. | `value`, `percent` |
 | `master_changed` | The master channel is set. | `value` |
 | `effects` | Effects start or stop. | `running` (effect ids) |
+| `effects_speed` | The effect speed multiplier changes. | `multiplier` |
+| `flash_state` | A flash is pressed or released, or a blackout ends them all. | `holds` (each one's `id`, `owner`, `key`, `channels`, `ltp_channels`) |
 | `chase_started`, `chase_stopped` | A chase starts or stops. | `chase_id`, `chase_name` |
 | `group_modified` | Fixture groups change. | `group_name`, `action` |
 | `show_resume` | The offer to resume an interrupted show changes. | What `GET /api/show/resume` answers with. |
