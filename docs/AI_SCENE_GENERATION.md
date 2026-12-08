@@ -93,4 +93,7 @@ fixture group. See the fixture groups section of the [README](../README.md).
 4. `scripts/lib/workspace.sh` injects it into the `.qxw`; with
    `--add-to-workspace` the workspace is deployed to the Pi.
 
+Templates (`generate-from-template`, `group-template`) and the mock need no AI;
+both are in `control-server/scene_templates.py`.
+
 Reference output lives in [`scenes/examples/`](../scenes/examples/).

@@ -693,13 +693,13 @@ lights-pi/
 ├── scripts/
 │   ├── lib/                  # Utility libraries (sourced by lightsctl.sh)
 │   │   ├── ai_scene.sh       # AI scene generation from the CLI (control-server/scene_gen.py)
-│   │   ├── ai_scene_mock.sh  # Mock generator for offline testing
+│   │   ├── ai_scene_mock.sh  # Offline mock (control-server/scene_templates.py)
 │   │   ├── backup.sh         # Backup/restore and system updates
 │   │   ├── extract_fixtures.py # Enriched fixture JSON for AI prompts (.qxf-aware)
 │   │   ├── fixture_groups.sh  # Group CRUD + group-scoped scene generation
 │   │   ├── network.sh        # Network scanning and Pi discovery
 │   │   ├── qlc.sh            # QLC+ operations (workspace, fixtures, DMX)
-│   │   ├── scene_templates.sh # Pre-defined template generation
+│   │   ├── scene_templates.sh # Templates from the CLI (control-server/scene_templates.py)
 │   │   ├── system.sh         # System monitoring and diagnostics
 │   │   ├── tls.sh            # Certificate generation and SSL proxy
 │   │   ├── wifi.sh           # WiFi configuration management

@@ -86,6 +86,7 @@ import probes
 import qlc_watchdog
 import rehearsal_marks
 import scene_gen
+import scene_templates
 import show_snapshot
 import show_state
 import stage_names
@@ -3935,63 +3936,65 @@ Output: {"action": "activate_scene", "parameters": {"scene": "Red"},
         }
 
 
+def _run_lightsctl(command: str, env: str = "") -> dict:
+    """With QLC+'s files on another machine, lightsctl builds the scene and
+    deploys it over SSH (a workstation checkout only)."""
+    if not LIGHTSCTL.exists():
+        return {"success": False, "output": "", "error": f"No workspace at {WORKSPACE_PATH}"}
+    return execute_command(f"{env}{LIGHTSCTL} {command} --add-to-workspace")
+
+
+def _template_scene(template: str, group_name: str | None = None) -> dict:
+    """A built-in template over the workspace's fixtures (one group's when
+    named): {success, output, error, scene_xml}."""
+    fixture_ids = None
+    if group_name:
+        fixture_ids = _group_fixture_ids([group_name])
+        if not fixture_ids:
+            return {"success": False, "output": "", "error": f"Group '{group_name}' has no fixtures"}
+    try:
+        fixtures = scene_gen.inventory(WORKSPACE_PATH, keep_ids=fixture_ids)
+    except (OSError, ET.ParseError) as e:
+        return {"success": False, "output": "", "error": f"Could not read the workspace: {e}"}
+    return {"success": True, "output": f"Template '{template}'", "error": "",
+            "scene_xml": scene_templates.render(template, fixtures)}
+
+
 def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=False):
     """Execute the interpreted lighting action.
 
     *from_cue_list* is set when a running cue list fires the cue: fades then
     don't block, and a blackout cue doesn't pause the list that fired it.
 
-    When QLC+'s files are on this machine (HOST.is_local), generated scenes
-    are rendered to a temporary XML file and applied immediately through
-    QLC+ WebSocket channel updates. The workspace is not modified for
-    runtime commands.
+    When QLC+'s files are on this machine (HOST.is_local), scenes are built
+    here and applied immediately through QLC+ WebSocket channel updates. The
+    workspace is not modified for runtime commands.
 
     If target_groups is a non-empty list, the action is applied to each named
-    group in sequence using group-scene / group-template instead of the
-    global generate-scene command.
+    group in sequence.
     """
     action = action_data.get("action")
     params = action_data.get("parameters", {})
 
-    def _remote_scene_cmd(description, group_name=None):
-        """Not on the Pi: lightsctl builds the scene and deploys it. It must
-        not call back into this server, which is busy waiting for it."""
+    def _remote_scene(description, group_name=None):
+        """lightsctl must not call back into this server, which is busy
+        waiting for it."""
         safe_desc = description.replace("'", "'\\''")
         if group_name:
             safe_group = group_name.replace("'", "'\\''")
             command = f"group-scene '{safe_group}' '{safe_desc}'"
         else:
             command = f"generate-scene '{safe_desc}'"
-        return f"LIGHTS_SCENE_SERVER=off {LIGHTSCTL} {command} --add-to-workspace"
+        return _run_lightsctl(command, env="LIGHTS_SCENE_SERVER=off ")
 
-    def _temp_scene_file():
-        fh = tempfile.NamedTemporaryFile(prefix="qlc-scene-", suffix=".xml", delete=False)
-        path = fh.name
-        fh.close()
-        return Path(path)
-
-    # "apply": false (generate_scene only) builds the scene without sending
-    # it to the rig, for programming while someone is on stage.
+    # "apply": false builds the scene without sending it to the rig, for
+    # programming while someone is on stage.
     live = params.get("apply", True) not in (False, "false", "0", 0, "no")
+    here = HOST.is_local and WORKSPACE_PATH.exists()
 
-    def _generate_and_apply_live(cmd, scene_file, keep_ids=None):
-        if not live and not (HOST.is_local and WORKSPACE_PATH.exists()):
-            return {"success": False, "output": "",
-                    "error": "Generating without applying needs the control server running on the Pi."}
-        result = execute_command(cmd)
-        if not HOST.is_local or not WORKSPACE_PATH.exists():
-            return result
-        if not result["success"]:
-            scene_file.unlink(missing_ok=True)
-            return result
-        if not scene_file.exists() or not scene_file.read_text().strip():
-            result["success"] = False
-            result["error"] = "Scene file not created"
-            return result
-        try:
-            return _use_scene(result, scene_file.read_text(), keep_ids)
-        finally:
-            scene_file.unlink(missing_ok=True)
+    def _needs_the_pi(what):
+        return {"success": False, "output": "",
+                "error": f"{what} needs the control server running on the Pi."}
 
     def _use_scene(result, scene_xml_content, keep_ids=None):
         if keep_ids is not None:
@@ -4026,12 +4029,13 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
         if not made["success"]:
             if made.get("code") != scene_gen.NO_AI or group_name:
                 return failed(made["error"])
-            # No AI set up at all: lightsctl's offline mock generator.
-            scene_file = _temp_scene_file()
-            safe_desc = description.replace("'", "'\\''")
-            cmd = (f"{LIGHTSCTL} generate-scene '{safe_desc}' --mock"
-                   f" --workspace '{WORKSPACE_PATH}' --output '{scene_file}'")
-            return _generate_and_apply_live(cmd, scene_file, keep_ids=keep_ids)
+            # No AI set up at all: the offline mock.
+            try:
+                xml = scene_templates.mock_scene(description, style, fixtures)
+            except ValueError as e:
+                return failed(str(e))
+            note = "No AI is set up: offline mock scene"
+            return _use_scene({"success": True, "output": note, "error": ""}, xml, keep_ids)
         keep = keep_ids if keep_ids is not None else fixture_ids
         note = f"Scene generated by {made['provider']} ({made['model']})"
         result = _use_scene({"success": True, "output": note, "error": ""}, made["scene_xml"], keep)
@@ -4039,80 +4043,63 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
             result["provider_meta"] = made["provider_meta"]
         return result
 
+    def _apply_template(template, group_name=None, keep_ids=None):
+        result = _template_scene(template, group_name)
+        if not result["success"]:
+            return result
+        return _use_scene(result, result.pop("scene_xml"), keep_ids)
+
     # Fixtures picked on the Stage tab can't go through the per-group
     # generators, so generate for the whole rig and keep only the targets.
     _names, _picked = _split_targets(target_groups)
 
-    def _generate_for_picked(whole_rig_cmd):
-        if not HOST.is_local or not WORKSPACE_PATH.exists():
-            return {"success": False, "output": "",
-                    "error": "Targeting single fixtures needs the control server running on the Pi."}
-        scene_file = _temp_scene_file()
-        return _generate_and_apply_live(whole_rig_cmd(scene_file), scene_file,
-                                        keep_ids=_group_fixture_ids(target_groups))
-
     if action == "apply_template":
         template = params.get("template")
         # Validate template against known whitelist (audit item #5 — prevents shell injection)
-        VALID_TEMPLATES = {
-            "youtube-studio", "party", "ambient", "spotlight",
-            "work-light", "warm-white", "cool-white",
-        }
-        if not template or template not in VALID_TEMPLATES:
+        if not template or template not in scene_templates.TEMPLATES:
             return {
                 "success": False,
                 "output": "",
-                "error": f"Unknown template: {template}. Valid: {sorted(VALID_TEMPLATES)}",
+                "error": f"Unknown template: {template}. Valid: {sorted(scene_templates.TEMPLATES)}",
             }
         if _picked:
-            return _generate_for_picked(lambda f: (
-                f"{LIGHTSCTL} generate-from-template {template}"
-                f" --workspace '{WORKSPACE_PATH}' --output '{f}'"))
+            if not here:
+                return _needs_the_pi("Targeting single fixtures")
+            return _apply_template(template, keep_ids=_group_fixture_ids(target_groups))
         groups = target_groups if target_groups else []
         if groups:
             # Apply template to each selected group
+            if not here and not live:
+                return _needs_the_pi("Generating without applying")
             combined_output = ""
             for gname in groups:
-                safe_name = gname.replace("'", "'\\''")
-                scene_file = _temp_scene_file()
-                if HOST.is_local and WORKSPACE_PATH.exists():
-                    cmd = (f"{LIGHTSCTL} group-template '{safe_name}' {template}"
-                           f" --workspace '{WORKSPACE_PATH}'"
-                           f" --output '{scene_file}'")
+                if here:
+                    result = _apply_template(template, group_name=gname)
                 else:
-                    cmd = f"{LIGHTSCTL} group-template '{safe_name}' {template} --add-to-workspace"
-                result = _generate_and_apply_live(cmd, scene_file)
+                    safe_name = gname.replace("'", "'\\''")
+                    result = _run_lightsctl(f"group-template '{safe_name}' {template}")
                 combined_output += result.get("output", "") + "\n"
                 if not result["success"]:
                     return result
             return {"success": True, "output": combined_output.strip(), "error": ""}
-        elif HOST.is_local and WORKSPACE_PATH.exists():
-            scene_file = _temp_scene_file()
-            cmd = (f"{LIGHTSCTL} generate-from-template {template}"
-                   f" --workspace '{WORKSPACE_PATH}'"
-                   f" --output '{scene_file}'")
-            return _generate_and_apply_live(cmd, scene_file)
-        else:
-            cmd = f"{LIGHTSCTL} generate-from-template {template} --add-to-workspace"
-            return execute_command(cmd)
+        if here:
+            return _apply_template(template)
+        return _run_lightsctl(f"generate-from-template {template}")
 
     elif action == "generate_scene":
         description = params.get("description", "")
-        here = HOST.is_local and WORKSPACE_PATH.exists()
         if _picked:
             if not here:
-                return {"success": False, "output": "",
-                        "error": "Targeting single fixtures needs the control server running on the Pi."}
+                return _needs_the_pi("Targeting single fixtures")
             return _make_scene(description, keep_ids=_group_fixture_ids(target_groups))
         if not here and not live:
-            return {"success": False, "output": "",
-                    "error": "Generating without applying needs the control server running on the Pi."}
+            return _needs_the_pi("Generating without applying")
         groups = target_groups if target_groups else []
         if groups:
             combined_output, scenes, values = "", [], {}
             for gname in groups:
                 result = (_make_scene(description, group_name=gname) if here
-                          else execute_command(_remote_scene_cmd(description, gname)))
+                          else _remote_scene(description, gname))
                 combined_output += result.get("output", "") + "\n"
                 if not result["success"]:
                     return result
@@ -4127,7 +4114,7 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
             if values:
                 out["values"] = values
             return out
-        return _make_scene(description) if here else execute_command(_remote_scene_cmd(description))
+        return _make_scene(description) if here else _remote_scene(description)
 
     elif action == "adjust_brightness":
         value = params.get("value", "+50")
@@ -5241,42 +5228,23 @@ def apply_group_template(group_name):
             return jsonify({"success": False, "error": "Template name required"}), 400
 
         # Validate template against known whitelist (audit item #5)
-        VALID_TEMPLATES = {
-            "youtube-studio", "party", "ambient", "spotlight",
-            "work-light", "warm-white", "cool-white",
-        }
-        if template not in VALID_TEMPLATES:
+        if template not in scene_templates.TEMPLATES:
             return jsonify({
                 "success": False,
-                "error": f"Unknown template: {template}. Valid: {sorted(VALID_TEMPLATES)}",
+                "error": f"Unknown template: {template}. Valid: {sorted(scene_templates.TEMPLATES)}",
             }), 400
 
-        safe_name = group_name.replace("'", "'\\''")
-        scene_file = tempfile.NamedTemporaryFile(prefix="qlc-group-template-", suffix=".xml", delete=False)
-        scene_path = Path(scene_file.name)
-        scene_file.close()
+        # If local, apply the template scene immediately with no QLC+ restart.
         if HOST.is_local and WORKSPACE_PATH.exists():
-            cmd = (f"{LIGHTSCTL} group-template '{safe_name}' {template}"
-                   f" --workspace '{WORKSPACE_PATH}'"
-                   f" --output '{scene_path}'")
-        else:
-            cmd = f"{LIGHTSCTL} group-template '{safe_name}' {template} --add-to-workspace"
-
-        result = execute_command(cmd)
-
-        # If local, apply the generated template scene immediately with no QLC+ restart.
-        if HOST.is_local and WORKSPACE_PATH.exists() and result["success"]:
-            if scene_path.exists() and scene_path.read_text().strip():
-                apply_result = apply_scene_xml_live(scene_path.read_text())
+            result = _template_scene(template, group_name)
+            if result["success"]:
+                apply_result = apply_scene_xml_live(result.pop("scene_xml"))
                 result["success"] = apply_result["success"]
-                result["output"] = (result.get("output", "") +
-                                    f"\n{apply_result['output']}").strip()
-                if not apply_result["success"]:
-                    result["error"] = apply_result["error"]
-            else:
-                result["success"] = False
-                result["error"] = "Scene file not created"
-        scene_path.unlink(missing_ok=True)
+                result["output"] = f"{result['output']}\n{apply_result['output']}".strip()
+                result["error"] = apply_result["error"]
+        else:
+            safe_name = group_name.replace("'", "'\\''")
+            result = _run_lightsctl(f"group-template '{safe_name}' {template}")
 
         success = result["success"]
         return jsonify({
@@ -10497,7 +10465,7 @@ PREVIEW_UNSIMULATED = {
     "audio_react": "follows the live microphone, so the preview can't show it",
     "audio_react_stop": "stops audio react, which the preview doesn't show",
     "generate_scene": "makes a new scene with the AI when it fires, so there's nothing to show yet",
-    "apply_template": "builds its scene with lightsctl when it fires, so there's nothing to show yet",
+    "apply_template": "builds its scene when it fires, so there's nothing to show yet",
 }
 PREVIEW_VIBRATE_NOTE = "; on the rig each hit flashes and vibrates as it fades"
 
@@ -16660,10 +16628,6 @@ def init_runtime() -> None:
     if _runtime_initialized:
         return
     _runtime_initialized = True
-
-    if isinstance(HOST, PiHost) and not LIGHTSCTL.exists():
-        print(f"Error: lightsctl.sh not found at {LIGHTSCTL}")
-        sys.exit(1)
 
     # Mark the workspace so the grand master dims every fixture evenly.
     _mark_even_master_at_startup()

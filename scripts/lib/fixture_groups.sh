@@ -91,7 +91,7 @@ elif cmd == 'remove_fixtures':
 
 elif cmd == 'filter_fixtures':
     # Read all_fixtures_json from stdin, filter by fixture_ids (args[2])
-    fixture_ids = json.loads(args[2])
+    fixture_ids = [str(i) for i in json.loads(args[2])]
     all_data = json.load(sys.stdin)
     filtered = [f for f in all_data.get('fixtures', []) if str(f.get('id', '')) in fixture_ids]
     print(json.dumps({'fixtures': filtered}))

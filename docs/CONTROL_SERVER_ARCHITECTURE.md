@@ -313,6 +313,14 @@ On the Pi, `generate_scene` asks the AI from the server process
 providers answer, and calls the provider in `.env` itself when no server is
 there. With no AI set up at all, whole-rig generation uses the offline mock.
 
+Templates and the mock are `scene_templates.py`, which the server calls
+in-process and `lightsctl.sh` runs as a script. `tests/golden/scenes/` pins
+them, the prompts and the parsed replies.
+
+The server runs without `lightsctl.sh`. It calls it only when QLC+'s files are
+on another machine (a workstation checkout with `QLC_HOST`), to build the scene
+and deploy it over SSH.
+
 ## AI providers
 
 Every AI call (`command`, `summary`, `chat`, `cue_edit`, `scene`) walks a

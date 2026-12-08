@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE Function>
+<Function Type="Scene" Name="Warm White">
+  <Speed FadeIn="1000" FadeOut="1000" Duration="0"/>
+  <FixtureVal ID="0">0,220,1,255,2,180,3,100,4,0,5,80,6,0</FixtureVal>
+  <FixtureVal ID="1">0,255,1,180,2,100</FixtureVal>
+  <FixtureVal ID="2">0,220,1,255,2,180,3,100,4,0,5,80,6,0</FixtureVal>
+  <FixtureVal ID="3">0,220</FixtureVal>
+  <FixtureVal ID="4">0,220</FixtureVal>
+  <FixtureVal ID="5">0,255,1,180,2,100</FixtureVal>
+  <FixtureVal ID="6">0,220</FixtureVal>
+  <FixtureVal ID="7">0,255,1,180,2,100</FixtureVal>
+  <FixtureVal ID="8">0,220,1,255,2,180,3,100,4,0,5,80,6,0</FixtureVal>
+</Function>
