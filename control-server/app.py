@@ -82,6 +82,7 @@ import mcp_tools
 import midi_engine
 import output_patch
 import palettes
+import pi_model
 import preshow
 import preview_sim
 import probes
@@ -3944,6 +3945,11 @@ def _ai_request(purpose: str, *, messages: list, system: str | None = None, tool
     def attempt(provider):
         try:
             model = _ai_model(provider, purpose)
+            refusal = ""
+            if tools and provider.wire == ai_providers.OPENAI_WIRE:
+                refusal = ai_models.openai_tools_refusal(model)
+            if refusal:
+                return {"stop_reason": "error", "error": refusal, "should_failover": False, "http_status": None}
             capped = max_tokens if cap_openai or provider.wire != ai_providers.OPENAI_WIRE else None
             body = ai_providers.request_body(provider.wire, model, messages, system=system, tools=tools,
                                              max_tokens=capped, tool_choice=tool_choice)
@@ -12017,7 +12023,7 @@ CUE_STACK_FRAME_S = 0.04          # 25 frames a second: smooth, light on the lin
 _stack_rt: dict = {
     "stack_id": None, "index": None, "cue_id": None, "run": 0,
     "fade": None, "following": False, "levels": {}, "overridden": set(), "blackout": False,
-    "timeline": None,
+    "timeline": None, "fired": 0,
 }
 _stack_task = None
 
@@ -12148,7 +12154,7 @@ def _cue_stack_state() -> dict:
     stack = _find_cue_stack(rt["stack_id"])[1] if rt["stack_id"] is not None else None
     if stack is None:
         return {"active": False, "stack": None, "current": None, "next": None, "fade": None, "following": False,
-                "blackout": rt.get("blackout", False), "timeline": None}
+                "blackout": rt.get("blackout", False), "timeline": None, "fired": rt.get("fired", 0)}
     cues = stack.get("cues", [])
     idx = rt["index"]
     # Renumbering or deleting may have moved the current cue: follow its id.
@@ -12170,6 +12176,8 @@ def _cue_stack_state() -> dict:
         "following": rt["following"],
         "blackout": rt.get("blackout", False),
         "timeline": _cue_stack_timeline_state(),
+        # Counts GOs since the start: tells a re-fired cue from an update.
+        "fired": rt.get("fired", 0),
     }
 
 
@@ -12344,7 +12352,7 @@ def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None) -> tuple[dic
     _look_cancel()                     # a scene still fading in would fight the cue
     _cue_stack_leave_timeline()
     rt["run"] += 1
-    rt.update(stack_id=stack["id"], index=index, cue_id=cue["id"], blackout=False)
+    rt.update(stack_id=stack["id"], index=index, cue_id=cue["id"], blackout=False, fired=rt.get("fired", 0) + 1)
     _cue_stack_effects(cue)
     _stack_task = _qlc_submit(_run_cue_stack_fade_async(rt["run"], cue, target))
     _emit_cue_stack_state()
@@ -12508,7 +12516,7 @@ def _cue_stack_go_timeline(stack: dict, index: int, cue: dict, *, resume: bool =
     _look_cancel()
     _cue_stack_leave_timeline()
     rt["run"] += 1
-    rt.update(stack_id=stack["id"], index=index, cue_id=cue["id"], blackout=False)
+    rt.update(stack_id=stack["id"], index=index, cue_id=cue["id"], blackout=False, fired=rt.get("fired", 0) + 1)
     _cue_stack_effects(cue)
     _go_cue_list(cl, 0)
     _cue_stack_attach_timeline(cue, cl, _active_cue_lists.get(cl["id"]))
@@ -14103,6 +14111,14 @@ def _power_events_summary(now: float | None = None) -> dict | None:
     return preshow.summarize_voltage_events(events, time.time() if now is None else now)
 
 
+def _power_supply_check() -> dict:
+    """Is a Pi 5 on the 27 W supply? Under-voltage is a separate line."""
+    flag = HOST.usb_max_current()
+    return pi_model.supply_verdict(
+        pi_model.parse_dt_u32(HOST.supply_max_current()),
+        pi_model.parse_usb_max_current(flag["output"]) if flag["success"] else None)
+
+
 _preshow_walk: dict = {"results": {}, "updated": None}
 
 
@@ -14126,6 +14142,8 @@ def _preshow_system_facts() -> dict:
         vc = HOST.power_flags()
         facts["power"] = _decode_throttled(vc["output"]) if vc["success"] else None
         facts["power_events"] = _power_events_summary()
+        if pi_model.pi_generation(HOST.pi_model()) == 5:
+            facts["power_supply"] = _power_supply_check()
         if QLC_WATCHDOG_ENABLED:
             facts["qlc_web"] = {"wedged": _qlc_watch["wedged"], "since": _qlc_watch["since"]}
         facts["services"] = {label: HOST.unit_state(unit) for label, unit in HOST.units.items()
@@ -16010,6 +16028,11 @@ def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max
         return {"messages": messages, "tool_calls": tool_calls_made, "stop_reason": stop_reason,
                 "response_model": response_model, "provider_meta": _ai_meta(provider, reply_headers), **extra}
 
+    refusal = ai_models.openai_tools_refusal(model)
+    if refusal:
+        # Fails the same way on every try, so no request and no failover.
+        return done("error", error=refusal, should_failover=False, http_status=None)
+
     openai_messages = ai_providers.openai_messages(messages, system or _CHAT_SYSTEM_PROMPT)
 
     for _ in range(max_iters):
@@ -16950,7 +16973,8 @@ def _run_blocking(fn, *args, **kwargs):
 EXTENSIONS = extensions.load_all(
     app,
     extensions.Core(data_dir=EXTENSIONS_DATA_DIR, call_core=functools.partial(_call_self, with_status=True),
-                    call_on_hub=_call_on_hub, run_blocking=_run_blocking, log=log, ai_messages=_ai_messages),
+                    call_on_hub=_call_on_hub, run_blocking=_run_blocking, log=log, events=EVENT_BUS,
+                    ai_messages=_ai_messages),
     os.environ,
 )
 

@@ -14,7 +14,7 @@ Raspberry Pi Imager:
 
 | Setting  | Value |
 |---|---|
-| OS | Raspberry Pi OS Lite **32-bit** (Pi 3) — or 64-bit on a Pi 4 to test arm64 |
+| OS | Raspberry Pi OS Lite **32-bit** (Pi 3) — or 64-bit on a Pi 4 or 5 to test arm64 |
 | Hostname | `lights-test` (not `lights`, so it can't clash with the studio Pi on mDNS) |
 | SSH | On, with your public key |
 | Username | `pi` |
@@ -32,10 +32,11 @@ From the repo on `main`. Set both Wi-Fi pairs to the same
 network if you don't want it to move:
 
 ```bash
-PI_HOST=lights-test.local PI_USER=pi PI_HOSTNAME=lights-test PI_MODEL=3 WIFI1_SSID="..." WIFI1_PSK="..." WIFI2_SSID="..." WIFI2_PSK="..." ./lightsctl.sh setup-full 2>&1 | tee setup-test.log
+PI_HOST=lights-test.local PI_USER=pi PI_HOSTNAME=lights-test WIFI1_SSID="..." WIFI1_PSK="..." WIFI2_SSID="..." WIFI2_PSK="..." ./lightsctl.sh setup-full 2>&1 | tee setup-test.log
 ```
 
-**Pass:** in the `[5/9] Install QLC+` step the log shows
+**Pass:** the log starts with `Hardware:` and the right model, and in the
+`[5/9] Install QLC+` step it shows
 
 ```
   Installing qlcplus 4.14.4-0+lightspi1 (armhf)
@@ -95,8 +96,12 @@ then QLC+ restarts and comes back.
 
 ## Optional
 
-- **Pi 4, 64-bit OS:** repeat steps 1–4 with `PI_MODEL=4`; the log should say
-  `(arm64)`.
+- **Pi 4, 64-bit OS:** repeat steps 1–4; the log should say `(arm64)`.
+- **Pi 5, 64-bit OS:** repeat steps 1–5, adding `RTC_CHARGE=1` if the
+  rechargeable clock battery is fitted. After the reboot,
+  `cat /sys/class/rtc/rtc0/charging_voltage` should print `3000000`. In
+  **Check → Run check**, **Power supply** should say `5 A supply detected` on
+  the 27 W supply and warn on a 3 A one.
 - **DMX:** plug in the ENTTEC and run `./lightsctl.sh test-dmx`.
 
 ## Results

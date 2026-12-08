@@ -36,6 +36,16 @@ function install_control_server() {
     run_sudo apt-get install -y --no-install-recommends ffmpeg
   fi
 
+  # On a 64-bit OS, pip has no wheel for numpy 1.x or python-rtmidi on Python
+  # 3.13 and builds both here. (A 32-bit Pi gets wheels from piwheels.)
+  local build_deps="python3-dev build-essential pkg-config libasound2-dev"
+  if [[ "$("${REMOTE_CMD[@]}" "dpkg --print-architecture")" == "arm64" ]] \
+      && ! "${REMOTE_CMD[@]}" "dpkg -s ${build_deps} >/dev/null 2>&1"; then
+    echo "Installing build tools (the first install then takes a while)..."
+    run_sudo apt-get update -qq
+    run_sudo apt-get install -y ${build_deps}
+  fi
+
   # Create virtual environment on Pi
   echo "Setting up Python virtual environment..."
   "${REMOTE_CMD[@]}" "python3 -m venv ~/control-server-venv || true"
