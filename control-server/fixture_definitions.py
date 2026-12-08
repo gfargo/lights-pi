@@ -440,6 +440,72 @@ def add_search_path(path: Path) -> None:
                 _definition_cache[key] = definition  # override
 
 
+# ---------------------------------------------------------------------------
+# Workspace check: definitions QLC+ would fail to find
+# ---------------------------------------------------------------------------
+
+WORKSPACE_NS = "http://www.qlcplus.org/Workspace"
+# QLC+ builds these from the workspace itself; there is no .qxf to find.
+BUILT_IN_MODELS = ("Generic", "RGBPanel")
+
+
+def missing_definitions(workspace: bytes, lookup=None, also_present=()) -> list[dict]:
+    """The fixtures in *workspace* whose definition or mode QLC+ won't find.
+
+    QLC+ 4.14 matches a workspace fixture by exact manufacturer and model,
+    then exact mode name. A miss goes into its load error log, and headless
+    QLC+ then waits on a dialog nobody can close and never opens its web
+    port. Check a workspace with this before starting QLC+ on it.
+
+    *lookup* is ``(manufacturer, model) -> FixtureDefinition | None``
+    (default: this module's cache). *also_present* holds lower-cased
+    ``(manufacturer, model)`` pairs that will be installed before QLC+ starts,
+    such as a snapshot's custom definitions; their modes aren't checked.
+
+    Returns ``[{"manufacturer", "model", "mode", "problem", "fixtures"}]``,
+    one entry per definition (or mode) with the fixture names that use it.
+    *problem* is ``"definition"`` or ``"mode"``. Unparseable XML returns [].
+    """
+    lookup = lookup or get_definition
+    try:
+        root = ET.fromstring(workspace)
+    except (ET.ParseError, ValueError, LookupError):
+        return []
+    present = set(also_present)
+    found: dict[tuple, dict] = {}
+    for fixture in root.iter(f"{{{WORKSPACE_NS}}}Fixture"):
+        manufacturer = fixture.findtext(f"{{{WORKSPACE_NS}}}Manufacturer") or ""
+        model = fixture.findtext(f"{{{WORKSPACE_NS}}}Model") or ""
+        mode = fixture.findtext(f"{{{WORKSPACE_NS}}}Mode") or ""
+        if model in BUILT_IN_MODELS:
+            continue
+        if (manufacturer.strip().lower(), model.strip().lower()) in present:
+            continue
+        definition = lookup(manufacturer, model)
+        if definition is None or (definition.manufacturer, definition.model) != (manufacturer, model):
+            key, problem = (manufacturer, model, ""), "definition"
+        elif mode not in definition.modes:
+            key, problem = (manufacturer, model, mode), "mode"
+        else:
+            continue
+        entry = found.setdefault(key, {"manufacturer": manufacturer, "model": model,
+                                       "mode": key[2], "problem": problem, "fixtures": []})
+        entry["fixtures"].append(fixture.findtext(f"{{{WORKSPACE_NS}}}Name") or "")
+    return list(found.values())
+
+
+def describe_missing(missing: list[dict]) -> str:
+    """One sentence naming what *missing_definitions* found."""
+    defs = [f"{m['manufacturer']} {m['model']}".strip() for m in missing if m["problem"] == "definition"]
+    modes = [f"{m['mode']} for {m['manufacturer']} {m['model']}" for m in missing if m["problem"] == "mode"]
+    parts = []
+    if defs:
+        parts.append("no fixture definition for " + ", ".join(defs))
+    if modes:
+        parts.append("no mode " + ", ".join(modes))
+    return "QLC+ has " + "; and ".join(parts) if parts else ""
+
+
 # Allow override via env var (mostly for tests)
 _env_extra = os.getenv("QLC_FIXTURE_DIR")
 if _env_extra:

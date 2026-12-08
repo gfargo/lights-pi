@@ -1759,6 +1759,42 @@ def _validate_qxw(path: Path) -> bool:
         return False
 
 
+def _workspace_missing_fixtures(workspace: bytes, also_present=()) -> list[dict]:
+    """Fixtures in *workspace* that QLC+ has no definition (or mode) for.
+
+    Headless QLC+ that hits one waits on a load-error dialog and never opens
+    its web port (see fixture_definitions.missing_definitions). Checked only
+    where QLC+'s fixture library is installed; elsewhere nothing can be told.
+    A definition saved beside the workspace as Manufacturer-Model.qxf counts,
+    as QLC+ looks there too.
+    """
+    if not fixture_definitions.SYSTEM_FIXTURE_DIR.is_dir():
+        return []
+    missing = fixture_definitions.missing_definitions(workspace, also_present=also_present)
+    if missing:
+        # A definition added since the index was built (fixture editor, a copy).
+        fixture_definitions.reload_definitions()
+        missing = fixture_definitions.missing_definitions(workspace, also_present=also_present)
+
+    def beside_workspace(m: dict) -> bool:
+        name = f"{m['manufacturer'].replace(' ', '-')}-{m['model'].replace(' ', '-')}.qxf"
+        return m["problem"] == "definition" and (WORKSPACE_DIR / name).is_file()
+
+    return [m for m in missing if not beside_workspace(m)]
+
+
+def _missing_fixtures_response(missing: list[dict], action: str):
+    """409 for a switch or restore that would leave QLC+ stuck at start-up.
+    The API takes {"force": true} to go ahead anyway; the UI doesn't offer it."""
+    return jsonify({
+        "success": False,
+        "error": (f"{fixture_definitions.describe_missing(missing)}. {action} would leave QLC+ "
+                  "stuck at start-up. Add the definition (Fixture editor, or a .qxf in "
+                  "~/.qlcplus/fixtures) and try again."),
+        "missing_fixtures": missing,
+    }), 409
+
+
 def _groups_file() -> Path:
     """Return per-workspace fixture-groups path, falling back to global file."""
     active = _active_workspace_name()
@@ -5840,6 +5876,8 @@ def load_workspace(name):
 
     Copies <name>.qxw → default.qxw and autostart.qxw, updates the pointer
     file, busts the scene swatch cache, then attempts a QLC+ service restart.
+    Refuses (409, ``missing_fixtures``) a workspace using a fixture definition
+    QLC+ doesn't have, unless the body is {"force": true}.
     """
     if not HOST.is_local:
         return jsonify({"success": False, "error": "workspace ops require local mode"}), 503
@@ -5860,6 +5898,11 @@ def load_workspace(name):
     active = _active_workspace_name()
     if src.stem == active:
         return jsonify({"success": True, "message": "already active", "name": active}), 200
+
+    body = request.get_json(silent=True) or {}
+    missing = _workspace_missing_fixtures(src.read_bytes())
+    if missing and body.get("force") is not True:
+        return _missing_fixtures_response(missing, "Switching to it")
 
     # default.qxw is where the ACTIVE workspace is edited (scenes saved through the API, QLC+ saves),
     # so write it back to its named file before overwriting it, or edits made since the last
@@ -5970,6 +6013,8 @@ def import_workspace():
     shutil.move(str(tmp_path), dest)
     return jsonify({
         "success": True,
+        # Imported anyway: the definitions can be added before switching to it.
+        "missing_fixtures": _workspace_missing_fixtures(dest.read_bytes()),
         "name": dest.stem,
         "filename": safe,
         "path": str(dest),
@@ -14429,7 +14474,9 @@ def restore_snapshot(file):
     """Replace the whole show with a snapshot. Body must be {"confirm": true}.
     The current show is saved as an automatic snapshot first. This device's
     DMX output setup is kept; send "keep_output_patch": false to take the
-    snapshot's instead."""
+    snapshot's instead. A snapshot whose workspace uses a fixture definition
+    that neither QLC+ nor the snapshot has is refused (409) unless "force"
+    is true."""
     body = request.get_json(silent=True) or {}
     if body.get("confirm") is not True:
         return jsonify({"success": False, "error": "Restoring replaces the whole show: send {\"confirm\": true}"}), 400
@@ -14439,6 +14486,11 @@ def restore_snapshot(file):
     manifest, files, err = show_snapshot.unpack(path.read_bytes())
     if err:
         return jsonify({"success": False, "error": err}), 400
+    bundled = {show_snapshot.fixture_identity(content) for member, content in files.items()
+               if member.startswith(show_snapshot.FIXTURE_PREFIX)}
+    missing = _workspace_missing_fixtures(files["workspace.qxw"], also_present=bundled - {None})
+    if missing and body.get("force") is not True:
+        return _missing_fixtures_response(missing, "Restoring it")
     try:
         result = _snapshot_restore(manifest, files,
                                    keep_output_patch=body.get("keep_output_patch") is not False)

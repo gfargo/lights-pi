@@ -1,0 +1,27 @@
+Description: Headless: log project load errors instead of a modal dialog
+ With --nogui, App::loadXML still opened a modal QMessageBox when the
+ workspace loaded with errors (a missing fixture definition is enough).
+ Nobody can close it on a headless Pi, and main.cpp creates the web
+ server only after loadXML returns, so QLC+ never opened its web port.
+Author: lights-pi
+Forwarded: no
+---
+diff --git a/ui/src/app.cpp b/ui/src/app.cpp
+index a6b38ad..e7cdf6d 100644
+--- a/ui/src/app.cpp
++++ b/ui/src/app.cpp
+@@ -1482,7 +1482,13 @@ bool App::loadXML(QXmlStreamReader& doc, bool goToConsole, bool fromMemory)
+     // Perform post-load operations
+     VirtualConsole::instance()->postLoad();
+ 
+-    if (m_doc->errorLog().isEmpty() == false &&
++    if (m_doc->errorLog().isEmpty() == false && m_noGui == true)
++    {
++        // Headless: a modal dialog here would block startup, and the web
++        // server is only created after this returns. Log the errors instead.
++        qCritical() << "[App] errors while loading the project:" << m_doc->errorLog();
++    }
++    else if (m_doc->errorLog().isEmpty() == false &&
+         fromMemory == false)
+     {
+         QMessageBox msg(QMessageBox::Warning, tr("Warning"),
