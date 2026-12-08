@@ -863,13 +863,8 @@ function command_generate_scene() {
   if [[ "$variations" -gt 1 ]]; then
     echo "Generating $variations variations..." >&2
     
-    local use_mock_flag=false
-    if [[ "$use_mock" == true ]] || { [[ -z "$AI_API_KEY" ]] && [[ "$AI_PROVIDER" != "ollama" ]]; }; then
-      use_mock_flag=true
-    fi
-    
     local variations_json
-    variations_json=$(ai_generate_variations "$description" "$style" "$fixtures_json" "$variations" "$use_mock_flag")
+    variations_json=$(ai_generate_variations "$description" "$style" "$fixtures_json" "$variations" "$use_mock")
     
     # Display variations and let user choose
     echo "" >&2
@@ -926,15 +921,20 @@ function command_generate_scene() {
     
   else
     # Single scene generation
+    if [[ "$use_mock" != true ]]; then
+      local status=0
+      scene_xml=$(ai_generate_scene "$description" "$style" "$workspace_file") || status=$?
+      if [[ $status -eq 3 ]]; then
+        echo "Note: no AI is set up, using mock generation" >&2
+        use_mock=true
+      elif [[ $status -ne 0 ]]; then
+        echo "Error: Scene generation failed" >&2
+        return 1
+      fi
+    fi
     if [[ "$use_mock" == true ]]; then
       echo "Using mock generation" >&2
       scene_xml=$(ai_generate_mock_scene "$description" "$style" "$fixtures_json")
-    elif [[ -z "$AI_API_KEY" ]] && [[ "$AI_PROVIDER" != "ollama" ]]; then
-      echo "Note: AI_API_KEY not set, using mock generation" >&2
-      scene_xml=$(ai_generate_mock_scene "$description" "$style" "$fixtures_json")
-    else
-      echo "Using AI provider: $AI_PROVIDER" >&2
-      scene_xml=$(ai_generate_scene "$description" "$style" "$workspace_file")
     fi
   fi
   

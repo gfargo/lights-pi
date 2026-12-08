@@ -278,25 +278,8 @@ function groups_generate_scene() {
   local group_fixtures_json
   group_fixtures_json=$(echo "$all_fixtures_json" | _groups_py filter_fixtures "" "$fixture_ids")
   
-  # Build prompts
-  local system_prompt
-  system_prompt=$(ai_build_system_prompt "complete")
-  
-  local user_prompt
-  user_prompt=$(ai_build_user_prompt "$description" "complete" "$group_fixtures_json")
-  
-  # Call AI
   echo "Generating scene for group '$group_name'..." >&2
-  local scene_xml
-  scene_xml=$(ai_call_api "$system_prompt" "$user_prompt")
-  
-  # Validate
-  if ! ai_validate_xml "$scene_xml" "$workspace_file"; then
-    echo "Error: Generated XML failed validation" >&2
-    return 1
-  fi
-  
-  echo "$scene_xml"
+  ai_scene_from_fixtures "$description" "complete" "$group_fixtures_json"
 }
 
 # Apply template to a specific group
