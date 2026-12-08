@@ -113,7 +113,7 @@ nothing it declared is mounted.
 | `ctx.call_core(method, path, body)` | An in-process call to the core's own API (`_call_self`, the same path the chat agent uses), with GET, POST, PUT, PATCH or DELETE. Returns the response's JSON object plus `status_code`; check that rather than guessing from the body. The few routes that answer with a JSON list return the list. **The only way an extension changes the lights.** |
 | `ctx.call_on_hub(fn, ...)` | Hand work from a native thread to the eventlet hub. |
 | `ctx.run_blocking(fn, ...)` | Run a blocking call in eventlet's thread pool and wait for it without freezing other greenlets. |
-| `ctx.data_dir` | `~/.qlcplus/extensions/<name>/`, created on first use (`LIGHTS_EXTENSIONS_DATA_DIR` moves the parent). |
+| `ctx.data_dir` | `~/.qlcplus/extensions/<name>/`, created on first use (`LIGHTS_DATA_DIR` moves `~/.qlcplus`; `LIGHTS_EXTENSIONS_DATA_DIR` moves just the parent). |
 | `ctx.log` | The server's structlog logger, bound to `extension=<name>`. |
 
 Extensions must not import `app` or use its private names. The context is the

@@ -23,11 +23,13 @@ import threading
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from data_paths import data_path
+
 QLC_NS = "http://www.qlcplus.org/FixtureDefinition"
 
 # Default search paths — system install + user override
 SYSTEM_FIXTURE_DIR = Path("/usr/share/qlcplus/fixtures")
-USER_FIXTURE_DIR = Path.home() / ".qlcplus" / "fixtures"
+USER_FIXTURE_DIR = data_path("fixtures")
 
 
 # ---------------------------------------------------------------------------

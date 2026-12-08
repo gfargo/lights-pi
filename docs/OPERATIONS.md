@@ -445,7 +445,8 @@ cp .env.example .env
 | `QLC_AUTO_RESTART`      | `1`                      | Let the watchdog restart a wedged QLC+; `0` reports only (Pi `.env`) |
 | `RF_HISTORY_INTERVAL_S` | `900`                    | Seconds between RF scans kept as history; `0` disables (Pi `.env`) |
 | `QLC_HOST`              | `localhost`              | Host of the QLC+ web socket; the port is `QLC_PORT` (Pi `.env`) |
-| `QLC_WORKSPACE`         | _(studio workspace)_     | Path to the `.qxw` workspace to use (Pi `.env`) |
+| `LIGHTS_DATA_DIR`       | `~/.qlcplus`             | Where the control server keeps its data, [below](#data-directory) (Pi `.env`) |
+| `QLC_WORKSPACE`         | _(`default.qxw` in the data directory)_ | Path to the `.qxw` workspace to use (Pi `.env`) |
 | `QLC_FIXTURE_DIR`       | _(none)_                 | Extra directory searched for `.qxf` fixture definitions (Pi `.env`) |
 | `MOCK_DMX_PERSIST`      | `0`                      | With `MOCK_DMX=1`, keep the scratch workspace between runs (Pi `.env`) |
 | `CONTROL_TLS_PORT`      | `5443`                   | HTTPS port added to the allowed origins for `tailscale-https` (Pi `.env`) |
@@ -454,6 +455,20 @@ The control server reads its own settings (`AI_*`, `LIGHTS_PASSWORD`,
 `BRAND_*`, `MOCK_DMX`, `OSC_*`, `CHAT_DB_PATH`, ...) from
 `~/control-server/.env` on the Pi. See [docs/CUSTOMIZATION.md](CUSTOMIZATION.md)
 for branding.
+
+#### Data directory
+
+`LIGHTS_DATA_DIR` moves everything the control server saves: the workspace and
+its sidecar files (groups, timelines, stacks, effects, palettes, snapshots,
+show state), settings, the chat database, cue audio, your `fixtures/` and
+`extensions/`. It is created if it doesn't exist. Nothing is moved for you.
+
+`QLC_WORKSPACE`, `CHAT_DB_PATH` and `LIGHTS_EXTENSIONS_DATA_DIR` still win over
+it; the sidecar files sit next to the workspace, wherever that is.
+
+Leave it unset on a Pi. QLC+ keeps reading its own fixture definitions from
+`~/.qlcplus/fixtures`, and `lightsctl.sh backup`, the backup timer and
+`set-default-workspace` all work on `~/.qlcplus`.
 
 > **Note:** Use `PI_HOSTNAME`, not `HOSTNAME` — the latter is a macOS shell builtin that will silently override your value.
 
@@ -746,13 +761,13 @@ lights-pi/
 ├── scripts/
 │   ├── lib/                  # Utility libraries (sourced by lightsctl.sh)
 │   │   ├── ai_scene.sh       # AI scene generation from the CLI (control-server/scene_gen.py)
-│   │   ├── ai_scene_mock.sh  # Mock generator for offline testing
+│   │   ├── ai_scene_mock.sh  # Offline mock (control-server/scene_templates.py)
 │   │   ├── backup.sh         # Backup/restore and system updates
 │   │   ├── extract_fixtures.py # Enriched fixture JSON for AI prompts (.qxf-aware)
 │   │   ├── fixture_groups.sh  # Group CRUD + group-scoped scene generation
 │   │   ├── network.sh        # Network scanning and Pi discovery
 │   │   ├── qlc.sh            # QLC+ operations (workspace, fixtures, DMX)
-│   │   ├── scene_templates.sh # Pre-defined template generation
+│   │   ├── scene_templates.sh # Templates from the CLI (control-server/scene_templates.py)
 │   │   ├── system.sh         # System monitoring and diagnostics
 │   │   ├── tls.sh            # Certificate generation and SSL proxy
 │   │   ├── wifi.sh           # WiFi configuration management

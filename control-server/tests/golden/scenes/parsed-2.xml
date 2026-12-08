@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE Function>
+<Function Type="Scene" Name="Party">
+  <Speed FadeIn="500" FadeOut="500" Duration="0"/>
+  <FixtureVal ID="1">0,255,1,120,2,0</FixtureVal>
+</Function>

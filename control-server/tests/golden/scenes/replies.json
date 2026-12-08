@@ -1,0 +1,14 @@
+[
+  {
+    "description": "warm sunset",
+    "reply": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE Function>\n<Function Type=\"Scene\" Name=\"Warm Sunset\">\n  <Speed FadeIn=\"500\" FadeOut=\"500\" Duration=\"0\"/>\n  <FixtureVal ID=\"1\">0,255,1,120,2,0</FixtureVal>\n</Function>"
+  },
+  {
+    "description": "deep blue for the \"night\" act",
+    "reply": "```xml\n<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE Function>\n<Function Type=\"Scene\" Name=\"Night\">\n  <Speed FadeIn=\"500\" FadeOut=\"500\" Duration=\"0\"/>\n  <FixtureVal ID=\"1\">0,255,1,120,2,0</FixtureVal>\n</Function>\n```"
+  },
+  {
+    "description": "soft party & chill",
+    "reply": "Here is your scene:\n\n<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE Function>\n<Function Type=\"Scene\" Name=\"Party\">\n  <Speed FadeIn=\"500\" FadeOut=\"500\" Duration=\"0\"/>\n  <FixtureVal ID=\"1\">0,255,1,120,2,0</FixtureVal>\n</Function>\n\nEnjoy the show!"
+  }
+]
