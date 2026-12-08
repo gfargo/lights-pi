@@ -225,11 +225,11 @@ The result is a list of `FixtureChannel` objects per `FixtureMode`, each with
 
 ### How AI Scene Generation Uses Roles
 
-`scripts/lib/extract_fixtures.py` invokes the same parser to emit enriched
-JSON for the AI prompt. Each fixture in the prompt now includes its full
-`channel_info` array — name, role, preset, group, colour, and absolute DMX
-channel number. The system prompt in `scripts/lib/ai_scene.sh` instructs the
-LLM to:
+`scene_gen.inventory()` uses the same parser to emit enriched JSON for the AI
+prompt (`scripts/lib/extract_fixtures.py` is its command line). Each fixture in
+the prompt includes its full `channel_info` array — name, role, preset, group,
+colour, and absolute DMX channel number. The system prompt in `scene_gen.py`
+instructs the LLM to:
 
 - Pick channels by **role**, not by guessing offsets
 - Never write to channels with `role: null` (configuration knobs)
@@ -238,6 +238,31 @@ LLM to:
 
 This is what stopped the AI from accidentally triggering the strobe channel
 on the SlimPAR Pro W when asked for "soft warm light".
+
+On the Pi, `generate_scene` asks the AI from the server process
+(`_generate_scene_xml`). `lightsctl.sh generate-scene` and `group-scene` run
+`scene_gen.py`, which asks the server (`POST /api/ai/scene`) so the same
+providers answer, and calls the provider in `.env` itself when no server is
+there. With no AI set up at all, whole-rig generation uses the offline mock.
+
+## AI providers
+
+Every AI call (`command`, `summary`, `chat`, `cue_edit`, `scene`) walks a
+provider chain. `ai_providers.py` is the pure half: the providers, the order,
+what counts as a failure worth passing on, and the two wire formats.
+`app.py` does the HTTP (`_ai_post`), the tool loops and the circuit breaker.
+The chain is `AI_PROVIDER` / `AI_PROVIDER_FAILOVER`, with any provider an
+extension registered ahead of it; see
+[EXTENSIONS.md](EXTENSIONS.md#ai-providers) for the rules.
+
+These are blocking HTTP calls on the hub side. Never make one from the QLC+
+loop thread. A cue that runs `generate_scene` holds the thread that runs cue
+actions while it waits (30 s at most), which is why the pre-show check warns
+about such cues and offers to turn each into a saved scene
+(`POST /api/cue_lists/<id>/cues/<index>/save_as_scene`).
+
+Claude models that refuse forced tool use are sent `tool_choice: auto`.
+Token usage is logged at debug level (`ai_usage`).
 
 ## API Surface
 
@@ -353,13 +378,15 @@ on the SlimPAR Pro W when asked for "soft warm light".
 | GET | `/api/extensions` | Installed extensions, their UI panels and feature flags (empty with none installed). See [EXTENSIONS.md](EXTENSIONS.md) |
 | GET/PUT | `/api/extensions/<name>/settings` | An extension's declared settings and values / save some (`~/.qlcplus/extensions/<name>.settings.json`) |
 | any | `/api/ext/<name>/...` | Routes an installed extension adds |
+| GET/PUT | `/api/ai/providers` | The AI providers and the order they are tried in (saving needs an extension provider) |
+| POST | `/api/ai/scene` | Scene XML for a rig described in the request; what `lightsctl.sh` asks |
 | POST | `/api/chat` | Agentic chat — server-side tool-use loop over Anthropic/OpenAI with access to 62 tools |
 
 ### `/api/chat` — agentic conversation
 
 The web UI's Chat tab posts the full message history here, the server runs
-an Anthropic `tool_use` or OpenAI function-calling loop (provider selected
-by `AI_PROVIDER`), and returns the updated history plus a trace of which
+an Anthropic `tool_use` or OpenAI function-calling loop (provider from the
+[chain](#ai-providers)), and returns the updated history plus a trace of which
 tools were dispatched. The client still sends the history, and the server
 also persists each conversation to SQLite (`chat_store.py`, default
 `~/.qlcplus/chat_history.db`, override with `CHAT_DB_PATH`). The Chat tab's
