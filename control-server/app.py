@@ -12329,6 +12329,31 @@ def _load_waveform_sidecar(cl_id) -> dict | None:
     return clean if err is None else None
 
 
+# cl_id -> ((mtime_ns, size), song length in ms or None). Reading a waveform
+# means parsing and checking every peak: a few hundred ms each on a Pi 3, and
+# a cue stack of timelines asked for all of them on every load.
+_waveform_duration_cache: dict = {}
+
+
+def _waveform_duration_ms(cl_id) -> int | None:
+    """The song length stored with a timeline's waveform, read once per file
+    version (its modification time and size), or None without one."""
+    path = _waveform_sidecar_path(cl_id)
+    try:
+        st = path.stat()
+    except OSError:
+        _waveform_duration_cache.pop(cl_id, None)
+        return None
+    key = (st.st_mtime_ns, st.st_size)
+    hit = _waveform_duration_cache.get(cl_id)
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    wave = _load_waveform_sidecar(cl_id)
+    duration = wave.get("audio_duration_ms") if wave else None
+    _waveform_duration_cache[cl_id] = (key, duration)
+    return duration
+
+
 @app.route("/api/cue_lists/<cl_id_or_name>/waveform", methods=["PUT"])
 def put_cue_list_waveform(cl_id_or_name):
     """Store a waveform the browser decoded and attach its file name."""
@@ -13041,8 +13066,7 @@ def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None) -> tuple[dic
 def _cue_list_length_ms(cl: dict) -> int:
     """How long a timeline runs: its last cue, its song or its last fade,
     whichever ends later."""
-    wave = _load_waveform_sidecar(cl["id"]) if cl.get("audio_file") else None
-    song_ms = wave and wave.get("audio_duration_ms")
+    song_ms = _waveform_duration_ms(cl["id"]) if cl.get("audio_file") else None
     return cue_stack.timeline_length_ms(cl.get("duration_ms", 0),
                                         song_ms and song_ms + _cue_list_audio_offset(cl),
                                         _cue_fades_end_ms(cl.get("cues") or [], _scene_fade_lookup()))
@@ -13348,7 +13372,8 @@ def list_cue_stacks():
     the main colour of each cue's look, in cue order (null for a dark cue),
     for the swatch pickers."""
     data = _load_cue_stacks()
-    out = [{k: v for k, v in _serialize_cue_stack(s).items() if k != "cues"} for s in data["stacks"]]
+    out = [{"id": s["id"], "name": s["name"], "description": s.get("description", ""),
+            "cue_count": len(s.get("cues", []))} for s in data["stacks"]]
     if request.args.get("colors"):
         try:
             fixtures = get_workspace_fixtures()
