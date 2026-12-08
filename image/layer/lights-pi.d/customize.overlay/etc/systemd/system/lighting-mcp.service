@@ -1,0 +1,19 @@
+[Unit]
+Description=Lights MCP Server (Streamable HTTP)
+After=network.target lighting-control.service
+Wants=lighting-control.service
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/mcp-server
+Environment="PATH=/home/pi/mcp-server-venv/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="MCP_PORT=5001"
+Environment="CONTROL_URL=http://localhost:5000"
+EnvironmentFile=-/home/pi/mcp-server/.env
+ExecStart=/home/pi/mcp-server-venv/bin/python /home/pi/mcp-server/server.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

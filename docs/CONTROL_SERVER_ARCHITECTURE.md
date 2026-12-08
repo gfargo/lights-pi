@@ -155,6 +155,79 @@ lid on battery still sleeps.
 A QLC+ you run yourself with `--web-auth` also works with the Pi host: set
 `QLC_WEB_USER` and `QLC_WEB_PASSWORD`.
 
+## DMX Output
+
+### Output mode
+
+`LIGHTS_OUTPUT=live|preview`, read at start-up (default `live`). Anything
+else stops the server: a mistyped `preview` must not light a rig.
+
+In **preview** no DMX leaves the machine. Scenes, cue lists, chases, effects,
+audio react, the virtual rig and AI all work as usual.
+
+- `POST /api/output/patch` answers 409.
+- The UI and `/show` say "Preview: DMX output is off". `LIGHTS_OUTPUT_NOTE`
+  adds a sentence to the main UI's banner and `LIGHTS_OUTPUT_LINK` an http(s)
+  link. `/api/status` carries the mode, note and link as `output`.
+- The saved workspace keeps its patch. How QLC+ is kept unpatched depends on
+  who starts it:
+
+| Host | How |
+|---|---|
+| Desktop | QLC+ opens, and reloads, a copy of the workspace with every output and feedback patch removed (`qlc/preview.qxw`). |
+| Pi, or a QLC+ you run | The server unpatches every universe over the WebSocket as soon as it connects, ahead of any other command, and reconnects when QLC+ restarts. |
+
+Limits:
+
+- A QLC+ that starts on its own (the Pi's systemd service) is patched from
+  its start until the server connects, a second or two. It starts dark.
+- QLC+ restores the patch it last used for a moment while it starts, before it
+  opens a workspace.
+- Preview stops this server patching outputs. Someone using QLC+'s own web
+  page can still do it.
+- After going back to `live` on a Pi, restart `qlcplus-web` so it loads the
+  patch again.
+
+### Output patch
+
+A patch is saved as `<Output Plugin="…" UID="…" Line="…">` under the universe
+in the workspace's `InputOutputMap`. QLC+ numbers output lines in the order it
+finds them, which changes between plugs, so the numbers always come from QLC+'s
+`/config` page (parsed in `output_patch.py`) and the line's name is saved as
+`UID`, which QLC+ matches first when it loads. Universes count from 0.
+
+`POST /api/output/patch` bodies:
+
+```jsonc
+{"universe": 0, "plugin": "DMX USB", "line": 0}     // or "name": "<line name>"
+{"universe": 0, "serial": "EN123456"}               // the USB interface with this serial
+{"universe": 1, "plugin": "ArtNet", "line": 0,
+ "parameters": {"outputIP": "2.0.0.5", "outputUni": 0}}
+{"universe": 0, "plugin": null}                     // unpatch
+```
+
+The universe ends up with that one output. Without `parameters` it is applied
+to the running QLC+ with `QLC+IO|OUTPUT|<universe>|<plugin>|<line>`. QLC+ has
+no command for plugin parameters, so with them the workspace is saved and QLC+
+loads it again (`restart_qlc()`: a service restart on a Pi). ArtNet takes
+`outputIP`, `outputUni` and `transmitMode`; E1.31 takes `multicast`,
+`mcastIP`, `mcastFullIP`, `ucastIP`, `ucastPort`, `universe`, `transmitMode`
+and `priority`.
+
+An ENTTEC DMX USB Pro gives QLC+ its widget serial number, which need not be
+the USB serial. A `serial` that matches no line is taken to mean the DMX USB
+line when there is only one.
+
+### Finding interfaces
+
+`GET /api/output/interfaces` lists FTDI USB adapters (vendor `0403`), which
+covers the ENTTEC DMX USB Pro and most others, from pyserial's `list_ports`
+and, on a Pi, sysfs (QLC+ takes the adapter away from the serial driver while
+it has it open). `POST /api/output/artnet/scan` (`timeout_s` 0.2–5, default
+1.5) broadcasts an ArtPoll on UDP 6454 from each interface and lists the nodes
+that answer, with the universes they output. Neither says what QLC+ can drive:
+`GET /api/output/lines` does. sACN receivers can't be discovered.
+
 ## Why a Single Persistent WebSocket
 
 QLC+ 4.14.x has a hard cap (~50) on simultaneous WebSocket clients. Earlier
@@ -348,6 +421,11 @@ Token usage is logged at debug level (`ai_usage`).
 | POST | `/api/command` | AI natural-language command (interprets, then dispatches) |
 | POST | `/api/action` | Structured action dispatch — skips the AI interpreter (used by the MCP server) |
 | GET | `/api/status` | Multi-service health JSON |
+| GET | `/api/output` | Output mode (`mode`, `note`, `link`) and the patch saved in the workspace |
+| GET | `/api/output/lines` | QLC+'s output plugins and lines, and what each universe goes to now |
+| GET | `/api/output/interfaces` | USB DMX adapters plugged into this machine |
+| POST | `/api/output/artnet/scan` | Art-Net nodes that answer an ArtPoll (`timeout_s`) |
+| POST | `/api/output/patch` | Patch or unpatch a universe, in QLC+ and the workspace; 409 in preview |
 | GET | `/api/templates` | List built-in scene templates |
 | GET | `/api/scenes` | List Engine scenes from workspace |
 | GET | `/api/scenes/<id>` | Describe a scene — per-fixture channel breakdown |

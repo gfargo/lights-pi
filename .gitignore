@@ -30,3 +30,6 @@ landing/logo.*
 .venv
 # Written by scripts/deploy.sh on the Pi
 control-server/.deployed.json
+
+# SD card image builds
+image/out/
