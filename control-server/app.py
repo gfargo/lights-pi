@@ -6,6 +6,7 @@ Also provides direct fixture/group controls with QLC+ WebSocket integration
 """
 
 import asyncio
+import atexit
 import base64
 import collections
 import concurrent.futures
@@ -90,8 +91,9 @@ import system_checks
 import waveform
 from audio_engine import _engine as _audio_engine
 from audio_engine import bpm_to_interval_ms, device_label, input_device_present, parse_audio_settings
+from desktop_host import DesktopHost
 from event_bus import EventBus, format_sse, parse_filter
-from host import USB_SYSFS_ROOT, Host, MockHost, PiHost, choose_host
+from host import USB_SYSFS_ROOT, Host, MockHost, PiHost, basic_auth_headers, choose_host
 from host import parse_systemd_load_state as _parse_systemd_load_state  # noqa: F401  (tests)
 from host import parse_systemd_property as _parse_systemd_show_property  # noqa: F401  (tests)
 from host import systemd_unit_state as _systemd_unit_state  # noqa: F401  (tests)
@@ -180,6 +182,8 @@ _pi_host = os.getenv("PI_HOST", "")
 if _pi_host and _pi_host not in ("lights.local", _ts_host):
     _ALLOWED_ORIGINS.append(f"http://{_pi_host}")
     _ALLOWED_ORIGINS.append(f"http://{_pi_host}:5000")
+# Further origins the UI is served on (serve.py: a chosen port, a LAN address).
+_ALLOWED_ORIGINS += [o.strip() for o in os.getenv("LIGHTS_ALLOWED_ORIGINS", "").split(",") if o.strip()]
 
 CORS(app, origins=_ALLOWED_ORIGINS)
 # async_mode pinned explicitly (issue #47): engineio would auto-select
@@ -732,14 +736,35 @@ IS_LOCAL = _is_local()
 def _make_host() -> Host:
     """The machine we're on: every machine-specific operation goes through
     this object (host.py)."""
-    if choose_host(os.environ, MOCK_DMX) == "mock":
+    wanted = choose_host(os.environ, MOCK_DMX)
+    if wanted == "mock":
         return MockHost()
+    if wanted == "desktop":
+        # Stopping has to wait in a signal handler, so with the real sleep.
+        return DesktopHost(workspace=WORKSPACE_PATH, run_dir=WORKSPACE_DIR / "qlc",
+                           on_event=lambda kind: _qlc_process_event(kind),
+                           stop_sleep=lambda seconds: _native_time_module().sleep(seconds))
     # Late-bound, so swapping IS_LOCAL or execute_command (tests) reaches it.
     return PiHost(lambda command: execute_command(command), is_local=lambda: IS_LOCAL,
                   lightsctl=LIGHTSCTL, service_name=SERVICE_NAME)
 
 
+def _qlc_process_event(kind: str) -> None:
+    """Something happened to the QLC+ a host runs itself (qlc_process.py)."""
+    info = HOST.qlc_process() or {}
+    log.warning("qlc_process", what=kind, **info)
+    _emit("qlc_process", {"event": kind, **info})
+
+
 HOST = _make_host()
+
+if HOST.qlc_port:   # the host runs QLC+ itself, on a port it chose
+    QLC_HOST, QLC_PORT = "127.0.0.1", HOST.qlc_port
+    QLC_WS_URL = f"ws://{QLC_HOST}:{QLC_PORT}/qlcplusWS"
+# The login for a QLC+ run with --web-auth: the host's own, or from the settings.
+QLC_AUTH = HOST.qlc_auth or (
+    (os.environ["QLC_WEB_USER"], os.environ["QLC_WEB_PASSWORD"])
+    if os.getenv("QLC_WEB_USER") and os.getenv("QLC_WEB_PASSWORD") else None)
 
 # ---------------------------------------------------------------------------
 # QLC+ WebSocket — single persistent connection on a background event loop
@@ -829,6 +854,14 @@ def _native_threading_module():
         import eventlet.patcher
         return eventlet.patcher.original("threading")
     return threading
+
+
+def _native_time_module():
+    """The real (pre-monkey-patch) time module when under eventlet."""
+    if _eventlet_active():
+        import eventlet.patcher
+        return eventlet.patcher.original("time")
+    return time
 
 
 def _native_ident() -> int:
@@ -1178,6 +1211,7 @@ async def _ensure_qlc_ws():
                     ping_interval=20,
                     ping_timeout=10,
                     max_size=2 ** 20,
+                    **({"additional_headers": basic_auth_headers(*QLC_AUTH)} if QLC_AUTH else {}),
                 )
                 # Start a background reader so QLC+ pushes don't fill the recv buffer
                 asyncio.create_task(_qlc_reader(_qlc_ws))
@@ -1739,8 +1773,8 @@ def _bust_scene_swatch_cache() -> None:
     _scene_swatch_cache_mtime = 0.0
 
 
-def _restart_qlc() -> dict:
-    """Restart QLC+, on a host that can."""
+def _restart_qlc(recover: bool = False) -> dict:
+    """Restart QLC+, on a host that can. *recover*: it stopped answering."""
     if not HOST.can("qlc_restart"):
         return {"success": False, "error": "not local — restart manually"}
     # QLC+ reads the even-master marks when it loads the workspace, so put
@@ -1749,10 +1783,26 @@ def _restart_qlc() -> dict:
         _ensure_even_master()
     except Exception as e:
         print(f"even-master marks skipped: {type(e).__name__}: {e}")
-    result = HOST.restart_qlc()
+    level = _grand_master_level
+    result = HOST.recover_qlc() if recover else HOST.restart_qlc()
     if result.get("success"):
         _gm_file_update(even_pending_qlc_start=None)
+        if result.get("reloaded") and level != grand_master.FULL:
+            _restore_grand_master(level)
     return result
+
+
+def _restore_grand_master(level: int) -> None:
+    """Loading a project into a running QLC+ resets the grand master, and the
+    connection that would put it back stays open."""
+    global _grand_master_level
+    try:
+        _qlc_run(_qlc_send_commands([grand_master.command(level)]), timeout=5)
+    except Exception as e:
+        print(f"grand master not restored: {type(e).__name__}: {e}")
+        return
+    _grand_master_level = level
+    _save_grand_master(level)
 
 
 def _find_children(element, tag):
@@ -2261,7 +2311,7 @@ def _boot_restore_last_look():
         return
     deadline = time.time() + 180
     while time.time() < deadline:
-        uptime_s = HOST.uptime_s()
+        uptime_s = HOST.boot_age_s()
         if uptime_s is not None and uptime_s > BOOT_RESTORE_MAX_UPTIME_S:
             print(f"boot-restore: uptime {int(uptime_s)}s > {BOOT_RESTORE_MAX_UPTIME_S}s — "
                   "service restart, not a boot; skipping")
@@ -4657,6 +4707,7 @@ def get_status():
         "host": HOST.name,
         "capabilities": HOST.capabilities(),
         "log_sources": list(HOST.log_sources) if HOST.can("logs") else [],
+        **({"qlc_process": HOST.qlc_process()} if HOST.qlc_process() else {}),
         "active_workspace": _active_workspace_name(),
         "workspace_count": len(_list_workspace_files()),
     })
@@ -13437,7 +13488,7 @@ def _qlc_watchdog_tick(now: float | None = None, *, probe=None, service_active=N
         _emit("qlc_watchdog", {"wedged": _qlc_watch["wedged"]})
     if action == "restart":
         log.warning("qlc_web_auto_restart", restarts=_qlc_watch["restarts"])
-        result = (restart or _restart_qlc)()
+        result = (restart or (lambda: _restart_qlc(recover=True)))()
         print(f"qlc-watchdog: QLC+ wasn't answering and the link was down; restarted it ok={result.get('success')}")
     return action
 
@@ -16455,12 +16506,18 @@ def init_runtime() -> None:
         return
     _runtime_initialized = True
 
-    if not LIGHTSCTL.exists():
+    if isinstance(HOST, PiHost) and not LIGHTSCTL.exists():
         print(f"Error: lightsctl.sh not found at {LIGHTSCTL}")
         sys.exit(1)
 
     # Mark the workspace so the grand master dims every fixture evenly.
     _mark_even_master_at_startup()
+
+    # A host that runs QLC+ itself starts it now (after the marks above), and
+    # stops it on the way out.
+    if not MOCK_DMX:
+        HOST.start(spawn=lambda loop: threading.Thread(target=loop, daemon=True, name="qlc-supervisor").start())
+        atexit.register(HOST.stop)
 
     # Start the dedicated QLC+ WebSocket loop in a background thread.
     # All QLC+ comms go through this one persistent connection.
