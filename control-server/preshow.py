@@ -244,8 +244,9 @@ def check_walk(fixtures: list, walk: dict) -> dict:
 def evaluate(facts: dict) -> dict:
     """The whole check. *facts* keys: health, fixtures, walk, power, temp_c,
     disk, services, wifi, addresses, power_events, qlc_web, readback, integrity,
-    response_times, storage, clock, snapshot (missing ones are treated as unknown; the last three add
-    their lines only when the key is present; readback None means "not run")."""
+    response_times, power_supply, storage, clock, snapshot (missing ones are treated as unknown;
+    power_supply, storage, clock and snapshot add their lines only when the key is present, and
+    only a Pi 5 has power_supply; readback None means "not run")."""
     health = facts.get("health") or {}
     fixtures = facts.get("fixtures") or []
     checks = [
@@ -257,6 +258,7 @@ def evaluate(facts: dict) -> dict:
         *([check_response_times(facts.get("response_times"))] if "response_times" in facts else []),
         *([check_show_data(facts.get("integrity"))] if "integrity" in facts else []),
         check_power(facts.get("power"), facts.get("power_events")),
+        *([check_verdict("power_supply", "Power supply", facts["power_supply"])] if "power_supply" in facts else []),
         check_temperature(facts.get("temp_c")),
         check_disk(facts.get("disk")),
         *([check_verdict("sd_card", "SD card", facts["storage"])] if "storage" in facts else []),

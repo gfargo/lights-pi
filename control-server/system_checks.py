@@ -47,10 +47,10 @@ def clock_verdict(info: dict | None, uptime_s: float | None = None) -> dict:
         return _verdict("warn", "Network time is turned off, so the clock may be wrong: "
                                 "run `sudo timedatectl set-ntp true` on the Pi.")
     young = uptime_s is not None and uptime_s < 300
-    return _verdict("warn", ("Not set from the network yet (the Pi has no clock battery; it usually "
-                             "syncs within a few minutes of boot)." if young else
-                             "Not set from the network. The Pi has no clock battery, so log and "
-                             "snapshot times may be wrong until it reaches the internet."))
+    return _verdict("warn", ("Not set from the network yet (it usually syncs within a few minutes "
+                             "of boot)." if young else
+                             "Not set from the network. Without a clock battery, log and snapshot "
+                             "times may be wrong until the Pi reaches the internet."))
 
 
 # ── SD card ──

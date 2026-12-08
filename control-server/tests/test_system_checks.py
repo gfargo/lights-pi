@@ -21,7 +21,7 @@ def test_clock():
     waiting = sc.parse_timedatectl(TIMEDATECTL.replace("NTPSynchronized=yes", "NTPSynchronized=no"))
     assert "within a few minutes of boot" in sc.clock_verdict(waiting, uptime_s=60)["detail"]
     late = sc.clock_verdict(waiting, uptime_s=3600)
-    assert late["status"] == "warn" and "no clock battery" in late["detail"]
+    assert late["status"] == "warn" and "clock battery" in late["detail"]
 
     off = sc.parse_timedatectl("NTP=no\nNTPSynchronized=no\n")
     assert "set-ntp true" in sc.clock_verdict(off)["detail"]

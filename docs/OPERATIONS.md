@@ -43,7 +43,8 @@ update-qlc                    # Install lights-pi's fixed QLC+ build and restart
 ```
 
 **What `setup` does:**
-- Detects or prompts for Pi model (3 or 4)
+- Reads the Pi model from `/proc/device-tree/model` (`PI_MODEL=3|4|5` overrides it)
+- Stops before changing anything if a Pi 5 runs a 32-bit OS
 - Sets hostname and installs required packages
 - Configures dual WiFi (studio network takes priority)
 - Installs QLC+ with automatic retry on network hiccups
@@ -53,7 +54,7 @@ update-qlc                    # Install lights-pi's fixed QLC+ build and restart
 - **Pi 3 only:** Applies performance optimizations (see below)
 
 **Pi 3 Performance Optimizations:**
-When Pi 3 is detected or selected, the following optimizations are automatically applied:
+On a Pi 3, the following optimizations are automatically applied:
 - Reduces GPU memory to 16MB (more RAM for QLC+)
 - Disables Bluetooth (saves CPU and memory)
 - Disables HDMI output (saves power)
@@ -63,6 +64,25 @@ When Pi 3 is detected or selected, the following optimizations are automatically
 - Disables unnecessary services
 
 > **Note:** A reboot is recommended after setup to apply all Pi 3 optimizations.
+
+**Raspberry Pi 5** (and Pi 500, Compute Module 5):
+
+- Flash **Raspberry Pi OS Lite (64-bit)**.
+- Use the official **27 W USB-C supply**. On a 3 A supply the Pi 5 runs, but
+  limits its USB ports to 600 mA in total, which the DMX interface shares.
+  The [pre-show check](PRESHOW.md) warns about it.
+- The clock battery is optional. With the official **rechargeable** battery
+  (ML-2020) fitted, turn on trickle charging, which is off by default:
+
+  ```bash
+  RTC_CHARGE=1 ./lightsctl.sh setup
+  ```
+
+  This writes `dtparam=rtc_bbat_vchg=3000000` under `[pi5]` in
+  `/boot/firmware/config.txt`; reboot, then
+  `cat /sys/class/rtc/rtc0/charging_voltage` shows `3000000`. **Never turn it
+  on with a CR2032 or a lithium-ion cell in the socket.** To turn it off,
+  delete that line and reboot.
 
 **What `harden` does:**
 - Installs `ufw` and opens only SSH (22) and QLC+ web port
