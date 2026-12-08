@@ -36,6 +36,8 @@ PI_UNITS = {
 }
 
 USB_SYSFS_ROOT = "/sys/bus/usb/devices"
+MODEL_PATH = "/proc/device-tree/model"
+SUPPLY_MAX_CURRENT_PATH = "/proc/device-tree/chosen/power/max_current"
 
 # Brown-outs: no match makes journalctl exit 1 with nothing on stderr.
 POWER_LOG_CMD = ('journalctl -k -b --no-pager -o short-unix --since "-24 hours" '
@@ -243,6 +245,19 @@ class Host:
     def power_log(self) -> dict:
         return _unavailable("The power log")
 
+    def pi_model(self) -> str:
+        """/proc/device-tree/model; "" when this isn't a Pi."""
+        return ""
+
+    def supply_max_current(self) -> bytes | None:
+        """The device-tree property saying what the power supply offers, in mA
+        (set by the Pi 5's bootloader)."""
+        return None
+
+    def usb_max_current(self) -> dict:
+        """`vcgencmd get_config usb_max_current_enable` output."""
+        return _unavailable("The USB current limit")
+
     def boot_journals(self) -> tuple[str, str]:
         """(tail of the previous boot, filesystem recovery lines of this one)."""
         return "", ""
@@ -359,6 +374,18 @@ class PiHost(Host):
 
     def power_log(self) -> dict:
         return self._run(POWER_LOG_CMD)
+
+    def pi_model(self) -> str:
+        return _read_first_line(MODEL_PATH).rstrip("\0")
+
+    def supply_max_current(self) -> bytes | None:
+        try:
+            return Path(SUPPLY_MAX_CURRENT_PATH).read_bytes()
+        except OSError:
+            return None
+
+    def usb_max_current(self) -> dict:
+        return self._run("vcgencmd get_config usb_max_current_enable")
 
     def boot_journals(self) -> tuple[str, str]:
         prev = self._run("journalctl -b -1 -n 40 --no-pager -o cat 2>/dev/null")

@@ -82,6 +82,7 @@ import mcp_tools
 import midi_engine
 import output_patch
 import palettes
+import pi_model
 import preshow
 import preview_sim
 import probes
@@ -13926,6 +13927,14 @@ def _power_events_summary(now: float | None = None) -> dict | None:
     return preshow.summarize_voltage_events(events, time.time() if now is None else now)
 
 
+def _power_supply_check() -> dict:
+    """Is a Pi 5 on the 27 W supply? Under-voltage is a separate line."""
+    flag = HOST.usb_max_current()
+    return pi_model.supply_verdict(
+        pi_model.parse_dt_u32(HOST.supply_max_current()),
+        pi_model.parse_usb_max_current(flag["output"]) if flag["success"] else None)
+
+
 _preshow_walk: dict = {"results": {}, "updated": None}
 
 
@@ -13949,6 +13958,8 @@ def _preshow_system_facts() -> dict:
         vc = HOST.power_flags()
         facts["power"] = _decode_throttled(vc["output"]) if vc["success"] else None
         facts["power_events"] = _power_events_summary()
+        if pi_model.pi_generation(HOST.pi_model()) == 5:
+            facts["power_supply"] = _power_supply_check()
         if QLC_WATCHDOG_ENABLED:
             facts["qlc_web"] = {"wedged": _qlc_watch["wedged"], "since": _qlc_watch["since"]}
         facts["services"] = {label: HOST.unit_state(unit) for label, unit in HOST.units.items()

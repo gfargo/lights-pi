@@ -34,6 +34,7 @@ def recorder(output="", success=True):
      ["journalctl -u lighting-mcp.service -n 20 --no-pager --output=short-iso"]),
     ("usb_listing", (), ["lsusb"]),
     ("power_flags", (), ["vcgencmd get_throttled"]),
+    ("usb_max_current", (), ["vcgencmd get_config usb_max_current_enable"]),
     ("power_log", (), ['journalctl -k -b --no-pager -o short-unix --since "-24 hours" '
                        '-g "Undervoltage detected|Voltage normalised"']),
     ("boot_journals", (), [
@@ -74,6 +75,24 @@ def test_pi_on_the_pi_can_do_everything():
     assert PiHost(recorder()[0]).capabilities() == dict.fromkeys(CAPABILITIES, True)
 
 
+def test_pi_reads_the_model_and_supply_from_the_device_tree(tmp_path, monkeypatch):
+    model, supply = tmp_path / "model", tmp_path / "max_current"
+    model.write_bytes(b"Raspberry Pi 5 Model B Rev 1.0\0")
+    supply.write_bytes(b"\x00\x00\x13\x88")
+    monkeypatch.setattr(host_module, "MODEL_PATH", str(model))
+    monkeypatch.setattr(host_module, "SUPPLY_MAX_CURRENT_PATH", str(supply))
+    pi = PiHost(recorder()[0])
+    assert pi.pi_model() == "Raspberry Pi 5 Model B Rev 1.0"
+    assert pi.supply_max_current() == b"\x00\x00\x13\x88"
+
+
+def test_pi_without_a_device_tree(tmp_path, monkeypatch):
+    monkeypatch.setattr(host_module, "MODEL_PATH", str(tmp_path / "none"))
+    monkeypatch.setattr(host_module, "SUPPLY_MAX_CURRENT_PATH", str(tmp_path / "none"))
+    pi = PiHost(recorder()[0])
+    assert pi.pi_model() == "" and pi.supply_max_current() is None
+
+
 def test_pi_log_sources_are_its_units():
     assert PiHost(recorder()[0]).log_sources == PI_UNITS
     with pytest.raises(KeyError):
@@ -84,7 +103,7 @@ def test_pi_log_sources_are_its_units():
 
 @pytest.mark.parametrize("method", [
     "restart_qlc", "qlc_package_version", "usb_listing", "power_flags", "power_log",
-    "storage_log", "clock_status", "wifi_status", "wifi_scan",
+    "storage_log", "clock_status", "wifi_status", "wifi_scan", "usb_max_current",
 ])
 def test_generic_host_says_unavailable(method):
     result = getattr(Host(), method)()

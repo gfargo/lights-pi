@@ -12,7 +12,8 @@ WIFI2_PSK="${WIFI2_PSK:-}"
 
 PI_HOSTNAME="${PI_HOSTNAME:-lights}"
 QLC_PORT="${QLC_PORT:-9999}"
-PI_MODEL="${PI_MODEL:-}"  # Can be set to "3" or "4" to skip detection
+PI_MODEL="${PI_MODEL:-}"      # 3, 4 or 5; empty reads it from the Pi
+RTC_CHARGE="${RTC_CHARGE:-}"  # 1 charges a Pi 5's rechargeable clock battery
 
 # Installs lights-pi's QLC+ build (trixie's 4.14.1 wedges after 30 web
 # connections). Embedded in the SSH session below, so no extra login.
@@ -22,42 +23,38 @@ if [[ ! -f "$QLC_INSTALLER" ]]; then
   exit 1
 fi
 
+# Model detection and RTC charging, embedded in the SSH session the same way.
+PI_MODEL_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pi_model.sh"
+if [[ ! -f "$PI_MODEL_LIB" ]]; then
+  echo "Missing ${PI_MODEL_LIB}" >&2
+  exit 1
+fi
+
 if [[ -z "$PI_HOST" ]]; then
   echo "Set PI_HOST to the Pi's IP or hostname (e.g., 192.168.1.50)."
   exit 1
 fi
 
-# Detect or prompt for Pi model if not set
-if [[ -z "$PI_MODEL" ]]; then
-  echo ""
-  echo "=== Raspberry Pi Model Detection ==="
-  echo ""
-  echo "This script can optimize settings based on your Pi model."
-  echo ""
-  echo "  Pi 4: Uses 64-bit OS, standard configuration"
-  echo "  Pi 3: Uses 32-bit OS, applies performance optimizations"
-  echo ""
-  read -p "Which Raspberry Pi model are you using? [3/4] (default: 4): " PI_MODEL
-  PI_MODEL="${PI_MODEL:-4}"
-  
-  if [[ "$PI_MODEL" != "3" && "$PI_MODEL" != "4" ]]; then
-    echo "Invalid model. Please enter 3 or 4."
-    exit 1
-  fi
-  
-  echo ""
-  if [[ "$PI_MODEL" == "3" ]]; then
-    echo "✓ Pi 3 selected - will apply performance optimizations"
-  else
-    echo "✓ Pi 4 selected - using standard configuration"
-  fi
-  echo ""
-fi
-
 ssh "${PI_USER}@${PI_HOST}" "sudo bash -s" <<EOF
 set -euo pipefail
 
+$(cat "${PI_MODEL_LIB}")
+
+MODEL_NAME="\$(tr -d '\\0' < /proc/device-tree/model 2>/dev/null || true)"
+DETECTED_MODEL="\$(pi_generation "\${MODEL_NAME}")"
 PI_MODEL="${PI_MODEL}"
+PI_MODEL="\${PI_MODEL:-\${DETECTED_MODEL}}"
+RTC_CHARGE="${RTC_CHARGE}"
+
+echo "Hardware: \${MODEL_NAME:-unknown}"
+if [[ -n "\${DETECTED_MODEL}" && "\${PI_MODEL}" != "\${DETECTED_MODEL}" ]]; then
+  echo "  PI_MODEL=\${PI_MODEL} was given, but this looks like a Pi \${DETECTED_MODEL}; using \${PI_MODEL}."
+fi
+# Checked before anything changes: a Pi 5 is only supported on a 64-bit OS.
+if [[ "\${DETECTED_MODEL}" == "5" && "\$(dpkg --print-architecture)" != "arm64" ]]; then
+  echo "This Pi 5 runs a 32-bit OS. Re-flash it with Raspberry Pi OS Lite (64-bit)."
+  exit 1
+fi
 
 echo "[1/9] Hostname"
 hostnamectl set-hostname "${PI_HOSTNAME}"
@@ -327,9 +324,19 @@ RCLOCAL
     echo "    ✓ Set CPU governor to performance mode"
   fi
   
-  echo "  Pi 3 optimizations complete. Reboot recommended for all changes to take effect."
+  echo "  Pi 3 optimizations complete. Reboot to apply them: ./lightsctl.sh reboot"
 else
-  echo "  Pi 4 detected - using standard configuration (no special optimizations needed)"
+  echo "  Standard configuration (the optimizations are for the Pi 3 only)"
+fi
+
+if [[ "\${RTC_CHARGE}" == "1" ]]; then
+  if [[ "\${DETECTED_MODEL}" == "5" ]]; then
+    BOOT_CONFIG="/boot/firmware/config.txt"
+    [[ -f "\${BOOT_CONFIG}" ]] || BOOT_CONFIG="/boot/config.txt"
+    enable_rtc_charging "\${BOOT_CONFIG}"
+  else
+    echo "  RTC_CHARGE=1 ignored: only the Pi 5 has a clock battery socket."
+  fi
 fi
 
 echo "[9/9] Done"
@@ -340,16 +347,3 @@ EOF
 
 echo ""
 echo "Done. If you changed Wi-Fi settings, the Pi may switch networks when you move it."
-if [[ "$PI_MODEL" == "3" ]]; then
-  echo ""
-  echo "⚠️  Pi 3 optimizations applied. Reboot recommended:"
-  echo "   ./lightsctl.sh reboot"
-  echo ""
-  echo "Optimizations applied:"
-  echo "  • Reduced GPU memory to 16MB"
-  echo "  • Disabled Bluetooth"
-  echo "  • Disabled HDMI output"
-  echo "  • Increased swap to 512MB"
-  echo "  • Limited journal size to 500MB"
-  echo "  • Set CPU governor to performance mode"
-fi
