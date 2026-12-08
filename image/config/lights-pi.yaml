@@ -1,0 +1,25 @@
+# The lights-pi SD card image: Raspberry Pi OS (trixie, 64-bit) with what
+# `lightsctl.sh setup-full`, `control-install` and `mcp-install` put on a Pi.
+# Build it with image/build.sh; see image/README.md.
+
+device:
+  layer: rpi-generic64        # one image for the Pi 4 and the Pi 5
+  hostname: lights
+  user1: pi
+  # The account has no password: it can't be logged into until you add a key or
+  # a password in user-data on the boot partition. sudo without a password is
+  # what lightsctl.sh and deploy.sh expect, as on Raspberry Pi OS.
+  user1sudo: nopasswd
+  user1groups: adm,dialout,audio,users,plugdev,video,input,spi,i2c,gpio,render,netdev
+
+image:
+  layer: image-rpios
+  name: lights-pi
+  boot_part_size: 512M
+  root_part_size: 150%        # grows to fill the card on first boot
+
+deploy:
+  compression: none           # build.sh compresses with xz
+
+layer:
+  app: lights-pi
