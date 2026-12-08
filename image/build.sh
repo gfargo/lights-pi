@@ -110,6 +110,11 @@ image="$(find "$deploy" -maxdepth 1 -name '*.img' | head -1)"
 sbom="$(find "$deploy" -maxdepth 1 -name '*.sbom' | head -1)"
 [[ -n "$image" && -n "$sbom" ]] || { echo "No image or SBOM in $deploy" >&2; ls -l "$deploy" >&2; exit 1; }
 
+# One card boots a Pi 4 and a Pi 5: the Pi 4's kernel can't mount blocks over 4 KB.
+root_fs="$(find "$work/build" -name root.ext4 | head -1)"
+block="$(PATH="$PATH:/usr/sbin:/sbin" dumpe2fs -h "$root_fs" 2>/dev/null | awk '/^Block size:/ { print $3 }')"
+[[ "$block" == 4096 ]] || { echo "Root filesystem block size is '$block', not 4096" >&2; exit 1; }
+
 name="$(basename "$image" .img)-${version}-arm64"
 echo "Compressing ${name}.img.xz"
 xz -T0 -6 -c "$image" > "$out/$name.img.xz"

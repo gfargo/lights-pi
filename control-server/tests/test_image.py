@@ -53,3 +53,10 @@ def test_every_unit_in_the_image_is_checked():
 def test_the_units_run_as_the_image_account():
     config = (ROOT / "image/config/lights-pi.yaml").read_text()
     assert re.search(r"^\s*user1:\s*pi\s*$", config, re.MULTILINE)
+
+
+def test_one_card_boots_a_pi_4_and_a_pi_5():
+    """The Pi 5 layer would make the filesystem with 16 KB blocks."""
+    config = (ROOT / "image/config/lights-pi.yaml").read_text()
+    assert "rpi-linux-v8" in config
+    assert re.search(r'^\s*ext4_mkfs_args: "-F -b 4096"$', config, re.MULTILINE)

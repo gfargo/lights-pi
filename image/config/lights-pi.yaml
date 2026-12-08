@@ -3,7 +3,7 @@
 # Build it with image/build.sh; see image/README.md.
 
 device:
-  layer: rpi-generic64        # one image for the Pi 4 and the Pi 5
+  layer: rpi5                 # brings the Pi 5 kernel; kernel4 below adds the Pi 4's
   hostname: lights
   user1: pi
   # The account has no password: it can't be logged into until you add a key or
@@ -18,8 +18,13 @@ image:
   boot_part_size: 512M
   root_part_size: 150%        # grows to fill the card on first boot
 
+fs:
+  # The Pi 5 layer asks for 16 KB blocks, which a Pi 4's kernel can't mount.
+  ext4_mkfs_args: "-F -b 4096"
+
 deploy:
   compression: none           # build.sh compresses with xz
 
 layer:
+  kernel4: rpi-linux-v8       # one card for the Pi 4 and the Pi 5
   app: lights-pi
