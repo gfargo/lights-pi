@@ -109,8 +109,9 @@ def check_workspace(fixtures: list) -> list:
 class _Refs:
     """Name and id lookups for everything cues can point at."""
 
-    def __init__(self, functions, fixtures, palettes, effects, groups):
+    def __init__(self, functions, fixtures, palettes, effects, groups, timelines=None):
         self.functions = functions or []
+        self.timelines = [t for t in timelines or [] if isinstance(t, dict)]
         self.fixture_ids = {int(f["id"]) for f in fixtures or [] if _is_int(f.get("id"))}
         self.palettes = [p for p in palettes or [] if isinstance(p, dict)]
         self.effects = [e for e in effects or [] if isinstance(e, dict)]
@@ -148,6 +149,16 @@ class _Refs:
 
     def group(self, ref):
         return str(ref).strip().lower() in self.groups
+
+    def timeline(self, ref):
+        """The stored timeline *ref* (id or name) names, or None."""
+        if ref in (None, ""):
+            return None
+        ref_s, low = str(ref).strip(), str(ref).strip().lower()
+        for tl in self.timelines:
+            if str(tl.get("id")) == ref_s or str(tl.get("name", "")).lower() == low:
+                return tl
+        return None
 
 
 def _slug(name: str) -> str:
@@ -224,8 +235,9 @@ def check_cue_lists(store, refs: _Refs, audio_saved: dict | None = None) -> list
 
 
 def check_cue_stacks(store, refs: _Refs, patched: set | None = None) -> list:
-    """Cue stacks: each cue's look and effects must exist. *patched*: the
-    absolute channels some fixture uses (recorded looks outside it do nothing)."""
+    """Cue stacks: each cue's look (scene, palettes, recorded levels or a
+    timeline) and effects must exist. *patched*: the absolute channels some
+    fixture uses (recorded looks outside it do nothing)."""
     out = []
     stacks = store.get("stacks") if isinstance(store, dict) else None
     for st in stacks or []:
@@ -241,7 +253,17 @@ def check_cue_stacks(store, refs: _Refs, patched: set | None = None) -> list:
             numbers.append(str(num))
             where = f"Cue {num}" + (f" ({cue['label']})" if cue.get("label") else "")
             look = cue.get("look") if isinstance(cue.get("look"), dict) else {}
-            if "scene_id" in look:
+            if "cue_list" in look:
+                tl = refs.timeline(look.get("cue_list"))
+                if tl is None:
+                    out.append(_finding("fail", "Cue stacks", name,
+                                        f"{where}: timeline {look.get('cue_list')!r} doesn't exist, "
+                                        "so GO won't change the lights."))
+                elif not tl.get("cues"):
+                    out.append(_finding("warn", "Cue stacks", name,
+                                        f"{where}: timeline {tl.get('name')!r} has no cues, "
+                                        "so GO won't change the lights."))
+            elif "scene_id" in look:
                 if not refs.function(look.get("scene_id"), "Scene"):
                     out.append(_finding("fail", "Cue stacks", name,
                                         f"{where}: scene {look.get('scene_id')!r} doesn't exist, "
@@ -408,7 +430,8 @@ def scan(texts: dict, fixtures: list, functions: list, *, quarantined=None,
         groups = groups["groups"]
     groups = groups if isinstance(groups, dict) else {}
     refs = _Refs(functions, fixtures, get("palettes.json", "palettes", []),
-                 get("effects.json", "effects", []), groups)
+                 get("effects.json", "effects", []), groups,
+                 get("cue_lists.json", "cue_lists", []))
     patched = patched_channels(fixtures) if fixtures else None
 
     findings += check_cue_lists(stores.get("cue_lists.json") or {}, refs, audio_saved)

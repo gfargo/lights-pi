@@ -34,7 +34,8 @@ def test_clean_show_is_ok():
         "cue_stacks.json": {"stacks": [{"id": 1, "name": "Act 1", "cues": [
             {"number": 1, "look": {"scene_id": "0"}},
             {"number": 2, "look": {"palettes": ["3"]}, "effects_start": ["Front wave"], "effects_stop": "all"},
-            {"number": 3, "look": {"values": {"2": 255}}}]}]},
+            {"number": 3, "look": {"values": {"2": 255}}},
+            {"number": 4, "look": {"cue_list": "1"}}]}]},
         "palettes.json": {"palettes": [{"id": 3, "name": "Blue", "values": {"4": 255},
                                         "scope": {"groups": ["front"], "fixtures": [2]}}]},
         "effects.json": {"effects": [{"id": 1, "name": "Front wave", "groups": ["front"], "fixtures": []}]},
@@ -153,3 +154,30 @@ def test_audio_react_cues_on_missing_groups_warn():
     assert any("Cue 2" in w and "'back'" in w for w in warns)
     assert any("0:01" in w and "'x'" in w for w in warns)
     assert report["fails"] == 0 and len(warns) == 3
+
+
+def test_cue_stack_timeline_looks():
+    lists = {"cue_lists": [
+        {"id": 3, "name": "Bedroom", "cues": [
+            {"at_ms": 0, "action": "activate_scene", "parameters": {"scene": "warm"}}]},
+        {"id": 4, "name": "Empty", "cues": []}]}
+    report = _scan({
+        "cue_lists.json": lists,
+        "cue_stacks.json": {"stacks": [{"id": 1, "name": "Show", "cues": [
+            {"number": 1, "look": {"cue_list": "3"}},
+            {"number": 2, "look": {"cue_list": "bedroom"}},
+            {"number": 3, "look": {"cue_list": "4"}},
+            {"number": 4, "look": {"cue_list": "99"}},
+            {"number": 5, "look": {}}]}]},
+    })
+    fails, warns = _msgs(report, "fail"), _msgs(report, "warn")
+    assert not any("Cue 1" in m or "Cue 2" in m for m in fails + warns)
+    assert any("Cue 3" in m and "'Empty' has no cues" in m for m in warns)
+    assert any("Cue 4" in m and "timeline '99' doesn't exist" in m for m in fails)
+    assert any("Cue 5 has no look" in m for m in fails)
+
+
+def test_timeline_looks_without_timelines_store_fail():
+    report = _scan({"cue_stacks.json": {"stacks": [{"id": 1, "name": "Show", "cues": [
+        {"number": 1, "look": {"cue_list": "3"}}]}]}})
+    assert any("timeline '3' doesn't exist" in m for m in _msgs(report, "fail"))
