@@ -111,6 +111,24 @@ class TestSongVersion:
         again = _ok(client.get(f"/api/cue_stacks/{stack['id']}"))["cue_stack"]["cues"][0]["timeline"]
         assert again["audio_version"] != first["audio_version"]
 
+    def test_a_timeline_cue_says_whether_the_pi_holds_its_waveform(self, rig, monkeypatch, tmp_path):
+        """Show mode fetches only stored peaks, never a WAV decode."""
+        client, app_module, _ = rig
+        monkeypatch.setattr(app_module, "CUE_AUDIO_DIR", tmp_path)
+        monkeypatch.setattr(app_module, "_waveform_duration_cache", {})
+        stack, a, b, _c = _show(client, app_module)
+        data = app_module._load_cue_lists()
+        for cl in data["cue_lists"]:
+            if cl["id"] in (a["id"], b["id"]):
+                cl["audio_file"] = "song.mp3"
+        app_module._save_cue_lists(data)
+        app_module._waveform_sidecar_path(a["id"]).write_text(json.dumps({
+            "audio_file": "song.mp3", "resolution_ms": 50, "audio_duration_ms": 100,
+            "peaks": [[0.5, 0.2], [0.4, 0.1]]}))
+
+        cues = _ok(client.get(f"/api/cue_stacks/{stack['id']}"))["cue_stack"]["cues"]
+        assert [c["timeline"]["waveform"] for c in cues] == [True, False, False]
+
 
 class TestCreate:
     def test_timelines_are_stored_by_id_and_labelled(self, rig):

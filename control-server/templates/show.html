@@ -36,6 +36,8 @@
             --signal-red-text-dim: rgba(255, 214, 214, 0.5);
             --mark:     #facc15;           /* rehearsal notes, as on the timeline */
             --mark-faint: rgba(250, 204, 21, 0.12);
+            --wave-dim: rgba(207, 205, 198, 0.16);  /* the song still to play, under the bar */
+            --wave-cue: rgba(207, 205, 198, 0.34);  /* a timeline cue on the waveform */
             --signal-green-text: var(--signal-green-text);      /* text on --signal-green-deep */
             --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
             --font-mono: "Geist Mono", ui-monospace, "SF Mono", monospace;
@@ -175,6 +177,12 @@
         .fade { margin-top: 18px; }
         .fade-track { height: 8px; background: var(--ink-3); }
         .fade-fill { height: 100%; width: 0; background: var(--amber-tungsten); }
+        /* The running timeline's song under the bar: played part in the
+           accent, the rest dim. Drawn once per song and width; playing only
+           widens the lit layer's clip, like the fill above it. */
+        .wave { position: relative; height: 28px; margin-top: 4px; }
+        .wave canvas { position: absolute; left: 0; top: 0; height: 100%; display: block; }
+        .wave-lit { position: absolute; inset: 0; width: 0; overflow: hidden; opacity: 0.6; }
         .fade-label { margin-top: 8px; font-size: 1rem; color: var(--text-60); font-family: var(--font-mono); min-height: 1.4em; }
 
         .controls { display: grid; grid-template-rows: 1fr auto; gap: 12px; min-height: 0; }
@@ -279,6 +287,7 @@
             .banner { padding: 10px 14px; font-size: 1.0625rem; }
             .mark-here { display: none; }
             .fade-row { margin-top: 6px; }
+            .wave { height: 18px; }
         }
     </style>
 </head>
@@ -310,6 +319,10 @@
                 <div id="nowBody"></div>
                 <div class="fade">
                     <div class="fade-track"><div class="fade-fill" id="fadeFill"></div><div class="mark-ticks" id="markTicks" aria-hidden="true"></div></div>
+                    <div class="wave" id="wave" hidden aria-hidden="true" title="The song: played part lit, ticks are the timeline's cues">
+                        <canvas id="waveDim"></canvas>
+                        <div class="wave-lit" id="waveLitClip"><canvas id="waveLit"></canvas></div>
+                    </div>
                     <div class="fade-row">
                         <div class="fade-label" id="fadeLabel"></div>
                         <button class="note-btn" id="noteBtn" hidden aria-keyshortcuts="M"
@@ -346,6 +359,7 @@
 <script src="/static/js/show_upcoming.js"></script>
 <script src="/static/js/music_sync.js"></script>
 <script src="/static/js/rehearsal_marks.js"></script>
+<script src="/static/js/show_waveform.js"></script>
 <script>
 (() => {
     const SU = window.ShowUpcoming;
@@ -534,6 +548,7 @@
                       audio: cl.audio || null };
         if (listSig() !== before) render();
         renderMarks();
+        renderWave();
     }
 
     const listSig = () => listState ? JSON.stringify([listState.runtime.running, listState.runtime.paused,
@@ -632,7 +647,7 @@
         const tick = () => {
             const ms = listElapsed();
             const dur = ls.duration_ms || (ls.cues.length ? ls.cues[ls.cues.length - 1].at_ms : 0);
-            $('fadeFill').style.width = dur ? Math.min(100, ms / dur * 100) + '%' : '0%';
+            setProgress(dur ? Math.min(100, ms / dur * 100) : 0);
             const nxt = ls.runtime.running ? ls.cues[listIndex(ms) + 1] : null;
             const status = !ls.runtime.running ? 'Stopped' : ls.runtime.paused ? 'Paused' : (nxt ? `next in ${clock(nxt.at_ms - ms)}` : 'Last cue');
             $('fadeLabel').textContent = `${clock(ms)} / ${clock(dur)} · ${status}${ls.runtime.external ? ' · following OSC time' : ''}`;
@@ -941,6 +956,124 @@
     $('musicChip').addEventListener('click', () => { if (music.on && music.blocked) musicKick(); });
     setInterval(musicSync, 100);
 
+    // ── The song's waveform under the bar (show_waveform.js) ──
+    // Peaks come from /api/cue_lists/<id>/waveform once per song version,
+    // only for timelines whose peaks the Pi has stored (never its WAV
+    // decode), one at a time with a pause between, the running one first.
+    // Nothing here runs on the poll: drawing happens on a new song, a new
+    // width or new cues, and playing only moves the lit layer's clip.
+    const SW = window.ShowWaveform;
+    const waves = new Map();         // SW.key → { state: 'queued'|'loading'|'ready'|'none'|'failed', levels, resolutionMs }
+    let waveChain = Promise.resolve();
+    let waveDrawn = '';
+
+    // {id, version, offsetMs, durationMs, cues} for the running timeline's song, else null.
+    function waveSource() {
+        if (isList()) {
+            const ls = listState, a = ls && ls.audio;
+            if (!a || !a.waveform_on_pi) return null;
+            const dur = ls.duration_ms || (ls.cues.length ? ls.cues[ls.cues.length - 1].at_ms : 0);
+            return { id: chosen.id, version: a.version || '', offsetMs: a.offset_ms || 0, durationMs: dur, cues: ls.cues };
+        }
+        const t = curTimeline();
+        if (!t || !tlRun || String(tlRun.id) !== String(t.cue_list_id) || !tlRun.audio || !tlRun.audio.waveform_on_pi) return null;
+        return { id: t.cue_list_id, version: tlRun.audio.version || '', offsetMs: tlRun.audio.offset_ms || 0,
+                 durationMs: t.duration_ms, cues: tlRun.cues || [] };
+    }
+
+    // [{id, version}] for every stored waveform in the show, the running one first.
+    function wavesWanted() {
+        const out = [];
+        const seen = new Set();
+        const add = (id, version) => {
+            const k = SW.key(id, version);
+            if (!seen.has(k)) { seen.add(k); out.push({ id, version: version || '' }); }
+        };
+        const src = waveSource();
+        if (src) add(src.id, src.version);
+        if (isList() || !chosen) return out;
+        const cues = chosen.cues || [];
+        const cur = state && state.current && activeHere() ? cues.findIndex(c => c.id === state.current.id) : -1;
+        const order = cur > 0 ? cues.slice(cur).concat(cues.slice(0, cur)) : cues;
+        for (const c of order) if (c.timeline && c.timeline.waveform) add(c.timeline.id, c.timeline.audio_version);
+        return out;
+    }
+
+    function wavesPrefetch() {
+        const wanted = wavesWanted();
+        const keys = new Set(wanted.map(w => SW.key(w.id, w.version)));
+        // A replaced song, or another show; not while the stack's cues are still loading.
+        const known = isList() ? !!listState : !!(chosen && chosen.cues && chosen.cues.length);
+        if (known) for (const k of waves.keys()) if (!keys.has(k)) waves.delete(k);
+        for (const w of wanted) {
+            const k = SW.key(w.id, w.version);
+            if (waves.has(k)) continue;
+            const entry = { state: 'queued' };
+            waves.set(k, entry);
+            waveChain = waveChain.then(() => waveDownload(k, w.id, entry))
+                .then(() => new Promise(r => setTimeout(r, 300)));     // let polls and presses through
+        }
+    }
+
+    async function waveDownload(k, id, entry) {
+        if (waves.get(k) !== entry) return;
+        entry.state = 'loading';
+        try {
+            const r = await api(`/api/cue_lists/${encodeURIComponent(id)}/waveform`, {}, 15000);
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            const peaks = r.body.peaks || [];
+            entry.levels = SW.levels(peaks);
+            entry.resolutionMs = r.body.resolution_ms;
+            entry.state = peaks.length ? 'ready' : 'none';
+        } catch {
+            entry.state = 'failed';
+            setTimeout(() => { if (waves.get(k) === entry) waves.delete(k); }, 60000);   // tried again after a minute
+        }
+        if (waves.get(k) === entry) renderWave();
+    }
+
+    function renderWave() {
+        const box = $('wave');
+        const src = waveSource();
+        const entry = src && waves.get(SW.key(src.id, src.version));
+        if (src && !entry) wavesPrefetch();
+        if (!entry || entry.state !== 'ready' || !(src.durationMs > 0)) {
+            if (!box.hidden) { box.hidden = true; waveDrawn = ''; }
+            return;
+        }
+        box.hidden = false;
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const cssW = box.clientWidth, cssH = box.clientHeight;
+        const w = Math.round(cssW * dpr), h = Math.round(cssH * dpr);
+        const cueAts = src.cues.map(c => c.at_ms);
+        const sigNow = JSON.stringify([src.id, src.version, src.offsetMs, src.durationMs, w, h, cueAts]);
+        $('waveLitClip').style.width = progressPct + '%';
+        if (sigNow === waveDrawn || !w || !h) return;
+        waveDrawn = sigNow;
+        const cols = SW.columns(entry.levels, { resolutionMs: entry.resolutionMs, offsetMs: src.offsetMs, durationMs: src.durationMs, width: w });
+        const ticks = SW.cueXs(src.cues, src.durationMs, w);
+        const css = getComputedStyle(document.documentElement);
+        const draw = (canvas, colour) => {
+            canvas.width = w; canvas.height = h;
+            canvas.style.width = cssW + 'px';
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, w, h);
+            ctx.fillStyle = colour;
+            const mid = h / 2;
+            for (let x = 0; x < w; x++) {
+                if (cols[x] <= 0) continue;            // before the song starts, or after it ends
+                const half = Math.max(0.5 * dpr, cols[x] * mid);
+                ctx.fillRect(x, mid - half, 1, half * 2);
+            }
+            ctx.fillStyle = css.getPropertyValue('--wave-cue').trim();
+            for (const x of ticks) ctx.fillRect(x, 0, Math.max(1, Math.round(dpr)), h);
+        };
+        draw($('waveDim'), css.getPropertyValue('--wave-dim').trim());
+        draw($('waveLit'), css.getPropertyValue('--amber-tungsten').trim());
+    }
+    if ('ResizeObserver' in window) new ResizeObserver(() => renderWave()).observe(document.querySelector('.fade'));
+    else window.addEventListener('resize', () => renderWave());
+
     // ── State ──
     const sig = (s) => JSON.stringify([s.active, s.stack && s.stack.id, s.current && s.current.id,
         s.current && s.current.label, s.current && s.current.note, s.next && s.next.id, s.next && s.next.label,
@@ -1028,7 +1161,8 @@
         $('picker').hidden = true;
         $('main').hidden = false;
         $('changeBtn').hidden = false;
-        if (isList()) { renderList(); return; }
+        wavesPrefetch();
+        if (isList()) { renderList(); renderWave(); return; }
         const here = activeHere();
         const name = (here && state.stack.name) || chosen.name || '…';
         $('title').innerHTML = `<b>${esc(name)}</b>`;
@@ -1053,6 +1187,7 @@
         $('goHint').textContent = next ? `cue ${next.number_text}` : '';
         if (here && !chosen.cues) refreshCues();
         renderFade();
+        renderWave();
         renderControls();
         renderBanners();
     }
@@ -1064,6 +1199,15 @@
             const r = await api(`/api/cue_stacks/${encodeURIComponent(id)}`);
             if (r.ok && chosen && chosen.id === id) { chosen.cues = r.body.cue_stack.cues; chosen.name = r.body.cue_stack.name; render(); }
         } catch { if (chosen && chosen.id === id) chosen.cues = null; }
+    }
+
+    // The bar's fill, and the waveform's lit part with it (percent).
+    let progressPct = 0;
+    function setProgress(pct) {
+        progressPct = pct;
+        const w = pct + '%';
+        $('fadeFill').style.width = w;
+        if (!$('wave').hidden) $('waveLitClip').style.width = w;
     }
 
     function renderFade() {
@@ -1078,7 +1222,7 @@
                 if (!t) return;
                 const ms = tlElapsed(t);
                 const dur = t.duration_ms;
-                fill.style.width = dur ? Math.min(100, ms / dur * 100) + '%' : '0%';
+                setProgress(dur ? Math.min(100, ms / dur * 100) : 0);
                 const cues = tlRun && tlRun.cues;
                 const idx = cues ? SU.listIndexAt(cues, ms) : -1;
                 const nxt = cues && t.running ? cues[idx + 1] : null;
