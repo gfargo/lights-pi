@@ -87,7 +87,7 @@
         .chip.ok .dot { background: var(--signal-green); }
         .chip.bad { color: var(--signal-red); border-color: var(--signal-red); }
         .chip.bad .dot { background: var(--signal-red); }
-        /* Music in this browser: off on every load; opt in per device. */
+        /* Music in this browser: opt in per device, remembered there for a day. */
         .chip.music { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; min-height: 32px; }
         .chip.music input { width: 16px; height: 16px; margin: 0; accent-color: var(--amber-tungsten); }
         .chip.music.on { color: var(--text); border-color: var(--amber-tungsten); }
@@ -301,7 +301,7 @@
 <div class="show">
     <div class="bar">
         <div class="bar-title" id="title">Show mode</div>
-        <label class="chip music" id="musicChip" title="Play each timeline's song in this browser, in step with the lights. Off unless you tick it here, in case the music comes from another device.">
+        <label class="chip music" id="musicChip" title="Play each timeline's song in this browser, in step with the lights. Off unless you tick it here, in case the music comes from another device. This browser remembers it, and keeps the songs it downloads, for 24 hours or until you untick it.">
             <input type="checkbox" id="musicToggle" aria-describedby="musicChip"> <span id="musicText">♪ Music</span></label>
         <span class="chip wake" id="wakeChip" title="">Screen</span>
         <span class="chip" id="connChip"><span class="dot"></span><span id="connText">Connecting…</span></span>
@@ -708,7 +708,8 @@
 
 
     // ── Music in this browser (opt-in) ──
-    // Off on every load: the song may be running through another device.
+    // Off until ticked here, since the song may be running through another
+    // device. A tick is remembered in this browser for a day (musicRemember).
     // Ticked, the song attached to whichever timeline is running (a stack
     // cue's or the picked cue list) plays here, following the lights' clock
     // with MusicSync (play, pause, a seek on a jump; always at normal speed,
@@ -734,6 +735,63 @@
     const songs = new Map();        // songKey → { id, version, url, state: 'queued'|'loading'|'ready'|'failed' }
     let songChain = Promise.resolve();
     const songKey = (id, version) => `${id}|${version || ''}`;
+    const DAY_MS = 24 * 3600 * 1000;
+
+    /* The Music tick, remembered in this browser for a day from when it was
+       ticked, so a reload doesn't turn the music off mid-show. */
+    const MUSIC_KEY = 'lights.showMusic';
+    const musicRemember = {
+        get() { try { return +localStorage.getItem(MUSIC_KEY) > Date.now(); } catch { return false; } },
+        set(on) { try { on ? localStorage.setItem(MUSIC_KEY, String(Date.now() + DAY_MS)) : localStorage.removeItem(MUSIC_KEY); } catch { /* private mode */ } },
+    };
+
+    /* Downloaded songs, kept in this browser's IndexedDB (the Cache API
+       needs HTTPS, and the Pi is plain HTTP) by songKey, so a reload plays
+       them without downloading them again. Each is kept for a day; all of
+       them go when Music is unticked. Any failure here just means the song
+       is downloaded as before. */
+    const songStore = (() => {
+        let opened = null;
+        function db() {
+            if (!opened) {
+                opened = new Promise((resolve, reject) => {
+                    if (!window.indexedDB) { reject(new Error('no IndexedDB')); return; }
+                    const r = indexedDB.open('lights-show-songs', 1);
+                    r.onupgradeneeded = () => r.result.createObjectStore('songs');
+                    r.onsuccess = () => resolve(r.result);
+                    r.onerror = () => reject(r.error);
+                });
+                opened.catch(() => { opened = null; });
+            }
+            return opened;
+        }
+        async function run(mode, fn) {
+            const d = await db();
+            return new Promise((resolve, reject) => {
+                const t = d.transaction('songs', mode);
+                const req = fn(t.objectStore('songs'));
+                t.oncomplete = () => resolve(req && req.result);
+                t.onerror = t.onabort = () => reject(t.error);
+            });
+        }
+        const fresh = (v) => v && v.blob instanceof Blob && Date.now() - v.saved < DAY_MS;
+        return {
+            async get(k) { const v = await run('readonly', s => s.get(k)); return fresh(v) ? v.blob : null; },
+            put(k, blob) { return run('readwrite', s => s.put({ blob, saved: Date.now() }, k)); },
+            clear() { return run('readwrite', s => s.clear()); },
+            prune() {
+                return run('readwrite', (s) => {
+                    const c = s.openCursor();
+                    c.onsuccess = () => {
+                        const cur = c.result;
+                        if (!cur) return;
+                        if (!fresh(cur.value)) cur.delete();
+                        cur.continue();
+                    };
+                });
+            },
+        };
+    })();
 
     // [{id, version}] for the show's songs, the one running now first.
     function songsWanted() {
@@ -778,13 +836,19 @@
         entry.state = 'loading';
         const started = performance.now();
         try {
-            const r = await fetch(musicPiUrl(entry.id, entry.version), { cache: 'no-store' });
-            if (!r.ok) throw new Error(`HTTP ${r.status}`);
-            const blob = await r.blob();
+            let blob = null;
+            try { blob = await songStore.get(k); } catch { /* not kept: download it */ }
+            const kept = !!blob;
+            if (!blob) {
+                const r = await fetch(musicPiUrl(entry.id, entry.version), { cache: 'no-store' });
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                blob = await r.blob();
+                if (music.on) songStore.put(k, blob).catch(e => musicLog('not kept', { song: entry.id, error: e && e.message }));
+            }
             if (songs.get(k) !== entry) return;
             entry.url = URL.createObjectURL(blob);
             entry.state = 'ready';
-            musicLog('downloaded', { song: entry.id, mb: +(blob.size / 1e6).toFixed(1), s: +((performance.now() - started) / 1000).toFixed(1) });
+            musicLog(kept ? 'kept from before' : 'downloaded', { song: entry.id, mb: +(blob.size / 1e6).toFixed(1), s: +((performance.now() - started) / 1000).toFixed(1) });
         } catch (e) {
             entry.state = 'failed';
             musicLog('download failed', { song: entry.id, error: e && e.message });
@@ -957,17 +1021,18 @@
         }
     }
 
-    $('musicToggle').checked = false;      // never remembered: opt in each time
-    $('musicToggle').onchange = (e) => {
-        music.on = e.target.checked;
-        musicLog(music.on ? 'music on' : 'music off');
-        if (music.on) { songsPrefetch(); musicKick(); }
-        else { music.blocked = false; musicStop(); }
+    function musicSet(on, remembered = false) {
+        music.on = on;
+        $('musicToggle').checked = on;
+        musicLog(on ? 'music on' : 'music off', remembered ? { remembered } : undefined);
+        if (!remembered) musicRemember.set(on);
+        if (on) { songsPrefetch(); musicKick(); }
+        else { music.blocked = false; musicStop(); songStore.clear().catch(() => {}); }
         musicLabel();
         wavesPrefetch();          // every song's waveform, the running one first
         renderWave();
-        e.target.blur();
-    };
+    }
+    $('musicToggle').onchange = (e) => { musicSet(e.target.checked); e.target.blur(); };
     $('musicChip').addEventListener('click', () => { if (music.on && music.blocked) musicKick(); });
     setInterval(musicSync, 100);
 
@@ -1562,6 +1627,10 @@
 
     // Pinch and double-tap zoom stay off on iOS, which ignores user-scalable=no.
     document.addEventListener('gesturestart', (e) => e.preventDefault());
+
+    // Music ticked here in the last day stays on; otherwise no songs are kept.
+    if (musicRemember.get()) { songStore.prune().catch(() => {}); musicSet(true, true); }
+    else { $('musicToggle').checked = false; songStore.clear().catch(() => {}); }
 
     checkOutput();
     poll();
