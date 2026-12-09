@@ -180,9 +180,15 @@
         /* The running timeline's song under the bar: played part in the
            accent, the rest dim. Drawn once per song and width; playing only
            widens the lit layer's clip, like the fill above it. */
-        .wave { position: relative; height: 28px; margin-top: 4px; }
+        /* The song stands on the bar, with room above it for the next cue's flag. */
+        .wave { position: relative; height: 30px; margin-top: 20px; }
         .wave canvas { position: absolute; left: 0; top: 0; height: 100%; display: block; }
-        .wave-lit { position: absolute; inset: 0; width: 0; overflow: hidden; opacity: 0.6; }
+        .wave-lit { position: absolute; inset: 0; width: 0; overflow: hidden; opacity: 0.45; }
+        .wave-next { position: absolute; top: -18px; bottom: 0; width: 2px; margin-left: -1px; background: var(--amber-tungsten); }
+        .wave-next[hidden] { display: none; }
+        .wave-next span { position: absolute; top: -2px; left: 7px; font-size: 0.875rem; font-weight: 500; line-height: 1;
+                          color: var(--amber-tungsten); white-space: nowrap; font-variant-numeric: tabular-nums; }
+        .wave-next.flip span { left: auto; right: 7px; }
         .fade-label { margin-top: 8px; font-size: 1rem; color: var(--text-60); font-family: var(--font-mono); min-height: 1.4em; }
 
         .controls { display: grid; grid-template-rows: 1fr auto; gap: 12px; min-height: 0; }
@@ -287,7 +293,7 @@
             .banner { padding: 10px 14px; font-size: 1.0625rem; }
             .mark-here { display: none; }
             .fade-row { margin-top: 6px; }
-            .wave { height: 18px; }
+            .wave { height: 18px; margin-top: 18px; }
         }
     </style>
 </head>
@@ -318,11 +324,12 @@
                 <div class="cue-kicker"><span>Now</span><span id="nowPos"></span></div>
                 <div id="nowBody"></div>
                 <div class="fade">
-                    <div class="fade-track"><div class="fade-fill" id="fadeFill"></div><div class="mark-ticks" id="markTicks" aria-hidden="true"></div></div>
-                    <div class="wave" id="wave" hidden aria-hidden="true" title="The song: played part lit, ticks are the timeline's cues">
+                    <div class="wave" id="wave" hidden aria-hidden="true" title="The song: played part lit, ticks are the timeline's cues, the flag is the next one">
                         <canvas id="waveDim"></canvas>
                         <div class="wave-lit" id="waveLitClip"><canvas id="waveLit"></canvas></div>
+                        <div class="wave-next" id="waveNext" hidden><span id="waveNextText"></span></div>
                     </div>
+                    <div class="fade-track"><div class="fade-fill" id="fadeFill"></div><div class="mark-ticks" id="markTicks" aria-hidden="true"></div></div>
                     <div class="fade-row">
                         <div class="fade-label" id="fadeLabel"></div>
                         <button class="note-btn" id="noteBtn" hidden aria-keyshortcuts="M"
@@ -657,6 +664,7 @@
             const status = !ls.runtime.running ? 'Stopped' : ls.runtime.paused ? 'Paused' : (nxt ? `next in ${clock(nxt.at_ms - ms)}` : 'Last cue');
             $('fadeLabel').textContent = `${clock(ms)} / ${clock(dur)} · ${status}${ls.runtime.external ? ' · following OSC time' : ''}`;
             setCountdown(nxt ? SU.countdown(nxt.at_ms - ms) : '');
+            setWaveNext(nxt ? nxt.at_ms : null, dur, nxt ? `next ${SU.countdown(nxt.at_ms - ms)}` : '');
             renderMarkHere(ms);
             if (listSig() !== lastListTick) { lastListTick = listSig(); renderList(); return; }
             if (ls.runtime.running && !ls.runtime.paused) raf = requestAnimationFrame(tick);
@@ -976,6 +984,10 @@
     const waves = new Map();         // SW.key → { state: 'queued'|'loading'|'ready'|'none'|'failed', levels, resolutionMs }
     let waveChain = Promise.resolve();
     let waveDrawn = '';
+    let waveNextPos = '';                // the next cue's flag as placed (see setWaveNext)
+    let waveNextArgs = [null, 0, ''];    // its last call, for when the waveform appears while paused
+    let waveNextLabel = { len: -1, px: 0 };  // the flag label's measured width
+    let waveBoxW = 0;                    // the waveform's width in CSS px, as last drawn
     let waveSetting = document.body.dataset.waveform !== 'off';
     const waveOn = () => music.on && waveSetting;
 
@@ -1054,9 +1066,10 @@
             if (!box.hidden) { box.hidden = true; waveDrawn = ''; }
             return;
         }
-        box.hidden = false;
+        if (box.hidden) { box.hidden = false; setWaveNext(...waveNextArgs); }
         const dpr = Math.min(2, window.devicePixelRatio || 1);
         const cssW = box.clientWidth, cssH = box.clientHeight;
+        if (cssW !== waveBoxW) { waveBoxW = cssW; waveNextPos = ''; setWaveNext(...waveNextArgs); }
         const w = Math.round(cssW * dpr), h = Math.round(cssH * dpr);
         const cueAts = src.cues.map(c => c.at_ms);
         const sigNow = JSON.stringify([src.id, src.version, src.offsetMs, src.durationMs, w, h, cueAts]);
@@ -1072,11 +1085,10 @@
             const ctx = canvas.getContext('2d');
             ctx.clearRect(0, 0, w, h);
             ctx.fillStyle = colour;
-            const mid = h / 2;
             for (let x = 0; x < w; x++) {
                 if (cols[x] <= 0) continue;            // before the song starts, or after it ends
-                const half = Math.max(0.5 * dpr, cols[x] * mid);
-                ctx.fillRect(x, mid - half, 1, half * 2);
+                const up = Math.max(0.5 * dpr, cols[x] * h);
+                ctx.fillRect(x, h - up, 1, up);
             }
             ctx.fillStyle = css.getPropertyValue('--wave-cue').trim();
             for (const x of ticks) ctx.fillRect(x, 0, Math.max(1, Math.round(dpr)), h);
@@ -1223,6 +1235,28 @@
         if (!$('wave').hidden) $('waveLitClip').style.width = w;
     }
 
+    // The next cue's flag on the waveform: where it falls in the song, and its
+    // countdown. Plain DOM over the canvases, so the countdown never redraws them.
+    function setWaveNext(atMs, durationMs, text) {
+        waveNextArgs = [atMs, durationMs, text];
+        const el = $('waveNext'), t = $('waveNextText');
+        const f = !$('wave').hidden && atMs != null && SW.flag(atMs, durationMs);
+        if (!f) { if (!el.hidden) { el.hidden = true; waveNextPos = ''; } return; }
+        if (t.textContent !== text) t.textContent = text;
+        if (el.hidden) el.hidden = false;
+        // The label's width only changes with its length (tabular figures);
+        // measure it then, not every frame. waveBoxW comes from renderWave.
+        if (text.length !== waveNextLabel.len) waveNextLabel = { len: text.length, px: t.offsetWidth };
+        const { flip } = SW.flag(atMs, durationMs, { widthPx: waveBoxW, labelPx: waveNextLabel.px });
+        const pos = f.pct.toFixed(2) + (flip ? 'f' : '');
+        if (pos !== waveNextPos) {
+            waveNextPos = pos;
+            el.style.left = f.pct + '%';
+            el.classList.toggle('flip', flip);
+        }
+    }
+
+
     function renderFade() {
         cancelAnimationFrame(raf);
         const fill = $('fadeFill'), label = $('fadeLabel');
@@ -1249,6 +1283,7 @@
                 if (now && now.textContent !== nowText) now.textContent = nowText;
                 if (cues && t.running && idx !== tlLastIdx) { render(); return; }   // a timeline cue fired: new rows
                 setCountdown(nxt ? SU.countdown(nxt.at_ms - ms) : '');
+                setWaveNext(nxt && !t.ended ? nxt.at_ms : null, dur, nxt ? `next ${SU.countdown(nxt.at_ms - ms)}` : '');
                 if (t.running && !t.paused) raf = requestAnimationFrame(tick);
             };
             tick();

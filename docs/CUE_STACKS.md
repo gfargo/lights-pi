@@ -79,9 +79,11 @@ cue stack** does), without the timing, effects or song.
   and wait for "all songs here". `showMusicLog()` in the browser console
   lists song changes, downloads, seeks and stalls.
 - While ♪ Music is ticked, Show mode draws the running timeline's song as a
-  dim waveform under the progress bar, the played part in the accent
-  colour, with a thin tick at each of the timeline's cues, so you can see
-  where the loud and quiet passages fall against the next cue. It starts at
+  dim waveform standing on the progress bar, the played part in the accent
+  colour, with a thin tick at each of the timeline's cues. The next cue gets
+  an accent flag with its countdown ("next in 0:48") where it falls in the
+  song, so you can see where the loud and quiet passages fall against it.
+  It starts at
   the song's "starts at" time and shows for any timeline whose waveform the
   Pi holds. Each song's waveform is fetched once when Music is ticked, never
   on the poll. Turn it off for every Show mode screen under **Settings →
