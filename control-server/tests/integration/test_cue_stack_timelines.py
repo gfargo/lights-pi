@@ -115,7 +115,7 @@ class TestSongVersion:
         """Show mode fetches only stored peaks, never a WAV decode."""
         client, app_module, _ = rig
         monkeypatch.setattr(app_module, "CUE_AUDIO_DIR", tmp_path)
-        monkeypatch.setattr(app_module, "_waveform_duration_cache", {})
+        monkeypatch.setattr(app_module, "_waveform_meta_cache", {})
         stack, a, b, _c = _show(client, app_module)
         data = app_module._load_cue_lists()
         for cl in data["cue_lists"]:
