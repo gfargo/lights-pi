@@ -4069,6 +4069,7 @@
     <script src="/static/js/timeline_lanes.js"></script>
     <script src="/static/js/music_sync.js"></script>
     <script src="/static/js/undo_history.js"></script>
+    <script src="/static/js/song_shift.js"></script>
     <script src="/static/js/swatch_picker.js"></script>
     <script src="/static/js/console_view.js"></script>
     <script src="/static/js/stage_names.js"></script>
@@ -11119,6 +11120,12 @@
         async function tlSaveOffset(ms) {
             const ed = tl, before = tlOffset();
             if (ms === before) { document.getElementById('tlOffset').value = tlFormat(ms); return; }
+            // The cues were placed against the song: offer to move them with it
+            // (static/js/song_shift.js). Asked before anything is saved.
+            const wasDirty = ed.dirty;
+            const move = ed.cues.length > 0 && confirm(SongShift.question({
+                deltaMs: ms - before, startsAt: tlFormat(ms), count: ed.cues.length,
+                clamped: SongShift.shift(ed.cues, ms - before).clamped, unsaved: wasDirty }));
             try {
                 const r = await fetch(`/api/cue_lists/${ed.id}`, { method: 'PATCH',
                     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ audio_offset_ms: ms }) });
@@ -11132,9 +11139,21 @@
                 if (tl.suggest) { tl.suggest = null; tlRender(); }         // they were placed for the old start
                 if (rp.open) rigPreviewRefresh(true);
                 tlMusicSync();
-                tlSetStatus(tl.audioOffset
-                    ? `The song now starts at ${tlFormat(tl.audioOffset)}. Cues before it run with no music. Saved on the Pi; the cues haven't moved.`
-                    : 'The song now starts at 0:00, with the first cue. Saved on the Pi.');
+                const song = tl.audioOffset
+                    ? `The song now starts at ${tlFormat(tl.audioOffset)}. Cues before it run with no music.`
+                    : 'The song now starts at 0:00, with the first cue.';
+                if (!move) { tlSetStatus(`${song} Saved on the Pi; the cues haven't moved.`); return; }
+                // By what the Pi kept, in case it rounded the new start.
+                const delta = tl.audioOffset - before;
+                const shifted = SongShift.shift(tl.cues, delta);
+                tl.cues = shifted.cues;
+                tlChanged('move-with-song');
+                tlRenderInspector();
+                const moved = `The cues moved ${SongShift.amount(delta)} ${delta > 0 ? 'later' : 'earlier'} with it`
+                    + (shifted.clamped ? ` (${shifted.clamped} went to 0:00)` : '') + '.';
+                if (wasDirty) { tlSetStatus(`${song} ${moved} Save to keep them; the song's start is already saved.`); return; }
+                if (!(await saveTimeline())) return;                       // its error is showing
+                if (tl === ed && !ed.dirty) tlSetStatus(`${song} ${moved} Saved on the Pi. ⌘/Ctrl Z puts the cues back.`);
             } catch (e) {
                 if (tl !== ed) return;
                 document.getElementById('tlOffset').value = tlFormat(before);
