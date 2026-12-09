@@ -334,6 +334,12 @@ Long-form guides also live on the [wiki](https://github.com/gfargo/lights-pi/wik
 The [releases page](https://github.com/gfargo/lights-pi/releases) has every
 release with full notes.
 
+**v2.44.0: Show mode after a full rehearsal.** Show mode downloads every song
+before it plays, so a busy Pi or a Wi-Fi drop can't stall the music. While
+♪ Music is ticked, the running song's waveform shows under the progress bar
+with a tick at each cue; turn it off under Settings → Show mode. Stacks of long
+songs load fast on a Pi 3, and extensions can set the accent colour.
+
 **v2.43.0: Flash buttons, fixture profiles and the Pi 5.** Hold a group at
 full while a button is down and let go back to the look underneath, from the
 UI, OSC or MCP. Create and edit fixture profiles in the browser with a live
