@@ -12863,9 +12863,11 @@ def _serialize_cue_stack(stack: dict) -> dict:
 
 def _cue_timeline_summary(cue: dict) -> dict:
     """For a cue that runs a timeline: {"timeline": {id, name, duration_ms,
-    cue_count, song, audio_version}} (null when the timeline is gone), else
-    nothing. audio_version is set when the Pi holds the song file (Show mode
-    downloads it ahead), None otherwise."""
+    cue_count, song, audio_version, waveform}} (null when the timeline is
+    gone), else nothing. audio_version is set when the Pi holds the song file
+    (Show mode downloads it ahead), None otherwise. waveform says the Pi
+    holds the song's peaks, so Show mode can fetch them without the WAV
+    decode /waveform falls back to; it reuses the song length's cache."""
     ref = cue_stack.timeline_ref(cue)
     if ref is None:
         return {}
@@ -12874,7 +12876,8 @@ def _cue_timeline_summary(cue: dict) -> dict:
         return {"timeline": None}
     return {"timeline": {"id": cl["id"], "name": cl["name"], "duration_ms": _cue_list_length_ms(cl),
                          "cue_count": len(cl.get("cues") or []), "song": bool(cl.get("audio_file")),
-                         "audio_version": _audio_version(cl) if cl.get("audio_file") else None}}
+                         "audio_version": _audio_version(cl) if cl.get("audio_file") else None,
+                         "waveform": bool(cl.get("audio_file")) and _waveform_duration_ms(cl["id"]) is not None}}
 
 
 def _cue_stack_state() -> dict:
