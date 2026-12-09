@@ -291,7 +291,7 @@
         }
     </style>
 </head>
-<body>
+<body data-waveform="{{ 'off' if show_settings is defined and not show_settings.waveform else 'on' }}">
 <div class="show">
     <div class="bar">
         <div class="bar-title" id="title">Show mode</div>
@@ -484,6 +484,11 @@
             const r = await api('/api/show/resume');
             if (!r.ok) return;
             const b = r.body;
+            if (b.show_settings && typeof b.show_settings.waveform === 'boolean' && b.show_settings.waveform !== waveSetting) {
+                waveSetting = b.show_settings.waveform;      // changed on the Settings tab
+                wavesPrefetch();
+                renderWave();
+            }
             const recent = Date.now() / 1000 - b.server_started_at < 60;
             resume = b.plan && (b.pending || (recent && !b.result && b.plan.stack)) ? b : null;
             renderBanners();
@@ -951,12 +956,17 @@
         if (music.on) { songsPrefetch(); musicKick(); }
         else { music.blocked = false; musicStop(); }
         musicLabel();
+        wavesPrefetch();          // every song's waveform, the running one first
+        renderWave();
         e.target.blur();
     };
     $('musicChip').addEventListener('click', () => { if (music.on && music.blocked) musicKick(); });
     setInterval(musicSync, 100);
 
     // ── The song's waveform under the bar (show_waveform.js) ──
+    // Only while ♪ Music is ticked, and only if the Settings tab hasn't
+    // turned it off (data-waveform with the page, then show_settings from
+    // the 10 s restart check). Otherwise nothing is fetched or drawn.
     // Peaks come from /api/cue_lists/<id>/waveform once per song version,
     // only for timelines whose peaks the Pi has stored (never its WAV
     // decode), one at a time with a pause between, the running one first.
@@ -966,6 +976,8 @@
     const waves = new Map();         // SW.key → { state: 'queued'|'loading'|'ready'|'none'|'failed', levels, resolutionMs }
     let waveChain = Promise.resolve();
     let waveDrawn = '';
+    let waveSetting = document.body.dataset.waveform !== 'off';
+    const waveOn = () => music.on && waveSetting;
 
     // {id, version, offsetMs, durationMs, cues} for the running timeline's song, else null.
     function waveSource() {
@@ -1000,6 +1012,7 @@
     }
 
     function wavesPrefetch() {
+        if (!waveOn()) return;
         const wanted = wavesWanted();
         const keys = new Set(wanted.map(w => SW.key(w.id, w.version)));
         // A replaced song, or another show; not while the stack's cues are still loading.
@@ -1034,7 +1047,7 @@
 
     function renderWave() {
         const box = $('wave');
-        const src = waveSource();
+        const src = waveOn() ? waveSource() : null;
         const entry = src && waves.get(SW.key(src.id, src.version));
         if (src && !entry) wavesPrefetch();
         if (!entry || entry.state !== 'ready' || !(src.durationMs > 0)) {

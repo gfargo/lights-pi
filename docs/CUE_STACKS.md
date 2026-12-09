@@ -78,13 +78,14 @@ cue stack** does), without the timing, effects or song.
   download the next time it isn't playing. Tick Music well before the show
   and wait for "all songs here". `showMusicLog()` in the browser console
   lists song changes, downloads, seeks and stalls.
-- Under the progress bar, Show mode draws the running timeline's song as a
-  dim waveform, the played part in the accent colour, with a thin tick at
-  each of the timeline's cues, so you can see where the loud and quiet
-  passages fall against the next cue. It shows whether or not ♪ Music is
-  ticked, for any timeline whose waveform the Pi holds, and starts at the
-  song's "starts at" time. The page fetches each song's waveform once when
-  it opens, not on every poll.
+- While ♪ Music is ticked, Show mode draws the running timeline's song as a
+  dim waveform under the progress bar, the played part in the accent
+  colour, with a thin tick at each of the timeline's cues, so you can see
+  where the loud and quiet passages fall against the next cue. It starts at
+  the song's "starts at" time and shows for any timeline whose waveform the
+  Pi holds. Each song's waveform is fetched once when Music is ticked, never
+  on the poll. Turn it off for every Show mode screen under **Settings →
+  Show mode**; open Show mode pages follow within about 10 seconds.
 
 Each cue has:
 

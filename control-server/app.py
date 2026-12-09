@@ -743,6 +743,7 @@ AUDIO_SETTINGS_FILE = data_path("audio.json")
 CUE_AUDIO_DIR = data_path("audio")
 STAGE_LAYOUT_FILE = data_path("stage_layout.json")
 GRAND_MASTER_FILE = data_path("grand_master.json")
+SHOW_SETTINGS_FILE = data_path("show_settings.json")
 MIDI_MAPPINGS_FILE = data_path("midi_mappings.json")
 
 # Registry of audio-BPM-driven chases currently running.
@@ -4789,7 +4790,61 @@ def index():
 def show_mode():
     """Show mode (#141): a locked full-screen page for running a cue stack.
     Its own page, so no editing control from index.html is reachable."""
-    return render_template("show.html")
+    return render_template("show.html", show_settings=_show_settings())
+
+
+# Show mode's options, set on the Settings tab (never from Show mode itself).
+# Held in memory: Show mode reads them with the page and with its 10 s
+# restart check (GET /api/show/resume), so they cost no file read there.
+SHOW_SETTINGS_DEFAULTS = {
+    "waveform": True,   # the running song's waveform under the bar, while Music is ticked
+}
+_show_settings_cache: dict | None = None
+
+
+def _clean_show_settings(data) -> dict:
+    """Stored or sent settings → every known key with a valid value; unknown
+    keys and wrong types fall back to the defaults."""
+    data = data if isinstance(data, dict) else {}
+    return {k: data[k] if isinstance(data.get(k), type(d)) else d for k, d in SHOW_SETTINGS_DEFAULTS.items()}
+
+
+def _show_settings() -> dict:
+    global _show_settings_cache
+    if _show_settings_cache is None:
+        try:
+            stored = json.loads(SHOW_SETTINGS_FILE.read_text())
+        except (OSError, ValueError):
+            stored = {}
+        _show_settings_cache = _clean_show_settings(stored)
+    return dict(_show_settings_cache)
+
+
+@app.route("/api/show/settings", methods=["GET"])
+def get_show_settings():
+    return jsonify({"success": True, "settings": _show_settings()})
+
+
+@app.route("/api/show/settings", methods=["POST"])
+def set_show_settings():
+    """Body: any of {"waveform": bool}. Show mode pages pick it up within about 10 s."""
+    global _show_settings_cache
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"success": False, "error": "Body must be a JSON object"}), 400
+    for k, v in body.items():
+        if k not in SHOW_SETTINGS_DEFAULTS:
+            return jsonify({"success": False, "error": f"Unknown Show mode setting: {k}"}), 400
+        if not isinstance(v, type(SHOW_SETTINGS_DEFAULTS[k])):
+            return jsonify({"success": False, "error": f"{k} must be true or false"}), 400
+    settings = {**_show_settings(), **body}
+    try:
+        SHOW_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_text(SHOW_SETTINGS_FILE, json.dumps(settings))
+    except OSError as e:
+        return jsonify({"success": False, "error": f"Couldn't save the setting: {e}"}), 500
+    _show_settings_cache = settings
+    return jsonify({"success": True, "settings": dict(settings)})
 
 
 # ----------------------------------------------------------------------------
@@ -14839,8 +14894,9 @@ def _show_resume_reattach_timeline(cl: dict) -> None:
 @app.route("/api/show/resume", methods=["GET"])
 def show_resume_status():
     """What a restart interrupted: the cue stack position (already back) and
-    any effects or cue lists waiting for Resume."""
-    return jsonify({"success": True, **_show_resume_public()})
+    any effects or cue lists waiting for Resume. Also Show mode's settings,
+    so an open Show mode page sees a change without another request."""
+    return jsonify({"success": True, **_show_resume_public(), "show_settings": _show_settings()})
 
 
 @app.route("/api/show/resume", methods=["POST"])
