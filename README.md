@@ -334,6 +334,10 @@ Long-form guides also live on the [wiki](https://github.com/gfargo/lights-pi/wik
 The [releases page](https://github.com/gfargo/lights-pi/releases) has every
 release with full notes.
 
+**v2.44.1: The waveform stands on the progress bar.** Show mode's song waveform
+now rises from the progress bar, and a flag at the next cue counts down to it.
+The controls are unchanged.
+
 **v2.44.0: Show mode after a full rehearsal.** Show mode downloads every song
 before it plays, so a busy Pi or a Wi-Fi drop can't stall the music. While
 ♪ Music is ticked, the running song's waveform shows under the progress bar
