@@ -322,8 +322,8 @@ def test_waveform_duration_is_read_once_per_file_version(app_module, monkeypatch
                                      "peaks": [[0.5, 0.2]] * n_peaks}))
 
     reads = []
-    real = app_module._load_waveform_sidecar
-    monkeypatch.setattr(app_module, "_load_waveform_sidecar",
+    real = app_module._read_waveform_sidecar
+    monkeypatch.setattr(app_module, "_read_waveform_sidecar",
                         lambda cl_id: reads.append(cl_id) or real(cl_id))
 
     assert app_module._waveform_duration_ms(7) is None      # no file yet
@@ -352,7 +352,98 @@ def test_warm_up_reads_every_timeline_song_length(app_module, monkeypatch):
     for cl_id, ms in ((1, 60_000), (3, 90_000)):
         app_module._waveform_sidecar_path(cl_id).write_text(_json.dumps(
             {"audio_file": "x.mp3", "resolution_ms": 50, "audio_duration_ms": ms, "peaks": [[0.1, 0.1]]}))
-    app_module._waveform_duration_cache.clear()
+    app_module._waveform_meta_cache.clear()
 
     assert app_module._warm_waveform_durations(pause_s=0) == 2
-    assert {k: v[1] for k, v in app_module._waveform_duration_cache.items()} == {1: 60_000, 3: 90_000}
+    assert {k: v[1]["audio_duration_ms"] for k, v in app_module._waveform_meta_cache.items()} == {1: 60_000, 3: 90_000}
+
+
+# ---------------------------------------------------------------------------
+# Stored waveforms: checked once per file version, served without re-encoding
+# ---------------------------------------------------------------------------
+
+def _stored_waveform(client, cl_id, peaks, offset_ms=None):
+    """Store a waveform through the route (validated, written as the server writes it)."""
+    r = client.put(f"/api/cue_lists/{cl_id}/waveform", json={
+        "audio_file": "song.mp3", "resolution_ms": 50, "audio_duration_ms": 50 * len(peaks), "peaks": peaks})
+    assert r.status_code == 200, r.get_json()
+    if offset_ms is not None:
+        assert client.patch(f"/api/cue_lists/{cl_id}", json={"audio_offset_ms": offset_ms}).status_code == 200
+
+
+class TestStoredWaveformCache:
+    def _counting(self, app_module, monkeypatch):
+        reads = []
+        real = app_module._read_waveform_sidecar
+        monkeypatch.setattr(app_module, "_read_waveform_sidecar",
+                            lambda cl_id: reads.append(cl_id) or real(cl_id))
+        validations = []
+        real_validate = app_module._validate_waveform
+        monkeypatch.setattr(app_module, "_validate_waveform",
+                            lambda body: validations.append(1) or real_validate(body))
+        return reads, validations
+
+    def test_the_timed_list_poll_checks_the_waveform_once(self, app_module, client, monkeypatch):
+        cl_id = _make_cue_list(client, [{"at_ms": 0, "action": "blackout"}])
+        _stored_waveform(client, cl_id, [[0.5, 0.2], [1.0, 0.7]])
+        reads, validations = self._counting(app_module, monkeypatch)
+
+        for _ in range(5):
+            audio = client.get(f"/api/cue_lists/{cl_id}").get_json()["cue_list"]["audio"]
+            assert audio["waveform_on_pi"] is True
+            assert audio["waveform_buckets"] == 2
+            assert audio["resolution_ms"] == 50
+            assert audio["duration_ms"] == 100
+        assert len(validations) == 1                    # once, not once per poll
+
+    def test_a_replaced_waveform_is_checked_again(self, app_module, client, monkeypatch):
+        cl_id = _make_cue_list(client, [{"at_ms": 0, "action": "blackout"}])
+        _stored_waveform(client, cl_id, [[0.5, 0.2]])
+        reads, validations = self._counting(app_module, monkeypatch)
+        assert client.get(f"/api/cue_lists/{cl_id}").get_json()["cue_list"]["audio"]["waveform_buckets"] == 1
+
+        _stored_waveform(client, cl_id, [[0.5, 0.2], [0.4, 0.1], [0.3, 0.1]])
+        assert client.get(f"/api/cue_lists/{cl_id}").get_json()["cue_list"]["audio"]["waveform_buckets"] == 3
+
+        app_module._waveform_sidecar_path(cl_id).unlink()
+        audio = client.get(f"/api/cue_lists/{cl_id}").get_json()["cue_list"]["audio"]
+        assert audio["waveform_on_pi"] is False and "waveform_buckets" not in audio
+        assert cl_id not in app_module._waveform_meta_cache
+
+    def test_a_stored_waveform_is_served_as_stored_with_its_details(self, app_module, client, monkeypatch):
+        import json as _json
+        cl_id = _make_cue_list(client, [{"at_ms": 0, "action": "blackout"}])
+        _stored_waveform(client, cl_id, [[0.5, 0.2], [1.0, 0.7]], offset_ms=2000)
+        reads, validations = self._counting(app_module, monkeypatch)
+
+        first = client.get(f"/api/cue_lists/{cl_id}/waveform")
+        second = client.get(f"/api/cue_lists/{cl_id}/waveform")
+        assert first.mimetype == "application/json"
+        data = _json.loads(first.get_data())          # strict: no duplicate or broken keys
+        assert data == {
+            "success": True, "duration_ms": 0, "audio_file": "song.mp3", "resolution_ms": 50,
+            "audio_duration_ms": 100, "peaks": [{"peak": 0.5, "rms": 0.2}, {"peak": 1.0, "rms": 0.7}],
+            "audio_version": None, "audio_offset_ms": 2000,
+        }
+        assert second.get_data() == first.get_data()
+        assert len(validations) == 1                    # the second fetch only reads the file
+
+    def test_a_hand_written_waveform_is_served_normalised(self, app_module, client):
+        import json as _json
+        cl_id = _make_cue_list(client, [{"at_ms": 0, "action": "blackout"}])
+        app_module.CUE_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+        app_module._waveform_sidecar_path(cl_id).write_text(_json.dumps(
+            {"audio_file": "song.mp3", "resolution_ms": 50, "peaks": [[1.5, 0.25]]}, indent=1))
+
+        data = client.get(f"/api/cue_lists/{cl_id}/waveform").get_json()
+        assert data["peaks"] == [{"peak": 1.0, "rms": 0.25}]
+        assert data["audio_duration_ms"] == 50
+        assert app_module._waveform_meta_cache[cl_id][1]["canonical"] is False
+
+    def test_a_broken_waveform_counts_as_none(self, app_module, client):
+        cl_id = _make_cue_list(client, [{"at_ms": 0, "action": "blackout"}])
+        app_module.CUE_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+        app_module._waveform_sidecar_path(cl_id).write_text('{"audio_file": "song.mp3", "peaks": [')
+
+        assert client.get(f"/api/cue_lists/{cl_id}").get_json()["cue_list"]["audio"]["waveform_on_pi"] is False
+        assert client.get(f"/api/cue_lists/{cl_id}/waveform").get_json()["peaks"] == []

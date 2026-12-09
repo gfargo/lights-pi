@@ -12051,10 +12051,20 @@ def cue_list_waveform(cl_id_or_name):
     if cl is None:
         return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
 
-    stored = _load_waveform_sidecar(cl["id"])
-    if stored is not None:
-        return jsonify({"success": True, "duration_ms": cl.get("duration_ms", 0), **stored,
-                        "audio_version": _audio_version(cl), "audio_offset_ms": _cue_list_audio_offset(cl)})
+    got = _read_waveform_sidecar(cl["id"])
+    meta = _waveform_meta(cl["id"], *got) if got is not None else None
+    if meta is not None:
+        extra = {"success": True, "duration_ms": cl.get("duration_ms", 0),
+                 "audio_version": _audio_version(cl), "audio_offset_ms": _cue_list_audio_offset(cl)}
+        raw = got[0]
+        if meta["canonical"]:
+            # The file is exactly what the server would send for its peaks:
+            # add the other fields to it rather than parse and re-encode
+            # tens of thousands of buckets (most of a second on a Pi 3).
+            return app.response_class(raw[:-1] + b", " + json.dumps(extra)[1:].encode(),
+                                      mimetype="application/json")
+        clean, _ = _validate_waveform(json.loads(raw))
+        return jsonify({**extra, **clean})
 
     audio_path = _audio_file_path(cl)
     if audio_path is None or not audio_path.exists():
@@ -12317,41 +12327,67 @@ def _validate_waveform(body) -> tuple[dict | None, str | None]:
     }, None
 
 
-def _load_waveform_sidecar(cl_id) -> dict | None:
-    path = _waveform_sidecar_path(cl_id)
-    if not path.exists():
-        return None
+def _read_waveform_sidecar(cl_id) -> tuple[bytes, tuple[int, int]] | None:
+    """(the stored waveform's bytes, its (mtime_ns, size)), or None without
+    one. The version comes from the open file, so it always matches the
+    bytes even if the waveform is replaced meanwhile."""
     try:
-        data = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
+        with open(_waveform_sidecar_path(cl_id), "rb") as f:
+            st = os.fstat(f.fileno())
+            return f.read(), (st.st_mtime_ns, st.st_size)
+    except OSError:
         return None
-    clean, err = _validate_waveform(data)
-    return clean if err is None else None
 
 
-# cl_id -> ((mtime_ns, size), song length in ms or None). Reading a waveform
-# means parsing and checking every peak: a few hundred ms each on a Pi 3, and
-# a cue stack of timelines asked for all of them on every load.
-_waveform_duration_cache: dict = {}
+# cl_id -> ((mtime_ns, size), meta or None): what a timeline's stored waveform
+# holds, without its peaks. Reading a waveform means parsing and checking
+# every peak: a few hundred ms each on a Pi 3. A cue stack of timelines asks
+# for every song's length on each load, and Show mode polls a running timed
+# list (with its song's details) twice a second, so it's read once per file.
+_waveform_meta_cache: dict = {}
+
+
+def _waveform_meta(cl_id, raw: bytes | None = None, key: tuple | None = None) -> dict | None:
+    """{"audio_file", "resolution_ms", "audio_duration_ms", "buckets",
+    "canonical"} for a timeline's stored waveform, or None without a valid
+    one. Checked once per file version (modification time and size); pass
+    raw and key from _read_waveform_sidecar when the bytes are already read.
+    canonical: the file is byte for byte what validating it and encoding the
+    result gives (as the server writes it), so it can be served as stored."""
+    if key is None:
+        try:
+            st = _waveform_sidecar_path(cl_id).stat()
+        except OSError:
+            _waveform_meta_cache.pop(cl_id, None)
+            return None
+        key = (st.st_mtime_ns, st.st_size)
+    hit = _waveform_meta_cache.get(cl_id)
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    if raw is None:
+        got = _read_waveform_sidecar(cl_id)
+        if got is None:
+            _waveform_meta_cache.pop(cl_id, None)
+            return None
+        raw, key = got
+    meta = None
+    try:
+        clean, err = _validate_waveform(json.loads(raw))
+    except ValueError:
+        clean, err = None, "not JSON"
+    if err is None:
+        meta = {"audio_file": clean["audio_file"], "resolution_ms": clean["resolution_ms"],
+                "audio_duration_ms": clean["audio_duration_ms"], "buckets": len(clean["peaks"]),
+                "canonical": json.dumps(clean).encode() == raw}
+    _waveform_meta_cache[cl_id] = (key, meta)
+    return meta
 
 
 def _waveform_duration_ms(cl_id) -> int | None:
     """The song length stored with a timeline's waveform, read once per file
     version (its modification time and size), or None without one."""
-    path = _waveform_sidecar_path(cl_id)
-    try:
-        st = path.stat()
-    except OSError:
-        _waveform_duration_cache.pop(cl_id, None)
-        return None
-    key = (st.st_mtime_ns, st.st_size)
-    hit = _waveform_duration_cache.get(cl_id)
-    if hit is not None and hit[0] == key:
-        return hit[1]
-    wave = _load_waveform_sidecar(cl_id)
-    duration = wave.get("audio_duration_ms") if wave else None
-    _waveform_duration_cache[cl_id] = (key, duration)
-    return duration
+    meta = _waveform_meta(cl_id)
+    return meta["audio_duration_ms"] if meta else None
 
 
 def _warm_waveform_durations(pause_s: float = 0.05) -> int:
@@ -12653,7 +12689,7 @@ def _cue_list_audio_info(cl: dict) -> dict:
     its name and length, and whether the Pi holds the file, the waveform, or
     both (a waveform alone draws the timeline but plays nothing)."""
     song = _cue_list_audio_source(cl)
-    wave_data = _load_waveform_sidecar(cl["id"])
+    wave_data = _waveform_meta(cl["id"])
     duration = wave_data["audio_duration_ms"] if wave_data else None
     if song is not None and wave_data is not None:
         holds = "song_and_waveform"
@@ -12681,7 +12717,7 @@ def _cue_list_audio_info(cl: dict) -> dict:
         info["version"] = _audio_version(cl)      # for /audio?v=…, so a replaced song isn't cached
     if wave_data is not None:
         info["resolution_ms"] = wave_data["resolution_ms"]
-        info["waveform_buckets"] = len(wave_data["peaks"])
+        info["waveform_buckets"] = wave_data["buckets"]
     return info
 
 
