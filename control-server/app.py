@@ -241,10 +241,25 @@ _AUTH_EXEMPT_PATHS = {"/login", "/healthz", "/manifest.json", "/icon.svg", "/sw.
 # 5. Per-install branding. BRAND_NAME names the install in the header, the
 # tab title and the installed app; BRAND_ACCENT sets the one action colour.
 # A logo dropped in static/ still wins over the built-in swatch mark, and
-# static/theme.css (when present) loads after the built-in styles.
+# static/theme.css (when present) loads after the built-in styles. An
+# installed extension may set the accent at run time (ctx.add_accent); when it
+# does, its colour wins over BRAND_ACCENT, which stays the default.
 DEFAULT_BRAND_NAME = "Lights Pi"
 DEFAULT_BRAND_ACCENT = "#ff6a1f"
 _HEX_COLOUR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+
+
+def _normalise_accent(value) -> str | None:
+    """A #rgb or #rrggbb colour as lowercase #rrggbb, or None for anything
+    else (so the template, which appends alpha, always gets six digits)."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not _HEX_COLOUR_RE.match(value):
+        return None
+    if len(value) == 4:
+        value = "#" + "".join(c * 2 for c in value[1:])
+    return value.lower()
 
 
 def _brand_config(env) -> dict:
@@ -254,14 +269,19 @@ def _brand_config(env) -> dict:
     short = " ".join((env.get("BRAND_SHORT_NAME") or "").split())[:12]
     if not short:
         short = name if len(name) <= 12 else name.split(" ")[0][:12]
-    accent = (env.get("BRAND_ACCENT") or "").strip()
-    if not _HEX_COLOUR_RE.match(accent):
-        accent = DEFAULT_BRAND_ACCENT
-    if len(accent) == 4:  # #abc -> #aabbcc, so the template can append alpha
-        accent = "#" + "".join(c * 2 for c in accent[1:])
-    accent = accent.lower()
+    accent = _normalise_accent(env.get("BRAND_ACCENT")) or DEFAULT_BRAND_ACCENT
     return {"name": name, "short_name": short, "accent": accent,
             "on_accent": _text_on(accent)}
+
+
+def _brand_with_accent(base: dict, accent) -> dict:
+    """*base* (from _brand_config) with *accent* in place of its accent, and
+    the text colour that goes on it. A missing or unusable accent leaves
+    *base* as it is. Pure."""
+    accent = _normalise_accent(accent)
+    if accent is None or accent == base["accent"]:
+        return base
+    return {**base, "accent": accent, "on_accent": _text_on(accent)}
 
 
 def _text_on(hex_colour: str) -> str:
@@ -279,9 +299,22 @@ BRAND = _brand_config(os.environ)
 _THEME_CSS = Path(__file__).parent / "static" / "theme.css"
 
 
+def _extension_accent() -> str | None:
+    """The accent an installed extension sets (docs/EXTENSIONS.md), if any.
+    It wins over BRAND_ACCENT, which stays the default."""
+    registry = globals().get("EXTENSIONS")   # loaded further down this module
+    return registry.accent(_normalise_accent) if registry is not None else None
+
+
+def _current_brand() -> dict:
+    """BRAND with any extension's accent applied, worked out per request so a
+    change shows on the next page load without a restart."""
+    return _brand_with_accent(BRAND, _extension_accent())
+
+
 @app.context_processor
 def _inject_brand():
-    return {"brand": BRAND, "has_theme_css": _THEME_CSS.exists()}
+    return {"brand": _current_brand(), "has_theme_css": _THEME_CSS.exists()}
 
 
 def _verify_password(supplied: str, expected: str | None) -> bool:
@@ -4941,6 +4974,16 @@ def pwa_manifest():
     response = jsonify(manifest)
     response.headers["Cache-Control"] = "public, max-age=3600"
     return response
+
+
+@app.route("/api/brand", methods=["GET"])
+def get_brand():
+    """The branding the pages use now: name, accent and the text colour on
+    it, plus the accent BRAND_ACCENT gives and whether an extension set
+    the one in use."""
+    brand = _current_brand()
+    return jsonify({"success": True, **brand, "default_accent": BRAND["accent"],
+                    "accent_source": "extension" if brand["accent"] != BRAND["accent"] else "env"})
 
 
 @app.route("/icon.svg", methods=["GET"])

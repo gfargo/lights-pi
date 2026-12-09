@@ -343,6 +343,7 @@ class ExtensionContext:
         self.flags: dict[str, Any] = {}
         self.services: list[Service] = []
         self.ai_providers: list[ai_providers.Provider] = []
+        self.accent: Callable[[], Any] | None = None
 
     # -- declarations -------------------------------------------------------
 
@@ -543,6 +544,18 @@ class ExtensionContext:
         self.ai_providers.append(ai_providers.Provider(
             provider_id, label, wire, endpoint, headers, available, tools=bool(tools), model=model, meta=meta))
 
+    def add_accent(self, provider: Callable[[], Any]) -> None:
+        """The install's accent colour, decided while the server runs.
+        *provider* is called each time the server renders a page and returns
+        ``"#rrggbb"`` (or ``"#rgb"``), or None to leave ``BRAND_ACCENT`` in
+        charge. It runs on the request's greenlet: keep it to memory, no
+        network and no disk. One per extension."""
+        if not callable(provider):
+            raise ExtensionError("add_accent() needs a function")
+        if self.accent is not None:
+            raise ExtensionError("accent declared twice")
+        self.accent = provider
+
     # -- facilities ---------------------------------------------------------
 
     @property
@@ -631,6 +644,7 @@ class ExtensionRecord:
             "settings": [s.to_json() for s in ctx.settings_schema] if ctx else [],
             "services": [s.to_json() for s in ctx.services] if ctx else [],
             "ai_providers": [p.id for p in ctx.ai_providers] if ctx else [],
+            "accent": bool(ctx and ctx.accent),
         }
 
 
@@ -754,6 +768,7 @@ class Registry:
         self.core = core
         self.enabled = enabled
         self._services_started = False
+        self._accent_failed: set[str] = set()
 
     @property
     def loaded(self) -> list[ExtensionRecord]:
@@ -764,6 +779,27 @@ class Registry:
 
     def ai_providers(self) -> list[ai_providers.Provider]:
         return [p for r in self.loaded for p in r.context.ai_providers]
+
+    def accent(self, normalise: Callable[[Any], str | None]) -> str | None:
+        """The accent an extension sets, normalised by *normalise* (which
+        returns None for anything it won't use), or None. The first loaded
+        extension whose provider gives a usable colour wins; one that raises
+        is skipped, and logged the first time."""
+        for rec in self.loaded:
+            provider = rec.context.accent
+            if provider is None:
+                continue
+            try:
+                colour = normalise(provider())
+            except Exception as e:
+                if rec.name not in self._accent_failed:
+                    self._accent_failed.add(rec.name)
+                    _log(self.core, "warning", "extension_accent_failed",
+                         extension=rec.name, error=_describe(e))
+                continue
+            if colour:
+                return colour
+        return None
 
     def flags(self) -> dict[str, bool]:
         out: dict[str, bool] = {}

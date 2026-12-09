@@ -543,3 +543,52 @@ def test_example_extension_loads(tmp_path, monkeypatch):
     js = client.get(panel["script"])
     assert js.status_code == 200 and js.mimetype == "text/javascript"
     assert b"export async function mount" in js.data
+
+
+# ---------------------------------------------------------------------------
+# Accent
+# ---------------------------------------------------------------------------
+
+def _norm(value):
+    return value.lower() if isinstance(value, str) and value.startswith("#") else None
+
+
+def test_no_accent_without_a_provider(tmp_path):
+    _app, reg = _load(tmp_path, [FakeEP("hello", _hello)])
+    assert reg.accent(_norm) is None
+    assert reg.manifest()["extensions"][0]["accent"] is False
+
+
+def test_accent_provider_is_asked_each_time(tmp_path):
+    state = {"colour": None}
+    _app, reg = _load(tmp_path, [FakeEP("x", lambda ctx: ctx.add_accent(lambda: state["colour"]))])
+    assert reg.accent(_norm) is None
+    state["colour"] = "#A862EA"
+    assert reg.accent(_norm) == "#a862ea"
+    assert reg.manifest()["extensions"][0]["accent"] is True
+
+
+def test_accent_first_usable_wins_and_failures_are_skipped(tmp_path):
+    logged = []
+
+    class Log:
+        def warning(self, event, **kw):
+            logged.append((event, kw["extension"]))
+
+    eps = [FakeEP("a", lambda ctx: ctx.add_accent(lambda: 1 / 0)),
+           FakeEP("b", lambda ctx: ctx.add_accent(lambda: "not a colour")),
+           FakeEP("c", lambda ctx: ctx.add_accent(lambda: "#2881fb")),
+           FakeEP("d", lambda ctx: ctx.add_accent(lambda: "#ff0000"))]
+    _app, reg = _load(tmp_path, eps, log=Log())
+    assert reg.accent(_norm) == "#2881fb"
+    assert reg.accent(_norm) == "#2881fb"
+    assert logged == [("extension_accent_failed", "a")]       # once, not per page
+
+
+@pytest.mark.parametrize("declare", [
+    lambda ctx: ctx.add_accent("#ff0000"),
+    lambda ctx: (ctx.add_accent(lambda: None), ctx.add_accent(lambda: None)),
+])
+def test_bad_accent_declarations_fail_the_extension(tmp_path, declare):
+    _app, reg = _load(tmp_path, [FakeEP("x", declare)])
+    assert reg.get("x").status == ext.STATUS_FAILED

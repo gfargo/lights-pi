@@ -32,6 +32,13 @@ Then restart the service: `sudo systemctl restart lighting-control`.
 A phone that already installed the app keeps the old name until the app is
 removed and added to the home screen again.
 
+An installed extension can also set the accent while the server runs
+([docs/EXTENSIONS.md](EXTENSIONS.md#accent-colour)). When it gives a colour,
+that colour wins over `BRAND_ACCENT`; when it gives none, `BRAND_ACCENT` (or
+the default) applies. Either way the change shows on the next page load, with
+no restart. `GET /api/brand` says which accent is in use and where it came
+from.
+
 ### 2. Logo (optional)
 
 Without a logo the header and the app icon show the swatch mark: eight
