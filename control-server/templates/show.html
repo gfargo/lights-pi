@@ -181,7 +181,10 @@
            accent, the rest dim. Drawn once per song and width; playing only
            widens the lit layer's clip, like the fill above it. */
         /* The song stands on the bar, with room above it for the next cue's flag. */
-        .wave { position: relative; height: 30px; margin-top: 20px; }
+        /* The first thing in .fade, so its margin merges with .fade's rather
+           than adding to it. The next-cue flag stands 20px above the
+           waveform; this leaves 12px between its label and the line above. */
+        .wave { position: relative; height: 30px; margin-top: 32px; }
         .wave canvas { position: absolute; left: 0; top: 0; height: 100%; display: block; }
         .wave-lit { position: absolute; inset: 0; width: 0; overflow: hidden; opacity: 0.45; }
         .wave-next { position: absolute; top: -18px; bottom: 0; width: 2px; margin-left: -1px; background: var(--amber-tungsten); }
@@ -293,7 +296,7 @@
             .banner { padding: 10px 14px; font-size: 1.0625rem; }
             .mark-here { display: none; }
             .fade-row { margin-top: 6px; }
-            .wave { height: 18px; margin-top: 18px; }
+            .wave { height: 18px; margin-top: 28px; }
         }
     </style>
 </head>
