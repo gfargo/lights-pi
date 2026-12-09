@@ -65,9 +65,11 @@ cue stack** does), without the timing, effects or song.
 - "With music" in the timeline editor follows the run as for any timeline
   run, when that timeline is open there.
 - Show mode can play each timeline's song too, in that browser, in step with
-  the lights: tick **♪ Music** at the top. It is off every time the page
-  opens, so a show whose music comes from another device stays silent. It
-  plays only a song uploaded to the Pi ("No song on the Pi" otherwise),
+  the lights: tick **♪ Music** at the top. It is off until ticked in that
+  browser, so a show whose music comes from another device stays silent.
+  The browser remembers the tick for 24 hours (or until it is unticked), so
+  a reload mid-show keeps the music on. After a reload the browser may need
+  a press first: GO, or a tap on "Tap to allow". It plays only a song uploaded to the Pi ("No song on the Pi" otherwise),
   pauses on blackout, and moves to the next song on GO. If the browser
   blocks sound, the box reads "Tap to allow"; tap it.
 - Once ♪ Music is ticked, Show mode downloads every song in the stack into
@@ -76,8 +78,11 @@ cue stack** does), without the timing, effects or song.
   from its downloaded copy, so a busy Pi or a Wi-Fi drop can't stall it;
   one that isn't downloaded yet streams from the Pi, and moves to the
   download the next time it isn't playing. Tick Music well before the show
-  and wait for "all songs here". `showMusicLog()` in the browser console
-  lists song changes, downloads, seeks and stalls.
+  and wait for "all songs here". The browser keeps the downloaded songs
+  for 24 hours, so a reload plays them without downloading them again;
+  unticking Music deletes them. `showMusicLog()` in the browser console
+  lists song changes, downloads (and songs "kept from before"), seeks and
+  stalls.
 - While ♪ Music is ticked, Show mode draws the running timeline's song as a
   dim waveform standing on the progress bar, the played part in the accent
   colour, with a thin tick at each of the timeline's cues. The next cue gets
