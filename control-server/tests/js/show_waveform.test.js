@@ -102,3 +102,20 @@ test('cueXs: cue positions in pixels, edges and doubles left out', () => {
     assert.deepEqual(SW.cueXs(cues, 0, 100), []);
     assert.deepEqual(SW.cueXs(null, 10000, 100), []);
 });
+
+test('flag: where the next cue stands, flipped near the right edge', () => {
+    assert.deepEqual(SW.flag(2500, 10000), { pct: 25, flip: false });
+    assert.deepEqual(SW.flag(9000, 10000), { pct: 90, flip: true });
+    assert.deepEqual(SW.flag(10000, 10000), { pct: 100, flip: true });
+    assert.equal(SW.flag(0, 10000), null);
+    assert.equal(SW.flag(12000, 10000), null);
+    assert.equal(SW.flag(2500, 0), null);
+    assert.equal(SW.flag(null, 10000), null);
+});
+
+test('flag: flips only when the label would not fit on the right', () => {
+    // 80% across 300 px: 240 + 7 + 78 = 325 > 300, so it flips; on 1000 px it fits.
+    assert.equal(SW.flag(8000, 10000, { widthPx: 300, labelPx: 78 }).flip, true);
+    assert.equal(SW.flag(8000, 10000, { widthPx: 1000, labelPx: 78 }).flip, false);
+    assert.equal(SW.flag(2000, 10000, { widthPx: 300, labelPx: 78 }).flip, false);
+});

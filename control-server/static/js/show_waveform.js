@@ -94,5 +94,22 @@
         return [...xs].sort((a, b) => a - b);
     }
 
-    return { key, levels, columns, cueXs };
+    /**
+     * Where the next cue's flag stands on the waveform: `pct` across (0-100),
+     * and `flip` when its label (`labelPx` wide, `gapPx` from the line) would
+     * run past the right edge of a `widthPx` waveform, so it goes on the left
+     * of the line instead. Without sizes it flips past 85%. Null when the cue
+     * is outside the timeline (at or before 0, past the end) or there is no
+     * length.
+     */
+    function flag(atMs, durationMs, { widthPx = 0, labelPx = 0, gapPx = 7 } = {}) {
+        const at = num(atMs), dur = num(durationMs);
+        if (dur <= 0 || at <= 0 || at > dur) return null;
+        const pct = at / dur * 100;
+        const w = num(widthPx);
+        const flip = w > 0 ? pct / 100 * w + gapPx + num(labelPx) > w : pct > 85;
+        return { pct, flip };
+    }
+
+    return { key, levels, columns, cueXs, flag };
 });
