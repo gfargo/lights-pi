@@ -571,7 +571,8 @@ Token usage is logged at debug level (`ai_usage`).
 | POST | `/api/snapshots/upload` | Add a snapshot file (multipart `file`, up to 40 MB) |
 | GET/DELETE | `/api/snapshots/<file>` | Download / delete a snapshot |
 | POST | `/api/snapshots/<file>/restore` | Replace the whole show (`{"confirm": true}`); saves the current show first. Keeps this device's `InputOutputMap` unless `"keep_output_patch": false`, and installs the snapshot's `fixtures/*.qxf` into `~/.qlcplus/fixtures` (a replaced file is kept as `.qxf.bak`) |
-| GET/POST | `/api/show/resume` | After a restart: what was interrupted / resume it (`{"dismiss": true}` forgets it) |
+| GET/POST | `/api/show/resume` | After a restart: what was interrupted / resume it (`{"dismiss": true}` forgets it). The GET also carries `show_settings`, so an open Show mode page follows a settings change |
+| GET/POST | `/api/show/settings` | Show mode's options, set on the Settings tab: `{"waveform": true}` draws the song's waveform while ♪ Music is ticked. Stored in `show_settings.json`, held in memory |
 | GET | `/api/extensions` | Installed extensions, their UI panels and feature flags (empty with none installed). See [EXTENSIONS.md](EXTENSIONS.md) |
 | GET/PUT | `/api/extensions/<name>/settings` | An extension's declared settings and values / save some (`~/.qlcplus/extensions/<name>.settings.json`) |
 | any | `/api/ext/<name>/...` | Routes an installed extension adds |

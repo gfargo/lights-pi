@@ -2692,7 +2692,7 @@
             <button class="more-item" data-tab="midi" onclick="switchTab('midi')"><span class="more-item-text"><span>MIDI</span><span class="more-item-hint">Faders and buttons on a controller</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <button class="more-item" data-tab="tools" onclick="switchTab('tools')"><span class="more-item-text"><span>Tools</span><span class="more-item-hint">Effects, Kelvin, strobe, three-point palette</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <button class="more-item" data-tab="diag" onclick="switchTab('diag')"><span class="more-item-text"><span>Check</span><span class="more-item-hint">Pre-show check, snapshots, Pi health, RF scan, logs</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
-            <button class="more-item" data-tab="settings" onclick="switchTab('settings')"><span class="more-item-text"><span>Settings</span><span class="more-item-hint">Workspaces, OSC, AI models, chat tools</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
+            <button class="more-item" data-tab="settings" onclick="switchTab('settings')"><span class="more-item-text"><span>Settings</span><span class="more-item-hint">Workspaces, OSC, Show mode, AI models, chat tools</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <button class="more-item" onclick="closeMoreSheet(); openDrawer();"><span class="more-item-text"><span>Fixture groups</span><span class="more-item-hint">Create, rename and light groups</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
         </div>
 
@@ -3899,6 +3899,17 @@
                 </details>
             </div>
 
+            <div class="tool-panel span-2" data-eyebrow="Running a show" id="showSettingsPanel">
+                <div class="tool-header">
+                    <span class="tool-title">Show mode</span>
+                </div>
+                <label class="check-row">
+                    <input type="checkbox" id="showWaveform" checked disabled onchange="saveShowSetting('waveform', this.checked)">
+                    Song waveform under the progress bar while ♪ Music is ticked
+                </label>
+                <p class="hint">Shows where the loud and quiet passages fall against the next cue. Each song's waveform is fetched once when Show mode opens. Open Show mode pages pick up a change within about 10 seconds.</p>
+            </div>
+
             <div class="tool-panel span-2" data-eyebrow="2.4 GHz, wireless DMX" id="rfSettingsPanel" data-capability="rf_scan">
                 <div class="tool-header">
                     <span class="tool-title">Wireless DMX transmitter</span>
@@ -4305,7 +4316,7 @@
             else if (tabName === 'midi')   initMidi();
             else if (tabName === 'tools') { populateToolsGroupSelects(); loadEffects(); }
             else if (tabName === 'diag')  { swLiveRefresh(0); loadPreshow(); loadSnapshots(); loadSystemInfo(); loadResponseTimes(0); loadIntegrity(); loadSystemChecks(); loadVersion(); loadRfSettings(); }
-            else if (tabName === 'settings') { loadWorkspaces(); loadOscStatus(); loadRfSettings(); loadChatToolSettings(); loadAiModels(); mountExtensionCards(); loadFixtureProfiles(); }
+            else if (tabName === 'settings') { loadWorkspaces(); loadOscStatus(); loadShowSettings(); loadRfSettings(); loadChatToolSettings(); loadAiModels(); mountExtensionCards(); loadFixtureProfiles(); }
             else if (tabName === 'chat')  { renderChatHistory(); loadConversations(); loadChatToolsBadge(); }
             else if (tabName.startsWith('ext-')) mountExtensionPanel(tabName);
             if (tabName === 'settings') startOscPolling(); else stopOscPolling();
@@ -14528,6 +14539,39 @@
                 renderAiModels(view);
                 out.textContent = 'Saved. The next Chat message and Ask AI request use these.'; out.className = 'result-bar ok';
             } catch (e) { out.textContent = 'Save failed: ' + e.message; out.className = 'result-bar err'; }
+        }
+
+        // ── Show mode settings (/api/show/settings) ──
+        async function loadShowSettings() {
+            const box = document.getElementById('showWaveform');
+            try {
+                const r = await fetch('/api/show/settings');
+                const body = await r.json();
+                if (!body.success) throw new Error(body.error || 'failed');
+                box.checked = body.settings.waveform;
+                box.disabled = false;
+            } catch (e) {
+                box.disabled = true;
+                toast(`Couldn't load the Show mode settings: ${e.message}`, 'err');
+            }
+        }
+
+        async function saveShowSetting(key, value) {
+            const box = document.getElementById('showWaveform');
+            box.disabled = true;
+            try {
+                const r = await fetch('/api/show/settings', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ [key]: value }) });
+                const body = await r.json();
+                if (!body.success) throw new Error(body.error || `HTTP ${r.status}`);
+                box.checked = body.settings.waveform;
+                toast(body.settings.waveform ? 'Show mode draws the song waveform' : 'Show mode waveform off');
+            } catch (e) {
+                box.checked = !value;
+                toast(`Couldn't save the Show mode setting: ${e.message}`, 'err');
+            }
+            box.disabled = false;
         }
 
         async function loadChatToolSettings() {
