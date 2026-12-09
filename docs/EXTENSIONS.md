@@ -105,6 +105,7 @@ nothing it declared is mounted.
 | `ctx.add_page(id, title, view, hint=)` | Serves a page of its own at `/ext/<name>/<id>`: `view` is a Flask view function answering GET, usually with a whole HTML document. See [pages](#pages). |
 | `ctx.add_setting(key, label=, type=, default=, help=)` | Declares a setting (`string`, `bool` or `number`). The core stores it and edits it in Settings → Extensions. |
 | `ctx.add_flag(name, value_or_callable)` | A feature flag the UI reads as `flags["<ext>.<name>"]`. A callable is evaluated on each manifest request; if it raises, the flag reads false. |
+| `ctx.add_accent(provider)` | The install's accent colour, decided while the server runs. See [accent colour](#accent-colour). |
 | `ctx.add_service(name, target, native=False)` | A background loop, started after the core runtime is up. See [threads](#threads-eventlet-and-the-qlc-loop). |
 | `ctx.on_event(types, callback)` | Calls `callback(event_type, data)` for each of the server's events of those types. Returns a function that ends the subscription. See [events](#events). |
 | `ctx.add_ai_provider(name, label=, wire=, endpoint=, headers=, available=, ...)` | A place the core can send its AI requests. See [AI providers](#ai-providers). |
@@ -255,6 +256,25 @@ Flags let the UI, and other clients, ask "is this capability on?" without
 knowing anything about the extension. They are read-only from the outside
 and computed by the extension. The core reports them and never changes its
 own behaviour because of them.
+
+### Accent colour
+
+`ctx.add_accent(provider)` lets an extension set the one action colour
+(`--amber-tungsten`) for the whole install: the main page, Show mode and the
+sign-in page. `provider()` is called each time one of those pages is rendered
+and returns `"#rrggbb"` (or `"#rgb"`), or None to leave `BRAND_ACCENT` in
+charge, so a change shows on the next page load with no restart. The core
+works out the text colour that goes on it.
+
+- It runs on the request's greenlet: answer from memory, with no network
+  and no disk.
+- Anything that is not a hex colour counts as None. A provider that raises
+  is skipped (and logged once), so it never takes a page down.
+- With several extensions, the first loaded one that gives a colour wins.
+- `GET /api/brand` reports the accent in use, the `BRAND_ACCENT` default and
+  `accent_source` (`env` or `extension`), for a page that wants to show both.
+- Servers older than this have no `add_accent`; check with
+  `hasattr(ctx, "add_accent")`.
 
 ### Background services
 

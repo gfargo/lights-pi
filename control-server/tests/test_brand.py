@@ -1,7 +1,7 @@
 """Per-install branding: the pure _brand_config helper, the swatch icon,
 and the routes that expose them."""
 import app as app_module
-from app import DEFAULT_BRAND_ACCENT, DEFAULT_BRAND_NAME, _brand_config, _swatch_icon_svg
+from app import DEFAULT_BRAND_ACCENT, DEFAULT_BRAND_NAME, _brand_config, _brand_with_accent, _swatch_icon_svg
 
 
 class TestBrandConfig:
@@ -99,3 +99,62 @@ class TestRoutes:
         assert r.status_code == 200
         assert r.mimetype == "text/css"
         assert "#00c8b4" in r.get_data(as_text=True)
+
+
+class TestBrandWithAccent:
+    BASE = _brand_config({"BRAND_ACCENT": "#ff6a1f"})
+
+    def test_no_accent_keeps_the_base(self):
+        assert _brand_with_accent(self.BASE, None) is self.BASE
+
+    def test_bad_accent_keeps_the_base(self):
+        for bad in ("violet", "#12345", 7, "#abc;}", ""):
+            assert _brand_with_accent(self.BASE, bad) is self.BASE
+
+    def test_accent_replaces_and_recomputes_text(self):
+        b = _brand_with_accent(self.BASE, "#1E50FF")
+        assert b["accent"] == "#1e50ff" and b["on_accent"] == "#f1f1ee"
+        assert b["name"] == self.BASE["name"]
+        assert self.BASE["accent"] == "#ff6a1f"          # base untouched
+
+    def test_short_form_is_expanded(self):
+        assert _brand_with_accent(self.BASE, "#0af")["accent"] == "#00aaff"
+
+
+class TestExtensionAccent:
+    """An extension's accent (ctx.add_accent) wins over BRAND_ACCENT."""
+
+    def setup_method(self):
+        self.client = app_module.app.test_client()
+
+    def _registry(self, colour):
+        class Registry:
+            def accent(self, normalise):
+                return normalise(colour)
+        return Registry()
+
+    def test_api_brand_reports_env_accent(self, monkeypatch):
+        monkeypatch.setattr(app_module, "EXTENSIONS", self._registry(None))
+        data = self.client.get("/api/brand").get_json()
+        assert data["accent"] == app_module.BRAND["accent"]
+        assert data["accent_source"] == "env"
+
+    def test_api_brand_reports_extension_accent(self, monkeypatch):
+        monkeypatch.setattr(app_module, "BRAND", _brand_config({}))
+        monkeypatch.setattr(app_module, "EXTENSIONS", self._registry("#2881FB"))
+        data = self.client.get("/api/brand").get_json()
+        assert data["accent"] == "#2881fb"
+        assert data["default_accent"] == DEFAULT_BRAND_ACCENT
+        assert data["accent_source"] == "extension"
+
+    def test_pages_render_the_extension_accent(self, monkeypatch):
+        monkeypatch.setattr(app_module, "EXTENSIONS", self._registry("#a862ea"))
+        for path in ("/", "/show"):
+            html = self.client.get(path).get_data(as_text=True)
+            assert "--amber-tungsten: #a862ea" in html, path
+
+    def test_login_page_renders_the_extension_accent(self, monkeypatch):
+        monkeypatch.setattr(app_module, "EXTENSIONS", self._registry("#a862ea"))
+        monkeypatch.setattr(app_module, "LIGHTS_PASSWORD", "secret")
+        html = self.client.get("/login").get_data(as_text=True)
+        assert "--amber-tungsten: #a862ea" in html
