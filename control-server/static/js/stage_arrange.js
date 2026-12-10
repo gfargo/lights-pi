@@ -1,6 +1,6 @@
 /*
  * Stage arrange: the geometry behind the Stage tab's layout tools (align,
- * distribute).
+ * distribute, snap to grid, exact positions).
  *
  * Pure: no DOM, no network. Loaded by templates/index.html as
  * window.StageArrange, and by tests/js/stage_arrange.test.js under node.
@@ -94,6 +94,62 @@
         return withMoves(positions, moves);
     }
 
+    /* *v* to the nearest multiple of *step* (no snapping when step is 0 or missing). */
+    function snap(v, step) {
+        if (!(step > 0) || !Number.isFinite(v)) return v;
+        return round(Math.round(v / step) * step);
+    }
+
+    /* Clamp a point into the room (0..width, 0..height) when *room* is given. */
+    function clampPoint(p, room) {
+        if (!room) return p;
+        return {
+            ...p,
+            x: Math.min(room.width, Math.max(0, p.x)),
+            y: Math.min(room.height, Math.max(0, p.y)),
+        };
+    }
+
+    /* A point snapped to the grid, kept in the room. Other fields are kept. */
+    function snapPoint(p, step, room) {
+        const s = { ...p, x: snap(p.x, step), y: snap(p.y, step) };
+        // Snapping the far wall can round past it (a 10.3 m room, 0.5 m grid).
+        return clampPoint(s, room);
+    }
+
+    /*
+     * Put the fixtures at an exact place: *at* is { x?, y? } in metres, and
+     * only the coordinates given change. Kept in the room when *room* is given.
+     */
+    function setXY(positions, ids, at, room) {
+        const moves = {};
+        placed(positions, ids).forEach(([id, p]) => {
+            const next = { x: p.x, y: p.y };
+            if (at && Number.isFinite(at.x)) next.x = at.x;
+            if (at && Number.isFinite(at.y)) next.y = at.y;
+            moves[id] = clampPoint(next, room);
+        });
+        return withMoves(positions, moves);
+    }
+
+    /*
+     * What the fixtures share, for the X / Y / aim fields: the value when
+     * every placed fixture among *ids* has the same one, else null. aim is
+     * also null when none of them is aimed. count is how many are placed,
+ * aimed how many of those have an aim.
+     */
+    function shared(positions, ids) {
+        const list = placed(positions, ids);
+        const one = (get) => {
+            if (!list.length) return null;
+            const first = get(list[0][1]);
+            return list.every(([, p]) => get(p) === first) ? first : null;
+        };
+        const aim = one(p => (Number.isFinite(p.rotation) ? p.rotation : null));
+        const aimed = list.filter(([, p]) => Number.isFinite(p.rotation)).length;
+        return { count: list.length, x: one(p => p.x), y: one(p => p.y), aim, aimed };
+    }
+
     /* How many fixtures moved between two position maps (for "Already aligned"). */
     function countMoved(before, after) {
         let n = 0;
@@ -104,5 +160,5 @@
         return n;
     }
 
-    return { align, distribute, countMoved, EDGES: Object.keys(EDGES) };
+    return { align, distribute, snap, snapPoint, clampPoint, setXY, shared, countMoved, EDGES: Object.keys(EDGES) };
 });

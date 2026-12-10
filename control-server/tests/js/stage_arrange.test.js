@@ -93,3 +93,36 @@ test('countMoved counts only fixtures whose x or y changed', () => {
 test('EDGES lists the six alignments', () => {
     assert.deepEqual(SA.EDGES, ['left', 'centre', 'right', 'back', 'middle', 'front']);
 });
+
+test('snap rounds to the nearest step; 0 or no step leaves it alone', () => {
+    assert.equal(SA.snap(1.37, 0.25), 1.25);
+    assert.equal(SA.snap(1.38, 0.25), 1.5);
+    assert.equal(SA.snap(2.49, 0.5), 2.5);
+    assert.equal(SA.snap(0.29, 0.1), 0.3);
+    assert.equal(SA.snap(1.37, 0), 1.37);
+    assert.equal(SA.snap(1.37, undefined), 1.37);
+});
+
+test('snapPoint keeps the point in the room and keeps its aim', () => {
+    assert.deepEqual(SA.snapPoint({ x: 10.2, y: 0.12, rotation: 90 }, 0.5, { width: 10.3, height: 6 }),
+        { x: 10, y: 0, rotation: 90 });
+    assert.deepEqual(SA.snapPoint({ x: 10.28, y: 3 }, 0.5, { width: 10.3, height: 6 }), { x: 10.3, y: 3 });
+});
+
+test('setXY moves only the coordinates given, clamped to the room', () => {
+    const before = rig();
+    const after = SA.setXY(before, ['1', '2', '3'], { y: 0.5 }, { width: 10, height: 6 });
+    assert.deepEqual(['1', '2', '3'].map(id => [after[id].x, after[id].y]), [[1, 0.5], [2.3, 0.5], [3.4, 0.5]]);
+    assert.equal(after[1].rotation, 0);
+    const out = SA.setXY(before, ['4'], { x: 12, y: -1 }, { width: 10, height: 6 });
+    assert.deepEqual(out[4], { x: 10, y: 0, rotation: 180 });
+    assert.equal(SA.countMoved(before, SA.setXY(before, ['1'], {}, null)), 0);
+});
+
+test('shared gives the common x, y and aim, or null when they differ', () => {
+    const pos = { a: { x: 1, y: 0.5, rotation: 0 }, b: { x: 2, y: 0.5, rotation: 0 }, c: { x: 2, y: 1 } };
+    assert.deepEqual(SA.shared(pos, ['a', 'b']), { count: 2, x: null, y: 0.5, aim: 0, aimed: 2 });
+    assert.deepEqual(SA.shared(pos, ['b', 'c']), { count: 2, x: 2, y: null, aim: null, aimed: 1 });
+    assert.deepEqual(SA.shared(pos, ['c']), { count: 1, x: 2, y: 1, aim: null, aimed: 0 });
+    assert.deepEqual(SA.shared(pos, ['zz']), { count: 0, x: null, y: null, aim: null, aimed: 0 });
+});

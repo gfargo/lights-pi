@@ -2317,6 +2317,12 @@
         .stage-arrange-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; }
         .stage-arrange-label { font-size: var(--fs-small); color: var(--paper-60); margin-right: 0.25rem; }
         .stage-undo { display: inline-flex; gap: 0.25rem; }
+        .stage-posrow { gap: 0.5rem 1rem; }
+        .stage-num { display: inline-flex; align-items: center; gap: 0.35rem; font-size: var(--fs-small); color: var(--paper-60); }
+        .stage-num input { width: 5.5rem; min-height: 36px; padding: 0 0.5rem; font-family: var(--font-mono); }
+        .stage-num input::placeholder { color: var(--paper-40); }
+        .stage-snap { display: inline-flex; align-items: center; gap: 0.4rem; font-size: var(--fs-small); color: var(--paper-60); }
+        .stage-snap select { width: auto; min-height: 36px; padding-top: 0; padding-bottom: 0; }
         .stage-groupmake input { width: 11rem; }
         .stage-tray { margin-bottom: 0.75rem; }
         .stage-names { margin-top: 1rem; }
@@ -3324,6 +3330,15 @@
                 </div>
                 <div class="stage-chips" id="stageGroupChips"></div>
                 <div class="stage-tools">
+                    <label class="stage-snap">Snap
+                        <select id="stageSnap" class="field-input" onchange="setStageSnap(this.value)" title="Drags and arrow keys land on this grid">
+                            <option value="0">Off</option>
+                            <option value="0.1">0.1 m</option>
+                            <option value="0.25">0.25 m</option>
+                            <option value="0.5">0.5 m</option>
+                            <option value="1">1 m</option>
+                        </select>
+                    </label>
                     <span class="stage-undo" role="group" aria-label="Undo and redo plan changes">
                         <button class="btn-ghost btn-tiny" id="stageUndoBtn" onclick="stageUndo()" disabled title="Undo the last change to the plan (⌘/Ctrl Z)" aria-keyshortcuts="Control+Z Meta+Z">↶ Undo</button>
                         <button class="btn-ghost btn-tiny" id="stageRedoBtn" onclick="stageRedo()" disabled title="Redo (⇧⌘/Ctrl Z)" aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y">↷ Redo</button>
@@ -3358,6 +3373,12 @@
                 <div class="stage-groupmake">
                     <input type="text" id="stageGroupName" class="field-input" placeholder="Group name" autocomplete="off" aria-label="Name for the new group" onkeydown="if(event.key==='Enter')makeStageGroup()">
                     <button class="btn-secondary btn-tiny" id="stageGroupBtn" onclick="makeStageGroup()" disabled>Make group</button>
+                </div>
+                <div class="stage-arrange stage-posrow" id="stagePosRow" role="group" aria-labelledby="stagePosLabel">
+                    <span class="stage-arrange-label" id="stagePosLabel">Position</span>
+                    <label class="stage-num">X<input type="number" id="stagePosX" class="field-input" step="0.05" min="0" disabled onchange="setStagePosField('x', this)" aria-label="Distance from the left wall, metres"><span>m</span></label>
+                    <label class="stage-num">Y<input type="number" id="stagePosY" class="field-input" step="0.05" min="0" disabled onchange="setStagePosField('y', this)" aria-label="Distance from the back wall, metres"><span>m</span></label>
+                    <label class="stage-num">Aim<input type="number" id="stagePosAim" class="field-input" step="5" min="0" max="359" disabled onchange="setStagePosField('aim', this)" aria-label="Aim in degrees, 0 toward the front, clockwise; empty for no aim"><span>°</span></label>
                 </div>
                 <div class="stage-arrange" id="stageArrange">
                     <span class="stage-arrange-group" role="group" aria-labelledby="stageAlignXLabel">
@@ -6355,6 +6376,11 @@
         // arrow nudges or of typing in one name is one step.
         const stageHist = UndoHistory.createHistory({ limit: 100, coalesceMs: 1200 });
         let stageHistCues = null;   // the state the history last saw, to keep it across tab visits
+        // Snap grid in metres (0 = off), kept per browser.
+        let stageSnapStep = (() => {
+            const v = parseFloat(localStorage.getItem('lightsPi.stageSnap'));
+            return [0.1, 0.25, 0.5, 1].includes(v) ? v : 0;
+        })();
 
         function stagePosNum(v, fallback) {
             const n = parseFloat(v);
@@ -6365,6 +6391,7 @@
         async function initStage() {
             const status = document.getElementById('stageStatus');
             wireStageRoom();
+            document.getElementById('stageSnap').value = String(stageSnapStep);
             try {
                 const [lr, cr] = await Promise.all([fetch('/api/stage_layout'), fetch('/api/stage/colors')]);
                 const layout = await lr.json();
@@ -6622,7 +6649,7 @@
                 document.getElementById('stageRoom').classList.toggle('drop-target', !!stagePointToRoom(e.clientX, e.clientY, false));
             } else {
                 d.el.classList.add('dragging');
-                placeStageEl(d.el, stagePointToRoom(e.clientX, e.clientY, true));
+                placeStageEl(d.el, stageSnapped(stagePointToRoom(e.clientX, e.clientY, true)));
             }
         }
 
@@ -6650,13 +6677,13 @@
             if (d.fromTray) {
                 const p = stagePointToRoom(e.clientX, e.clientY, false);
                 if (!p) return;
-                stage.positions[d.fid] = p;
+                stage.positions[d.fid] = stageSnapped(p);
                 renderStage();
                 applyStageColors(stage.fixtures);
                 refreshStageColors();
             } else {
                 const old = stage.positions[d.fid] || {};
-                const p = stagePointToRoom(e.clientX, e.clientY, true);
+                const p = stageSnapped(stagePointToRoom(e.clientX, e.clientY, true));
                 if (Number.isFinite(old.rotation)) p.rotation = old.rotation;
                 stage.positions[d.fid] = p;
             }
@@ -6681,12 +6708,15 @@
                 aimStageFixtures([el.dataset.fid], e.key === '[' ? -15 : 15);
                 return;
             }
-            const step = (e.shiftKey ? 1 : 0.25);
+            // On a grid, a press moves one grid step (Shift: at least 1 m) and lands on the grid.
+            const g = stageSnapStep;
+            const step = g ? (e.shiftKey ? Math.max(1, g) : g) : (e.shiftKey ? 1 : 0.25);
             const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
             if (!d) return;
             e.preventDefault();
-            p.x = stageRound(Math.min(stage.room.width, Math.max(0, p.x + d[0])));
-            p.y = stageRound(Math.min(stage.room.height, Math.max(0, p.y + d[1])));
+            const q = StageArrange.snapPoint({ x: p.x + d[0], y: p.y + d[1] }, g, stage.room);
+            p.x = stageRound(q.x);
+            p.y = stageRound(q.y);
             placeStageEl(el, p);
             saveStageLayout('nudge:' + el.dataset.fid);
         }
@@ -6774,6 +6804,7 @@
             document.getElementById('stageAimL').disabled = !anyPlaced;
             document.getElementById('stageAimR').disabled = !anyPlaced;
             const nPlaced = [...stage.selected].filter(id => stage.positions[id]).length;
+            updateStagePosFields();
             document.querySelectorAll('#stageArrange .stage-arr').forEach(b => {
                 b.disabled = nPlaced < (b.dataset.arr.startsWith('distribute') ? 3 : 2);
             });
@@ -6912,6 +6943,63 @@
             else if (k === 'y' && !e.shiftKey) { e.preventDefault(); stageRedo(); }
         });
 
+        /* ── snap to grid ── */
+        function stageSnapped(p) { return p && stageSnapStep ? StageArrange.snapPoint(p, stageSnapStep, stage.room) : p; }
+        function setStageSnap(v) {
+            const n = parseFloat(v);
+            stageSnapStep = [0.1, 0.25, 0.5, 1].includes(n) ? n : 0;
+            localStorage.setItem('lightsPi.stageSnap', String(stageSnapStep));
+            stageSay(stageSnapStep ? `Drags and arrow keys now land on a ${stageSnapStep} m grid.` : 'Snap is off.');
+        }
+
+        /* ── exact position: X, Y and aim for the selection ── */
+        function stageFmtM(n) { return n == null ? '' : String(stageRound(n)); }
+        function updateStagePosFields() {
+            const ids = [...stage.selected];
+            const sh = StageArrange.shared(stage.positions, ids);
+            [['stagePosX', sh.x], ['stagePosY', sh.y], ['stagePosAim', sh.aim]].forEach(([id, v]) => {
+                const el = document.getElementById(id);
+                el.disabled = sh.count === 0;
+                el.max = id === 'stagePosX' ? stage.room.width : id === 'stagePosY' ? stage.room.height : 359;
+                if (document.activeElement === el) return;   // don't fight the typing
+                el.value = stageFmtM(v);
+                el.placeholder = sh.count === 0 || v != null ? '' : (id === 'stagePosAim' && !sh.aimed ? 'none' : 'mixed');
+            });
+        }
+        function setStagePosField(which, input) {
+            const ids = [...stage.selected].filter(id => stage.positions[id]);
+            if (!ids.length) return;
+            const raw = input.value.trim();
+            if (which === 'aim') {
+                if (raw === '') {
+                    ids.forEach(id => { delete stage.positions[id].rotation; });
+                } else {
+                    const deg = parseFloat(raw);
+                    if (!Number.isFinite(deg)) { updateStagePosFields(); return; }
+                    ids.forEach(id => { stage.positions[id].rotation = ((Math.round(deg) % 360) + 360) % 360; });
+                }
+                ids.forEach(id => {
+                    const el = document.querySelector(`#stageRoom .stage-fx[data-fid="${CSS.escape(id)}"]`);
+                    if (el) placeStageEl(el, stage.positions[id]);
+                });
+                saveStageLayout();
+                stageSay(raw === '' ? `Aim cleared on ${ids.length === 1 ? 'that fixture' : ids.length + ' fixtures'}.` : `Aimed at ${input.value}°.`);
+                return;
+            }
+            const v = parseFloat(raw);
+            if (!Number.isFinite(v)) { updateStagePosFields(); return; }
+            const next = StageArrange.setXY(stage.positions, ids, { [which]: v }, stage.room);
+            if (!StageArrange.countMoved(stage.positions, next)) { updateStagePosFields(); return; }
+            stage.positions = next;
+            ids.forEach(id => {
+                const el = document.querySelector(`#stageRoom .stage-fx[data-fid="${CSS.escape(id)}"]`);
+                if (el) placeStageEl(el, stage.positions[id]);
+            });
+            saveStageLayout();
+            const lim = which === 'x' ? stage.room.width : stage.room.height;
+            stageSay(`${which.toUpperCase()} set to ${stageRound(Math.min(lim, Math.max(0, v)))} m${ids.length > 1 ? ' for ' + ids.length + ' fixtures' : ''}.`);
+        }
+
         /* ── arrange: line up and space evenly (static/js/stage_arrange.js) ── */
         const STAGE_ARR_SAY = {
             'align:left': 'on the left', 'align:centre': 'on the centre line', 'align:right': 'on the right',
@@ -6950,6 +7038,7 @@
 
         function persistStageLayout() {
             renderStageNames(false);   // a move can change the order
+            updateStagePosFields();
             clearTimeout(stageSaveTimer);
             stageSaveTimer = setTimeout(async () => {
                 const status = document.getElementById('stageStatus');
