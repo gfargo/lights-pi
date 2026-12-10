@@ -7120,7 +7120,9 @@ def import_workspace():
 #     GROUPS_FILE / CUE_LISTS_FILE. Shape:
 #     {"room": {"width": <num>, "height": <num>},
 #      "positions": {"<fixture_id>": {"x": <num>, "y": <num>, "rotation": <deg, optional>}},
-#      "labels": {"<fixture_id>": "L1"}}   (optional stage names, see stage_names.py)
+#      "labels": {"<fixture_id>": "L1"},   (optional stage names, see stage_names.py)
+#      "stage_edge": <metres from the back wall, optional>,
+#      "locked": true}   (optional: the Stage tab won't move placed fixtures)
 # Fixture IDs are stored as string keys in the "positions" dict (unlike
 # groups, which store fixture IDs as an int list) since JSON object keys are
 # always strings.
@@ -7172,7 +7174,9 @@ def save_stage_layout():
         {
           "room": {"width": 20, "height": 12},
           "positions": {"0": {"x": 1.2, "y": 3.4}, "3": {"x": 5.0, "y": 2.0}},
-          "labels": {"0": "L1", "3": "Stage left wash"}
+          "labels": {"0": "L1", "3": "Stage left wash"},
+          "stage_edge": 4.5,
+          "locked": true
         }
 
     "room" and "positions" are optional and default to {}. "labels" (a short
@@ -7182,6 +7186,11 @@ def save_stage_layout():
     the whole request. Fixture IDs are not validated against the current
     workspace — a position may be saved for a fixture that doesn't exist
     (yet, or anymore).
+
+    "stage_edge" (where the stage meets the audience, in metres from the back
+    wall; null removes it) and "locked" (the Stage tab won't move placed
+    fixtures; false removes it) are optional too: left out, the stored ones
+    stay. They're stored only when set, so a plain layout keeps its shape.
     """
     data = request.get_json(silent=True) or {}
 
@@ -7209,8 +7218,32 @@ def save_stage_layout():
     else:
         labels = stage_names.clean_labels(_load_stage_layout().get("labels"))
     layout = {"room": room, "positions": positions, "labels": labels}
+    stored = _load_stage_layout() if ("stage_edge" not in data or "locked" not in data) else {}
+    edge = _normalize_stage_edge(data["stage_edge"] if "stage_edge" in data else stored.get("stage_edge"))
+    if edge is not None:
+        layout["stage_edge"] = edge
+    if (bool(data["locked"]) if "locked" in data else stored.get("locked") is True) is True:
+        layout["locked"] = True
     _save_stage_layout(layout)
     return jsonify({"success": True, **layout, "background": _stage_background_version()})
+
+
+def _normalize_stage_edge(value):
+    """The stage edge in metres from the back wall (centimetres), or None.
+
+    None, booleans, non-numbers and negative or non-finite values mean no
+    stage edge. It isn't checked against the room depth: the plan draws it
+    at the front wall when the room is shallower.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        y = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(y) or y < 0:
+        return None
+    return round(y, 2)
 
 
 def _normalize_aim(value):

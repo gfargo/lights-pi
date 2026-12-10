@@ -303,3 +303,40 @@ def test_other_routes_keep_the_1_mb_limit():
                        content_type="application/json")
     assert resp.status_code == 413
     assert "1 MB" in resp.get_json()["error"]
+
+
+class TestStageEdgeAndLock:
+    def test_normalize_stage_edge(self):
+        assert app._normalize_stage_edge(4.5) == 4.5
+        assert app._normalize_stage_edge("3.456") == 3.46
+        assert app._normalize_stage_edge(0) == 0
+        for bad in (None, True, "front", -1, float("nan"), float("inf"), [], {}):
+            assert app._normalize_stage_edge(bad) is None
+
+    def test_post_saves_edge_and_lock(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(app, "STAGE_LAYOUT_FILE", tmp_path / "stage_layout.json")
+        client = app.app.test_client()
+        body = {"room": {"width": 10, "height": 6}, "positions": {}, "stage_edge": 4.5, "locked": True}
+        resp = client.post("/api/stage_layout", json=body)
+        assert resp.get_json()["stage_edge"] == 4.5
+        got = client.get("/api/stage_layout").get_json()
+        assert got["stage_edge"] == 4.5 and got["locked"] is True
+
+    def test_left_out_keeps_them_and_null_or_false_clears(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(app, "STAGE_LAYOUT_FILE", tmp_path / "stage_layout.json")
+        client = app.app.test_client()
+        client.post("/api/stage_layout", json={"stage_edge": 4.5, "locked": True})
+        # Another caller that knows nothing of them (positions only) keeps both.
+        got = client.post("/api/stage_layout", json={"positions": {"0": {"x": 1, "y": 1}}}).get_json()
+        assert got["stage_edge"] == 4.5 and got["locked"] is True
+        got = client.post("/api/stage_layout", json={"stage_edge": None, "locked": False}).get_json()
+        assert "stage_edge" not in got and "locked" not in got
+        assert _load_stage_layout() == {"room": {}, "positions": {}, "labels": {}}
+
+    def test_bad_edge_is_dropped_not_an_error(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(app, "STAGE_LAYOUT_FILE", tmp_path / "stage_layout.json")
+        resp = app.app.test_client().post("/api/stage_layout", json={"stage_edge": "front", "locked": "yes"})
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert "stage_edge" not in data
+        assert data["locked"] is True   # any truthy value locks

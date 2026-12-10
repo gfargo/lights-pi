@@ -234,3 +234,10 @@ test('aimAt turns every fixture toward one spot; one standing on it keeps its ai
     assert.equal(out.c, pos.c);
     assert.equal(SA.countMoved(pos, out), 2, 'countMoved counts turns too');
 });
+
+test('defaultEdge: a metre in front of the frontmost fixture, leaving room for the audience', () => {
+    assert.equal(SA.defaultEdge({ a: { x: 1, y: 0.5 }, b: { x: 2, y: 1.2 } }, ROOM), 2.2);
+    assert.equal(SA.defaultEdge({ a: { x: 1, y: 5.5 } }, ROOM), 5);
+    assert.equal(SA.defaultEdge({}, ROOM), 4.2);
+    assert.equal(SA.defaultEdge({ a: { x: 1, y: 1.5 } }, { width: 4, height: 2 }), 1.5);
+});
