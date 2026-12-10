@@ -91,6 +91,9 @@ See [docs/CUE_STACKS.md](docs/CUE_STACKS.md) and [docs/PRESHOW.md](docs/PRESHOW.
 - **Suggest cues.** The song is analysed in the browser for drops, builds,
   pull-backs, hits, section changes, tempo, bars and 4-bar phrases. Choose what
   each kind of moment does and keep the suggestions you like.
+- **Section info.** Shift-drag across the waveform (or press **⟷ Section
+  info**, then drag) and press **Get info** for that stretch's BPM, beats and
+  downbeats, loudness, mix and key. Put a cue on every beat or bar of it.
 - **Rehearsal marks and cue notes.** Press **M** during a run to drop a mark
   with a note at that moment. Marks become a to-do list on the timeline, and
   cue notes show in Show mode for whoever runs the board.

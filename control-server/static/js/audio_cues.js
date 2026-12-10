@@ -1669,6 +1669,8 @@
         shiftAnalysis,
         onLevel,
         trackSectionBeats,
+        sectionTempo,
+        beatAccents,
         barPhase,
         barsAndPhrases,
         snapToHint,

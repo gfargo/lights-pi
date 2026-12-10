@@ -69,6 +69,9 @@
             --mark:          var(--signal-amber);
             --mark-soft:     color-mix(in srgb, var(--signal-amber) 45%, transparent);
             --mark-faint:    color-mix(in srgb, var(--signal-amber) 12%, transparent);
+            /* A section of the song selected on the timeline for "Get info" */
+            --section:       var(--amber-tungsten);
+            --section-fill:  color-mix(in srgb, var(--amber-tungsten) 14%, transparent);
 
             /* ── Signal colours (semantic, status only) ── */
             --signal-green:  #4ade80;
@@ -1233,6 +1236,38 @@
             font-size: var(--fs-small); color: var(--paper-80);
         }
         .tl-suggest-bar[hidden] { display: none; }
+        /* Section info: a panel under the timeline, its caret at the selection */
+        .tl-scrub.sectioning { cursor: crosshair; }
+        .tl-section {
+            position: relative; margin-top: 9px; width: min(400px, 100%);
+            padding: 0.6rem 0.75rem 0.7rem; background: var(--ink-1); border: 1px solid var(--section);
+            font-size: var(--fs-small); color: var(--paper-80);
+        }
+        .tl-section[hidden] { display: none; }
+        .tl-section::before {
+            content: ''; position: absolute; top: -6px; left: var(--caret, 20px); width: 10px; height: 10px;
+            background: var(--ink-1); border-left: 1px solid var(--section); border-top: 1px solid var(--section);
+            transform: rotate(45deg);
+        }
+        .tl-section.caret-off::before { display: none; }
+        .tl-section-head { display: flex; align-items: center; gap: 0.5rem; }
+        .tl-section-head .grow { flex: 1 1 auto; min-width: 0; }
+        .tl-section-range { font-family: var(--font-mono); color: var(--paper); }
+        .tl-section-range .sub { font-family: var(--font-sans); }
+        .tl-section-note { margin-top: 0.4rem; color: var(--paper-50); font-size: var(--fs-meta); }
+        .tl-section-note.err { color: var(--signal-red); }
+        .tl-section dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.35rem 0.75rem; margin-top: 0.6rem; }
+        .tl-section dt { color: var(--paper-50); font-size: var(--fs-meta); padding-top: 0.1rem; }
+        .tl-section dd { min-width: 0; }
+        .tl-section .big { font-family: var(--font-mono); font-size: var(--fs-title); color: var(--paper); }
+        .tl-section .sub { display: block; color: var(--paper-50); font-size: var(--fs-meta); }
+        .tl-section .alt { color: var(--paper-50); }
+        .tl-section-spark { display: block; width: 100%; height: 28px; margin-top: 0.25rem; }
+        .tl-section-mix { display: flex; height: 8px; margin-top: 0.3rem; border: 1px solid var(--rule-strong); }
+        .tl-section-mix span { display: block; height: 100%; }
+        .tl-section-cues { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.7rem; padding-top: 0.6rem; border-top: 1px solid var(--rule); }
+        .tl-section-cues select { width: auto; padding: 0.2rem 0.4rem; font-size: var(--fs-small); }
+        .tl-section .linkish { background: none; border: none; padding: 0; color: var(--paper-80); text-decoration: underline dotted; cursor: pointer; font: inherit; min-height: 0; }
         .tl-suggest-bar strong { color: var(--suggest); font-weight: 600; }
         .tl-suggest-bar .grow { flex: 1 1 auto; }
         .tl-chip {
@@ -1818,6 +1853,8 @@
             .tl-head { grid-template-columns: 1fr; }
             .tl-head > .btn-ghost { justify-self: start; }
             .tl-toolbar .btn-tiny, .tl-head-actions .btn-tiny, .tl-inspector .btn-tiny { min-height: var(--hit); }
+            /* A group wider than the screen (Audio: name, Replace, song start, Suggest, Section info) wraps. */
+            .tl-toolbar .tl-group { flex-wrap: wrap; row-gap: 0.4rem; }
             .tl-head-actions { justify-content: flex-start; }
             .tl-inspector-row { grid-template-columns: 1fr 1fr; }
             .sug-layer .sug-type, .sug-layer .sug-value { width: 100%; max-width: none; }
@@ -3017,6 +3054,8 @@
                         </span>
                         <button id="tlSuggestBtn" class="btn-secondary btn-tiny" onclick="timelineOpenSuggest()" hidden
                                 title="Analyse the audio in this browser and propose cues for its hits, builds, drops and pull-backs">Suggest cues…</button>
+                        <button id="tlSectionBtn" class="btn-secondary btn-tiny" onclick="timelineSectionMode()" hidden aria-pressed="false"
+                                title="Select a section of the song: drag across the waveform (Shift-drag works any time), then Get info for its tempo, beats, loudness and key. Analysed in this browser.">⟷ Section info</button>
                     </div>
                 </div>
 
@@ -3042,6 +3081,7 @@
                         </div>
                     </div>
                 </div>
+                <div id="tlSection" class="tl-section" hidden role="region" aria-label="Selected section of the song" aria-live="polite"></div>
                 <div id="tlSuggestBar" class="tl-suggest-bar" hidden></div>
                 <p id="tlStatus" class="tl-status" role="status"></p>
                 <details id="tlMarkPanel" class="tl-markpanel">
@@ -3053,7 +3093,7 @@
                     </summary>
                     <ul id="tlMarkList" class="tl-marklist"></ul>
                 </details>
-                <p class="hint">Click or drag along the ruler or waveform to move the cursor. Tick <b>Preview on the rig</b> to see that moment on the lights too, and <b>♪ With music</b> to hear the song in this browser while the cues run on the rig. Drag a cue to re-time it; Shift-click to select several and move them together. Drag the edge between two cues to move just that change (on a touch screen, use the strip at either end of a cue); Alt/Option-drag it to set how long the scene or palette starting there fades in. Right-click or long-press a cue for more. Zoom with Ctrl/⌘ + scroll or a pinch.</p>
+                <p class="hint">Click or drag along the ruler or waveform to move the cursor; Shift-drag (or <b>⟷ Section info</b>, then drag) selects a section of the song for its tempo, beats and loudness. Tick <b>Preview on the rig</b> to see that moment on the lights too, and <b>♪ With music</b> to hear the song in this browser while the cues run on the rig. Drag a cue to re-time it; Shift-click to select several and move them together. Drag the edge between two cues to move just that change (on a touch screen, use the strip at either end of a cue); Alt/Option-drag it to set how long the scene or palette starting there fades in. Right-click or long-press a cue for more. Zoom with Ctrl/⌘ + scroll or a pinch.</p>
                 <div id="tlInspector" class="tl-inspector"></div>
                 <details id="tlKeys" class="tl-keys">
                     <summary><kbd>Space</kbd> plays or pauses · <kbd>[</kbd> <kbd>]</kbd> step through cues · <kbd>?</kbd> all keyboard shortcuts</summary>
@@ -4063,6 +4103,7 @@
 
     <!-- Socket.IO client — served by flask-socketio at this path -->
     <script src="/static/js/audio_cues.js"></script>
+    <script src="/static/js/section_info.js"></script>
     <script src="/static/js/timeline_keys.js"></script>
     <script src="/static/js/rehearsal_marks.js"></script>
     <script src="/static/js/timeline_edges.js"></script>
@@ -9398,11 +9439,56 @@
             }
             g.strokeStyle = faint;
             g.beginPath(); g.moveTo(0, TL.WAVE_TOP + TL.WAVE_H + 4.5); g.lineTo(w, TL.WAVE_TOP + TL.WAVE_H + 4.5); g.stroke();
+            tlDrawSection(g, scroll, w);
+            tlSectionPlace();
+        }
+
+        // The selected section over the ruler and waveform, with its beats
+        // (short ticks) and downbeats (full height) once Get info has run.
+        function tlDrawSection(g, scroll, w) {
+            const s = tl.sect;
+            if (!s) return;
+            const off = tlOffset();
+            const x0 = tlX(s.fromMs + off) - scroll, x1 = tlX(s.toMs + off) - scroll;
+            if (x1 < 0 || x0 > w) return;
+            const top = 0, bottom = TL.WAVE_TOP + TL.WAVE_H + 4;
+            const edge = tlCss('--section', '#ff6a1f');
+            g.fillStyle = tlCss('--section-fill', 'rgba(255,106,31,0.14)');
+            g.fillRect(x0, top, x1 - x0, bottom - top);
+            g.strokeStyle = edge;
+            g.lineWidth = 1;
+            g.beginPath();
+            g.moveTo(Math.round(x0) + 0.5, top); g.lineTo(Math.round(x0) + 0.5, bottom);
+            g.moveTo(Math.round(x1) - 0.5, top); g.lineTo(Math.round(x1) - 0.5, bottom);
+            g.stroke();
+            const info = s.info;
+            if (!info || !info.beats || !info.beats.length) return;
+            const down = new Set(info.downbeats || []);
+            // Thin out the ticks when they'd crowd: every beat ≥ 4 px apart, else downbeats only.
+            const showBeats = info.tempo && info.tempo.periodMs * tl.k >= 4;
+            g.beginPath();
+            g.strokeStyle = tlCss('--paper-60', 'rgba(241,241,238,0.64)');
+            for (const ms of info.beats) {
+                if (down.has(ms) || !showBeats) continue;
+                const x = Math.round(tlX(ms + off) - scroll) + 0.5;
+                if (x < 0 || x > w) continue;
+                g.moveTo(x, TL.WAVE_TOP + TL.WAVE_H - 12); g.lineTo(x, TL.WAVE_TOP + TL.WAVE_H + 4);
+            }
+            g.stroke();
+            g.beginPath();
+            g.strokeStyle = edge;
+            for (const ms of down) {
+                const x = Math.round(tlX(ms + off) - scroll) + 0.5;
+                if (x < 0 || x > w) continue;
+                g.moveTo(x, TL.WAVE_TOP); g.lineTo(x, TL.WAVE_TOP + TL.WAVE_H + 4);
+            }
+            g.stroke();
         }
 
         /* ── inspector ── */
         function tlRenderInspector() {
             const box = document.getElementById('tlInspector');
+            if (tl && tl.sect && tl.sect.info) tlSectionRender();   // "Put a copy of <the selected cue>…"
             if (!tl) { box.innerHTML = ''; return; }
             const sel = tl.cues.filter(c => tl.selected.has(c.key));
             if (!sel.length) {
@@ -10968,6 +11054,14 @@
             document.getElementById('tlOffset').value = tlFormat(tlOffset());
             document.getElementById('tlSuggestBtn').hidden = !(tl && (tl.wave || tl.audioEnv));
             document.getElementById('tlMusicSnapBtn').hidden = !(tl && (tl.wave || tl.audioEnv));
+            const sb = document.getElementById('tlSectionBtn');
+            sb.hidden = !tlSectionAvailable();
+            sb.setAttribute('aria-pressed', String(!!(tl && tl.sectMode)));
+            sb.classList.toggle('btn-primary', !!(tl && tl.sectMode));
+            sb.classList.toggle('btn-secondary', !(tl && tl.sectMode));
+            document.getElementById('tlScrub').classList.toggle('sectioning', !!(tl && tl.sectMode));
+            if (!tlSectionAvailable() && tl && (tl.sect || tl.sectMode)) { tl.sect = null; tl.sectMode = false; }
+            tlSectionRender();
         }
 
         // Peaks per bucket from decoded audio: max |sample| and RMS, across channels.
@@ -11724,14 +11818,40 @@
                 const key = active ? active.key : null;
                 if (key !== lastKey) { lastKey = key; if (document.getElementById('tlLive').checked) tlPreview(ms); }
             };
+            // A section of the song for "Get info": Shift-drag, or any drag while ⟷ Section info is on.
+            let sectDrag = null;
+            const sectAt = (e) => tlMs(e.clientX - document.getElementById('tlContent').getBoundingClientRect().left);
             scrub.addEventListener('pointerdown', (e) => {
                 if (!tl || e.button > 0 || pinch) return;
+                if ((e.shiftKey || tl.sectMode) && tlSectionAvailable()) {
+                    sectDrag = { x: e.clientX, anchor: sectAt(e), moved: false };
+                    scrub.setPointerCapture(e.pointerId);
+                    return;
+                }
                 scrubbing = true; lastKey = undefined;
                 scrub.setPointerCapture(e.pointerId);
                 scrubTo(e);
             });
-            scrub.addEventListener('pointermove', (e) => { if (scrubbing && !pinch) scrubTo(e); });
-            const endScrub = () => { scrubbing = false; };
+            scrub.addEventListener('pointermove', (e) => {
+                if (sectDrag) {
+                    if (pinch) { sectDrag = null; return; }
+                    if (!sectDrag.moved && Math.abs(e.clientX - sectDrag.x) < 4) return;
+                    sectDrag.moved = true;
+                    tlSectionSet(sectDrag.anchor, sectAt(e), false);
+                    return;
+                }
+                if (scrubbing && !pinch) scrubTo(e);
+            });
+            const endScrub = (e) => {
+                scrubbing = false;
+                if (!sectDrag) return;
+                const d = sectDrag;
+                sectDrag = null;
+                if (e.type === 'pointercancel') return;
+                // A tap (no drag) clears the section; a drag sets it.
+                if (!d.moved) timelineSectionClear(false);
+                else tlSectionSet(d.anchor, sectAt(e), true);
+            };
             scrub.addEventListener('pointerup', endScrub);
             scrub.addEventListener('pointercancel', endScrub);
 
@@ -11996,6 +12116,7 @@
                 overlay: !!document.querySelector('.modal.open, #moreSheet.open, #groupsDrawer.open'),
                 menu: !document.getElementById('tlMenu').hidden || !document.getElementById('tlClusterList').hidden,
                 selection: tl ? tl.selected.size : 0,
+                section: !!(tl && (tl.sect || tl.sectMode)),
                 live: tl && tl.runtime ? (tl.runtime.paused ? 'paused' : 'running') : null,
                 fixture: rp.sel != null,
             };
@@ -12020,6 +12141,7 @@
                 case 'close-menu': tlCloseMenu(); tlCloseCluster(); break;
                 case 'rig-deselect': rigPreviewSelect(null); break;
                 case 'select-none': timelineSelectNone(); sc.focus({ preventScroll: true }); break;
+                case 'clear-section': timelineSectionClear(true); sc.focus({ preventScroll: true }); break;
                 case 'rig-close': rigPreviewClose(); if (tl) sc.focus({ preventScroll: true }); break;
                 case 'close-timeline': closeTimeline(); break;
                 case 'rig-play-pause': rigPreviewPlayPause(); break;
@@ -12785,6 +12907,275 @@
                 }
                 if (r.action === 'play') tlMusicPlay(el);
             }
+        }
+
+        /* ── Section info: select part of the song, Get info ──
+           Shift-drag on the ruler/waveform (or any drag while ⟷ Section info
+           is on) selects a stretch of the song; Get info decodes the song in
+           this browser and analyses just that stretch (static/js/
+           section_info.js, in a Web Worker): tempo, beats and downbeats,
+           loudness, the mix and the key. Nothing runs on the Pi, whose one
+           worker also answers the show's status polls. tl.sect holds the
+           selection in song time (so "song starts at" moving keeps it on
+           the music) and, once analysed, its info (song time too). */
+        const SECTION_RATE = 22050;     // decode rate: keeps the bands (to 8 kHz) and halves the memory
+        const SECTION_MARGIN_MS = 2000; // audio either side, so the beats at the edges sit on onsets
+        let tlSongCache = { url: '', bytes: null };
+        let tlSectionWorker = null;
+
+        function tlSectionAvailable() {
+            return !!(tl && tl.audioFile && tl.wave && tl.wave.peaks && tl.wave.peaks.length && window.SectionInfo);
+        }
+        function tlSongMs() { return tl && tl.wave ? tl.wave.audio_duration_ms || 0 : 0; }
+
+        function timelineSectionMode(on) {
+            if (!tl) return;
+            tl.sectMode = on == null ? !tl.sectMode : !!on;
+            const b = document.getElementById('tlSectionBtn');
+            b.setAttribute('aria-pressed', String(tl.sectMode));
+            b.classList.toggle('btn-primary', tl.sectMode);
+            b.classList.toggle('btn-secondary', !tl.sectMode);
+            document.getElementById('tlScrub').classList.toggle('sectioning', tl.sectMode);
+            document.getElementById('tlScrub').title = tl.sectMode ? 'Drag across the song to select a section' : 'Click or drag to move the cursor';
+            if (tl.sectMode && !tl.sect) tlSetStatus('Drag across the waveform to select a section of the song, then press Get info.');
+            tlSectionRender();
+        }
+
+        // From two timeline times (either order), clamped to the song.
+        function tlSectionSet(aMs, bMs, done) {
+            const off = tlOffset(), dur = tlSongMs();
+            const lo = Math.max(0, Math.min(aMs, bMs) - off), hi = Math.min(dur, Math.max(aMs, bMs) - off);
+            if (done && hi - lo < 250) { timelineSectionClear(false); return; }
+            if (hi <= lo) return;
+            if (!tl.sect || done) tlSetStatus('');
+            tl.sect = { fromMs: Math.round(lo), toMs: Math.round(hi), info: null, busy: null, error: null };
+            tlSectionRender();
+            tlDraw();
+        }
+
+        function timelineSectionClear(leaveMode) {
+            if (!tl) return;
+            tl.sect = null;
+            if (leaveMode && tl.sectMode) timelineSectionMode(false);
+            tlSectionRender();
+            tlDraw();
+        }
+
+        // The song's bytes: this session's file, else the Pi's copy (one kept in memory).
+        async function tlSectionSongBytes() {
+            const desc = tlMusicDesc();
+            const url = songUrl(desc);
+            if (!url) throw new Error('the song isn’t saved on the Pi, only its waveform. Re-attach it (Replace…) to analyse it here');
+            if (tlSongCache.url === url && tlSongCache.bytes) return tlSongCache.bytes;
+            const r = await fetch(url);
+            if (!r.ok) throw new Error(`couldn’t get the song (HTTP ${r.status})`);
+            const bytes = await r.arrayBuffer();
+            tlSongCache = { url, bytes };
+            return bytes;
+        }
+
+        // Decode at SECTION_RATE where the browser allows it (an offline context never plays a sound).
+        async function tlSectionDecode(bytes) {
+            const decodeWith = (ctx) => new Promise((resolve, reject) => {
+                const p = ctx.decodeAudioData(bytes.slice(0), resolve, reject);
+                if (p && p.then) p.then(resolve, reject);
+            });
+            const Off = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+            if (Off) {
+                try { return await decodeWith(new Off(1, 1, SECTION_RATE)); } catch (e) { /* fall back below */ }
+            }
+            const Ctx = window.AudioContext || window.webkitAudioContext;
+            if (!Ctx) throw new Error('this browser cannot decode audio');
+            const ctx = new Ctx();
+            try { return await decodeWith(ctx); } finally { if (ctx.close) ctx.close(); }
+        }
+
+        // The analysis in a worker so a long section doesn't freeze the page
+        // (or the song playing "With music"); on the page if workers fail.
+        function tlSectionAnalyse(samples, sampleRate, opts) {
+            const here = () => SectionInfo.analyseSection([samples], sampleRate, opts);
+            return new Promise((resolve, reject) => {
+                let w = tlSectionWorker;
+                if (!w) {
+                    try {
+                        const o = location.origin;
+                        const src = `importScripts('${o}/static/js/audio_cues.js', '${o}/static/js/section_info.js');
+                            onmessage = (e) => {
+                                try { postMessage({ ok: SectionInfo.analyseSection([e.data.samples], e.data.sampleRate, e.data.opts) }); }
+                                catch (err) { postMessage({ error: String((err && err.message) || err) }); }
+                            };`;
+                        w = tlSectionWorker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+                    } catch (e) { w = null; }
+                }
+                if (!w) { try { resolve(here()); } catch (e) { reject(e); } return; }
+                w.onmessage = (e) => (e.data.error ? reject(new Error(e.data.error)) : resolve(e.data.ok));
+                w.onerror = (e) => {
+                    e.preventDefault();
+                    w.terminate();
+                    tlSectionWorker = null;
+                    try { resolve(here()); } catch (err) { reject(err); }
+                };
+                w.postMessage({ samples, sampleRate, opts });
+            });
+        }
+
+        async function timelineSectionInfo() {
+            if (!tl || !tl.sect || tl.sect.busy) return;
+            const ed = tl, sect = tl.sect;
+            const stale = () => tl !== ed || tl.sect !== sect;
+            const step = (text) => { sect.busy = text; tlSectionRender(); };
+            sect.error = null; sect.info = null;
+            try {
+                step('Getting the song…');
+                const bytes = await tlSectionSongBytes();
+                if (stale()) return;
+                step('Decoding…');
+                await new Promise(res => setTimeout(res, 20));
+                const buf = await tlSectionDecode(bytes);
+                if (stale()) return;
+                // Just the section and a margin, mixed to mono; the decoded song can go.
+                const sr = buf.sampleRate;
+                const i0 = Math.max(0, Math.floor((sect.fromMs - SECTION_MARGIN_MS) / 1000 * sr));
+                const i1 = Math.min(buf.length, Math.ceil((sect.toMs + SECTION_MARGIN_MS) / 1000 * sr));
+                const samples = new Float32Array(Math.max(0, i1 - i0));
+                const nc = buf.numberOfChannels;
+                for (let c = 0; c < nc; c++) {
+                    const d = buf.getChannelData(c);
+                    for (let i = i0; i < i1; i++) samples[i - i0] += d[i] / nc;
+                }
+                step('Analysing…');
+                const info = await tlSectionAnalyse(samples, sr, { offsetMs: (i0 / sr) * 1000, fromMs: sect.fromMs, toMs: sect.toMs });
+                if (stale()) return;
+                info.rank = SectionInfo.songLoudnessRank(tl.wave.peaks, tl.wave.resolution_ms, sect.fromMs, sect.toMs);
+                sect.info = info;
+            } catch (e) {
+                if (stale()) return;
+                sect.error = `Couldn’t analyse it: ${(e && e.message) || e}.`;
+            }
+            sect.busy = null;
+            tlSectionRender();
+            tlDraw();
+        }
+
+        // Move the cursor to a song time (the first downbeat, say).
+        function timelineSectionCursor(songMs) {
+            if (!tl) return;
+            tl.cursorMs = songMs + tlOffset();
+            tlRender();
+            tlSetStatus(`Cursor on ${tlFormat(tl.cursorMs)}. + Cue at cursor adds one there.`);
+        }
+
+        // Cues on the beats: copies of the one selected cue, else new scene cues. One undo step.
+        function timelineSectionCues() {
+            if (!tl || !tl.sect || !tl.sect.info) return;
+            const every = parseInt(document.getElementById('tlSectionEvery').value, 10) || 4;
+            const off = tlOffset();
+            const times = SectionInfo.cueTimes(tl.sect.info, every).map(ms => ms + off);
+            const sel = tl.cues.filter(c => tl.selected.has(c.key));
+            const tpl = sel.length === 1 ? sel[0] : null;
+            // Not on top of the cue being copied.
+            const at = times.filter(t => !tpl || Math.abs(t - tpl.at_ms) > 20);
+            if (!at.length) { tlSetStatus('No beats to add cues on.', true); return; }
+            if (at.length > 64 && !confirm(`Add ${at.length} cues?`)) return;
+            const scene = (allScenesData[0] || {}).name || '';
+            const made = at.map(t => (tpl
+                ? { ...tpl, key: tlNewKey(), at_ms: Math.round(t), parameters: { ...tpl.parameters }, groups: tpl.groups ? [...tpl.groups] : null }
+                : { key: tlNewKey(), at_ms: Math.round(t), action: 'activate_scene', parameters: { scene }, groups: null }));
+            tl.cues.push(...made);
+            tl.selected = new Set(made.map(c => c.key));
+            tlChanged(); tlRenderInspector();
+            const what = tpl ? `copies of ${tlCueLabel(tpl)}` : 'scene cues: pick what each does';
+            tlSetStatus(`Added ${made.length} cue${made.length === 1 ? '' : 's'} (${what}). ⌘/Ctrl Z undoes it; Save keeps them.`);
+        }
+
+        function tlSectionTempoHtml(t) {
+            if (!t || !t.bpm) return '<dd>No steady beat found</dd>';
+            const sure = { steady: 'steady beat', likely: 'probably', unsure: 'unsure' }[t.label] || t.label;
+            const alts = (t.alternatives || []).map(a => `${a.likely ? '<b>' : ''}${a.bpm}${a.likely ? '</b>' : ''} ${a.bpm < t.bpm ? 'half' : 'double'}`).join(' · ');
+            return `<dd><span class="big">${t.bpm.toFixed(1)}</span> BPM · ${sure}
+                <span class="sub">beat ${Math.round(t.periodMs)} ms · bar ${(t.barMs / 1000).toFixed(2)} s (4/4)${alts ? ` · or ${alts} time` : ''}</span></dd>`;
+        }
+
+        function tlSectionRender() {
+            const box = document.getElementById('tlSection');
+            const sect = tl && tl.sect;
+            if (!sect) {
+                box.hidden = !(tl && tl.sectMode);
+                box.innerHTML = tl && tl.sectMode ? `<div class="tl-section-head"><span class="grow">Drag across the waveform to select a section of the song.</span>
+                    <button class="btn-ghost btn-tiny" onclick="timelineSectionMode(false)" aria-label="Stop selecting" title="Stop selecting (Esc)">✕</button></div>` : '';
+                tlSectionPlace();
+                return;
+            }
+            const off = tlOffset();
+            const len = sect.toMs - sect.fromMs;
+            const head = `<div class="tl-section-head">
+                    <span class="tl-section-range grow">${tlFormat(sect.fromMs + off)} – ${tlFormat(sect.toMs + off)}<span class="sub">${(len / 1000).toFixed(1)} s long</span></span>
+                    <button class="btn-primary btn-tiny" onclick="timelineSectionInfo()" ${sect.busy ? 'disabled' : ''}>${sect.info ? 'Again' : 'Get info'}</button>
+                    <button class="btn-ghost btn-tiny" onclick="timelineSectionClear(true)" aria-label="Clear the section" title="Clear the section (Esc)">✕</button>
+                </div>`;
+            let body = '';
+            if (sect.busy) body = `<p class="tl-section-note">${escHtml(sect.busy)}</p>`;
+            else if (sect.error) body = `<p class="tl-section-note err" role="alert">${escHtml(sect.error)}</p>`;
+            else if (!sect.info) {
+                body = `<p class="tl-section-note">Tempo, beats, loudness and key for this stretch, worked out in this browser.${len < 4000 ? ' Select at least 4 s for the tempo.' : ''} Drag again to change it.</p>`;
+            } else {
+                const i = sect.info, L = i.loudness;
+                const rows = [];
+                rows.push(`<dt>Tempo</dt>${tlSectionTempoHtml(i.tempo)}`);
+                if (i.beats.length) {
+                    const first = i.downbeats.length ? i.downbeats[0] : i.beats[0];
+                    rows.push(`<dt>Beats</dt><dd>${i.beats.length} beats · ${i.bars.count} bars
+                        <span class="sub">${i.downbeats.length ? `bar lines ${i.bars.label === 'clear' ? 'clear' : 'a guess'} · ` : ''}first ${i.downbeats.length ? 'downbeat' : 'beat'}
+                        <button class="linkish" onclick="timelineSectionCursor(${first})" title="Move the cursor here">${tlFormat(first + off)}</button></span></dd>`);
+                }
+                const pts = L.curve.map((v, k) => `${(k / Math.max(1, L.curve.length - 1) * 100).toFixed(1)},${(26 - v * 24).toFixed(1)}`).join(' ');
+                const rank = i.rank != null ? ` · louder than ${Math.round(i.rank * 100)}% of the song` : '';
+                const trend = L.trend === 'builds' || L.trend === 'falls away' ? `${L.trend} (${L.changeDb > 0 ? '+' : ''}${L.changeDb} dB)` : L.trend;
+                rows.push(`<dt>Loudness</dt><dd>${L.averageDb} dB average · peak ${L.peakDb} dB
+                    <span class="sub">${trend} · range ${L.rangeDb} dB${rank}</span>
+                    <svg class="tl-section-spark" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
+                        <polyline points="${pts}" fill="none" stroke="var(--section)" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg></dd>`);
+                if (L.bands) {
+                    const pc = (v) => Math.round(v * 100);
+                    rows.push(`<dt>Mix</dt><dd>bass ${pc(L.bands.low)}% · mids ${pc(L.bands.mid)}% · treble ${pc(L.bands.high)}%
+                        <div class="tl-section-mix" aria-hidden="true"><span style="width:${pc(L.bands.low)}%;background:var(--band-low)"></span><span style="width:${pc(L.bands.mid)}%;background:var(--band-mid)"></span><span style="width:${pc(L.bands.high)}%;background:var(--band-high)"></span></div></dd>`);
+                }
+                if (i.key) {
+                    rows.push(`<dt>Key</dt><dd>${i.key.label === 'likely' ? escHtml(i.key.name) : `unclear (maybe ${escHtml(i.key.name)})`}
+                        ${i.key.relative ? `<span class="sub">or its relative, ${escHtml(i.key.relative)}</span>` : ''}</dd>`);
+                }
+                body = `<dl>${rows.join('')}</dl>`;
+                if (i.beats.length) {
+                    const sel = tl.cues.filter(c => tl.selected.has(c.key));
+                    const what = sel.length === 1 ? `a copy of ${escHtml(tlCueLabel(sel[0]))}` : 'a cue';
+                    body += `<div class="tl-section-cues"><span>Put ${what} on every</span>
+                        <select id="tlSectionEvery" class="field-input" aria-label="How often" onchange="tl.sectEvery = +this.value">
+                            ${[[1, 'beat'], [2, '1 and 3'], [4, 'bar'], [8, '2 bars'], [16, '4 bars']].map(([n, l]) => `<option value="${n}" ${n === (tl.sectEvery || 4) ? 'selected' : ''}>${l}</option>`).join('')}
+                        </select>
+                        <button class="btn-secondary btn-tiny" onclick="timelineSectionCues()">Add</button></div>`;
+                }
+            }
+            box.innerHTML = head + body;
+            box.hidden = false;
+            tlSectionPlace();
+        }
+
+        // Keep the panel under the selection: its caret at the selection's middle.
+        function tlSectionPlace() {
+            const box = document.getElementById('tlSection');
+            if (!tl || box.hidden) return;
+            const frame = document.getElementById('tlFrame');
+            const sc = document.getElementById('tlScroller');
+            const W = frame.clientWidth, pw = box.offsetWidth;
+            const sect = tl.sect;
+            if (!sect) { box.style.marginLeft = '0px'; box.classList.add('caret-off'); return; }
+            const off = tlOffset();
+            const a = tlX(sect.fromMs + off) - sc.scrollLeft, b = tlX(sect.toMs + off) - sc.scrollLeft;
+            const cx = (Math.max(0, a) + Math.min(W, b)) / 2;
+            const left = Math.max(0, Math.min(W - pw, cx - pw / 2));
+            box.style.marginLeft = `${left}px`;
+            box.classList.toggle('caret-off', b < 0 || a > W);
+            box.style.setProperty('--caret', `${Math.max(8, Math.min(pw - 18, cx - left - 5))}px`);
         }
 
         /* ── the song, played along in this browser (#203) ──

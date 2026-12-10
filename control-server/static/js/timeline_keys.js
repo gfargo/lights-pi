@@ -49,6 +49,7 @@
      *   overlay     a modal, sheet or drawer covers the page
      *   menu        the cue's context menu is open
      *   selection   number of selected cues
+     *   section     a section of the song is selected (or being selected)
      *   live        the cue list runs on the rig: 'running' | 'paused' | null
      *   fixture     a fixture's details are showing in the rig drawer
      * }
@@ -71,6 +72,7 @@
             if (ctx.typing) return null;
             if (ctx.rig && ctx.fixture) return { action: 'rig-deselect' };
             if (ctx.timeline && ctx.selection) return { action: 'select-none' };
+            if (ctx.timeline && ctx.section) return { action: 'clear-section' };
             if (ctx.rig) return { action: 'rig-close' };
             if (ctx.timeline) return { action: 'close-timeline' };
             return null;
@@ -185,7 +187,7 @@
         ['+ − F', 'Zoom in, out, fit'],
         ['V', 'Open or close the virtual rig'],
         ['Enter', 'Select the focused cue (Shift: add it to the selection)'],
-        ['Esc', 'Close the menu, then clear the selection, then close the virtual rig, then the timeline'],
+        ['Esc', 'Close the menu, then clear the selection, then the song section, then close the virtual rig, then the timeline'],
         ['?', 'Show or hide this list'],
     ];
 

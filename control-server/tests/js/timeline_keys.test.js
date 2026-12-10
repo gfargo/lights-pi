@@ -68,6 +68,9 @@ test('Escape peels one layer at a time', () => {
     assert.equal(action(key('Escape'), tlCtx({ menu: true, selection: 2, rig: true })), 'close-menu');
     assert.equal(action(key('Escape'), tlCtx({ rig: true, fixture: true, selection: 2 })), 'rig-deselect');
     assert.equal(action(key('Escape'), tlCtx({ rig: true, selection: 2 })), 'select-none');
+    assert.equal(action(key('Escape'), tlCtx({ section: true })), 'clear-section');
+    assert.equal(action(key('Escape'), tlCtx({ section: true, selection: 1 })), 'select-none');
+    assert.equal(action(key('Escape'), tlCtx({ rig: true, section: true })), 'clear-section');
     assert.equal(action(key('Escape'), tlCtx({ rig: true })), 'rig-close');
     assert.equal(action(key('Escape'), tlCtx()), 'close-timeline');
     // In a text field Escape only closes the menu.
