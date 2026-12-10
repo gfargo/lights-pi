@@ -101,6 +101,37 @@ takes the biggest smaller bump in the sound, then the strongest hit within
 1.5 s. It uses the same analysis as Suggest cues, so it works from the
 stored waveform too (coarser, loudness only).
 
+## Section info: tempo and details for a stretch of the song
+
+To time cues by hand against one passage, select it and ask what's in it.
+Shift-drag across the ruler or waveform, or press **⟷ Section info** in the
+toolbar and then drag (the way to do it on a phone or tablet). A tap clears
+the section, and so does Esc. Press **Get info** in the panel under it:
+
+- **Tempo**: BPM to a tenth, how sure it is (steady beat, probably, unsure),
+  the beat and bar lengths (4/4 assumed), and the half- and double-time
+  readings, in bold when the beat grid backs them.
+- **Beats**: how many beats and bars, whether the bar lines are clear or a
+  guess, and the first downbeat (click it to move the cursor there). The
+  waveform shows the downbeats as full-height lines and the beats as ticks.
+- **Loudness**: average and peak level (dBFS), the range, whether it builds,
+  falls away, swells or dips, a small curve of it, and how much of the
+  whole song is quieter.
+- **Mix**: the share of bass (30–150 Hz), mids and treble (2–8 kHz).
+- **Key**: from the notes' pitch classes, matched against the
+  Krumhansl–Kessler key profiles, with its relative major or minor (the two
+  share notes and often come out close).
+- **Put a cue on every** beat, 1 and 3, bar, 2 bars or 4 bars: with one cue
+  selected it adds copies of it, otherwise new scene cues to fill in. One
+  undo step.
+
+It all runs in this browser, in a Web Worker: the song is fetched from the
+Pi (or the file picked this session), decoded at 22.05 kHz, and only the
+section plus 2 s either side is analysed (`static/js/section_info.js`, on
+top of the onset, tempo, beat and bar code here). The Pi does nothing but
+send the file, so its single worker keeps answering the show's polls.
+Select at least 4 s for a tempo; 20–30 s gives a steadier one.
+
 ## Tempo per section
 
 A long track often changes tempo (a metal battle, then a piano, then an
