@@ -1385,7 +1385,14 @@
         if (next && next.number_text == null) next = { ...next, number_text: String(next.number) };
         const tl = curTimeline();
         if (tl) loadTimelineCues(tl.cue_list_id);
-        $('nowBody').innerHTML = cueHtml(cur, 'Not started') +
+        // Once a timeline cue with a note has fired, its note replaces the
+        // stack cue's ("wait for…" is for the GO, not the scene that follows).
+        let nowCue = cur;
+        if (cur && tl && tlRun && tlRun.cues && String(tlRun.id) === String(tl.cue_list_id)) {
+            const note = SU.timelineNote(tlRun.cues, SU.listIndexAt(tlRun.cues, tlElapsed(tl)), cur.note);
+            if (note !== (cur.note || '')) nowCue = { ...cur, note };
+        }
+        $('nowBody').innerHTML = cueHtml(nowCue, 'Not started') +
             (tl ? `<div class="cue-note tl-now">Timeline · ${esc(tl.name)}<span id="tlNow"></span></div>` : '');
         let rows = here ? SU.stackUpcoming(chosen.cues, state.next && state.next.id, true, next)
                         : SU.stackUpcoming(chosen.cues, null, false);

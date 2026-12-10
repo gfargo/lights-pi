@@ -149,3 +149,14 @@ test('timelineStackUpcoming: the timeline still to come, then the stack', () => 
     assert.equal(SU.timelineStackUpcoming(cues, 9500, true, stackRows).rows.length, stackRows.length);
     assert.equal(SU.timelineStackUpcoming(cues, 0, false, null).rows.length, 3);
 });
+
+test('timelineNote: the latest fired timeline note, else the stack cue note', () => {
+    const cues = [{ at_ms: 0 }, { at_ms: 5000, note: 'fade out music' }, { at_ms: 9000, note: '  ' }, { at_ms: 12000, note: 'blackout on the hit' }];
+    assert.equal(SU.timelineNote(cues, -1, 'wait for knights'), 'wait for knights');   // before the first cue
+    assert.equal(SU.timelineNote(cues, 0, 'wait for knights'), 'wait for knights');    // first cue has no note
+    assert.equal(SU.timelineNote(cues, 1, 'wait for knights'), 'fade out music');
+    assert.equal(SU.timelineNote(cues, 2, 'wait for knights'), 'fade out music');      // a blank note doesn't clear it
+    assert.equal(SU.timelineNote(cues, 3, 'wait for knights'), 'blackout on the hit');
+    assert.equal(SU.timelineNote(cues, 99, null), 'blackout on the hit');
+    assert.equal(SU.timelineNote(null, 3, null), '');
+});
