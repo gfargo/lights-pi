@@ -12667,7 +12667,7 @@
             if (at == null) return;
             // Already about there (a resume): play on from there, no seek and no stutter.
             // Before its metadata (a freshly loaded copy) this sets where it will start.
-            if (el.readyState < 1 || !MusicSync.closeEnough(el.currentTime * 1000, at * 1000)) el.currentTime = at;
+            if (el.readyState < 1 || el.ended || !MusicSync.closeEnough(el.currentTime * 1000, at * 1000)) el.currentTime = at;
             el.playbackRate = 1;
             tlMusic.lastSeek = performance.now();
             tlMusic.pendingUntil = performance.now() + 5000;     // until the server says it's running
@@ -12767,7 +12767,7 @@
                 lightsMs: lightsMs == null ? null : lightsMs - tlOffset(),
                 lightsPaused: !!(tl.runtime && tl.runtime.paused),
                 audioMs: el.currentTime * 1000, audioPaused: el.paused || !!el.unlocking,
-                seeking: el.seeking, ready: el.readyState >= 1,
+                seeking: el.seeking, ready: el.readyState >= 1, ended: el.ended,
                 durationMs: el.duration * 1000, rate: el.playbackRate,
                 sinceSeekMs: now - tlMusic.lastSeek,
                 other: rp.open && rp.playing,
@@ -12778,7 +12778,8 @@
             else if (r.action === 'seek' || r.action === 'play') {
                 el.playbackRate = r.rate;
                 if (r.action === 'seek') tlMusicLogAdd('seek', { song: Math.round(el.currentTime * 1000), lights: Math.round(r.at * 1000) });
-                if (r.action === 'seek' || !MusicSync.closeEnough(el.currentTime * 1000, r.at * 1000)) {
+                // An ended element is always placed first: play() alone starts it from 0:00.
+                if (r.action === 'seek' || el.ended || !MusicSync.closeEnough(el.currentTime * 1000, r.at * 1000)) {
                     el.currentTime = r.at;
                     tlMusic.lastSeek = now;
                 }

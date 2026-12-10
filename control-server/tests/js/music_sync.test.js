@@ -123,3 +123,27 @@ test('closeEnough: a paused song near its spot plays on without a seek', () => {
     assert.equal(MS.closeEnough(0, 5000), false);
     assert.equal(MS.closeEnough(NaN, 0), false);
 });
+
+test('plan: a song that ended a moment before the lights is left done, not started over from 0:00', () => {
+    // The 9 Dec rehearsal: Angel Mommy's song ended ~150 ms ahead of the
+    // lights; plan said play, and play() on an ended element restarts it.
+    const ended = { audioPaused: true, ended: true, audioMs: 333251, durationMs: 333251 };
+    assert.deepEqual(MS.plan(state({ ...ended, lightsMs: 333100 })), { action: 'none' });
+    assert.deepEqual(MS.plan(state({ ...ended, lightsMs: 332951 })), { action: 'none' });   // SEEK_MS from the end
+    // Jumped back into the song after it ended: it plays from the lights' place.
+    assert.deepEqual(MS.plan(state({ ...ended, lightsMs: 200000 })), { action: 'play', at: 200, rate: 1 });
+});
+
+test('every MusicSync function the pages call exists', () => {
+    // show.html called MusicSync.keepAnchor for a week after it was removed:
+    // each status poll during a running timeline threw, and the page stopped
+    // taking in the Pi's state until the timeline ended.
+    const fs = require('node:fs');
+    const root = path.join(__dirname, '..', '..', 'templates');
+    for (const page of ['index.html', 'show.html']) {
+        const src = fs.readFileSync(path.join(root, page), 'utf8');
+        for (const [, name] of src.matchAll(/MusicSync\.(\w+)/g)) {
+            assert.ok(name in MS, `${page} uses MusicSync.${name}, which music_sync.js doesn't export`);
+        }
+    }
+});
