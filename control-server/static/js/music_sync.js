@@ -85,6 +85,7 @@
      *   lightsPaused,
      *   audioMs:   the element's currentTime * 1000,
      *   audioPaused, seeking, ready (readyState >= 1),
+     *   ended:     the element played to its end (it is then paused there),
      *   durationMs (NaN when unknown),
      *   rate:      current playbackRate,
      *   sinceSeekMs: time since this code last sought (Infinity if never),
@@ -96,7 +97,8 @@
      * Returns { action, at?, rate? }:
      *   'none'  leave it;
      *   'pause' stop the song (lights stopped/paused, past the end, toggle off);
-     *   'play'  set currentTime = at (s), rate, and play;
+     *   'play'  set currentTime = at (s), rate, and play (always set it on
+     *           an ended element: play() alone starts that from 0:00);
      *   'seek'  set currentTime = at (s) while it keeps playing;
      *   'rate'  set playbackRate = rate (only ever back to 1).
      */
@@ -108,6 +110,10 @@
         if (!s.ready) return { action: 'none' };            // metadata still loading
         const at = startAt(s.lightsMs, s.durationMs);
         if (at == null) return stop();                       // a lead-in before the song, or past its end
+        // The song ran a hair ahead of the lights and has already ended:
+        // it's done. play() on an ended element starts it over from 0:00,
+        // heard as a blip of the opening (and a seek back to the end).
+        if (s.ended && s.durationMs - s.lightsMs <= SEEK_MS) return { action: 'none' };
         if (!playing) return { action: 'play', at, rate: 1 };
         if (s.rate !== 1) return { action: 'rate', rate: 1 };
         if (s.seeking || s.sinceSeekMs < SEEK_SETTLE_MS) return { action: 'none' };

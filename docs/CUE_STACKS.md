@@ -74,7 +74,12 @@ cue stack** does), without the timing, effects or song.
   blocks sound, the box reads "Tap to allow"; tap it.
 - Once ♪ Music is ticked, Show mode downloads every song in the stack into
   the browser, one at a time, the current timeline's first. The box counts
-  them ("songs 3/10 here") until it reads "all songs here". A song plays
+  them, with the one on its way ("getting songs 3/10 · 42%"), until it
+  reads "all songs here". Downloads are paced, and hold off while a GO is on
+  its way or the Pi answers slowly, so they don't crowd out the lights. If
+  status answers run late while songs are still arriving, the connection
+  box reads "Busy sending songs" (GO still works) instead of "No
+  connection"; after 15 seconds of that it reports the connection lost. A song plays
   from its downloaded copy, so a busy Pi or a Wi-Fi drop can't stall it;
   one that isn't downloaded yet streams from the Pi, and moves to the
   download the next time it isn't playing. Tick Music well before the show

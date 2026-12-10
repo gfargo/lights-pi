@@ -87,6 +87,9 @@
         .chip.ok .dot { background: var(--signal-green); }
         .chip.bad { color: var(--signal-red); border-color: var(--signal-red); }
         .chip.bad .dot { background: var(--signal-red); }
+        /* Answering slowly while it sends songs: not a lost connection. */
+        .chip.busy { color: var(--text); }
+        .chip.busy .dot { background: var(--mark); }
         /* Music in this browser: opt in per device, remembered there for a day. */
         .chip.music { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; min-height: 32px; }
         .chip.music input { width: 16px; height: 16px; margin: 0; accent-color: var(--amber-tungsten); }
@@ -375,6 +378,8 @@
     const SU = window.ShowUpcoming;
     const POLL_MS = 500;
     const DOWN_AFTER_MS = 2000;      // banner within 3 s of the Pi going quiet
+    const BUSY_MAX_MS = 15000;       // status answers this late while songs still arrive: call it lost after all
+    const SONG_BYTES_PER_S = 2e6;    // a song download's top speed, so status polls and GO get through
     const GO_LOCKOUT_MS = 500;       // one press, one cue
     const STORE_KEY = 'lights.showStack';
     const $ = (id) => document.getElementById(id);
@@ -384,6 +389,8 @@
     let chosen = null;               // {id, name, cues} picked here before the first GO
     let lastOk = 0;
     let connected = null;            // null until the first answer
+    let piBusy = false;              // status answers late, but songs are arriving: the Pi is busy, not gone
+    let songBytesAt = 0;             // Date.now() a piece of a song last arrived from the Pi
     let upBannerTimer = null;
     let busy = false;
     let lastGo = 0;
@@ -415,9 +422,7 @@
         if (on === connected) return;
         const was = connected;
         connected = on;
-        const chip = $('connChip');
-        chip.className = 'chip ' + (on ? 'ok' : 'bad');
-        $('connText').textContent = on ? 'Connected' : 'No connection';
+        renderConn();
         clearTimeout(upBannerTimer);
         if (on && was === false) {
             resumePolls = 0;        // the server may have restarted while we were away
@@ -428,6 +433,21 @@
             renderBanners();
         }
         renderControls();
+    }
+
+    function renderConn() {
+        const chip = $('connChip');
+        if (connected === null) return;
+        const busyNow = connected && piBusy;
+        chip.className = 'chip ' + (!connected ? 'bad' : busyNow ? 'busy' : 'ok');
+        $('connText').textContent = !connected ? 'No connection' : busyNow ? 'Busy sending songs' : 'Connected';
+        chip.title = busyNow ? 'The Pi is answering slowly while it sends this browser the songs. GO still works.' : '';
+    }
+
+    function setPiBusy(on) {
+        if (on === piBusy) return;
+        piBusy = on;
+        renderConn();
     }
 
     function renderBanners(justBack = false) {
@@ -520,13 +540,15 @@
 
     async function poll() {
         try {
+            const sent = performance.now();
             const r = await api('/api/cue_stacks/active');
+            const rtt = performance.now() - sent;
             if (r.ok) {
                 lastOk = Date.now();
                 setConnected(true);
                 if (resumePolls++ % 20 === 0) pollResume();
                 if (isList()) await pollList();
-                apply(r.body);
+                apply(r.body, rtt);
             }
         } catch { /* timeout or network: the watchdog decides */ }
         setTimeout(poll, POLL_MS);
@@ -536,9 +558,12 @@
     const isList = () => !!(chosen && chosen.kind === 'list');
     let listState = null;            // {cues (sorted), runtime, duration_ms, at (performance.now of the fetch)}
 
+    let listMissed = false;          // the last list poll disagreed with the running clock
     async function pollList() {
         const id = chosen.id;
+        const sent = performance.now();
         const r = await api(`/api/cue_lists/${encodeURIComponent(id)}`);
+        const rtt = performance.now() - sent;
         if (!isList() || chosen.id !== id) return;
         if (r.status === 404) { chosen = null; store.set(null); listState = null; render(); return; }
         if (!r.ok) return;
@@ -547,16 +572,25 @@
         const before = listSig();
         const runtime = cl.runtime || { running: false };
         let at = performance.now();
-        // A poll that agrees with the running clock keeps its anchor, so the
-        // clock (and the music following it) doesn't jitter by the poll's latency.
+        // A poll checks the running clock (see apply): one that agrees keeps
+        // its anchor, so the clock (and the music) doesn't jitter by its latency.
         const prev = listState && listState.runtime;
         // A poll sent before the Pi took the Resume still says paused: keep the press's clock.
         if (prev && prev.running && !prev.paused && runtime.running && runtime.paused
             && listState.resumedAt && performance.now() - listState.resumedAt < 2000) return;
-        if (prev && prev.running && !prev.paused && runtime.running && !runtime.paused
-            && MusicSync.keepAnchor(listElapsed(), runtime.elapsed_ms)) {
-            runtime.elapsed_ms = prev.elapsed_ms;
-            at = listState.at;
+        if (prev && prev.running && !prev.paused && runtime.running && !runtime.paused) {
+            const v = MusicSync.pollVerdict(listElapsed(), runtime.elapsed_ms, rtt, listMissed);
+            if (v.to == null) {
+                listMissed = !!v.wait;
+                runtime.elapsed_ms = prev.elapsed_ms;
+                at = listState.at;
+            } else {
+                listMissed = false;
+                runtime.elapsed_ms = v.to;
+            }
+        } else {
+            listMissed = false;
+            if (runtime.running && !runtime.paused && typeof runtime.elapsed_ms === 'number') runtime.elapsed_ms += rtt / 2;
         }
         listState = { cues: [...cl.cues].sort((a, b) => a.at_ms - b.at_ms), runtime,
                       duration_ms: cl.duration_ms || 0, at, marks: cl.marks || [],
@@ -675,7 +709,22 @@
         tick();
     }
     let lastListTick = '';
-    setInterval(() => { if (lastOk && Date.now() - lastOk > DOWN_AFTER_MS) setConnected(false); }, 250);
+    /* No status answer for DOWN_AFTER_MS means the connection is lost,
+       unless pieces of a song are still arriving from the Pi: then it's
+       there and busy sending them (over Tailscale a Pi 3 spends a whole
+       core encrypting a download), and GO stays on. Not for more than
+       BUSY_MAX_MS: past that the page can't see the lights' state. */
+    setInterval(() => {
+        const quiet = lastOk ? Date.now() - lastOk : 0;
+        if (!lastOk || quiet <= DOWN_AFTER_MS) { setPiBusy(false); return; }
+        if (Date.now() - songBytesAt < DOWN_AFTER_MS && quiet < BUSY_MAX_MS) {
+            setPiBusy(true);
+            if (connected === false) setConnected(true);     // songs arriving: it's there after all
+            return;
+        }
+        setPiBusy(false);
+        setConnected(false);
+    }, 250);
     setTimeout(() => { if (!lastOk) setConnected(false); }, DOWN_AFTER_MS + 500);
 
     // ── A stack cue that runs a timeline ──
@@ -717,7 +766,7 @@
     // cue's or the picked cue list) plays here, following the lights' clock
     // with MusicSync (play, pause, a seek on a jump; always at normal speed,
     // since a rate change time-stretches the audio). The Pi never plays it.
-    const music = { on: false, el: null, key: '', lastSeek: -Infinity, blocked: false, log: [] };
+    const music = { on: false, el: null, key: '', lastSeek: -Infinity, blocked: false, played: false, log: [] };
 
     /* What the music did and why, the last 300 entries: song changes, seeks,
        stalls, downloads. In the browser console: showMusicLog(). */
@@ -845,7 +894,8 @@
             if (!blob) {
                 const r = await fetch(musicPiUrl(entry.id, entry.version), { cache: 'no-store' });
                 if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                blob = await r.blob();
+                blob = await songRead(r, entry);
+                if (songs.get(k) !== entry) return;
                 if (music.on) songStore.put(k, blob).catch(e => musicLog('not kept', { song: entry.id, error: e && e.message }));
             }
             if (songs.get(k) !== entry) return;
@@ -859,6 +909,38 @@
             setTimeout(() => { if (songs.get(k) === entry) songs.delete(k); }, 60000);
         }
         musicLabel();
+    }
+
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+    /* A song's body, read piece by piece: no faster than SONG_BYTES_PER_S,
+       and holding off a little while status answers are late or a GO is on
+       its way, so the download never crowds those out. Each piece is also
+       the sign that the Pi is still there (songBytesAt, the watchdog). */
+    async function songRead(r, entry) {
+        entry.total = +r.headers.get('Content-Length') || 0;
+        entry.got = 0;
+        if (!r.body || !r.body.getReader) return r.blob();
+        const reader = r.body.getReader();
+        const parts = [];
+        let due = performance.now();     // when the bytes so far may have arrived, at the allowed speed
+        let lastLabel = 0;
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            parts.push(value);
+            entry.got += value.length;
+            songBytesAt = Date.now();
+            if (performance.now() - lastLabel > 250) { lastLabel = performance.now(); musicLabel(); }
+            if (songs.get(songKey(entry.id, entry.version)) !== entry) { reader.cancel().catch(() => {}); break; }
+            // A quarter of the speed while a GO is on its way or status answers are late.
+            const slow = busy || (lastOk && Date.now() - lastOk > 1000);
+            const rate = slow ? SONG_BYTES_PER_S / 4 : SONG_BYTES_PER_S;
+            due = Math.max(due, performance.now() - 500) + value.length / rate * 1000;
+            const wait = due - performance.now();
+            if (wait > 10) await sleep(Math.min(wait, 1000));
+        }
+        return new Blob(parts, { type: r.headers.get('Content-Type') || '' });
     }
 
     function songsReady() {
@@ -901,7 +983,9 @@
         let text = '♪ Music';
         if (music.on) {
             const { ready, total } = songsReady();
-            const songsText = total && ready < total ? ` · songs ${ready}/${total} here` : total ? ' · all songs here' : '';
+            const loading = [...songs.values()].find(e => e.state === 'loading' && e.total);
+            const pct = loading ? ` · ${Math.min(99, Math.floor(100 * loading.got / loading.total))}%` : '';
+            const songsText = total && ready < total ? ` · getting songs ${ready}/${total}${pct}` : total ? ' · all songs here' : '';
             text = music.blocked ? '♪ Tap to allow' : (musicNote || '♪ Music on') + songsText;
         }
         $('musicText').textContent = text;
@@ -910,7 +994,7 @@
     function musicPlay(el) {
         const p = el.play();
         if (!p || !p.then) return;
-        p.then(() => { if (music.blocked) { music.blocked = false; musicLabel(); } })
+        p.then(() => { music.played = true; if (music.blocked) { music.blocked = false; musicLabel(); } })
          .catch((e) => {
             if (music.el !== el || (e && e.name === 'AbortError')) return;
             music.blocked = true;
@@ -929,7 +1013,7 @@
             music.el.addEventListener('waiting', () => {
                 const el = music.el;
                 if (el && !el.paused && performance.now() - music.lastSeek > MusicSync.SEEK_SETTLE_MS) {
-                    musicLog('stall', { song: music.key, at: Math.round(el.currentTime * 1000), src: el.src.startsWith('blob:') ? 'downloaded' : 'streaming' });
+                    musicLog('stall', { song: music.key, pos: Math.round(el.currentTime * 1000), src: el.src.startsWith('blob:') ? 'downloaded' : 'streaming' });
                 }
             });
             music.el.addEventListener('error', () => musicLog('error', { song: music.key, code: music.el && music.el.error && music.el.error.code }));
@@ -959,31 +1043,46 @@
         const el = src ? musicElement(src.id, src.audio) : music.el;
         if (!el) return;
         music.blocked = false;
-        if (src && !src.paused && el.readyState >= 1) {
+        // GO usually lands here while the old song is still the source (the
+        // Pi hasn't answered yet): if that one is over, leave it be. play()
+        // on an ended element starts it over from 0:00, heard as a blip.
+        let due = !!(src && !src.paused && src.lightsMs >= 0);
+        if (due && el.readyState >= 1) {
             const at = MusicSync.startAt(src.lightsMs, el.duration * 1000);
+            if (at == null || (el.ended && el.duration * 1000 - src.lightsMs <= MusicSync.SEEK_MS)) due = false;
             // Already about there (a resume): play on from there, no seek and no stutter.
-            if (at != null && !MusicSync.closeEnough(el.currentTime * 1000, at * 1000)) { el.currentTime = at; music.lastSeek = performance.now(); }
+            else if (el.ended || !MusicSync.closeEnough(el.currentTime * 1000, at * 1000)) { el.currentTime = at; music.lastSeek = performance.now(); }
         }
         // In a lead-in the song isn't due yet: unlock it, and the sync starts it on time.
-        if (src && !src.paused && src.lightsMs >= 0) musicPlay(el);
-        else if (el.src) musicSilentUnlock(el);
+        if (due) musicPlay(el);
+        else if (el.src && !el.ended) musicSilentUnlock(el);
         musicLabel();
     }
 
+    // A stack GO: let this element play later (the sync starts the next
+    // song when the Pi answers). Once it has played, it needs no unlocking.
     function musicUnlock() {
-        if (!music.on || !music.el || !music.el.src || !music.el.paused) return;
+        if (!music.on || !music.el || !music.el.src || !music.el.paused || music.played) return;
         musicSilentUnlock(music.el);
     }
 
-    // Play muted and stop at once: the browser then lets this element play
-    // later without a press. Left playing if the sync took it over meanwhile.
+    /* Play muted and stop at once: the browser then lets this element play
+       later without a press. It goes back to where it was, paused, and the
+       sync (within 100 ms) plays it if it's due. Left unmuted and playing,
+       a finished song started over from 0:00 (play() on an ended element
+       does that) and was heard until GO's next song arrived: the blip at
+       the end of a song in the 9 Dec rehearsal. */
     function musicSilentUnlock(el) {
+        if (el.ended) return;                // it has played: nothing to unlock
         const key = music.key;
+        const pos = el.currentTime;
+        const started = performance.now();
         el.muted = true;
         el.play().then(() => {
+            if (music.key !== key) { el.muted = false; return; }      // the next song took the element
+            el.pause();
             el.muted = false;
-            const src = musicSource();
-            if (music.key === key && (!src || src.lightsMs < 0)) el.pause();    // nothing due yet (or a lead-in)
+            if (music.lastSeek < started) el.currentTime = pos;
         })
                  .catch(() => { el.muted = false; });
     }
@@ -1007,7 +1106,7 @@
             enabled: !music.blocked,
             lightsMs: src.lightsMs, lightsPaused: src.paused,
             audioMs: el.currentTime * 1000, audioPaused: el.paused,
-            seeking: el.seeking, ready: el.readyState >= 1,
+            seeking: el.seeking, ready: el.readyState >= 1, ended: el.ended,
             durationMs: el.duration * 1000, rate: el.playbackRate,
             sinceSeekMs: now - music.lastSeek, other: false,
         });
@@ -1015,7 +1114,8 @@
         else if (r.action === 'rate') el.playbackRate = r.rate;
         else if (r.action === 'seek' || r.action === 'play') {
             el.playbackRate = r.rate;
-            if (r.action === 'seek' || !MusicSync.closeEnough(el.currentTime * 1000, r.at * 1000)) {
+            // An ended element is always placed first: play() alone starts it from 0:00.
+            if (r.action === 'seek' || el.ended || !MusicSync.closeEnough(el.currentTime * 1000, r.at * 1000)) {
                 if (r.action === 'seek') musicLog('seek', { song: music.key, from: Math.round(el.currentTime * 1000), to: Math.round(r.at * 1000) });
                 el.currentTime = r.at;
                 music.lastSeek = now;
@@ -1174,14 +1274,34 @@
         s.timeline && [s.timeline.cue_id, s.timeline.paused, s.timeline.ended, s.timeline.stopped, s.timeline.running]]);
     let lastSig = '';
 
-    function apply(s) {
+    /* A status poll is a check on the running clock, not the clock: it
+       moves it only when it disagrees beyond what its own delay explains,
+       twice running, or by a jump from elsewhere (MusicSync.pollVerdict).
+       Re-anchoring on every poll let a slow answer pull the clock back, and
+       the song with it. */
+    let tlMissed = false;            // the last poll disagreed with the running clock
+    function apply(s, rttMs = 0) {
         const changed = sig(s) !== lastSig;
         const blackoutChanged = !state || state.blackout !== s.blackout;
         const was = state && state.timeline, now = s.timeline;
-        if (was && now && was.cue_id === now.cue_id && was.running && !was.paused && now.running && !now.paused
-            && MusicSync.keepAnchor(tlElapsed(was), now.elapsed_ms)) {
-            now.elapsed_ms = was.elapsed_ms;     // keep the anchor: see pollList
-        } else tlAt = performance.now();
+        const at = performance.now();
+        if (was && now && was.cue_id === now.cue_id && was.running && !was.paused && now.running && !now.paused) {
+            const v = MusicSync.pollVerdict(tlElapsed(was), now.elapsed_ms, rttMs, tlMissed);
+            if (v.to == null) {
+                tlMissed = !!v.wait;
+                now.elapsed_ms = was.elapsed_ms;     // keep the anchor (tlAt stays)
+            } else {
+                tlMissed = false;
+                musicLog('clock moved', { lights: Math.round(tlElapsed(was)), pi: now.elapsed_ms, rtt: Math.round(rttMs) });
+                now.elapsed_ms = v.to;
+                tlAt = at;
+            }
+        } else {
+            tlMissed = false;
+            // The Pi read its clock somewhere in the round trip: about half of it ago.
+            if (now && now.running && !now.paused) now.elapsed_ms += rttMs / 2;
+            tlAt = at;
+        }
         state = s;
         if (chosen && !isList() && s.stack && sameId(chosen.id, s.stack.id)) pickedHere = false;   // GO caught up with the pick
         if (s.active && s.stack && !isList() && !pickedHere) {
