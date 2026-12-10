@@ -128,7 +128,9 @@ See [docs/AUDIO_CUE_SUGGESTIONS.md](docs/AUDIO_CUE_SUGGESTIONS.md) and
 - **Effects.** Dimmer waves, rainbows, colour fades and colour cycles across 2
   to 16 colours, running on top of the look and stopping cleanly back to it.
 - **Stage plan.** Draw the room with every fixture in its live colour, add a
-  floor-plan image, and aim commands at the fixtures you pick.
+  floor-plan image, and aim commands at the fixtures you pick. Line a
+  selection up (left, centre, right, back, middle, front) or space it evenly,
+  and undo any change to the plan with ⌘/Ctrl Z.
 - **Groups.** Name zones like key, fill and back, or stage left and stage right,
   and aim any command at them.
 
