@@ -200,6 +200,11 @@ performance. It runs a cue stack, or a timed cue list (below). It's a separate p
   another, and hold **exit** (1.5 s) to go back to the full app.
 - Current and next cue with their notes in large type, the fade's progress,
   a big **GO**, **Back** and **Blackout**.
+- While a stack cue's timeline runs, its note shows under Now until a
+  timeline cue with a note of its own fires; from then on Now shows the
+  latest timeline note ("fade out the music…"). So the stack cue's note can
+  say what to wait for before GO, and the timeline's notes say what happens
+  during the scene.
 - After a Blackout a red banner stays up until a GO, or until you hold
   **restore** (1 s), which fades back to the current cue's look.
 - If the Pi stops answering for 2 s, a red banner says so and GO, Back and

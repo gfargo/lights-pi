@@ -161,6 +161,21 @@
     }
 
     /**
+     * The note to show under Now while a stack cue's timeline runs: the
+     * latest note among the timeline's cues that have fired (up to index
+     * *idx*), else the stack cue's own note (*stackNote*), which reads as
+     * the note for the start of the timeline.
+     */
+    function timelineNote(timelineCues, idx, stackNote) {
+        const cues = Array.isArray(timelineCues) ? timelineCues : [];
+        for (let i = Math.min(idx, cues.length - 1); i >= 0; i--) {
+            const n = cues[i] && typeof cues[i].note === 'string' ? cues[i].note.trim() : '';
+            if (n) return n;
+        }
+        return stackNote || '';
+    }
+
+    /**
      * Should the list jump back to the top? Yes when the next cue changed
      * (a cue fired, the operator went back), or when nobody has touched it
      * for *holdMs*. A hand scroll in the last *holdMs* is left alone.
@@ -173,5 +188,5 @@
     }
 
     return { clock, countdown, seconds, listCueLabel, listCueDetail, listIndexAt, listUpcoming,
-             stackCueTiming, stackUpcoming, timelineStackUpcoming, shouldSnap };
+             stackCueTiming, stackUpcoming, timelineStackUpcoming, timelineNote, shouldSnap };
 });
