@@ -5,6 +5,7 @@ routes are the real ones.
 """
 import json
 
+import ai_providers as ap
 import extensions
 import pytest
 import requests
@@ -277,6 +278,93 @@ class TestExtensionRequests:
         assert result["content"] == [{"type": "text", "text": "long plan"}]
         assert result["provider_meta"] == {"text": "4 left"}
         assert rig["sent"][0]["stream"] is True and rig["sent"][0]["body"]["stream"] is True
+
+    def test_schema_is_sent_and_the_reply_parsed(self, rig):
+        schema = {"name": "plan", "schema": {"type": "object", "properties": {"n": {"type": "integer"}}}}
+        rig["script"]["gateway"].append(_says('{"n": 3}'))
+        result = rig["ctx"].ai_messages("plan", messages=[{"role": "user", "content": "go"}], schema=schema)
+        assert result["success"] and result["parsed"] == {"n": 3}
+        assert result["content"] == [{"type": "text", "text": '{"n": 3}'}]
+        assert rig["sent"][0]["body"]["output_config"]["format"] == {"type": "json_schema",
+                                                                     "schema": schema["schema"]}
+
+    def test_parsed_is_none_when_the_text_is_not_json(self, rig):
+        rig["script"]["gateway"].append(_says('{"n": 3'))
+        result = rig["ctx"].ai_messages("plan", messages=[{"role": "user", "content": "go"}],
+                                        schema={"name": "plan", "schema": {"type": "object"}})
+        assert result["success"] and result["parsed"] is None
+
+    def test_no_schema_no_parsed(self, rig):
+        rig["script"]["gateway"].append(_says("{}"))
+        result = rig["ctx"].ai_messages("plan", messages=[{"role": "user", "content": "go"}])
+        assert "parsed" not in result and "output_config" not in rig["sent"][0]["body"]
+
+    def test_a_bad_schema_is_refused_before_any_request(self, rig):
+        result = rig["ctx"].ai_messages("plan", messages=[{"role": "user", "content": "go"}],
+                                        schema={"name": "no spaces", "schema": {"type": "object"}})
+        assert result["success"] is False and "schema name" in result["error"] and rig["sent"] == []
+
+    def test_only_providers_with_structured_output_are_asked(self, rig, monkeypatch):
+        app = rig["app"]
+        ollama = ap.builtin("ollama", "", "llama")
+        gateway = app._ai_chain("plan", False)[0]
+        monkeypatch.setattr(app, "_ai_chain", lambda purpose, need_tools: [ollama])
+        result = rig["ctx"].ai_messages("plan", messages=[{"role": "user", "content": "go"}],
+                                        schema={"name": "plan", "schema": {"type": "object"}})
+        assert result["success"] is False and "structured output" in result["error"] and rig["sent"] == []
+        monkeypatch.setattr(app, "_ai_chain", lambda purpose, need_tools: [ollama, gateway])
+        rig["script"]["gateway"].append(_says("{}"))
+        result = rig["ctx"].ai_messages("plan", messages=[{"role": "user", "content": "go"}],
+                                        schema={"name": "plan", "schema": {"type": "object"}})
+        assert result["success"] and result["provider"] == gateway.id
+
+    def test_openai_wire_streams_and_asks_for_usage(self, rig, monkeypatch):
+        app = rig["app"]
+        chunks = [
+            {"model": "gpt-x", "choices": [{"index": 0, "delta": {"content": '{"n"'}, "finish_reason": None}]},
+            {"model": "gpt-x", "choices": [{"index": 0, "delta": {"content": ": 7}"}, "finish_reason": None}]},
+            {"model": "gpt-x", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+            {"model": "gpt-x", "choices": [], "usage": {"prompt_tokens": 4, "completion_tokens": 3}},
+        ]
+        text = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + ": X-Note: 2 left\ndata: [DONE]\n\n"
+        sent = []
+
+        def fake_post(url, headers=None, json=None, timeout=None, stream=False):
+            sent.append({"body": json, "stream": stream})
+            resp = _response(text=text)
+            resp._content_consumed = True
+            return resp
+
+        monkeypatch.setattr(requests, "post", fake_post)
+        provider = ap.Provider("acme.openai", "Acme", ap.OPENAI_WIRE, lambda: "http://x/v1/chat/completions",
+                               lambda purpose: {}, lambda: True,
+                               meta=lambda replies: {"text": replies[-1]["x-note"]})
+        monkeypatch.setattr(app, "_ai_chain", lambda purpose, need_tools: [provider])
+        schema = {"name": "plan", "schema": {"type": "object"}}
+        result = app._ai_messages("plan", messages=[{"role": "user", "content": "go"}], stream=True, schema=schema)
+        assert result["success"] and result["parsed"] == {"n": 7}
+        assert result["usage"] == {"prompt_tokens": 4, "completion_tokens": 3}
+        assert result["provider_meta"] == {"text": "2 left"} and result["stop_reason"] == "end_turn"
+        body = sent[0]["body"]
+        assert sent[0]["stream"] is True and body["stream"] is True
+        assert body["stream_options"] == {"include_usage": True}
+        assert body["response_format"]["json_schema"]["strict"] is True
+
+    def test_openai_stream_cut_off_is_a_failure(self, rig, monkeypatch):
+        app = rig["app"]
+        text = f'data: {json.dumps({"choices": [{"index": 0, "delta": {"content": "he"}}]})}\n\n'
+
+        def fake_post(url, headers=None, json=None, timeout=None, stream=False):
+            resp = _response(text=text)
+            resp._content_consumed = True
+            return resp
+
+        monkeypatch.setattr(requests, "post", fake_post)
+        provider = ap.Provider("acme.openai", "Acme", ap.OPENAI_WIRE, lambda: "http://x", lambda purpose: {},
+                               lambda: True)
+        monkeypatch.setattr(app, "_ai_chain", lambda purpose, need_tools: [provider])
+        result = app._ai_messages("plan", messages=[{"role": "user", "content": "go"}], stream=True)
+        assert result["success"] is False
 
     def test_failure_never_raises(self, rig, monkeypatch):
         monkeypatch.setattr(rig["app"], "_ANTHROPIC_API_KEY", "")

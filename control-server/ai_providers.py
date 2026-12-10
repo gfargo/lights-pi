@@ -17,6 +17,7 @@ No Flask, no network, no disk: app.py does the HTTP and reads the setting.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -315,15 +316,49 @@ def openai_blocks(message: Mapping) -> list[dict]:
     return blocks
 
 
+SCHEMA_WIRES = (ANTHROPIC_WIRE, OPENAI_WIRE)
+_SCHEMA_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def supports_schema(wire: str) -> bool:
+    """Whether *wire* has a structured-output parameter of its own. Ollama's
+    generate endpoint doesn't, and a request is never rewritten to ask for
+    JSON in the prompt instead."""
+    return wire in SCHEMA_WIRES
+
+
+def schema_error(schema: Any) -> str | None:
+    """Why *schema* (``{"name": ..., "schema": {...}}``) can't be sent, or
+    None when it can."""
+    if not isinstance(schema, Mapping):
+        return 'schema must be {"name": ..., "schema": {...}}'
+    name, body = schema.get("name"), schema.get("schema")
+    if not isinstance(name, str) or not _SCHEMA_NAME.fullmatch(name):
+        return "schema name must be 1 to 64 letters, digits, underscores or dashes"
+    if not isinstance(body, Mapping) or not body:
+        return "schema.schema must be a JSON Schema object"
+    return None
+
+
 def request_body(wire: str, model: str, messages: list, *, system: str | None = None,
                  tools: list | None = None, max_tokens: int | None = None,
-                 tool_choice: str | None = None) -> dict:
+                 tool_choice: str | None = None, schema: Mapping | None = None) -> dict:
     """One request's JSON body in *wire* format. Messages and tools are
-    Anthropic-style."""
+    Anthropic-style. *schema* (``{"name", "schema"}``) asks for a reply that
+    is a JSON document of that shape, through the wire's own parameter;
+    ValueError when the schema is malformed or the wire has none."""
+    if schema is not None:
+        problem = schema_error(schema)
+        if problem is None and not supports_schema(wire):
+            problem = f"the {wire} wire has no structured output"
+        if problem:
+            raise ValueError(problem)
     if wire == ANTHROPIC_WIRE:
         body: dict = {"model": model, "max_tokens": max_tokens or 4096, "messages": messages}
         if system:
             body["system"] = system
+        if schema is not None:
+            body["output_config"] = {"format": {"type": "json_schema", "schema": dict(schema["schema"])}}
         if tools:
             body["tools"] = anthropic_tools(tools)
             choice = ai_models.anthropic_tool_choice(tool_choice, model)
@@ -340,11 +375,28 @@ def request_body(wire: str, model: str, messages: list, *, system: str | None = 
             body.update(ai_models.openai_extra_params(model))
             if tool_choice:
                 body["tool_choice"] = openai_tool_choice(tool_choice)
+        if schema is not None:
+            body["response_format"] = {"type": "json_schema", "json_schema": {
+                "name": schema["name"], "schema": dict(schema["schema"]), "strict": True}}
         return body
     if wire == OLLAMA_WIRE:
         text = "\n\n".join(text_of(m["content"]) for m in messages)
         return {"model": model, "prompt": f"{system}\n\n{text}" if system else text, "stream": False}
     raise ValueError(f"unknown wire format {wire!r}")
+
+
+def can_stream(wire: str) -> bool:
+    return wire in (ANTHROPIC_WIRE, OPENAI_WIRE)
+
+
+def with_stream(wire: str, body: dict) -> dict:
+    """*body* with streaming switched on where the wire has it (Anthropic
+    Messages, OpenAI Chat); other wires get it back unchanged."""
+    if wire == ANTHROPIC_WIRE:
+        return {**body, "stream": True}
+    if wire == OPENAI_WIRE:
+        return {**body, "stream": True, "stream_options": {"include_usage": True}}
+    return body
 
 
 # ---------------------------------------------------------------------------
@@ -362,6 +414,17 @@ def text_of(content: Any) -> str:
     if not isinstance(content, list):
         return ""
     return "".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+
+
+def parsed_json(content: Any) -> dict | None:
+    """The JSON object a structured-output reply holds, or None when its text
+    isn't one (cut off by max_tokens, a refusal, or a gateway that ignored the
+    schema)."""
+    try:
+        value = json.loads(text_of(content))
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def parse_reply(wire: str, data: Any) -> dict:
@@ -389,17 +452,10 @@ def parse_reply(wire: str, data: Any) -> dict:
     raise ValueError(f"unknown wire format {wire!r}")
 
 
-def assemble_anthropic_stream(lines: Iterable[str | bytes], late_headers: dict | None = None) -> dict:
-    """The final message from a Messages API event stream, in the shape a
-    non-streamed reply has. Raises ValueError on an error event or a stream
-    that stops early.
-
-    A proxy that only knows something at the end can send it as a comment
-    line, ``: Name: value``; those are collected in *late_headers*."""
-    message: dict | None = None
-    blocks: dict[int, dict] = {}
-    partial_json: dict[int, str] = {}
-    finished = False
+def _sse_data(lines: Iterable[str | bytes], late_headers: dict | None) -> Iterable[str]:
+    """The payload of each ``data:`` line of an event stream. A proxy that
+    only knows something at the end can send it as a comment line,
+    ``: Name: value``; those are collected in *late_headers*."""
     for line in lines:
         if isinstance(line, bytes):
             line = line.decode("utf-8", "replace")
@@ -407,9 +463,20 @@ def assemble_anthropic_stream(lines: Iterable[str | bytes], late_headers: dict |
             name, sep, value = line[1:].partition(":")
             if sep:
                 late_headers[name.strip()] = value.strip()
-        if not line.startswith("data:"):
-            continue
-        event = json.loads(line[5:].strip())
+        if line.startswith("data:"):
+            yield line[5:].strip()
+
+
+def assemble_anthropic_stream(lines: Iterable[str | bytes], late_headers: dict | None = None) -> dict:
+    """The final message from a Messages API event stream, in the shape a
+    non-streamed reply has. Raises ValueError on an error event or a stream
+    that stops early. Comment lines go to *late_headers* (see _sse_data)."""
+    message: dict | None = None
+    blocks: dict[int, dict] = {}
+    partial_json: dict[int, str] = {}
+    finished = False
+    for payload in _sse_data(lines, late_headers):
+        event = json.loads(payload)
         kind = event.get("type")
         if kind == "message_start":
             message = dict(event["message"])
@@ -440,3 +507,58 @@ def assemble_anthropic_stream(lines: Iterable[str | bytes], late_headers: dict |
         raise ValueError("the reply stopped before it finished")
     message["content"] = [blocks[i] for i in sorted(blocks)]
     return message
+
+
+def assemble_openai_stream(lines: Iterable[str | bytes], late_headers: dict | None = None) -> dict:
+    """The final reply from a Chat Completions event stream (requested with
+    ``stream_options.include_usage``), in the shape a non-streamed reply has,
+    so parse_reply() reads it: text deltas are joined, tool call deltas are
+    joined by index, and usage comes from the last chunk that carries it.
+    Raises ValueError on an error chunk or a stream that stops before a
+    ``finish_reason`` arrives (one cut off before the usage-only chunk still
+    answers, with usage None).
+
+    Comment lines go to *late_headers* as on the Anthropic wire. Only the
+    first choice is read."""
+    model: str | None = None
+    usage: Any = None
+    finish: str | None = None
+    texts: list[str] = []
+    calls: dict[int, dict] = {}
+    for payload in _sse_data(lines, late_headers):
+        if payload == "[DONE]":
+            break
+        chunk = json.loads(payload)
+        if not isinstance(chunk, dict):
+            continue
+        if chunk.get("error"):
+            raise ValueError(ai_models.api_error_message(chunk) or "the stream reported an error")
+        model = model or chunk.get("model")
+        if chunk.get("usage"):
+            usage = chunk["usage"]
+        choices = chunk.get("choices") or []
+        if not choices:
+            continue  # the usage-only chunk that closes the stream
+        choice = choices[0]
+        delta = choice.get("delta") or {}
+        if delta.get("content"):
+            texts.append(delta["content"])
+        for tc in delta.get("tool_calls") or []:
+            index = tc.get("index")
+            if index is None:  # a gateway that leaves it out: a new id starts a new call
+                index = len(calls) if tc.get("id") or not calls else max(calls)
+            call = calls.setdefault(index, {"id": None, "type": "function",
+                                            "function": {"name": "", "arguments": ""}})
+            call["id"] = call["id"] or tc.get("id")
+            function = tc.get("function") or {}
+            if function.get("name") and not call["function"]["name"]:
+                call["function"]["name"] = function["name"]
+            call["function"]["arguments"] += function.get("arguments") or ""
+        finish = choice.get("finish_reason") or finish
+    if finish is None:
+        raise ValueError("the reply stopped before it finished")
+    message: dict = {"role": "assistant", "content": "".join(texts) or None}
+    if calls:
+        message["tool_calls"] = [calls[i] for i in sorted(calls)]
+    return {"model": model, "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+            "usage": usage}

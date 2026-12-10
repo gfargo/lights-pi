@@ -269,3 +269,167 @@ class TestStream:
     def test_an_error_event(self):
         with pytest.raises(ValueError, match="Overloaded"):
             ap.assemble_anthropic_stream(_sse(self.EVENTS[0], {"type": "error", "error": {"message": "Overloaded"}}))
+
+
+SCHEMA = {"name": "show_plan", "schema": {
+    "type": "object", "additionalProperties": False, "required": ["title", "bpm"],
+    "properties": {"title": {"type": "string"}, "bpm": {"type": ["integer", "null"]}}}}
+
+
+class TestStructuredOutput:
+    def test_anthropic_uses_output_config(self):
+        body = ap.request_body(ap.ANTHROPIC_WIRE, "m", HISTORY, schema=SCHEMA)
+        assert body["output_config"] == {"format": {"type": "json_schema", "schema": SCHEMA["schema"]}}
+        assert "response_format" not in body
+        assert "output_config" not in ap.request_body(ap.ANTHROPIC_WIRE, "m", HISTORY)
+
+    def test_openai_uses_strict_response_format(self):
+        body = ap.request_body(ap.OPENAI_WIRE, "gpt-4.1", HISTORY, tools=[TOOL], schema=SCHEMA)
+        assert body["response_format"] == {"type": "json_schema", "json_schema": {
+            "name": "show_plan", "schema": SCHEMA["schema"], "strict": True}}
+        assert "tools" in body and "output_config" not in body
+        assert "response_format" not in ap.request_body(ap.OPENAI_WIRE, "gpt-4.1", HISTORY)
+
+    def test_ollama_is_never_asked_for_json_in_the_prompt(self):
+        assert not ap.supports_schema(ap.OLLAMA_WIRE)
+        with pytest.raises(ValueError, match="no structured output"):
+            ap.request_body(ap.OLLAMA_WIRE, "llama", HISTORY, schema=SCHEMA)
+
+    @pytest.mark.parametrize("schema", [
+        "{}", {}, {"name": "x"}, {"name": "has space", "schema": {"type": "object"}},
+        {"name": "n" * 65, "schema": {"type": "object"}}, {"name": "ok", "schema": {}}, {"name": "ok", "schema": []}])
+    def test_a_malformed_schema(self, schema):
+        assert ap.schema_error(schema)
+        with pytest.raises(ValueError):
+            ap.request_body(ap.OPENAI_WIRE, "m", HISTORY, schema=schema)
+
+    def test_a_good_schema(self):
+        assert ap.schema_error(SCHEMA) is None
+
+    def test_parsed_json(self):
+        assert ap.parsed_json([{"type": "text", "text": '{"title": "a", "bpm": null}'}]) == {"title": "a", "bpm": None}
+        thinking = [{"type": "thinking", "thinking": "hm"}, {"type": "text", "text": '{"a": 1}'}]
+        assert ap.parsed_json(thinking) == {"a": 1}
+        for bad in ('{"title": "cut', "", "[1, 2]", "3", "not json"):
+            assert ap.parsed_json([{"type": "text", "text": bad}]) is None
+        assert ap.parsed_json(None) is None
+
+
+class TestStreamRequest:
+    def test_openai_asks_for_usage(self):
+        body = {"model": "m"}
+        assert ap.with_stream(ap.OPENAI_WIRE, body) == {
+            "model": "m", "stream": True, "stream_options": {"include_usage": True}}
+        assert body == {"model": "m"}
+
+    def test_anthropic_and_the_rest(self):
+        assert ap.with_stream(ap.ANTHROPIC_WIRE, {"model": "m"}) == {"model": "m", "stream": True}
+        assert ap.with_stream(ap.OLLAMA_WIRE, {"model": "m", "stream": False}) == {"model": "m", "stream": False}
+        assert ap.can_stream(ap.OPENAI_WIRE) and not ap.can_stream(ap.OLLAMA_WIRE)
+
+
+def _chunk(delta=None, finish=None, usage=None, choices=True, **extra):
+    chunk = {"id": "c1", "object": "chat.completion.chunk", "model": "gpt-x", **extra}
+    chunk["choices"] = [{"index": 0, "delta": delta or {}, "finish_reason": finish}] if choices else []
+    chunk["usage"] = usage
+    return f"data: {json.dumps(chunk)}"
+
+
+def _call_delta(index, **fields):
+    function = {k: fields.pop(k) for k in ("name", "arguments") if k in fields}
+    return {"tool_calls": [{"index": index, **fields, "function": function}]}
+
+
+class TestOpenAIStream:
+    USAGE = {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17}
+
+    def test_text_only(self):
+        lines = [_chunk({"role": "assistant", "content": ""}), "", _chunk({"content": "he"}), "",
+                 _chunk({"content": "llo"}), "", _chunk(finish="stop"), "",
+                 _chunk(choices=False, usage=self.USAGE), "", "data: [DONE]", ""]
+        data = ap.assemble_openai_stream(lines)
+        assert data["choices"][0]["message"] == {"role": "assistant", "content": "hello"}
+        assert data["choices"][0]["finish_reason"] == "stop"
+        assert data["usage"] == self.USAGE and data["model"] == "gpt-x"
+        reply = ap.parse_reply(ap.OPENAI_WIRE, data)
+        assert reply["content"] == [{"type": "text", "text": "hello"}]
+        assert reply["stop_reason"] == "end_turn" and reply["usage"] == self.USAGE
+
+    def test_parallel_tool_calls_split_across_chunks(self):
+        lines = [
+            _chunk({"role": "assistant", "content": None}),
+            _chunk(_call_delta(0, id="call_a", type="function", name="set_color", arguments="")),
+            _chunk(_call_delta(1, id="call_b", type="function", name="fade", arguments="")),
+            _chunk(_call_delta(0, arguments='{"hue"')),
+            _chunk(_call_delta(1, arguments='{"secs')),
+            _chunk(_call_delta(0, arguments=": 30}")),
+            _chunk(_call_delta(1, arguments='": 4}')),
+            _chunk(finish="tool_calls"),
+            _chunk(choices=False, usage=self.USAGE),
+            "data: [DONE]",
+        ]
+        data = ap.assemble_openai_stream(lines)
+        message = data["choices"][0]["message"]
+        assert message["content"] is None
+        assert [(c["id"], c["function"]) for c in message["tool_calls"]] == [
+            ("call_a", {"name": "set_color", "arguments": '{"hue": 30}'}),
+            ("call_b", {"name": "fade", "arguments": '{"secs": 4}'})]
+        reply = ap.parse_reply(ap.OPENAI_WIRE, data)
+        assert reply["stop_reason"] == "tool_use"
+        assert reply["content"] == [
+            {"type": "tool_use", "id": "call_a", "name": "set_color", "input": {"hue": 30}},
+            {"type": "tool_use", "id": "call_b", "name": "fade", "input": {"secs": 4}}]
+
+    def test_calls_arriving_out_of_order_come_back_by_index(self):
+        lines = [_chunk(_call_delta(1, id="b", name="two", arguments="{}")),
+                 _chunk(_call_delta(0, id="a", name="one", arguments="{}")), _chunk(finish="tool_calls")]
+        calls = ap.assemble_openai_stream(lines)["choices"][0]["message"]["tool_calls"]
+        assert [c["id"] for c in calls] == ["a", "b"]
+
+    def test_a_gateway_that_leaves_out_the_index(self):
+        lines = [_chunk({"tool_calls": [{"id": "a", "function": {"name": "one", "arguments": '{"x"'}}]}),
+                 _chunk({"tool_calls": [{"function": {"arguments": ": 1}"}}]}),
+                 _chunk({"tool_calls": [{"id": "b", "function": {"name": "two", "arguments": "{}"}}]}),
+                 _chunk(finish="tool_calls")]
+        calls = ap.assemble_openai_stream(lines)["choices"][0]["message"]["tool_calls"]
+        assert [(c["id"], c["function"]["arguments"]) for c in calls] == [("a", '{"x": 1}'), ("b", "{}")]
+
+    def test_usage_comes_from_the_last_chunk_that_has_it(self):
+        lines = [_chunk({"content": "x"}, usage={"total_tokens": 1}), _chunk(finish="length"),
+                 _chunk(choices=False, usage=self.USAGE)]
+        data = ap.assemble_openai_stream(lines)
+        assert data["usage"] == self.USAGE
+        assert ap.parse_reply(ap.OPENAI_WIRE, data)["stop_reason"] == "max_tokens"
+
+    def test_no_usage_when_the_stream_ends_before_that_chunk(self):
+        data = ap.assemble_openai_stream([_chunk({"content": "x"}), _chunk(finish="stop")])
+        assert data["usage"] is None
+
+    def test_a_stream_cut_off_mid_way(self):
+        lines = [_chunk({"content": "he"}), _chunk({"content": "llo, wor"})]
+        with pytest.raises(ValueError, match="before it finished"):
+            ap.assemble_openai_stream(lines)
+        with pytest.raises(ValueError, match="before it finished"):
+            ap.assemble_openai_stream([])
+
+    def test_a_tool_call_cut_off_mid_way(self):
+        lines = [_chunk(_call_delta(0, id="a", name="set_color", arguments='{"hue"'))]
+        with pytest.raises(ValueError, match="before it finished"):
+            ap.assemble_openai_stream(lines)
+
+    def test_an_error_chunk(self):
+        lines = [_chunk({"content": "x"}), 'data: {"error": {"message": "Overloaded", "type": "server_error"}}']
+        with pytest.raises(ValueError, match="Overloaded"):
+            ap.assemble_openai_stream(lines)
+
+    def test_comment_lines_are_reply_headers(self):
+        late = {}
+        lines = [b": X-Note: 4 left", b"", _chunk({"content": "x"}).encode(), b": ping", _chunk(finish="stop").encode(),
+                 b": X-Credits: 12", b"data: [DONE]"]
+        ap.assemble_openai_stream(lines, late)
+        assert late == {"X-Note": "4 left", "X-Credits": "12"}
+
+    def test_bytes_and_blank_lines(self):
+        lines = [line.encode() for line in (_chunk({"content": "é"}), "", _chunk(finish="stop"), "")]
+        message = ap.assemble_openai_stream(lines)["choices"][0]["message"]
+        assert message["content"] == "é"

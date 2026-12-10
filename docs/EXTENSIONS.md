@@ -420,7 +420,8 @@ through the same chain, on the hub side:
 
 ```python
 result = ctx.ai_messages("plan", system="...", messages=[...], tools=[...],
-                         max_tokens=4096, tool_choice=None, stream=False, timeout=120)
+                         max_tokens=4096, tool_choice=None, stream=False, timeout=120,
+                         schema=None)
 ```
 
 Messages and tools use the Anthropic shapes whichever provider answers. Tool
@@ -432,9 +433,53 @@ calls come back in `content` and are not run for you. It never raises:
 {"success": False, "error": "...", "status": 402, "attempts": [...]}
 ```
 
-`stream=True` streams on the wire where the format is Anthropic Messages
-(long replies don't hit the timeout between chunks) and still returns the
-finished message.
+`stream=True` streams on the Anthropic Messages and OpenAI Chat wires (long
+replies don't hit the timeout between chunks) and still returns the finished
+message. On the OpenAI wire the request also sets
+`stream_options: {"include_usage": true}`, so `usage` is filled in from the
+stream's last chunk. A stream that ends before the reply finishes counts as a
+failed attempt, like any other unreadable reply. A provider that only learns
+something at the end of the reply (a credit balance, say) can send it as an
+SSE comment line, `: Name: value`; those lines reach `meta()` as reply
+headers on both wires.
+
+**Structured output.** Pass `schema=` to get a reply that is a JSON document
+of a given shape, checked by the provider rather than asked for in the
+prompt:
+
+```python
+result = ctx.ai_messages(
+    "plan", messages=[...],
+    schema={"name": "show_plan", "schema": {
+        "type": "object", "additionalProperties": False,
+        "required": ["title", "bpm"],
+        "properties": {"title": {"type": "string"},
+                       "bpm": {"type": ["integer", "null"]}}}})
+result["parsed"]    # {"title": "Sunset set", "bpm": None}, or None
+result["content"]   # the reply as usual: [{"type": "text", "text": "{...}"}]
+```
+
+`name` is 1 to 64 letters, digits, underscores or dashes. `parsed` is the JSON
+object, or `None` when the text doesn't parse as one (the reply ran out of
+`max_tokens`, or the model refused); `content` is always there to inspect. It
+is only present when you passed `schema`.
+
+- **OpenAI Chat wire:** sent as `response_format` with `strict: true`. Strict
+  mode has rules: every property must be listed in `required`, every object
+  needs `additionalProperties: false`, and an optional field is written as a
+  union with `null` (`{"type": ["string", "null"]}`) and still listed in
+  `required`. The root must be an object. Constraints such as `minimum` or
+  `maxLength` may be refused; check the provider's own list.
+- **Anthropic Messages wire:** sent as `output_config.format` with
+  `type: "json_schema"`. The same shape works (`additionalProperties: false`
+  on objects), and the model must support structured outputs.
+- **Other providers:** the Ollama built-in has no such parameter. It is left
+  out of the chain for that request, and the request is never rewritten to ask
+  for JSON in the prompt. When nothing in the chain can do it, the result is
+  `{"success": False, "error": "...", ...}`, as it is for a malformed
+  `schema`.
+
+`schema` combines with `tools`, `stream` and the other arguments.
 
 ### MCP tools
 

@@ -4221,9 +4221,9 @@ def _ai_post(provider, purpose: str, body: dict, timeout: float, stream: bool = 
 
     url = provider.endpoint()
     headers = {"Content-Type": "application/json", **provider.headers(purpose)}
-    stream = stream and provider.wire == ai_providers.ANTHROPIC_WIRE
+    stream = stream and ai_providers.can_stream(provider.wire)
     if stream:
-        body = {**body, "stream": True}
+        body = ai_providers.with_stream(provider.wire, body)
 
     def send(payload):
         resp = requests.post(url, headers=headers, json=payload, timeout=timeout,
@@ -4233,7 +4233,9 @@ def _ai_post(provider, purpose: str, body: dict, timeout: float, stream: bool = 
         if not stream:
             return resp.json(), reply_headers
         late: dict = {}
-        data = ai_providers.assemble_anthropic_stream(resp.iter_lines(), late)
+        assemble = (ai_providers.assemble_openai_stream if provider.wire == ai_providers.OPENAI_WIRE
+                    else ai_providers.assemble_anthropic_stream)
+        data = assemble(resp.iter_lines(), late)
         reply_headers.update(late)
         return data, reply_headers
 
@@ -4308,12 +4310,14 @@ def _run_ai_chain(chain: list, attempt) -> dict:
 
 def _ai_request(purpose: str, *, messages: list, system: str | None = None, tools: list | None = None,
                 max_tokens: int | None = None, tool_choice: str | None = None, stream: bool = False,
-                timeout: float | None = None, cap_openai: bool = True) -> dict:
+                timeout: float | None = None, cap_openai: bool = True, schema: dict | None = None) -> dict:
     """One request (no tool loop) through the chain. Returns the reply
     ({content, stop_reason, usage, model, provider_meta}) with served_by and
     attempts; served_by None or stop_reason "error" means it failed.
     *cap_openai* False leaves max_tokens off OpenAI requests, whose reasoning
-    models count their thinking against it."""
+    models count their thinking against it. *schema* ({name, schema}) asks for
+    a JSON reply of that shape; only providers with a structured-output
+    parameter of their own are asked."""
     def attempt(provider):
         try:
             model = _ai_model(provider, purpose)
@@ -4324,7 +4328,7 @@ def _ai_request(purpose: str, *, messages: list, system: str | None = None, tool
                 return {"stop_reason": "error", "error": refusal, "should_failover": False, "http_status": None}
             capped = max_tokens if cap_openai or provider.wire != ai_providers.OPENAI_WIRE else None
             body = ai_providers.request_body(provider.wire, model, messages, system=system, tools=tools,
-                                             max_tokens=capped, tool_choice=tool_choice)
+                                             max_tokens=capped, tool_choice=tool_choice, schema=schema)
             wait = timeout or (60 if provider.wire == ai_providers.OLLAMA_WIRE else 30)
             data, headers = _ai_post(provider, purpose, body, wait, stream)
             reply = ai_providers.parse_reply(provider.wire, data)
@@ -4334,7 +4338,16 @@ def _ai_request(purpose: str, *, messages: list, system: str | None = None, tool
         _log_ai_usage(provider.id, purpose, served, reply["usage"])
         return {**reply, "model": served, "provider_meta": _ai_meta(provider, [headers])}
 
-    result = _run_ai_chain(_ai_chain(purpose, bool(tools)), attempt)
+    chain = _ai_chain(purpose, bool(tools))
+    if schema is not None:
+        usable = [p for p in chain if ai_providers.supports_schema(p.wire)]
+        if chain and not usable:
+            return {"stop_reason": "error", "served_by": None, "switched": False, "attempts": [],
+                    "should_failover": False, "http_status": None,
+                    "error": "None of the AI providers set up here can return structured output "
+                             "(the Anthropic and OpenAI-style ones can)."}
+        chain = usable
+    result = _run_ai_chain(chain, attempt)
     if result["served_by"] is None and not any("error" in a for a in result["attempts"]):
         result["error"] = "No AI provider is available."
     return result
@@ -4342,20 +4355,25 @@ def _ai_request(purpose: str, *, messages: list, system: str | None = None, tool
 
 def _ai_messages(purpose: str, *, messages: list, system: str | None = None, tools: list | None = None,
                  max_tokens: int = 4096, tool_choice: str | None = None, stream: bool = False,
-                 timeout: float = 120) -> dict:
+                 timeout: float = 120, schema: dict | None = None) -> dict:
     """ctx.ai_messages() for extensions (docs/EXTENSIONS.md). Never raises."""
+    if schema is not None and (problem := ai_providers.schema_error(schema)):
+        return {"success": False, "error": f"Invalid schema: {problem}.", "status": None, "attempts": []}
     try:
         result = _ai_request(purpose, messages=messages, system=system, tools=tools, max_tokens=max_tokens,
-                             tool_choice=tool_choice, stream=stream, timeout=timeout)
+                             tool_choice=tool_choice, stream=stream, timeout=timeout, schema=schema)
     except Exception as e:
         log.warning("ai_messages_failed", purpose=purpose, error=str(e))
         return {"success": False, "error": f"AI request failed: {e}", "status": None, "attempts": []}
     if result["stop_reason"] == "error":
         return {"success": False, "error": result.get("error"), "status": result.get("http_status"),
                 "attempts": result["attempts"]}
-    return {"success": True, "provider": result["served_by"],
-            **{k: result.get(k) for k in ("content", "stop_reason", "usage", "model", "provider_meta",
-                                          "attempts")}}
+    reply = {"success": True, "provider": result["served_by"],
+             **{k: result.get(k) for k in ("content", "stop_reason", "usage", "model", "provider_meta",
+                                           "attempts")}}
+    if schema is not None:
+        reply["parsed"] = ai_providers.parsed_json(result.get("content"))
+    return reply
 
 
 def _generate_scene_xml(description: str, style: str, fixtures, timeout: float = 60) -> dict:
