@@ -334,6 +334,15 @@ Long-form guides also live on the [wiki](https://github.com/gfargo/lights-pi/wik
 The [releases page](https://github.com/gfargo/lights-pi/releases) has every
 release with full notes.
 
+**v2.46.0: Cues move with the song.** Change a timeline's "Song starts at"
+and the editor offers to move every cue by the same amount, so the cues stay
+in time with the music. ⌘/Ctrl Z puts them back.
+
+**v2.45.0: Music remembered.** Show mode keeps the ♪ Music tick for 24 hours,
+and keeps downloaded songs in the browser for a day, so a reload mid-show
+plays at once. The next-cue flag also has room from the timeline line above
+it.
+
 **v2.44.1: The waveform stands on the progress bar.** Show mode's song waveform
 now rises from the progress bar, and a flag at the next cue counts down to it.
 The controls are unchanged.
