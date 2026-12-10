@@ -530,9 +530,13 @@ def test_example_extension_loads(tmp_path, monkeypatch):
     import lightspi_hello
 
     core_calls = []
+    sockets = {}
     app, reg = _load(tmp_path, [FakeEP("hello", lightspi_hello.register)],
-                     call_core=lambda m, p, b=None: core_calls.append(p) or {"scenes": [{"id": 1}, {"id": 2}]})
+                     call_core=lambda m, p, b=None: core_calls.append(p) or {"scenes": [{"id": 1}, {"id": 2}]},
+                     socket_on=sockets.__setitem__)
     assert reg.get("hello").status == ext.STATUS_LOADED, reg.get("hello").error
+    assert sockets["ext.hello.greet"]({"name": "Sam"}) == {"greeting": "Hello, Sam"}
+    assert [(c["label"], c["status"]) for c in reg.preshow_lines()] == [("Hello", "ok")]
     client = app.test_client()
 
     body = client.get("/api/ext/hello/ping").get_json()

@@ -305,6 +305,26 @@ def tap_tempo(taps: list, now: float, *, reset_after: float = 2.0) -> tuple[list
     return taps, max(MIN_BPM, min(MAX_BPM, round(60.0 / mid, 1)))
 
 
+def parse_tempo(body) -> tuple[float | None, float | None, str | None]:
+    """(bpm, phase, error) from a ``POST /api/effects/tempo`` body:
+    ``{"bpm": 128, "phase": 0.25}``. *bpm* is MIN_BPM to MAX_BPM. *phase*,
+    optional, is how far into a beat the request arrives (0 ≤ phase < 1; 0
+    means "this is a beat"); None keeps the current phase."""
+    if not isinstance(body, dict):
+        return None, None, "send a JSON object: {\"bpm\": 120}"
+    bpm = body.get("bpm")
+    if isinstance(bpm, bool) or not isinstance(bpm, (int, float)) or not math.isfinite(bpm) \
+            or not MIN_BPM <= bpm <= MAX_BPM:
+        return None, None, f"bpm must be a number from {MIN_BPM:g} to {MAX_BPM:g}"
+    phase = body.get("phase")
+    if phase is not None:
+        if isinstance(phase, bool) or not isinstance(phase, (int, float)) or not math.isfinite(phase) \
+                or not 0 <= phase < 1:
+            return None, None, "phase must be a number from 0 up to (not including) 1"
+        phase = float(phase)
+    return round(float(bpm), 2), phase, None
+
+
 def advance(cycles: float, dt: float, bpm: float, beats: float) -> float:
     """Cycles run so far after *dt* more seconds at *bpm*. Accumulating
     (rather than t × bpm) keeps the movement smooth when the tempo changes."""

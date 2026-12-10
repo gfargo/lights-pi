@@ -183,13 +183,15 @@ and its fade box shows that time as a hint.
 | POST | `/api/effects/<ref>/start`, `/stop` | Start (or restart) / stop one |
 | POST | `/api/effects/stop` | Stop them all |
 | POST | `/api/effects/tap` | Tap tempo: call on every beat |
+| GET / POST | `/api/effects/tempo` | The tap tempo in one go: `{"bpm": 128}` keeps the beat where it is; `"phase"` (0 to under 1: how far into a beat the request arrives, 0 = on the beat) moves it. Answers `bpm`, `period_ms`, `last_beat_ms` (epoch ms of the last beat on the server's clock), `server_ms` and `audio_bpm`. The clock counts beats, not bars |
 | GET / POST | `/api/effects/speed` | Every effect's speed multiplier: `{"multiplier": 0.25 \| 0.5 \| 1 \| 2 \| 4}` |
 | GET | `/api/flash` | The flashes held now (`id`, `owner`, `key`, channel counts) |
 | POST | `/api/flash` | Hold a flash: `{"group": "Front"}` (or `"groups"`, or `"fixtures": [ids]`), optional `"level"` (default 255, also `"50%"`), `"solo": true`, `"key"` and `"seconds"` (up to 60, released by itself); or `{"palette": "Red"}`. Returns `hold` |
 | POST | `/api/flash/<hold>/release` | Let go of one flash |
 | POST | `/api/flash/release` | `{"key": "…"}` lets go of the API flashes with that key; no body lets go of every flash |
 
-The event stream (`GET /api/events`) sends `flash_state` (`{"holds": [...]}`)
+The event stream (`GET /api/events`) sends `flash_state` (`{"holds": [...], "owners": n}`,
+`owners` being how many connections or callers hold them)
 when flashes change and `effects_speed` when the multiplier does;
 `?filter=flash` and `?filter=effects` select them.
 

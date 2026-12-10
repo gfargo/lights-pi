@@ -254,13 +254,22 @@ def check_ai_cues(cues: list) -> dict:
     return check
 
 
+def extension_line(line: dict) -> dict:
+    """A line an extension added (extensions.preshow_line). It can warn but
+    never fail the check: the show's readiness is the core's call."""
+    status = line.get("status") if line.get("status") in ("ok", "warn", "skip") else "warn"
+    return {**_check(str(line.get("id") or "extension"), str(line.get("label") or "Extension"),
+                     status, str(line.get("detail") or "")),
+            "extension": line.get("extension")}
+
+
 def evaluate(facts: dict) -> dict:
     """The whole check. *facts* keys: health, fixtures, walk, power, temp_c,
     disk, services, wifi, addresses, power_events, qlc_web, readback, integrity,
     response_times, power_supply, storage, clock, snapshot (missing ones are treated as unknown;
     power_supply, storage, clock and snapshot add their lines only when the key is present, and
-    only a Pi 5 has power_supply; readback None means "not run"), and ai_cues (a line only when
-    there are some)."""
+    only a Pi 5 has power_supply; readback None means "not run"), ai_cues (a line only when
+    there are some), and extensions (lines installed extensions add, warnings at most)."""
     health = facts.get("health") or {}
     fixtures = facts.get("fixtures") or []
     checks = [
@@ -281,6 +290,7 @@ def evaluate(facts: dict) -> dict:
         check_wifi(facts.get("wifi"), facts.get("addresses") or []),
         *([check_verdict("snapshot", "Snapshot", facts["snapshot"])] if "snapshot" in facts else []),
         *([check_ai_cues(facts["ai_cues"])] if facts.get("ai_cues") else []),
+        *[extension_line(c) for c in facts.get("extensions") or []],
         check_walk(fixtures, facts.get("walk") or {}),
     ]
     failing = [c for c in checks if c["status"] == "fail"]

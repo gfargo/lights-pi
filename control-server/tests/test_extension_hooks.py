@@ -1,0 +1,306 @@
+"""Extension hooks for shows: paths, snapshots, restore, pre-show lines,
+the clock, and Socket.IO handlers (extensions.py, docs/EXTENSIONS.md), and
+the pure helpers behind the routes and events they rely on.
+
+Entry points are faked, as in test_extensions.py.
+"""
+import math
+from pathlib import Path
+
+import beat_clock
+import effects
+import extensions as ext
+import flash_layer
+import preshow
+import pytest
+import show_snapshot
+import show_state
+from flask import Flask
+
+
+class FakeEP:
+    def __init__(self, name, obj):
+        self.name, self._obj, self.dist = name, obj, None
+
+    def load(self):
+        return self._obj
+
+
+class Log:
+    def __init__(self):
+        self.lines = []
+
+    def error(self, event, **kw):
+        self.lines.append(("error", event, kw))
+
+    def warning(self, event, **kw):
+        self.lines.append(("warning", event, kw))
+
+    def info(self, event, **kw):
+        self.lines.append(("info", event, kw))
+
+
+def _load(tmp_path, register, **core_kw):
+    core = ext.Core(data_dir=tmp_path / "extensions", **core_kw)
+    reg = ext.load_all(Flask("test"), core, {}, entry_points=[FakeEP("demo", register)])
+    return reg, reg.get("demo")
+
+
+def _paths(tmp_path):
+    return {"data_root": tmp_path, "snapshot_dir": tmp_path / "snapshots", "audio_dir": tmp_path / "audio",
+            "chat_db": tmp_path / "chat.db", "user_fixtures_dir": tmp_path / "fixtures"}
+
+
+# ---------------------------------------------------------------------------
+# ctx.paths, ctx.snapshot_bytes, ctx.snapshot, ctx.clock_status
+# ---------------------------------------------------------------------------
+
+def test_paths_are_read_when_asked(tmp_path):
+    where = _paths(tmp_path)
+    seen = {}
+    _reg, rec = _load(tmp_path, lambda ctx: seen.setdefault("ctx", ctx), paths=lambda: where)
+    ctx = seen["ctx"]
+    assert rec.status == "loaded"
+    assert ctx.paths.snapshot_dir == tmp_path / "snapshots"
+    assert isinstance(ctx.paths.chat_db, Path)
+    where["user_fixtures_dir"] = tmp_path / "moved"
+    assert ctx.paths.user_fixtures_dir == tmp_path / "moved"
+
+
+def test_snapshot_bytes_reads_only_snapshot_files(tmp_path):
+    seen = {}
+    _load(tmp_path, lambda ctx: seen.setdefault("ctx", ctx), paths=lambda: _paths(tmp_path))
+    ctx = seen["ctx"]
+    (tmp_path / "snapshots").mkdir()
+    good = "20261210-201500-opening-night.zip"
+    (tmp_path / "snapshots" / good).write_bytes(b"PK zip")
+    assert ctx.snapshot_bytes(good) == b"PK zip"
+    with pytest.raises(FileNotFoundError):
+        ctx.snapshot_bytes("20261210-201501-gone.zip")
+    for bad in ("../chat.db", "notes.txt", "", None):
+        with pytest.raises(ext.ExtensionError):
+            ctx.snapshot_bytes(bad)
+
+
+def test_snapshot_validates_and_passes_keep(tmp_path):
+    calls = []
+    seen = {}
+
+    def snap(name, note, keep):
+        calls.append((name, note, keep))
+        return b"zip"
+
+    _load(tmp_path, lambda ctx: seen.setdefault("ctx", ctx), snapshot=snap)
+    ctx = seen["ctx"]
+    assert ctx.snapshot("  Nightly   backup ", "before\nthe show") == b"zip"
+    assert ctx.snapshot("Keep me", keep=True) == b"zip"
+    assert calls == [("Nightly backup", "before\nthe show", False), ("Keep me", "", True)]
+    with pytest.raises(ext.ExtensionError):
+        ctx.snapshot("")
+    with pytest.raises(ext.ExtensionError):
+        ctx.snapshot("x" * (show_snapshot.MAX_NAME + 1))
+
+
+def test_hooks_missing_from_the_core_raise_extension_error(tmp_path):
+    seen = {}
+    _load(tmp_path, lambda ctx: seen.setdefault("ctx", ctx))
+    ctx = seen["ctx"]
+    for call in (lambda: ctx.paths, lambda: ctx.snapshot("x"), ctx.clock_status):
+        with pytest.raises(ext.ExtensionError):
+            call()
+
+
+def test_clock_status_comes_from_the_core(tmp_path):
+    seen = {}
+    verdict = {"status": "ok", "detail": "Synchronised", "info": {"ntp_synchronized": True}}
+    _load(tmp_path, lambda ctx: seen.setdefault("ctx", ctx), clock_status=lambda: verdict)
+    assert seen["ctx"].clock_status() == verdict
+
+
+# ---------------------------------------------------------------------------
+# ctx.on_restore
+# ---------------------------------------------------------------------------
+
+def test_restore_hooks_run_in_order_and_failures_stay_contained(tmp_path):
+    calls = []
+    log = Log()
+
+    def register(ctx):
+        def first(members, manifest):
+            calls.append(("first", sorted(members), manifest["name"]))
+            manifest["name"] = "changed"            # its own copy
+            with pytest.raises(TypeError):
+                members["workspace.qxw"] = b""      # read-only
+
+        def broken(members, manifest):
+            raise RuntimeError("disk full")
+
+        def last(members, manifest):
+            calls.append(("last", manifest["name"]))
+        ctx.on_restore(first)
+        ctx.on_restore(broken)
+        ctx.on_restore(last)
+
+    reg, rec = _load(tmp_path, register, log=log)
+    assert ext.ExtensionRecord.to_json(rec)["restore_hooks"] == 3
+    files = {"workspace.qxw": b"<x/>", "palettes.json": b"{}"}
+    results = reg.run_restore_hooks(files, {"name": "Opening"})
+    assert calls == [("first", ["palettes.json", "workspace.qxw"], "Opening"), ("last", "Opening")]
+    assert [r["ok"] for r in results] == [True, False, True]
+    assert results[1]["error"] == "RuntimeError: disk full"
+    assert any(e == "extension_restore_hook_failed" for _lvl, e, _kw in log.lines)
+
+
+def test_on_restore_needs_a_function(tmp_path):
+    _reg, rec = _load(tmp_path, lambda ctx: ctx.on_restore("nope"))
+    assert rec.status == "failed"
+
+
+# ---------------------------------------------------------------------------
+# ctx.add_preshow_check
+# ---------------------------------------------------------------------------
+
+def test_preshow_lines_are_warnings_at_most(tmp_path):
+    def register(ctx):
+        ctx.add_preshow_check(lambda: ("ok", "Backup is 2 h old"), label="Backup")
+        ctx.add_preshow_check(lambda: ("fail", "No backup  for\n3 days"), label="Backup age")
+        ctx.add_preshow_check(lambda: {"status": "skip", "message": "Off"})
+        ctx.add_preshow_check(lambda: 1 / 0)
+        ctx.add_preshow_check(lambda: "nonsense")
+
+    reg, rec = _load(tmp_path, register)
+    lines = reg.preshow_lines()
+    assert [(line["id"], line["status"]) for line in lines] == [
+        ("ext-demo-1", "ok"), ("ext-demo-2", "warn"), ("ext-demo-3", "skip"),
+        ("ext-demo-4", "warn"), ("ext-demo-5", "warn")]
+    assert lines[1]["detail"] == "No backup for 3 days" and lines[1]["label"] == "Backup age"
+    assert lines[2]["label"] == "demo"
+    assert "ZeroDivisionError" in lines[3]["detail"]
+    assert ext.ExtensionRecord.to_json(rec)["preshow_checks"] == [line["id"] for line in lines]
+
+
+def test_preshow_evaluate_never_fails_on_an_extension_line():
+    facts = {"health": {"dmx_device": "usb", "qlc_ws": True, "qlc_bridge_ok": True, "workspace_loaded": True,
+                        "last_dmx_write_age_s": 1.0},
+             "fixtures": [], "extensions": [{"id": "ext-demo-1", "label": "Backup", "status": "fail",
+                                             "detail": "old", "extension": "demo"}]}
+    report = preshow.evaluate(facts)
+    line = next(c for c in report["checks"] if c["id"] == "ext-demo-1")
+    assert line["status"] == "warn" and line["extension"] == "demo"
+    assert "Backup: old" in report["problems"]
+
+
+# ---------------------------------------------------------------------------
+# ctx.add_socket_handler
+# ---------------------------------------------------------------------------
+
+def test_socket_handlers_are_registered_namespaced(tmp_path):
+    registered = {}
+    log = Log()
+
+    def register(ctx):
+        assert ctx.add_socket_handler("ping", lambda data: {"pong": data}) == "ext.demo.ping"
+        ctx.add_socket_handler("boom", lambda data: 1 / 0)
+
+    _reg, rec = _load(tmp_path, register, log=log, socket_on=lambda event, fn: registered.__setitem__(event, fn))
+    assert rec.status == "loaded"
+    assert sorted(registered) == ["ext.demo.boom", "ext.demo.ping"]
+    assert registered["ext.demo.ping"]({"t": 1}) == {"pong": {"t": 1}}
+    assert registered["ext.demo.ping"]() == {"pong": None}
+    answer = registered["ext.demo.boom"]({})
+    assert answer["success"] is False and "ZeroDivisionError" in answer["error"]
+    assert any(e == "extension_socket_failed" for _lvl, e, _kw in log.lines)
+    rec.context._close_events()
+    assert registered["ext.demo.ping"]({})["success"] is False
+
+
+def test_socket_handlers_without_core_support_fail_the_extension(tmp_path):
+    _reg, rec = _load(tmp_path, lambda ctx: ctx.add_socket_handler("ping", lambda d: d))
+    assert rec.status == "failed" and "Socket.IO" in rec.error
+
+
+@pytest.mark.parametrize("declare", [
+    lambda ctx: ctx.add_socket_handler("Bad Name", lambda d: d),
+    lambda ctx: ctx.add_socket_handler("ping", "nope"),
+    lambda ctx: (ctx.add_socket_handler("ping", lambda d: d), ctx.add_socket_handler("ping", lambda d: d)),
+    lambda ctx: ctx.add_preshow_check("nope"),
+])
+def test_invalid_hook_declarations_fail_the_extension(tmp_path, declare):
+    _reg, rec = _load(tmp_path, declare, socket_on=lambda e, f: None)
+    assert rec.status == "failed"
+
+
+def test_api_version_is_unchanged_by_additions():
+    assert ext.API_VERSION == 1
+
+
+# ---------------------------------------------------------------------------
+# Pure helpers behind the routes and events
+# ---------------------------------------------------------------------------
+
+def test_flash_owner_count():
+    holds = [{"owner": "sio:a"}, {"owner": "sio:a"}, {"owner": "api"}, {"owner": "sio:b"}]
+    assert flash_layer.owner_count(holds) == 3
+    assert flash_layer.owner_count([]) == 0 and flash_layer.owner_count(None) == 0
+
+
+@pytest.mark.parametrize("body,expected", [
+    ({"bpm": 128}, (128.0, None)),
+    ({"bpm": 99.999}, (100.0, None)),
+    ({"bpm": 120, "phase": 0}, (120.0, 0.0)),
+    ({"bpm": 120, "phase": 0.75}, (120.0, 0.75)),
+])
+def test_parse_tempo(body, expected):
+    bpm, phase, err = effects.parse_tempo(body)
+    assert err is None and (bpm, phase) == expected
+
+
+@pytest.mark.parametrize("body", [
+    None, [], {}, {"bpm": "120"}, {"bpm": True}, {"bpm": 5}, {"bpm": 301}, {"bpm": math.nan},
+    {"bpm": 120, "phase": 1}, {"bpm": 120, "phase": -0.1}, {"bpm": 120, "phase": "0"},
+])
+def test_parse_tempo_refuses(body):
+    bpm, phase, err = effects.parse_tempo(body)
+    assert bpm is None and err
+
+
+def test_set_tempo_keeps_the_phase():
+    clock = beat_clock.BeatClock(min_bpm=10, max_bpm=300)
+    clock.set_tempo(120, 100.0)                       # starts the clock: a beat at 100.0
+    snap = clock.snapshot()
+    assert beat_clock.position_at(snap, 100.0) == pytest.approx(0.0)
+    assert beat_clock.last_beat_at(snap, 101.2) == pytest.approx(101.0)
+    clock.set_tempo(60, 101.25)                       # half a beat in at the old tempo
+    snap = clock.snapshot()
+    assert beat_clock.position_at(snap, 101.25) == pytest.approx(2.5)
+    assert beat_clock.position_at(snap, 101.75) == pytest.approx(3.0)
+    assert beat_clock.last_beat_at(snap, 102.0) == pytest.approx(101.75)
+
+
+def test_last_beat_needs_a_tempo():
+    assert beat_clock.last_beat_at(None, 5.0) is None
+    clock = beat_clock.BeatClock()
+    clock.set_tempo(0, 1.0)
+    assert clock.snapshot() is None
+
+
+def test_show_running():
+    idle = {"active": False, "stack": None, "current": None}
+    assert show_state.running(idle, []) == {"running": False, "cue_stack": None, "cue_lists": []}
+    loaded = {"active": True, "stack": {"id": 2, "name": "Act 1"}, "current": None}
+    assert show_state.running(loaded, [])["running"] is False
+    on_cue = {"active": True, "stack": {"id": 2, "name": "Act 1"}, "current": {"id": "c3", "number_text": "3"}}
+    assert show_state.running(on_cue, []) == {
+        "running": True, "cue_stack": {"id": 2, "name": "Act 1", "cue": "3"}, "cue_lists": []}
+    assert show_state.running(None, {5, 1}) == {"running": True, "cue_stack": None, "cue_lists": [1, 5]}
+
+
+def test_member_for_path(tmp_path):
+    paths = {"workspace.qxw": tmp_path / "default.qxw", "palettes.json": tmp_path / "palettes.json",
+             "fixture_groups.json": tmp_path / "fixture_groups.studio.json"}
+    assert show_snapshot.member_for_path(tmp_path / "default.qxw", paths) == "workspace.qxw"
+    assert show_snapshot.member_for_path(str(tmp_path / "palettes.json"), paths) == "palettes.json"
+    assert show_snapshot.member_for_path(tmp_path / "fixture_groups.studio.json", paths) == "fixture_groups.json"
+    assert show_snapshot.member_for_path(tmp_path / "show_state.json", paths) is None
+    assert show_snapshot.member_for_path(tmp_path / "stage_background.png", paths, tmp_path) == "stage_background"
+    assert show_snapshot.member_for_path(tmp_path / "other" / "stage_background.png", paths, tmp_path) is None

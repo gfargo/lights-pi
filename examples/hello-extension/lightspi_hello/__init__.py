@@ -5,7 +5,9 @@ Adds:
   workspace has (read through the core's own API with ctx.call_core);
 - a "Hello" tab whose content static/panel.js mounts;
 - one setting ("greeting"), edited in Settings → Extensions;
-- one flag ("hello.ready") the page can read.
+- one flag ("hello.ready") the page can read;
+- a pre-show check line, and a Socket.IO event ("ext.hello.greet"), on
+  servers that have those hooks.
 
 The MCP tool is in mcp.py, loaded by the MCP server process.
 """
@@ -40,3 +42,15 @@ def register(ctx):
     ctx.add_setting("greeting", label="Greeting", default="Hello",
                     help="What the Hello tab says.")
     ctx.add_flag("ready", True)
+
+    # Newer hooks: check for them so the extension still loads on an older
+    # server (docs/EXTENSIONS.md#older-servers).
+    if hasattr(ctx, "add_preshow_check"):
+        def greeting_set():
+            greeting = ctx.settings()["greeting"].strip()
+            return ("ok", f"Says {greeting!r}") if greeting else ("warn", "The greeting is empty")
+        ctx.add_preshow_check(greeting_set, label="Hello")
+    if hasattr(ctx, "add_socket_handler"):
+        # socket.emit('ext.hello.greet', {name: 'Sam'}, ack => ...) from a page.
+        ctx.add_socket_handler("greet", lambda data: {
+            "greeting": f"{ctx.settings()['greeting']}, {(data or {}).get('name') or 'there'}"})

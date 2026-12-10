@@ -12,7 +12,10 @@ an :class:`ExtensionContext` and declares what it adds:
   ES module mounts);
 - settings, stored by the core and edited in Settings → Extensions;
 - feature flags the UI can read from ``GET /api/extensions``;
-- callbacks for the server's events (:meth:`ExtensionContext.on_event`);
+- callbacks for the server's events (:meth:`ExtensionContext.on_event`),
+  for a snapshot restore (:meth:`ExtensionContext.on_restore`) and for
+  Socket.IO messages (:meth:`ExtensionContext.add_socket_handler`);
+- lines in the pre-show check, shown as warnings at most;
 - AI providers the core can send its AI requests to;
 - background services, started after the core runtime is up.
 
@@ -48,6 +51,7 @@ from typing import Any
 
 import ai_providers
 import event_bus
+import show_snapshot
 
 # The contract version. An extension may declare ``LIGHTS_API = <int>`` in
 # its module (or on its register function); one that asks for another major
@@ -72,6 +76,11 @@ STATUS_DISABLED = "disabled"
 # page header.
 PLACEMENTS = ("tab", "settings", "header")
 SETTING_TYPES = ("string", "bool", "number")
+# What a pre-show check may answer. "fail" is shown as "warn": an extension
+# can't make the core's check say the show isn't ready.
+PRESHOW_STATUSES = ("ok", "warn", "fail", "skip")
+MAX_PRESHOW_DETAIL = 200
+SOCKET_PREFIX = "ext"
 MAX_STRING_SETTING = 500
 
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
@@ -258,7 +267,10 @@ class Core:
     one writer. It answers with the response's JSON plus ``status_code``.
     ``call_on_hub`` and ``run_blocking`` are the eventlet bridge
     (docs/EXTENSIONS.md#threads-eventlet-and-the-qlc-loop). ``events`` is the
-    bus the server publishes on, for ``on_event``.
+    bus the server publishes on, for ``on_event``. ``paths`` returns where
+    the show's files live now; ``snapshot(name, note, keep)`` packs one;
+    ``clock_status`` is the clock check's verdict; ``socket_on(event, fn)``
+    adds a Socket.IO handler.
     """
     data_dir: Path
     call_core: Callable[[str, str, dict | None], dict] = lambda method, path, body=None: {}
@@ -267,6 +279,12 @@ class Core:
     log: Any = None
     events: event_bus.EventBus = field(default_factory=event_bus.EventBus)
     ai_messages: Callable[..., dict] = _no_ai
+    # The hooks below are None where the core doesn't offer them (tests, a
+    # server without a show); the context then raises ExtensionError.
+    paths: Callable[[], Mapping[str, Any]] | None = None
+    snapshot: Callable[[str, str, bool], bytes] | None = None
+    clock_status: Callable[[], dict] | None = None
+    socket_on: Callable[[str, Callable[..., Any]], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -313,6 +331,54 @@ class Service:
         return {"name": self.name, "native": self.native, "status": self.status, "error": self.error}
 
 
+@dataclass(frozen=True)
+class Paths:
+    """Where the show's files live, read when asked (they can move at run
+    time). Read-only: write through the core's API, never into these."""
+    data_root: Path          # ~/.qlcplus, or LIGHTS_DATA_DIR
+    snapshot_dir: Path       # saved show snapshots (*.zip)
+    audio_dir: Path          # cue list audio
+    chat_db: Path            # chat history (SQLite)
+    user_fixtures_dir: Path  # the user's own .qxf definitions
+
+    @classmethod
+    def from_mapping(cls, values: Mapping[str, Any]) -> Paths:
+        return cls(**{f: Path(values[f]) for f in cls.__dataclass_fields__})
+
+
+@dataclass(frozen=True)
+class PreshowCheck:
+    id: str          # ext-<extension>-<n>
+    extension: str
+    label: str
+    fn: Callable[[], Any] = field(repr=False, compare=False)
+
+
+def preshow_line(check: PreshowCheck, result: Any) -> dict:
+    """A pre-show check line from what *check*'s function returned:
+    ``(status, message)`` or ``{"status": ..., "message"|"detail": ...}``.
+    Pure. "fail" becomes "warn", and anything unreadable is a warning that
+    says so."""
+    status = detail = None
+    if isinstance(result, (tuple, list)) and len(result) == 2:
+        status, detail = result
+    elif isinstance(result, Mapping):
+        status = result.get("status")
+        detail = result.get("message", result.get("detail"))
+    if status not in PRESHOW_STATUSES:
+        status, detail = "warn", f"The check gave no status ({check.extension})"
+    if status == "fail":
+        status = "warn"
+    detail = " ".join(str(detail if detail is not None else "").split())[:MAX_PRESHOW_DETAIL]
+    return {"id": check.id, "label": check.label, "status": status, "detail": detail,
+            "extension": check.extension}
+
+
+def socket_event_name(extension: str, event: str) -> str:
+    """The Socket.IO event an extension's handler answers: ext.<name>.<event>."""
+    return f"{SOCKET_PREFIX}.{extension}.{event}"
+
+
 @dataclass(eq=False)
 class _Subscription:
     types: frozenset[str]
@@ -344,6 +410,9 @@ class ExtensionContext:
         self.services: list[Service] = []
         self.ai_providers: list[ai_providers.Provider] = []
         self.accent: Callable[[], Any] | None = None
+        self.restore_hooks: list[Callable[[Mapping[str, bytes], dict], Any]] = []
+        self.preshow_checks: list[PreshowCheck] = []
+        self.socket_handlers: dict[str, Callable[[Any], Any]] = {}
 
     # -- declarations -------------------------------------------------------
 
@@ -556,6 +625,60 @@ class ExtensionContext:
             raise ExtensionError("accent declared twice")
         self.accent = provider
 
+    def on_restore(self, fn: Callable[[Mapping[str, bytes], dict], Any]) -> None:
+        """Call ``fn(members, manifest)`` during every snapshot restore, after
+        the core has written the snapshot's files and before QLC+ restarts.
+        *members* maps member name → bytes (read-only), as validated;
+        *manifest* is the snapshot's manifest. Use it to put back files of
+        your own that the snapshot doesn't carry. It runs on the hub, in the
+        restore request: keep it short or use :meth:`run_blocking`. Raising
+        is logged and reported in the restore's answer; the restore carries
+        on."""
+        if not callable(fn):
+            raise ExtensionError("on_restore() needs a function")
+        self.restore_hooks.append(fn)
+
+    def add_preshow_check(self, fn: Callable[[], Any], *, label: str | None = None) -> None:
+        """A line in the pre-show check. ``fn()`` returns ``(status,
+        message)``, status one of ok, warn, fail or skip. It is shown as a
+        warning at most: "fail" counts as "warn", so an extension never makes
+        the check say the show isn't ready. It runs on the hub each time the
+        check runs: answer from memory or quickly. Raising shows as a
+        warning."""
+        if not callable(fn):
+            raise ExtensionError("add_preshow_check() needs a function")
+        label = " ".join(str(label or self.name).split())[:40] or self.name
+        check_id = f"ext-{self.name}-{len(self.preshow_checks) + 1}"
+        self.preshow_checks.append(PreshowCheck(check_id, self.name, label, fn))
+
+    def add_socket_handler(self, event: str, fn: Callable[[Any], Any]) -> str:
+        """Answer a Socket.IO message. The event is ``ext.<name>.<event>``
+        (returned); ``fn(data)`` runs on the hub and its return value (JSON)
+        is the acknowledgement. The connection is already signed in, as for
+        every Socket.IO event. Raising answers ``{"success": false,
+        "error": ...}`` and is logged."""
+        if not valid_name(event):
+            raise ExtensionError(f"bad socket event {event!r}: use a-z, 0-9, - and _")
+        if not callable(fn):
+            raise ExtensionError("add_socket_handler() needs a function")
+        full = socket_event_name(self.name, event)
+        if full in self.socket_handlers:
+            raise ExtensionError(f"socket event {event!r} declared twice")
+        self.socket_handlers[full] = fn
+        return full
+
+    def _socket_handler(self, event: str, fn: Callable[[Any], Any]) -> Callable[..., Any]:
+        def handle(*args: Any) -> Any:
+            if self._unloaded:
+                return {"success": False, "error": f"extension {self.name} is unloaded"}
+            try:
+                return fn(args[0] if args else None)
+            except Exception as e:
+                _log(self._core, "error", "extension_socket_failed", extension=self.name,
+                     socket_event=event, error=_describe(e))
+                return {"success": False, "error": _describe(e)}
+        return handle
+
     # -- facilities ---------------------------------------------------------
 
     @property
@@ -564,6 +687,47 @@ class ExtensionContext:
         path = self._core.data_dir / self.name
         path.mkdir(parents=True, exist_ok=True)
         return path
+
+    @property
+    def paths(self) -> Paths:
+        """Where the show's files are: :class:`Paths`. Read them, never write
+        them; the core's API is the way to change the show."""
+        if self._core.paths is None:
+            raise ExtensionError("paths aren't available on this server")
+        return Paths.from_mapping(self._core.paths())
+
+    def snapshot_bytes(self, file: str) -> bytes:
+        """The bytes of a saved snapshot, by its file name (as the
+        ``snapshot_saved`` event and ``GET /api/snapshots`` give it). Raises
+        ExtensionError for a name that isn't a snapshot's, FileNotFoundError
+        when it isn't there."""
+        if not isinstance(file, str) or not show_snapshot.safe_file(file):
+            raise ExtensionError(f"not a snapshot file name: {file!r}")
+        return (self.paths.snapshot_dir / file).read_bytes()
+
+    def snapshot(self, name: str, note: str = "", keep: bool = False) -> bytes:
+        """Snapshot the show as it is now and return the zip's bytes, the
+        same file ``POST /api/snapshots`` saves. With ``keep=False`` (the
+        default) nothing is written, so it doesn't show in the user's list;
+        ``keep=True`` saves it there too (and publishes ``snapshot_saved``).
+        Hub side only. Raises ExtensionError for a bad name or note, and
+        FileNotFoundError when there is no workspace yet."""
+        if self._core.snapshot is None:
+            raise ExtensionError("snapshots aren't available on this server")
+        err = show_snapshot.text_error(name, note)
+        name = show_snapshot.clean_name(name)
+        if err or not name:
+            raise ExtensionError(err or "a snapshot needs a name")
+        return self._core.snapshot(name, show_snapshot.clean_note(note), bool(keep))
+
+    def clock_status(self) -> dict:
+        """The clock check from the pre-show check and Diagnostics: ``status``
+        (ok, warn, fail or skip), ``detail``, and ``info`` (what timedatectl
+        said: whether NTP is synchronised, the time zone), or None where it
+        can't be read. It may run a short command: hub side, not per frame."""
+        if self._core.clock_status is None:
+            raise ExtensionError("the clock check isn't available on this server")
+        return self._core.clock_status()
 
     @property
     def log(self) -> Any:
@@ -652,6 +816,9 @@ class ExtensionRecord:
             "services": [s.to_json() for s in ctx.services] if ctx else [],
             "ai_providers": [p.id for p in ctx.ai_providers] if ctx else [],
             "accent": bool(ctx and ctx.accent),
+            "restore_hooks": len(ctx.restore_hooks) if ctx else 0,
+            "preshow_checks": [c.id for c in ctx.preshow_checks] if ctx else [],
+            "socket_events": sorted(ctx.socket_handlers) if ctx else [],
         }
 
 
@@ -716,12 +883,17 @@ def load_one(ep: Any, core: Core, disabled: frozenset[str], seen: set[str],
     if elapsed > SLOW_REGISTER_S:
         _log(core, "warning", "extension_register_slow", extension=name, ms=rec.load_ms)
 
+    if ctx.socket_handlers and core.socket_on is None:
+        rec.error = "this server can't add Socket.IO handlers"
+        return rec
     try:
         mount(ctx)
     except Exception as e:
         rec.error = f"could not mount routes: {_describe(e)}"
         _log(core, "error", "extension_mount_failed", extension=name, error=rec.error)
         return rec
+    for event, fn in ctx.socket_handlers.items():
+        core.socket_on(event, ctx._socket_handler(event, fn))
 
     ctx._open_events()
     rec.status, rec.context = STATUS_LOADED, ctx
@@ -829,6 +1001,36 @@ class Registry:
             "pages": [p.to_json() for r in self.loaded for p in r.context.pages],
             "flags": self.flags(),
         }
+
+    def run_restore_hooks(self, members: Mapping[str, bytes], manifest: Mapping[str, Any]) -> list[dict]:
+        """Call every loaded extension's restore hooks, in load order. Each
+        gets a read-only view of *members* and its own copy of *manifest*.
+        Returns one ``{"extension", "ok", "error"}`` per hook; never raises."""
+        view = types.MappingProxyType(dict(members))
+        out = []
+        for rec in self.loaded:
+            for fn in rec.context.restore_hooks:
+                try:
+                    fn(view, json.loads(json.dumps(manifest, default=str)))
+                    out.append({"extension": rec.name, "ok": True, "error": None})
+                except Exception as e:
+                    out.append({"extension": rec.name, "ok": False, "error": _describe(e)})
+                    _log(self.core, "error", "extension_restore_hook_failed",
+                         extension=rec.name, error=_describe(e))
+        return out
+
+    def preshow_lines(self) -> list[dict]:
+        """The pre-show check's lines from loaded extensions; never raises."""
+        lines = []
+        for rec in self.loaded:
+            for check in rec.context.preshow_checks:
+                try:
+                    lines.append(preshow_line(check, check.fn()))
+                except Exception as e:
+                    lines.append({"id": check.id, "label": check.label, "status": "warn",
+                                  "detail": f"The check failed: {_describe(e)}"[:MAX_PRESHOW_DETAIL],
+                                  "extension": check.extension})
+        return lines
 
     def settings(self, name: str) -> tuple[list[Setting], dict[str, Any]] | None:
         rec = self.get(name)
