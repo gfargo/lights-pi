@@ -584,18 +584,25 @@ class ExtensionContext:
 
     def ai_messages(self, purpose: str, *, messages: list, system: str | None = None,
                     tools: list | None = None, max_tokens: int = 4096, tool_choice: str | None = None,
-                    stream: bool = False, timeout: float = 120) -> dict:
+                    stream: bool = False, timeout: float = 120, schema: dict | None = None) -> dict:
         """One AI request through the core's provider chain. Hub side only;
         never raises. *messages* and *tools* are in the Anthropic shape
         whichever provider answers, and tools are not run for you.
+
+        *schema* (``{"name": ..., "schema": {...}}``) asks for a reply that is
+        a JSON document of that shape, through the provider's own structured
+        output parameter; the result then also has ``parsed``, the JSON
+        object (None when the text isn't one). Providers without such a
+        parameter are skipped, never asked for JSON in the prompt.
 
         Returns ``{"success": True, "content", "stop_reason", "usage",
         "model", "provider", "provider_meta", "attempts"}``, or
         ``{"success": False, "error", "status", "attempts"}``.
         """
+        extra = {"schema": schema} if schema is not None else {}
         return self._core.ai_messages(purpose, messages=messages, system=system, tools=tools,
                                       max_tokens=max_tokens, tool_choice=tool_choice, stream=stream,
-                                      timeout=timeout)
+                                      timeout=timeout, **extra)
 
     def call_on_hub(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
         self._core.call_on_hub(fn, *args, **kwargs)
