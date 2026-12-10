@@ -12920,7 +12920,6 @@
            the music) and, once analysed, its info (song time too). */
         const SECTION_RATE = 22050;     // decode rate: keeps the bands (to 8 kHz) and halves the memory
         const SECTION_MARGIN_MS = 2000; // audio either side, so the beats at the edges sit on onsets
-        let tlSongCache = { url: '', bytes: null };
         let tlSectionWorker = null;
 
         function tlSectionAvailable() {
@@ -12961,17 +12960,33 @@
             tlDraw();
         }
 
-        // The song's bytes: this session's file, else the Pi's copy (one kept in memory).
-        async function tlSectionSongBytes() {
-            const desc = tlMusicDesc();
-            const url = songUrl(desc);
+        /* The song, decoded once per song while its timeline is open: mono at
+           SECTION_RATE (≈ 5 MB a minute), kept on tl so it goes when the
+           timeline closes. Decoding a 19-minute song makes a ~200 MB buffer;
+           doing that on every Get info piled them up faster than the browser
+           freed them, which a phone or tablet may not survive. */
+        async function tlSectionSong(ed, step) {
+            const url = songUrl(tlMusicDesc());
             if (!url) throw new Error('the song isn’t saved on the Pi, only its waveform. Re-attach it (Replace…) to analyse it here');
-            if (tlSongCache.url === url && tlSongCache.bytes) return tlSongCache.bytes;
+            if (ed.sectSong && ed.sectSong.url === url) return ed.sectSong;
+            step('Getting the song…');
             const r = await fetch(url);
             if (!r.ok) throw new Error(`couldn’t get the song (HTTP ${r.status})`);
-            const bytes = await r.arrayBuffer();
-            tlSongCache = { url, bytes };
-            return bytes;
+            let bytes = await r.arrayBuffer();
+            step('Decoding…');
+            await new Promise(res => setTimeout(res, 20));
+            let buf = await tlSectionDecode(bytes);
+            bytes = null;
+            const nc = buf.numberOfChannels, n = buf.length;
+            const samples = new Float32Array(n);
+            for (let c = 0; c < nc; c++) {
+                const d = buf.getChannelData(c);
+                for (let i = 0; i < n; i++) samples[i] += d[i] / nc;
+            }
+            const song = { url, sampleRate: buf.sampleRate, samples };
+            buf = null;
+            ed.sectSong = song;
+            return song;
         }
 
         // Decode at SECTION_RATE where the browser allows it (an offline context never plays a sound).
@@ -13026,23 +13041,13 @@
             const step = (text) => { sect.busy = text; tlSectionRender(); };
             sect.error = null; sect.info = null;
             try {
-                step('Getting the song…');
-                const bytes = await tlSectionSongBytes();
+                const song = await tlSectionSong(ed, step);
                 if (stale()) return;
-                step('Decoding…');
-                await new Promise(res => setTimeout(res, 20));
-                const buf = await tlSectionDecode(bytes);
-                if (stale()) return;
-                // Just the section and a margin, mixed to mono; the decoded song can go.
-                const sr = buf.sampleRate;
+                // Just the section and a margin (a copy: the worker gets its own).
+                const sr = song.sampleRate;
                 const i0 = Math.max(0, Math.floor((sect.fromMs - SECTION_MARGIN_MS) / 1000 * sr));
-                const i1 = Math.min(buf.length, Math.ceil((sect.toMs + SECTION_MARGIN_MS) / 1000 * sr));
-                const samples = new Float32Array(Math.max(0, i1 - i0));
-                const nc = buf.numberOfChannels;
-                for (let c = 0; c < nc; c++) {
-                    const d = buf.getChannelData(c);
-                    for (let i = i0; i < i1; i++) samples[i - i0] += d[i] / nc;
-                }
+                const i1 = Math.min(song.samples.length, Math.ceil((sect.toMs + SECTION_MARGIN_MS) / 1000 * sr));
+                const samples = song.samples.slice(i0, Math.max(i0, i1));
                 step('Analysing…');
                 const info = await tlSectionAnalyse(samples, sr, { offsetMs: (i0 / sr) * 1000, fromMs: sect.fromMs, toMs: sect.toMs });
                 if (stale()) return;
