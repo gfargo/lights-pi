@@ -399,6 +399,8 @@
     const POLL_MS = 500;
     const DOWN_AFTER_MS = 2000;      // banner within 3 s of the Pi going quiet
     const BUSY_MAX_MS = 15000;       // status answers this late while songs still arrive: call it lost after all
+    const TL_RETRY_MS = 1500;        // before asking again for a timeline's cues after a failed fetch
+    const SONG_STALL_MS = 15000;     // a song download with nothing arriving for this long is given up
     const SONG_BYTES_PER_S = 2e6;    // a song download's top speed, so status polls and GO get through
     const GO_LOCKOUT_MS = 500;       // one press, one cue
     const STORE_KEY = 'lights.showStack';
@@ -577,6 +579,9 @@
                 if (resumePolls++ % 20 === 0) pollResume();
                 if (isList()) await pollList();
                 apply(r.body, rtt);
+                // The running timeline's cues and song, if that fetch has not been answered yet.
+                const tl = curTimeline();
+                if (tl && !tlRun) loadTimelineCues(tl.cue_list_id);
             }
         } catch { /* timeout or network: the watchdog decides */ }
         // Hidden and not playing songs: stop asking until the page is seen again.
@@ -770,17 +775,28 @@
         return t.duration_ms ? Math.min(t.duration_ms, ms) : ms;
     }
 
+    let tlFailed = { id: null, until: 0 };   // the last fetch that failed, and when to ask again
+
     async function loadTimelineCues(id) {
         if (tlRun && String(tlRun.id) === String(id)) return;
+        if (String(tlFailed.id) === String(id) && Date.now() < tlFailed.until) return;
         tlRun = { id, cues: null };
+        let ok = false;
         try {
             const r = await api(`/api/cue_lists/${encodeURIComponent(id)}`, {}, 3000);
+            ok = r.ok;
             if (r.ok && tlRun && String(tlRun.id) === String(id)) {
                 tlRun.cues = [...r.body.cue_list.cues].sort((a, b) => a.at_ms - b.at_ms);
                 tlRun.audio = r.body.cue_list.audio || null;
                 render();
             }
-        } catch { if (tlRun && String(tlRun.id) === String(id)) tlRun = null; }   // the next render retries
+        } catch { /* timeout or network */ }
+        // Not answered (often right at GO, when the Pi is busiest): without the
+        // cues there is no song, countdown or Next list, so poll() asks again.
+        if (!ok && tlRun && String(tlRun.id) === String(id) && !tlRun.cues) {
+            tlRun = null;
+            tlFailed = { id, until: Date.now() + TL_RETRY_MS };
+        }
     }
 
 
@@ -927,9 +943,19 @@
             try { blob = await songStore.get(k); } catch { /* not kept: download it */ }
             const kept = !!blob;
             if (!blob) {
-                const r = await fetch(musicPiUrl(entry.id, entry.version), { cache: 'no-store' });
-                if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                blob = await songRead(r, entry);
+                // Given up when nothing arrives for SONG_STALL_MS (Wi-Fi dropped
+                // mid-song): one stuck download must not hold up every later song.
+                const ctl = new AbortController();
+                let stall = 0;
+                const alive = () => { clearTimeout(stall); stall = setTimeout(() => ctl.abort(), SONG_STALL_MS); };
+                alive();
+                try {
+                    const r = await fetch(musicPiUrl(entry.id, entry.version), { cache: 'no-store', signal: ctl.signal });
+                    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                    blob = await songRead(r, entry, alive);
+                } catch (e) {
+                    throw ctl.signal.aborted ? new Error('stalled') : e;
+                } finally { clearTimeout(stall); }
                 if (songs.get(k) !== entry) return;
                 if (music.on) songStore.put(k, blob).catch(e => musicLog('not kept', { song: entry.id, error: e && e.message }));
             }
@@ -952,7 +978,7 @@
        and holding off a little while status answers are late or a GO is on
        its way, so the download never crowds those out. Each piece is also
        the sign that the Pi is still there (songBytesAt, the watchdog). */
-    async function songRead(r, entry) {
+    async function songRead(r, entry, alive = () => {}) {
         entry.total = +r.headers.get('Content-Length') || 0;
         entry.got = 0;
         if (!r.body || !r.body.getReader) return r.blob();
@@ -963,6 +989,7 @@
         for (;;) {
             const { done, value } = await reader.read();
             if (done) break;
+            alive();
             parts.push(value);
             entry.got += value.length;
             songBytesAt = Date.now();
@@ -973,7 +1000,7 @@
             const rate = slow ? SONG_BYTES_PER_S / 4 : SONG_BYTES_PER_S;
             due = Math.max(due, performance.now() - 500) + value.length / rate * 1000;
             const wait = due - performance.now();
-            if (wait > 10) await sleep(Math.min(wait, 1000));
+            if (wait > 10) { await sleep(Math.min(wait, 1000)); alive(); }   // our own pause is not a stall
         }
         return new Blob(parts, { type: r.headers.get('Content-Type') || '' });
     }
