@@ -342,6 +342,11 @@ Long-form guides also live on the [wiki](https://github.com/gfargo/lights-pi/wik
 The [releases page](https://github.com/gfargo/lights-pi/releases) has every
 release with full notes.
 
+**v2.48.0: Stage arranging.** Line fixtures up, space them evenly, put them
+on a line, arc or semicircle, mirror them, and aim them all at one spot, with
+undo for every change. Lock the layout for a show and mark the stage edge.
+Tablets opened by IP address keep the flash link.
+
 **v2.47.0: Section info.** Select a stretch of a timeline's song and press
 Get info for its tempo, beats and downbeats, loudness, mix and key, worked out
 in the browser. One click puts a cue on every beat or bar of it.
