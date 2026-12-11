@@ -14,8 +14,9 @@
 #     MasterTimer tick with an untimed QSemaphore::acquire(). The timed
 #     tryAcquire() busy-polled on armhf (Qt 5 hands a 64-bit timespec to the
 #     32-bit futex syscall, so every wait times out at once): ~18% CPU per
-#     idle universe on a Pi 3. The destructor releases the semaphore so a
-#     stopping thread still wakes.
+#     idle universe on a Pi 3. The destructor releases the semaphore and
+#     joins the thread without a timeout, so a workspace load never deletes
+#     a Universe whose thread is still running.
 #
 # Runs on a workstation with Docker. Builds each architecture in a
 # debian:trixie container for that platform (QEMU emulation where needed),
@@ -103,7 +104,8 @@ for arch in "${ARCHES[@]}"; do
         echo "  * Headless (--nogui): log project load errors instead of opening a"
         echo "    modal dialog that blocked the web server from starting."
         echo "  * Universe threads wait for the MasterTimer tick without a timeout;"
-        echo "    the timed wait busy-polled on armhf with 64-bit time_t."
+        echo "    the timed wait busy-polled on armhf with 64-bit time_t. Join the"
+        echo "    thread without a timeout when a Universe is deleted."
         echo
         echo " -- lights-pi <noreply@lights-pi.invalid>  Tue, 01 Dec 2026 00:00:00 +0000"
         echo
