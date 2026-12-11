@@ -3,7 +3,9 @@ by _restore_audio_settings at startup."""
 import json
 import sys
 import threading
+import time
 import types
+from pathlib import Path
 
 import app
 import pytest
@@ -350,3 +352,94 @@ class TestPortAudioLock:
         assert done.wait(2)
         assert [e for e, _ in sd.events] == ["query"]
         eng._running = False
+
+
+
+class _FakeStream:
+    """An open input stream: reads silence until closed, then fails the way
+    PortAudio does when terminated under a read."""
+
+    def __init__(self):
+        self.closed = False
+        self.read_once = threading.Event()
+
+    def read(self, n):
+        import numpy as np
+        self.read_once.set()
+        time.sleep(0.005)
+        if self.closed:
+            raise RuntimeError("Invalid stream pointer [PaErrorCode -9988]")
+        return np.zeros((n, 1), dtype="float32"), False
+
+    def close(self):
+        self.closed = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+class TestShutdown:
+    """Before the process exits, capture stops and its stream closes, so
+    sounddevice's exit handler never terminates PortAudio under a read (the
+    "capture error" logged at every restart, and the worker's crash on exit)."""
+
+    def test_capture_stops_and_closes_its_stream(self, monkeypatch):
+        import onset_detect
+        eng = AudioEngine()
+        eng.available = True
+        sd = FakeSoundDevice(eng)
+        stream = _FakeStream()
+        sd.InputStream = lambda **kw: stream
+        monkeypatch.setitem(sys.modules, "sounddevice", sd)
+        monkeypatch.setattr(onset_detect, "OnsetDetector", lambda *a: (lambda samples: (False, 0.0)))
+        eng.start()
+        assert stream.read_once.wait(2)
+        eng.shutdown()
+        assert not eng._thread.is_alive()
+        assert stream.closed
+        assert eng.get_state()["error"] is None        # stopped, not failed
+
+    def test_ends_a_device_watch(self, monkeypatch):
+        eng = AudioEngine()
+        eng.available = True
+        eng.configure(device="hw:1,0")
+        eng.mark_device_missing("not plugged in")
+        monkeypatch.setattr(eng, "list_devices", lambda: [])
+        eng.watch_for_device(interval=30)
+        assert eng._watch_thread.is_alive()
+        started = time.monotonic()
+        eng.shutdown()
+        assert not eng._watch_thread.is_alive()
+        assert time.monotonic() - started < 2
+
+    def test_nothing_running_is_fine(self):
+        eng = AudioEngine()
+        eng.shutdown()
+        assert eng.get_state()["enabled"] is False
+
+    def test_module_engine_shuts_down_before_sounddevice(self):
+        """atexit runs the last handler registered first. A fresh interpreter
+        imports the module and checks the engine's handler runs before
+        sounddevice's (when sounddevice is installed)."""
+        import subprocess
+        code = (
+            "import atexit, sys\n"
+            "calls = []\n"
+            "try:\n"
+            "    import sounddevice as sd\n"
+            "except Exception:\n"
+            "    print('skip'); sys.exit(0)\n"
+            "orig = sd._exit_handler\n"
+            "atexit.unregister(orig)\n"
+            "atexit.register(lambda: print('sounddevice'))\n"
+            "import audio_engine\n"
+            "audio_engine._engine.shutdown = lambda: print('engine')\n"
+        )
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                             cwd=str(Path(app.__file__).parent), timeout=60)
+        if out.stdout.strip() == "skip":
+            pytest.skip("sounddevice is not installed")
+        assert out.stdout.split() == ["engine", "sounddevice"], out.stderr
