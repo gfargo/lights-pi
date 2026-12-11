@@ -384,6 +384,12 @@ class TestEndpoint:
         assert pro["id"] == 1 and pro["stage_label"] == ""
         assert (pro["x"], pro["y"], pro["rotation"], pro["placed"]) == (2.0, 3.0, 90, True)
         assert data["room"] == {"width": 8.0, "height": 5.0}
+        assert data["stage_edge"] is None
+
+    def test_stage_edge_from_the_stage_plan(self, client):
+        app._save_stage_layout({"room": {"width": 8, "height": 5}, "positions": {}, "stage_edge": 3.5})
+        _, data = post(client, {"cues": []})
+        assert data["stage_edge"] == 3.5
 
     @pytest.mark.parametrize("body,msg", [
         ([], "JSON object"),

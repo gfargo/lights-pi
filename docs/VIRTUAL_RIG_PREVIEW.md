@@ -12,7 +12,9 @@ A drawer slides up from the bottom of the screen:
 
 - **2D** is the Stage tab's plan of the room: each fixture's dot takes its
   simulated colour, with a pool of light on the floor where its beam lands.
-  Fixtures with an aim on the Stage tab throw their pool that way.
+  Fixtures with an aim on the Stage tab throw their pool that way. A stage
+  edge marked on the Stage tab shows as a dashed line, with the audience
+  side shaded (in 3D, a dashed line across the floor).
 - **3D** is the same room in three.js: fixtures hang at their plan positions
   (3 m up), with a beam cone and a floor pool in their colour. Drag to orbit,
   pinch or scroll to zoom.
@@ -200,7 +202,8 @@ Each GO's event carries `index` (which GO), `cue` (stack index), `via`
 `number_text`, `label` per cue). GOs that don't parse or name no cue go
 to `cue_errors` with `"go": true`.
 
-Returns `room` (metres), `background` (the plan image's version or null),
+Returns `room` (metres), `stage_edge` (metres from the back wall, or null),
+`background` (the plan image's version or null),
 `fixtures` (`id`, `name`, `x`, `y`, `z`, `placed`, `rotation`), `start_ms`,
 `step_ms`, `frames` (one per sample: `[r, g, b, level, strobe_hz]` per fixture,
 or `null` when it's the same as the frame before), `events` (each cue that

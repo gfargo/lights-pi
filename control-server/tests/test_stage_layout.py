@@ -340,3 +340,55 @@ class TestStageEdgeAndLock:
         data = resp.get_json()
         assert "stage_edge" not in data
         assert data["locked"] is True   # any truthy value locks
+
+
+class TestLockedLayoutRefusesMoves:
+    BASE = {"room": {"width": 10, "height": 6},
+            "positions": {"0": {"x": 1, "y": 0.5, "rotation": 0}, "1": {"x": 3, "y": 0.5}},
+            "stage_edge": 4.0, "locked": True}
+
+    def _client(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(app, "STAGE_LAYOUT_FILE", tmp_path / "stage_layout.json")
+        client = app.app.test_client()
+        assert client.post("/api/stage_layout", json=self.BASE).status_code == 200
+        return client
+
+    def test_violations_helper(self):
+        stored = {"positions": {"0": {"x": 1, "y": 0.5, "rotation": 0}, "1": {"x": 3, "y": 0.5}}, "stage_edge": 4.0}
+        same = {"0": {"x": 1.0, "y": 0.5, "rotation": 0}, "1": {"x": 3.0, "y": 0.5}}
+        assert app._stage_lock_violations(stored, same, {}) == []
+        assert app._stage_lock_violations(stored, {**same, "5": {"x": 9, "y": 9}}, {}) == []
+        assert app._stage_lock_violations(stored, {"0": same["0"]}, {}) == ["1"]
+        assert app._stage_lock_violations(stored, {**same, "0": {"x": 1, "y": 0.5, "rotation": 90}}, {}) == ["0"]
+        assert app._stage_lock_violations(stored, {**same, "1": {"x": 3.2, "y": 0.5}}, {}) == ["1"]
+        assert app._stage_lock_violations(stored, same, {"stage_edge": None}) == ["stage_edge"]
+        assert app._stage_lock_violations(stored, same, {"stage_edge": 4}) == []
+
+    def test_stale_page_move_is_refused_with_the_stored_layout(self, monkeypatch, tmp_path):
+        client = self._client(monkeypatch, tmp_path)
+        # A page open since before the lock: no "locked" key, one fixture dragged.
+        moved = {"room": self.BASE["room"], "labels": {},
+                 "positions": {"0": {"x": 1, "y": 0.5, "rotation": 0}, "1": {"x": 5, "y": 2}}}
+        resp = client.post("/api/stage_layout", json=moved)
+        assert resp.status_code == 409
+        data = resp.get_json()
+        assert data["locked"] is True and data["moved"] == ["1"]
+        assert data["layout"]["positions"]["1"] == {"x": 3, "y": 0.5}
+        assert _load_stage_layout()["positions"]["1"] == {"x": 3, "y": 0.5}
+        assert _load_stage_layout()["locked"] is True
+
+    def test_locked_still_saves_names_room_and_new_fixtures(self, monkeypatch, tmp_path):
+        client = self._client(monkeypatch, tmp_path)
+        body = {"room": {"width": 12, "height": 6}, "labels": {"0": "L1"},
+                "positions": {**self.BASE["positions"], "7": {"x": 6, "y": 1}}}
+        resp = client.post("/api/stage_layout", json=body)
+        assert resp.status_code == 200
+        got = resp.get_json()
+        assert got["locked"] is True and got["stage_edge"] == 4.0 and got["labels"] == {"0": "L1"}
+
+    def test_unlock_and_move_in_one_save(self, monkeypatch, tmp_path):
+        client = self._client(monkeypatch, tmp_path)
+        body = {"positions": {"0": {"x": 2, "y": 2}}, "locked": False, "stage_edge": None}
+        resp = client.post("/api/stage_layout", json=body)
+        assert resp.status_code == 200
+        assert _load_stage_layout() == {"room": {}, "positions": {"0": {"x": 2.0, "y": 2.0}}, "labels": {}}

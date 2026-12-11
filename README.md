@@ -133,7 +133,8 @@ See [docs/AUDIO_CUE_SUGGESTIONS.md](docs/AUDIO_CUE_SUGGESTIONS.md) and
   snap drags to a grid, type an exact X, Y or aim, set it on a line, arc or
   semicircle, mirror it, set the gap between fixtures, aim it all at one
   spot, and undo any change to the plan with ⌘/Ctrl Z. Mark the stage edge
-  and the audience, and lock the layout for the show.
+  and the audience (the virtual rig draws it too), and lock the layout for the
+  show on every device.
 - **Groups.** Name zones like key, fill and back, or stage left and stage right,
   and aim any command at them.
 
