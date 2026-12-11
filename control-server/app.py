@@ -641,6 +641,64 @@ def _require_auth():
     return redirect("/login")
 
 
+# 9. A JSON body that isn't an object. Handlers read fields with body.get(),
+# so invalid JSON, an array or a bare string used to end in a 500 (or, with
+# get_json(silent=True), in an empty body that still acted). Every core
+# /api/ route takes an object, so anything else is refused here with a 400.
+# Extension routes (/api/ext/...) parse their own bodies. A body over the
+# app-wide limit is left alone: the routes that take one raise their own
+# limit before reading it.
+_JSON_BODY_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _json_body_error(raw: bytes) -> str | None:
+    """Why *raw* can't be a JSON request body, or None. Empty is allowed. Pure."""
+    if not raw or not raw.strip():
+        return None
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return "The request body is not valid JSON"
+    if not isinstance(value, dict):
+        return "The request body must be a JSON object"
+    return None
+
+
+@app.before_request
+def _require_json_object():
+    if (request.method not in _JSON_BODY_METHODS or not request.is_json
+            or not request.path.startswith("/api/")
+            or request.path.startswith(extensions.URL_PREFIX + "/")):
+        return None
+    length = request.content_length
+    if not length or length > app.config["MAX_CONTENT_LENGTH"]:
+        return None
+    err = _json_body_error(request.get_data(cache=True))
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+    return None
+
+
+class _FieldError(ValueError):
+    """A body field of the wrong type; answered with a 400 (see below)."""
+
+
+def _text_field(body: dict, key: str, default: str = "") -> str:
+    """body[key] stripped, *default* when it's missing or null. Anything but
+    a string raises _FieldError, which the handler below answers with a 400."""
+    value = body.get(key)
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise _FieldError(f"{key} must be a string")
+    return value.strip()
+
+
+@app.errorhandler(_FieldError)
+def _bad_field(err):
+    return jsonify({"success": False, "error": str(err)}), 400
+
+
 @app.errorhandler(413)
 def _request_too_large(_err):
     """Say what the limit is instead of Werkzeug's HTML page, for API callers."""
@@ -5975,16 +6033,15 @@ def save_scene():
     Required: name (the scene name to save as)
     Optional: path (folder path within QLC+, e.g. "AI Generated")
     """
+    data = request.get_json(silent=True) or {}
+    name = _text_field(data, "name")
+    if not name:
+        return jsonify({"success": False, "error": "Scene name is required"}), 400
+    scene_xml = _text_field(data, "scene_xml")
+    snapshot = data.get("snapshot", False)
+    path = _text_field(data, "path", "AI Generated")
+
     try:
-        data = request.get_json()
-        name = (data.get("name") or "").strip()
-        if not name:
-            return jsonify({"success": False, "error": "Scene name is required"}), 400
-
-        scene_xml = data.get("scene_xml", "").strip()
-        snapshot = data.get("snapshot", False)
-        path = data.get("path", "AI Generated").strip()
-
         if not scene_xml and snapshot:
             # Build scene XML from current live channel values
             scene_xml = _snapshot_current_state_as_xml(name, path)
@@ -6026,12 +6083,12 @@ def snapshot_scene():
     Body: { "name": "My Scene Name", "path": "AI Generated",
             "values": {"1": 255, ...} }   # optional: levels edited blind, not the live output
     """
+    data = request.get_json(silent=True) or {}
+    name = _text_field(data, "name")
+    if not name:
+        return jsonify({"success": False, "error": "Scene name is required"}), 400
+    path = _text_field(data, "path", "AI Generated")
     try:
-        data = request.get_json()
-        name = (data.get("name") or "").strip()
-        if not name:
-            return jsonify({"success": False, "error": "Scene name is required"}), 400
-        path = data.get("path", "AI Generated").strip()
         blind, err = _blind_values(data.get("values"))
         if err:
             return jsonify({"success": False, "error": err}), 400
@@ -6217,7 +6274,7 @@ def list_groups():
 def apply_group_template(group_name):
     """Apply a template to a specific fixture group"""
     try:
-        data = request.get_json()
+        data = request.get_json(silent=True) or {}
         template = data.get("template")
 
         if not template:
@@ -6825,7 +6882,8 @@ def create_group():
         }
     """
     data = request.get_json(silent=True) or {}
-    name = (data.get("name") or "").strip()
+    name = _text_field(data, "name")
+    description = _text_field(data, "description")
     if not name:
         return jsonify({"success": False, "error": "name is required"}), 400
     if "/" in name:
@@ -6847,7 +6905,7 @@ def create_group():
 
     groups[name] = {
         "fixtures": fixture_ids,
-        "description": (data.get("description") or "").strip(),
+        "description": description,
     }
     _save_groups(groups)
     _emit("group_modified", {"group_name": name, "action": "created"})
@@ -7248,7 +7306,8 @@ def create_workspace():
         return jsonify({"success": False, "error": "workspace ops require local mode"}), 503
 
     data = request.get_json(silent=True) or {}
-    raw_name = (data.get("name") or "").strip()
+    raw_name = _text_field(data, "name")
+    copy_from = _text_field(data, "copy_from")
     if not raw_name.endswith(".qxw"):
         raw_name = raw_name + ".qxw"
     name = _safe_workspace_name(raw_name)
@@ -7259,7 +7318,6 @@ def create_workspace():
     if dest.exists():
         return jsonify({"success": False, "error": f"Workspace '{name}' already exists"}), 409
 
-    copy_from = (data.get("copy_from") or "").strip()
     if copy_from:
         if not copy_from.endswith(".qxw"):
             copy_from = copy_from + ".qxw"
@@ -8007,8 +8065,8 @@ def rename_scene(scene_id):
     fade_ms is the scene's own fade-in (QLC+ <Speed FadeIn>), used when it's
     recalled without a fade of its own."""
     data = request.get_json(silent=True) or {}
-    new_name = (data.get("name") or "").strip()
-    new_path = data.get("path")
+    new_name = _text_field(data, "name")
+    new_path = _text_field(data, "path", None)
     fade_ms = None
     if data.get("fade_ms", data.get("fade")) not in (None, ""):
         fade_ms = _parse_time_ms(data.get("fade_ms", data.get("fade")))
@@ -8126,7 +8184,7 @@ def record_scene(scene_id):
 def duplicate_scene(scene_id):
     """Duplicate an existing scene under a new name. Body: { "name": "..." }"""
     data = request.get_json(silent=True) or {}
-    new_name = (data.get("name") or "").strip()
+    new_name = _text_field(data, "name")
     if not new_name:
         return jsonify({"success": False, "error": "name is required"}), 400
     if "/" in new_name:
@@ -11478,7 +11536,8 @@ def create_cue_list():
         }
     """
     body = request.get_json(silent=True) or {}
-    name = (body.get("name") or "").strip()
+    name = _text_field(body, "name")
+    description = _text_field(body, "description")
     if not name:
         return jsonify({"success": False, "error": "name is required"}), 400
     if "/" in name:
@@ -11525,10 +11584,10 @@ def create_cue_list():
     new_cl = {
         "id": cl_id,
         "name": name,
-        "description": (body.get("description") or "").strip(),
+        "description": description,
         "duration_ms": duration_ms,
         "cues": cues,
-        "audio_file": (body.get("audio_file") or "").strip() or None,
+        "audio_file": _text_field(body, "audio_file") or None,
     }
     if offset:
         new_cl["audio_offset_ms"] = offset

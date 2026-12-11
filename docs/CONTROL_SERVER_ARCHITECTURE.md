@@ -451,6 +451,11 @@ Token usage is logged at debug level (`ai_usage`).
 
 ## API Surface
 
+Every core `/api/` route that takes a body takes a JSON object. A body that
+doesn't parse, or is an array, a string or `null`, gets a 400 before the
+handler runs; so does a text field (a name, a path) sent as another type.
+Extension routes under `/api/ext/` read their own bodies.
+
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/` | Live control UI |

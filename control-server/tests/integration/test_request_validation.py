@@ -1,0 +1,116 @@
+"""Malformed request bodies get a 400 that says what's wrong, not a 500.
+
+- A JSON body that doesn't parse, or isn't an object, is refused for every
+  core /api/ route before the handler runs (app._require_json_object).
+- Text fields of the wrong type are refused by the routes that read them
+  (app._text_field).
+"""
+import json
+
+import pytest
+
+
+def _error(response, status=400):
+    assert response.status_code == status, response.get_data(as_text=True)[:300]
+    body = response.get_json()
+    assert body["success"] is False and body["error"]
+    return body["error"]
+
+
+SAMPLE_ROUTES = [
+    ("POST", "/api/blackout"),
+    ("POST", "/api/action"),
+    ("POST", "/api/batch"),
+    ("POST", "/api/groups"),
+    ("POST", "/api/cue_lists"),
+    ("POST", "/api/snapshots"),
+    ("POST", "/api/scenes/save"),
+    ("POST", "/api/scenes/snapshot"),
+    ("POST", "/api/stage_layout"),
+    ("POST", "/api/osc/settings"),
+    ("PATCH", "/api/scenes/1"),
+    ("PUT", "/api/scenes/1/levels"),
+]
+
+BAD_BODIES = {
+    "invalid JSON": ("{not json", "not valid JSON"),
+    "an array": ("[1, 2]", "must be a JSON object"),
+    "a string": ('"blackout"', "must be a JSON object"),
+    "null": ("null", "must be a JSON object"),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(BAD_BODIES))
+@pytest.mark.parametrize("method,path", SAMPLE_ROUTES)
+def test_a_body_that_is_not_a_json_object_is_refused(flask_client, method, path, kind):
+    client, recorded = flask_client
+    raw, message = BAD_BODIES[kind]
+    r = client.open(path, method=method, data=raw, content_type="application/json")
+    assert message in _error(r)
+    assert recorded == []                  # nothing reached QLC+
+
+
+def test_an_empty_json_body_still_reaches_the_route(flask_client):
+    client, _ = flask_client
+    r = client.post("/api/groups", data="", content_type="application/json")
+    assert _error(r) == "name is required"
+
+
+def test_a_body_over_the_app_limit_is_left_to_the_route(flask_client):
+    """Routes that take a large JSON body (a song as base64) raise the limit
+    before reading it, so the check must not read it first (that would be a
+    413 from the app-wide 1 MB limit)."""
+    client, _ = flask_client
+    big = json.dumps(["x" * (1024 * 1024 + 10)])
+    r = client.post("/api/cue_lists/999/audio/attach", data=big, content_type="application/json")
+    assert r.status_code == 404, r.get_data(as_text=True)[:200]
+
+
+@pytest.mark.parametrize("raw,expected", [
+    (b"", None),
+    (b"  \n", None),
+    (b"{}", None),
+    (b'{"a": 1}', None),
+    (b"{", "The request body is not valid JSON"),
+    (b"[]", "The request body must be a JSON object"),
+    (b"3", "The request body must be a JSON object"),
+])
+def test_json_body_error(raw, expected):
+    import app as app_module
+    assert app_module._json_body_error(raw) == expected
+
+
+@pytest.mark.parametrize("method,path,body,field", [
+    ("POST", "/api/scenes/save", {"name": 5, "scene_xml": "<Function Type='Scene'/>"}, "name"),
+    ("POST", "/api/scenes/save", {"name": "A", "path": 5, "snapshot": True}, "path"),
+    ("POST", "/api/scenes/save", {"name": "A", "scene_xml": 5}, "scene_xml"),
+    ("POST", "/api/scenes/snapshot", {"name": ["A"]}, "name"),
+    ("POST", "/api/scenes/snapshot", {"name": "A", "path": 5}, "path"),
+    ("PATCH", "/api/scenes/1", {"name": 5}, "name"),
+    ("PATCH", "/api/scenes/1", {"path": {"a": 1}}, "path"),
+    ("POST", "/api/scenes/1/duplicate", {"name": 5}, "name"),
+    ("POST", "/api/groups", {"name": 5, "fixtures": [1]}, "name"),
+    ("POST", "/api/groups", {"name": "Front", "fixtures": [1], "description": 5}, "description"),
+    ("POST", "/api/cue_lists", {"name": 5, "cues": [{"at": "0:00", "action": "blackout"}]}, "name"),
+    ("POST", "/api/cue_lists", {"name": "A", "description": 5,
+                                "cues": [{"at": "0:00", "action": "blackout"}]}, "description"),
+])
+def test_text_fields_of_the_wrong_type_are_refused(flask_client, method, path, body, field):
+    client, _ = flask_client
+    r = client.open(path, method=method, json=body)
+    assert _error(r) == f"{field} must be a string"
+
+
+def test_workspace_names_of_the_wrong_type_are_refused(flask_client, monkeypatch):
+    import app as app_module
+    monkeypatch.setattr(app_module, "IS_LOCAL", True)
+    client, _ = flask_client
+    assert _error(client.post("/api/workspaces", json={"name": 5})) == "name must be a string"
+    assert _error(client.post("/api/workspaces", json={"name": "a", "copy_from": 5})) == "copy_from must be a string"
+
+
+@pytest.mark.parametrize("path", ["/api/scenes/save", "/api/scenes/snapshot", "/api/groups/All/template"])
+def test_a_form_post_gets_a_400_not_a_500(flask_client, path):
+    client, _ = flask_client
+    r = client.post(path, data={"name": "x"})
+    assert r.status_code == 400, r.get_data(as_text=True)[:300]
