@@ -4256,6 +4256,7 @@
     <script src="{{ static_js('stage_arrange.js') }}"></script>
     <script src="{{ static_js('view_url.js') }}"></script>
     <script src="{{ static_js('fixture_model.js') }}"></script>
+    <script src="{{ static_js('refresh_gate.js') }}"></script>
     <script>
         /* ── DOM refs ── */
         const commandInput = document.getElementById('commandInput');
@@ -4440,6 +4441,17 @@
         const VALID_TABS = ['chat', 'ai', 'console', 'stage', 'cuelists', 'chases', 'audio', 'midi', 'tools', 'diag', 'settings'];
         let currentTab = 'ai';
 
+        // Check and Settings fetch a panel's data again on a switch only when
+        // its last load is older than RefreshGate.TAB_FRESH_MS (a minute); the
+        // panels' Refresh / Check / Run buttons call their loaders directly.
+        const tabLoadedAt = {};
+        function loadIfStale(key, load) {
+            const now = performance.now();
+            if (window.RefreshGate && !RefreshGate.due(tabLoadedAt, key, now)) return;
+            tabLoadedAt[key] = now;
+            load();
+        }
+
         function switchTab(tabName, btn) {
             // Allow programmatic calls (no event / no button) by resolving
             // the matching tab button from the DOM.
@@ -4507,8 +4519,19 @@
             else if (tabName === 'audio')  initAudio();
             else if (tabName === 'midi')   initMidi();
             else if (tabName === 'tools') { populateToolsGroupSelects(); loadEffects(); }
-            else if (tabName === 'diag')  { swLiveRefresh(0); loadPreshow(); loadSnapshots(); loadSystemInfo(); loadResponseTimes(0); loadIntegrity(); loadSystemChecks(); loadVersion(); loadRfSettings(); }
-            else if (tabName === 'settings') { loadWorkspaces(); loadOscStatus(); loadShowSettings(); loadRfSettings(); loadChatToolSettings(); loadAiModels(); mountExtensionCards(); loadFixtureProfiles(); }
+            // The pre-show check's tiles already carry response times, show data and the
+            // system checks: their own tests run when a tile is opened (openPreDetail).
+            else if (tabName === 'diag')  {
+                swLiveRefresh(0);
+                loadIfStale('preshow', loadPreshow); loadIfStale('snapshots', loadSnapshots);
+                loadIfStale('system', loadSystemInfo); loadIfStale('version', loadVersion); loadIfStale('rf', loadRfSettings);
+            }
+            else if (tabName === 'settings') {
+                loadOscStatus(); mountExtensionCards();       // OSC status is live (polled every 3 s while open)
+                loadIfStale('workspaces', loadWorkspaces); loadIfStale('show-settings', loadShowSettings);
+                loadIfStale('rf', loadRfSettings); loadIfStale('chat-tools', loadChatToolSettings);
+                loadIfStale('ai-models', loadAiModels); loadIfStale('fixture-profiles', loadFixtureProfiles);
+            }
             else if (tabName === 'chat')  { renderChatHistory(); loadConversations(); loadChatToolsBadge(); }
             else if (tabName.startsWith('ext-')) mountExtensionPanel(tabName);
             if (tabName === 'settings') startOscPolling(); else stopOscPolling();
@@ -5276,6 +5299,9 @@
             device: { id: 'device', label: 'This device', status: 'skip', detail: 'Not run yet. Open it and run it on the iPad you’ll use.' },
         };
         let preshowOpen = '';   // the open tile's check id
+        // Panels whose test runs when its tile is opened (at most once a minute;
+        // their own buttons run it at once). The pre-show check fills the tiles.
+        const PRE_DETAIL_LOAD = { times: () => loadResponseTimes(0), data: loadIntegrity, system: loadSystemChecks };
 
         function preTileHtml(c) {
             const det = PRE_DETAIL[c.id];
@@ -5348,6 +5374,8 @@
             tile.classList.add('open');
             tile.setAttribute('aria-expanded', 'true');
             preshowOpen = id;
+            const load = PRE_DETAIL_LOAD[PRE_DETAIL[id]];
+            if (load) loadIfStale('detail:' + PRE_DETAIL[id], load);
         }
 
         document.addEventListener('click', e => {
@@ -15628,6 +15656,7 @@
             // The panels above it fill in as they load, so scroll once this
             // one has rendered and again when the page has settled.
             chatToolsScrollPending = true;
+            delete tabLoadedAt['chat-tools'];   // load it now, even if it's fresh: the scroll waits for its render
             switchTab('settings');
         }
 

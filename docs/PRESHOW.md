@@ -63,7 +63,13 @@ off, `QLC_WATCHDOG=0` the whole check.
 
 Some tiles open a deeper test right below them (click or tap the tile; the
 ▾ marks them). These were the separate Self-test panel until it was folded
-into the pre-show check. **DMX read-back, response times and show data**:
+into the pre-show check. Response times, show data and the SD card, clock
+and snapshot checks fill their tiles from the pre-show check itself, and run
+their own panel's test when the tile is opened (again only after a minute,
+or with the panel's button). Switching to the Check tab re-runs the pre-show
+check and its other panels only when their last run is more than a minute
+old; **Run check** always runs it. **DMX read-back, response times and show
+data**:
 
 - **DMX read-back** writes two levels to the highest channel of universe 1
   that no fixture uses (512 on this rig), reads QLC+'s output back after
