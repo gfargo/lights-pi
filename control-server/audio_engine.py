@@ -13,7 +13,7 @@ import statistics
 import threading
 import time
 
-from audio_react import BANDS, LevelTracker, band_bins, band_energies, classify_hit
+from audio_react import BANDS, LevelTracker, band_bins, band_energies_from_power, classify_hit
 from beat_clock import BeatTracker
 
 # ---------------------------------------------------------------------------
@@ -632,6 +632,9 @@ class AudioEngine:
                     # Band levels for the spectrum effect, every other hop
                     # (~43 a second, more than the ~33 fps renderer needs).
                     hop_count += 1
+                    # This hop's rfft magnitudes, once computed: a hit in the
+                    # same hop classifies from them instead of a second FFT.
+                    spectrum = None
                     if hop_count % 2 == 0:
                         if gate_open:
                             spectrum = np.abs(np.fft.rfft(ring * window))
@@ -694,8 +697,9 @@ class AudioEngine:
                     # Fire onset only when above noise gate
                     if gate_open and is_onset:
                         onset_ms = int(time.time() * 1000)
-                        spectrum = np.abs(np.fft.rfft(ring * window))
-                        kind = classify_hit(*band_energies(spectrum, sr, fft_size))
+                        if spectrum is None:
+                            spectrum = np.abs(np.fft.rfft(ring * window))
+                        kind = classify_hit(*band_energies_from_power(spectrum * spectrum, bins))
                         # Kind and strength first, then the timestamp
                         # readers key on.
                         self._last_onset_strength = round(max(0.0, min(1.0, self._level)), 3)
