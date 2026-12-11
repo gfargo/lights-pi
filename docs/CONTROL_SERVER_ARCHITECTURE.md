@@ -544,7 +544,7 @@ Extension routes under `/api/ext/` read their own bodies.
 | POST, DELETE | `/api/fixture_test` | Drive one channel `{"fixture_id", "channel", "value"}`; release it |
 | POST | `/api/channel` | Set a single fixture channel value (`channel` is 0-based; past the fixture's last channel answers 400) |
 | GET | `/api/channel_values` | Live DMX channel values from QLC+ |
-| POST | `/api/blackout` | Instantly zero every channel on targeted fixtures |
+| POST | `/api/blackout` | Instantly zero every channel on targeted fixtures. With no groups it also stops the chases the server started in QLC+; 502 when the blackout didn't reach QLC+ |
 | POST | `/api/batch` | Execute an ordered list of actions in one request |
 | POST | `/api/diagnostics/test_dmx` | Run R→G→B→restore sweep across fixtures |
 | GET | `/api/diagnostics/logs/<service>` | Tail systemd journal for an allowlisted service |
@@ -552,7 +552,7 @@ Extension routes under `/api/ext/` read their own bodies.
 | GET | `/api/chases` | List chases in the workspace |
 | GET | `/api/chases/<id>` | Describe a chase (full step list, scene names, timing) |
 | POST | `/api/chases` | Create a new chase from name + ordered step list |
-| DELETE | `/api/chases/<id>` | Remove a chase from the workspace |
+| DELETE | `/api/chases/<id>` | Remove a chase from the workspace (a running one is stopped first) |
 | POST | `/api/chases/<id>/start` | Start chase playback (QLC+API setFunctionStatus 1) |
 | POST | `/api/chases/<id>/stop` | Stop chase playback (QLC+API setFunctionStatus 0) |
 | GET | `/api/cue_lists` | List saved cue lists + runtime status |

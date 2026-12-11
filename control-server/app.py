@@ -2414,6 +2414,7 @@ def _restart_qlc(recover: bool = False, fresh: bool = False) -> dict:
         return {"success": False, "error": "not local — restart manually"}
     global _qlc_service_status_cache
     _qlc_service_status_cache = None
+    _qlc_started_chases.clear()     # a restarted QLC+ runs nothing until told to
     # QLC+ reads the even-master marks when it loads the workspace, so put
     # them in first (a switched or restored workspace may not have them).
     try:
@@ -5219,7 +5220,7 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
     elif action == "blackout":
         r = _do_blackout(target_groups or None, pause_cue_lists=not from_cue_list)
         return {"success": r["success"], "output": f"Blackout: {r['channels_zeroed']} channels at 0",
-                "error": "" if r["success"] else "Blackout write failed"}
+                "error": r["error"]}
 
     elif action == "activate_scene":
         scene = params.get("scene") or params.get("name") or params.get("id")
@@ -5227,40 +5228,21 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
         fade_ms = _parse_time_ms(fade) if fade not in (None, "") else None
         return apply_existing_scene_live(scene, fade_ms)
 
-    elif action == "start_chase":
-        # Dispatch through the same helper the /api/chases/<id>/start endpoint uses.
-        # Lets cue lists + batch_action fire chases composably.
+    elif action in ("start_chase", "stop_chase"):
+        # The same helpers as /api/chases/<id>/start and /stop, so cue lists,
+        # batch and the AI start tap chases on the tap clock, stop them, and
+        # end a blackout like the Chases tab does.
         chase_ref = params.get("chase") or params.get("name") or params.get("id")
         if chase_ref is None:
             return {"success": False, "output": "", "error": "Missing 'chase' parameter"}
-        chase = _find_function_element(chase_ref, function_type="Chaser")
-        if chase is None:
-            return {"success": False, "output": "", "error": f"Chase not found: {chase_ref}"}
-        fid = chase.get("ID")
-        if not (fid and fid.isdigit()):
-            return {"success": False, "output": "", "error": f"Chase has no numeric ID: {chase.get('Name')}"}
-        ok, raw = set_function_status(int(fid), running=True)
+        start = action == "start_chase"
+        result, _status = (_start_chase_by_ref if start else _stop_chase_by_ref)(chase_ref)
+        ok = bool(result.get("success"))
+        name = (result.get("chase") or {}).get("name")
         return {
             "success": ok,
-            "output": f"Started chase '{chase.get('Name')}'" if ok else "",
-            "error": "" if ok else raw,
-        }
-
-    elif action == "stop_chase":
-        chase_ref = params.get("chase") or params.get("name") or params.get("id")
-        if chase_ref is None:
-            return {"success": False, "output": "", "error": "Missing 'chase' parameter"}
-        chase = _find_function_element(chase_ref, function_type="Chaser")
-        if chase is None:
-            return {"success": False, "output": "", "error": f"Chase not found: {chase_ref}"}
-        fid = chase.get("ID")
-        if not (fid and fid.isdigit()):
-            return {"success": False, "output": "", "error": f"Chase has no numeric ID: {chase.get('Name')}"}
-        ok, raw = set_function_status(int(fid), running=False)
-        return {
-            "success": ok,
-            "output": f"Stopped chase '{chase.get('Name')}'" if ok else "",
-            "error": "" if ok else raw,
+            "output": f"{'Started' if start else 'Stopped'} chase '{name}'" if ok else "",
+            "error": "" if ok else result.get("error") or "Chase didn't respond",
         }
 
     elif action == "apply_palette":
@@ -7568,6 +7550,7 @@ def load_workspace(name):
     _bust_scene_swatch_cache()
     _show_changed("workspace.qxw", "fixture_groups.json")
 
+    _qlc_started_chases.clear()     # the old workspace's chase ids mean nothing now
     restart_result = _restart_qlc()
     return jsonify({
         "success": True,
@@ -8527,8 +8510,18 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
     # A test on a channel going dark is over: releasing it later could light it again.
     _channel_test_drop({channel for channel, _ in updates})
     success = set_channel_values(updates) if updates else True
-    if target_groups is None:
-        # Show mode shows BLACKOUT until a GO, a restore or any light comes back.
+    error = "" if success else "Blackout didn't reach the lights: QLC+ didn't take the write"
+    if target_groups is None and success:
+        # Zeroed channels don't stop a chase running inside QLC+: its next
+        # step would light the rig again.
+        stuck = _stop_qlc_chases()
+        if stuck:
+            success = False
+            error = "Blackout didn't stop every chase: QLC+ didn't take the stop for " + \
+                ", ".join(str(fid) for fid in stuck)
+    if target_groups is None and success:
+        # Show mode shows BLACKOUT until a GO, a restore or any light comes
+        # back; only once the blackout has reached QLC+.
         _stack_rt["blackout"] = True
         _emit_cue_stack_state()
     return {
@@ -8536,6 +8529,7 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
         "fixtures": len(fixtures),
         "channels_zeroed": len(updates),
         "groups": target_groups,
+        "error": error,
     }
 
 
@@ -8687,7 +8681,8 @@ def blackout():
     """
     data = request.get_json(silent=True) or {}
     target_groups = data.get("groups") or None
-    return jsonify(_do_blackout(target_groups))
+    result = _do_blackout(target_groups)
+    return jsonify(result), 200 if result["success"] else 502
 
 
 # ----------------------------------------------------------------------------
@@ -10297,8 +10292,44 @@ async def _set_function_status_async(function_id: int, running: bool) -> str:
     )
 
 
+# Chases the server started in QLC+ (function ids) and hasn't stopped since.
+# Zeroed channels don't stop a QLC+ chase lighting its next step, so a full
+# blackout stops each of these (_stop_qlc_chases). Only the hub touches it.
+_qlc_started_chases: set[int] = set()
+
+
 def set_function_status(function_id: int, running: bool) -> tuple[bool, str]:
     """Sync wrapper around setFunctionStatus. Returns (ok, raw_response)."""
+    ok, raw = _send_function_status(function_id, running)
+    if ok and running:
+        _qlc_started_chases.add(int(function_id))
+    elif ok:
+        _qlc_started_chases.discard(int(function_id))
+    return ok, raw
+
+
+def _stop_qlc_chases() -> list[int]:
+    """Stop every chase the server started in QLC+. Returns the ids QLC+
+    didn't take the stop for (they stay listed, so the next blackout tries
+    again)."""
+    failed = []
+    for fid in sorted(_qlc_started_chases):
+        chase = _find_function_element(str(fid), function_type="Chaser")
+        if chase is None:
+            # Not a chase in this workspace any more (switched, restored or
+            # deleted): there is nothing in QLC+ to stop, and a stop that
+            # gets no answer must not fail every blackout from now on.
+            _qlc_started_chases.discard(fid)
+            continue
+        ok, _raw = set_function_status(fid, running=False)
+        if not ok:
+            failed.append(fid)
+            continue
+        _emit("chase_stopped", {"chase_id": fid, "chase_name": chase.get("Name")})
+    return failed
+
+
+def _send_function_status(function_id: int, running: bool) -> tuple[bool, str]:
     if MOCK_DMX:
         if running:
             started = _mock_chase_start(function_id)
@@ -10694,7 +10725,15 @@ def create_chase():
 
 @app.route("/api/chases/<chase_id>", methods=["DELETE"])
 def delete_chase(chase_id):
-    """Remove a chase from the workspace."""
+    """Remove a chase from the workspace. A running one is stopped first:
+    once it's gone from the workspace nothing can find it to stop it."""
+    chase = _find_function_element(chase_id, function_type="Chaser")
+    fid = chase.get("ID") if chase is not None else None
+    if fid and fid.isdigit() and (fid in _tap_runners or int(fid) in _qlc_started_chases):
+        result, _status = _stop_chase_by_ref(fid)
+        if not result.get("success"):
+            return jsonify({"success": False, "error": "The chase is running and didn't stop, so it wasn't deleted: "
+                            + (result.get("error") or "QLC+ didn't answer")}), 502
     try:
         with _WORKSPACE_LOCK:
             tree = ET.parse(WORKSPACE_PATH)
@@ -17245,36 +17284,17 @@ def _midi_resolve_channel(fixture_id, channel_offset):
 
 
 def _midi_start_chase(chase_id) -> bool:
-    """Start chase playback for MIDI dispatch — same primitives as the
-    /api/chases/<id>/start route, without the Flask request/response wrapping
-    (the dispatch runs on the listener thread, outside a request context)."""
-    chase = _find_function_element(chase_id, function_type="Chaser")
-    if chase is None:
-        return False
-    fid = chase.get("ID")
-    if not (fid and fid.isdigit()):
-        return False
-    if chase.get("TempoSource", "fixed") == "tap":
-        scene_ids = _chase_step_scene_ids(chase)
-        speed = next(iter(_find_children(chase, "Speed")), None)
-        initial_step_ms = float(speed.get("Duration", "500")) if speed is not None else 500.0
-        _start_tap_runner(fid, scene_ids, initial_step_ms)
-        return True
-    ok, _raw = set_function_status(int(fid), running=True)
-    return ok
+    """Start chase playback for MIDI dispatch: the /api/chases/<id>/start
+    helper, without the Flask request/response wrapping (the dispatch runs on
+    the hub, outside a request context)."""
+    result, _status = _start_chase_by_ref(chase_id)
+    return bool(result.get("success"))
 
 
 def _midi_stop_chase(chase_id) -> bool:
-    """Stop chase playback for MIDI dispatch — mirrors /api/chases/<id>/stop."""
-    chase = _find_function_element(chase_id, function_type="Chaser")
-    if chase is None:
-        return False
-    fid = chase.get("ID")
-    if not (fid and fid.isdigit()):
-        return False
-    tap_was_running = _stop_tap_runner(fid)
-    ok, _raw = set_function_status(int(fid), running=False)
-    return ok or tap_was_running
+    """Stop chase playback for MIDI dispatch: the /api/chases/<id>/stop helper."""
+    result, _status = _stop_chase_by_ref(chase_id)
+    return bool(result.get("success"))
 
 
 def _midi_stack_go(stack_id) -> None:
