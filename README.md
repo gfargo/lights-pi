@@ -130,8 +130,9 @@ See [docs/AUDIO_CUE_SUGGESTIONS.md](docs/AUDIO_CUE_SUGGESTIONS.md) and
 - **Stage plan.** Draw the room with every fixture in its live colour, add a
   floor-plan image, and aim commands at the fixtures you pick. Line a
   selection up (left, centre, right, back, middle, front) or space it evenly,
-  snap drags to a grid, type an exact X, Y or aim, and undo any change to the
-  plan with ⌘/Ctrl Z.
+  snap drags to a grid, type an exact X, Y or aim, set it on a line, arc or
+  semicircle, mirror it, set the gap between fixtures, aim it all at one
+  spot, and undo any change to the plan with ⌘/Ctrl Z.
 - **Groups.** Name zones like key, fill and back, or stage left and stage right,
   and aim any command at them.
 

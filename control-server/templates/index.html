@@ -2321,6 +2321,17 @@
         .stage-num { display: inline-flex; align-items: center; gap: 0.35rem; font-size: var(--fs-small); color: var(--paper-60); }
         .stage-num input { width: 5.5rem; min-height: 36px; padding: 0 0.5rem; font-family: var(--font-mono); }
         .stage-num input::placeholder { color: var(--paper-40); }
+        .stage-spacing { font-size: var(--fs-small); color: var(--paper-60); }
+        .stage-room.picking, .stage-room.picking .stage-fx { cursor: crosshair; }
+        .stage-room.picking { border-color: var(--amber-tungsten); }
+        .stage-aim-mark {
+            position: absolute; width: 18px; height: 18px; transform: translate(-50%, -50%); pointer-events: none; z-index: 3;
+            border: 2px solid var(--amber-tungsten); border-radius: 50%;
+            transition: opacity 0.6s ease-out;
+        }
+        .stage-aim-mark::before, .stage-aim-mark::after { content: ''; position: absolute; background: var(--amber-tungsten); }
+        .stage-aim-mark::before { left: 50%; top: -7px; bottom: -7px; width: 2px; transform: translateX(-50%); }
+        .stage-aim-mark::after { top: 50%; left: -7px; right: -7px; height: 2px; transform: translateY(-50%); }
         .stage-snap { display: inline-flex; align-items: center; gap: 0.4rem; font-size: var(--fs-small); color: var(--paper-60); }
         .stage-snap select { width: auto; min-height: 36px; padding-top: 0; padding-bottom: 0; }
         .stage-groupmake input { width: 11rem; }
@@ -3379,6 +3390,8 @@
                     <label class="stage-num">X<input type="number" id="stagePosX" class="field-input" step="0.05" min="0" disabled onchange="setStagePosField('x', this)" aria-label="Distance from the left wall, metres"><span>m</span></label>
                     <label class="stage-num">Y<input type="number" id="stagePosY" class="field-input" step="0.05" min="0" disabled onchange="setStagePosField('y', this)" aria-label="Distance from the back wall, metres"><span>m</span></label>
                     <label class="stage-num">Aim<input type="number" id="stagePosAim" class="field-input" step="5" min="0" max="359" disabled onchange="setStagePosField('aim', this)" aria-label="Aim in degrees, 0 toward the front, clockwise; empty for no aim"><span>°</span></label>
+                    <button class="btn-ghost btn-tiny" id="stageAimAtBtn" onclick="toggleStageAimPick()" disabled aria-pressed="false" title="Then tap a spot on the floor, or a fixture, to aim the selection at it (Esc cancels)">Aim at a spot…</button>
+                    <span class="stage-spacing mono" id="stageSpacing" aria-live="polite"></span>
                 </div>
                 <div class="stage-arrange" id="stageArrange">
                     <span class="stage-arrange-group" role="group" aria-labelledby="stageAlignXLabel">
@@ -3396,6 +3409,19 @@
                         <span class="stage-arrange-label" id="stageSpaceLabel">Space evenly</span>
                         <button class="btn-ghost btn-tiny stage-arr" data-arr="distribute:x" onclick="arrangeStageSelection('distribute', 'x')" disabled title="Equal gaps left to right; the two end fixtures stay put">Across</button>
                         <button class="btn-ghost btn-tiny stage-arr" data-arr="distribute:y" onclick="arrangeStageSelection('distribute', 'y')" disabled title="Equal gaps back to front; the two end fixtures stay put">Back to front</button>
+                    </span>
+                    <span class="stage-arrange-group" role="group" aria-labelledby="stageShapeLabel">
+                        <span class="stage-arrange-label" id="stageShapeLabel">Shape</span>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="line" data-min="3" onclick="arrangeStageSelection('line')" disabled title="A straight line between the two end fixtures, evenly spaced (a truss)">Line</button>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="arc:0.25" data-min="3" onclick="arrangeStageSelection('arc', 0.25)" disabled title="A gentle arc through the two end fixtures, bowing toward the middle of the room">Arc</button>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="arc:0.5" data-min="3" onclick="arrangeStageSelection('arc', 0.5)" disabled title="A semicircle through the two end fixtures, bowing toward the middle of the room">Semicircle</button>
+                    </span>
+                    <span class="stage-arrange-group">
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="mirror" data-min="1" onclick="arrangeStageSelection('mirror')" disabled title="Flip across the room’s centre line, left ↔ right; aims flip too">Mirror ↔</button>
+                    </span>
+                    <span class="stage-arrange-group" role="group" aria-labelledby="stageGapLabel">
+                        <label class="stage-num" id="stageGapLabel">Gap<input type="number" id="stageGap" class="field-input" step="0.05" min="0.05" disabled aria-label="Gap between neighbouring fixtures, metres" onkeydown="if(event.key==='Enter')setStageGap()"><span>m</span></label>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="gap" data-min="2" id="stageGapBtn" onclick="setStageGap()" disabled title="Space the selection this far apart along its line; the end nearest the left wall stays put">Set</button>
                     </span>
                 </div>
             </div>
@@ -6365,7 +6391,7 @@
            corner. Live colour comes from /api/stage/colors, polled every 2 s
            while the tab is open. Pointer events cover mouse and touch alike.
            ══════════════════════════════════════ */
-        const stage = { room: { width: 10, height: 6 }, positions: {}, labels: {}, fixtures: [], selected: new Set(), plan: null, group: null };
+        const stage = { room: { width: 10, height: 6 }, positions: {}, labels: {}, fixtures: [], selected: new Set(), plan: null, group: null, picking: false };
         let stagePollTimer = null;
         let stageSaveTimer = null;
         let stageDrag = null;
@@ -6620,6 +6646,14 @@
         function stageFxPointerDown(e) {
             if (e.button !== 0 || stageDrag) return;
             const el = e.currentTarget;
+            if (stage.picking && el.classList.contains('placed')) {
+                e.preventDefault();
+                e.stopPropagation();
+                const p = stage.positions[el.dataset.fid];
+                const f = stage.fixtures.find(x => String(x.id) === el.dataset.fid);
+                if (p) aimStageSelectionAt({ x: p.x, y: p.y }, f ? StageNames.shortName(f, stage.labels) : 'that fixture');
+                return;
+            }
             e.preventDefault();
             e.stopPropagation();
             el.setPointerCapture(e.pointerId);
@@ -6731,6 +6765,11 @@
             room.addEventListener('pointerdown', e => {
                 if (e.button !== 0 || e.target.closest('.stage-fx') || stageDrag) return;
                 e.preventDefault();
+                if (stage.picking) {
+                    const pt = stagePointToRoom(e.clientX, e.clientY, true);
+                    aimStageSelectionAt(pt, `${pt.x}, ${pt.y} m`);
+                    return;
+                }
                 room.setPointerCapture(e.pointerId);
                 const r = room.getBoundingClientRect();
                 stageLasso = { pointerId: e.pointerId, x0: e.clientX - r.left, y0: e.clientY - r.top, moved: false,
@@ -6806,8 +6845,12 @@
             const nPlaced = [...stage.selected].filter(id => stage.positions[id]).length;
             updateStagePosFields();
             document.querySelectorAll('#stageArrange .stage-arr').forEach(b => {
-                b.disabled = nPlaced < (b.dataset.arr.startsWith('distribute') ? 3 : 2);
+                const min = b.dataset.min ? +b.dataset.min : (b.dataset.arr.startsWith('distribute') ? 3 : 2);
+                b.disabled = nPlaced < min;
             });
+            document.getElementById('stageGap').disabled = nPlaced < 2;
+            document.getElementById('stageAimAtBtn').disabled = nPlaced < 1;
+            if (nPlaced < 1 && stage.picking) stopStageAimPick();
             markStageGroup();
         }
 
@@ -6935,6 +6978,7 @@
         // keeps its own text undo.
         document.addEventListener('keydown', e => {
             if (e.defaultPrevented || e.isComposing || currentTab !== 'stage') return;
+            if (e.key === 'Escape' && stage.picking) { e.preventDefault(); stopStageAimPick(); stageSay('Aim at a spot cancelled.'); return; }
             if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
             if (typeof TimelineKeys !== 'undefined' && TimelineKeys.isTextEntry(e.target)) return;
             if (document.querySelector('.modal.open, #moreSheet.open, #groupsDrawer.open')) return;
@@ -6956,6 +7000,7 @@
         function stageFmtM(n) { return n == null ? '' : String(stageRound(n)); }
         function updateStagePosFields() {
             const ids = [...stage.selected];
+            updateStageSpacing(ids);
             const sh = StageArrange.shared(stage.positions, ids);
             [['stagePosX', sh.x], ['stagePosY', sh.y], ['stagePosAim', sh.aim]].forEach(([id, v]) => {
                 const el = document.getElementById(id);
@@ -7007,26 +7052,104 @@
         };
         function arrangeStageSelection(kind, arg) {
             const ids = [...stage.selected].filter(id => stage.positions[id]);
-            const need = kind === 'distribute' ? 3 : 2;
-            if (ids.length < need) { stageSay(`Select at least ${need} fixtures on the plan.`); return; }
-            const next = kind === 'distribute'
-                ? StageArrange.distribute(stage.positions, ids, arg)
-                : StageArrange.align(stage.positions, ids, arg);
-            const moved = StageArrange.countMoved(stage.positions, next);
-            if (!moved) {
-                stageSay(kind === 'distribute' ? 'Already evenly spaced.' : `Already lined up ${STAGE_ARR_SAY[kind + ':' + arg]}.`);
-                return;
-            }
+            const btn = document.querySelector(`#stageArrange .stage-arr[data-arr="${kind}${arg != null ? ':' + arg : ''}"]`);
+            const need = btn && btn.dataset.min ? +btn.dataset.min : (kind === 'distribute' ? 3 : 2);
+            if (ids.length < need) { stageSay(`Select at least ${need} fixture${need === 1 ? '' : 's'} on the plan.`); return; }
+            let next;
+            if (kind === 'distribute') next = StageArrange.distribute(stage.positions, ids, arg);
+            else if (kind === 'line') next = StageArrange.line(stage.positions, ids);
+            else if (kind === 'arc') next = StageArrange.arc(stage.positions, ids, arg, stage.room);
+            else if (kind === 'mirror') next = StageArrange.mirror(stage.positions, ids, stage.room);
+            else next = StageArrange.align(stage.positions, ids, arg);
+            const n = ids.length;
+            const said = {
+                distribute: `Spaced ${n} fixtures evenly ${arg === 'x' ? 'left to right' : 'back to front'}`,
+                line: `Put ${n} fixtures on a straight line, evenly spaced`,
+                arc: `Put ${n} fixtures on ${arg >= 0.5 ? 'a semicircle' : 'an arc'}, evenly spaced`,
+                mirror: `Mirrored ${n === 1 ? 'it' : n + ' fixtures'} left to right`,
+                align: `Lined up ${n} fixtures ${STAGE_ARR_SAY[kind + ':' + arg]}`,
+            }[kind];
+            const already = {
+                distribute: 'Already evenly spaced.', line: 'Already on a straight line.',
+                arc: 'Already on that arc.', mirror: 'Already mirrored: they sit on the centre line.',
+                align: `Already lined up ${STAGE_ARR_SAY[kind + ':' + arg]}.`,
+            }[kind];
+            applyStageMoves(next, ids, said, already);
+        }
+
+        // Put a new position map in place for *ids*: redraw them, save as one
+        // undo step, and say what happened (or *already* when nothing moved).
+        function applyStageMoves(next, ids, said, already) {
+            if (!StageArrange.countMoved(stage.positions, next)) { stageSay(already); return false; }
             stage.positions = next;
             ids.forEach(id => {
                 const el = document.querySelector(`#stageRoom .stage-fx[data-fid="${CSS.escape(id)}"]`);
                 if (el) placeStageEl(el, stage.positions[id]);
             });
             saveStageLayout();
-            const what = kind === 'distribute'
-                ? `Spaced ${ids.length} fixtures evenly ${arg === 'x' ? 'left to right' : 'back to front'}`
-                : `Lined up ${ids.length} fixtures ${STAGE_ARR_SAY[kind + ':' + arg]}`;
-            stageSay(`${what}. ⌘/Ctrl Z undoes it.`);
+            stageSay(`${said}. ⌘/Ctrl Z undoes it.`);
+            return true;
+        }
+
+        /* ── spacing: readout and Set gap ── */
+        function updateStageSpacing(ids) {
+            const out = document.getElementById('stageSpacing');
+            const gapIn = document.getElementById('stageGap');
+            const sp = StageArrange.spacing(stage.positions, ids);
+            if (!sp) { out.textContent = ''; gapIn.placeholder = ''; return; }
+            const m = (v) => v.toFixed(2);
+            if (sp.gaps.length === 1) {
+                out.textContent = `${m(sp.gaps[0])} m apart` + (sp.dx && sp.dy ? ` (${m(sp.dx)} across, ${m(sp.dy)} deep)` : '');
+            } else {
+                out.textContent = sp.min === sp.max ? `Gaps ${m(sp.min)} m` : `Gaps ${m(sp.min)}–${m(sp.max)} m`;
+            }
+            gapIn.placeholder = sp.min === sp.max ? m(sp.min) : '';
+        }
+
+        function setStageGap() {
+            const ids = [...stage.selected].filter(id => stage.positions[id]);
+            const gap = parseFloat(document.getElementById('stageGap').value);
+            if (ids.length < 2) { stageSay('Select at least 2 fixtures on the plan.'); return; }
+            if (!(gap > 0)) { stageSay('Type a gap in metres first, for example 1.2.'); return; }
+            const r = StageArrange.setGap(stage.positions, ids, gap, stage.room);
+            if (r.clamped) {
+                stageSay(`${gap} m doesn’t fit: along that line, ${ids.length} fixtures can be at most ${r.maxGap} m apart before the wall.`);
+                return;
+            }
+            const done = applyStageMoves(r.positions, ids, `Spaced ${ids.length} fixtures ${gap} m apart`, `Already ${gap} m apart.`);
+            if (done) document.getElementById('stageGap').value = '';
+        }
+
+        /* ── aim at a spot: the next tap on the floor (or on a fixture) ── */
+        function toggleStageAimPick() {
+            if (stage.picking) { stopStageAimPick(); stageSay('Aim at a spot cancelled.'); return; }
+            stage.picking = true;
+            document.getElementById('stageRoom').classList.add('picking');
+            document.getElementById('stageAimAtBtn').setAttribute('aria-pressed', 'true');
+            stageSay('Tap the spot to aim at (or a fixture). Esc cancels.');
+        }
+        function stopStageAimPick() {
+            stage.picking = false;
+            document.getElementById('stageRoom').classList.remove('picking');
+            document.getElementById('stageAimAtBtn').setAttribute('aria-pressed', 'false');
+        }
+        function aimStageSelectionAt(pt, what) {
+            stopStageAimPick();
+            const ids = [...stage.selected].filter(id => stage.positions[id]);
+            const next = StageArrange.aimAt(stage.positions, ids, pt);
+            showStageAimMark(pt);
+            applyStageMoves(next, ids, `Aimed ${ids.length === 1 ? 'it' : ids.length + ' fixtures'} at ${what}`,
+                `Already aimed at ${what}.`);
+        }
+        function showStageAimMark(pt) {
+            const room = document.getElementById('stageRoom');
+            const mark = document.createElement('div');
+            mark.className = 'stage-aim-mark';
+            mark.style.left = (pt.x / stage.room.width * 100) + '%';
+            mark.style.top = (pt.y / stage.room.height * 100) + '%';
+            room.appendChild(mark);
+            setTimeout(() => { mark.style.opacity = '0'; }, 900);
+            setTimeout(() => mark.remove(), 1600);
         }
 
         // Every change to the plan comes through here: one undo step (or
