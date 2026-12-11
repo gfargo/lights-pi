@@ -180,6 +180,7 @@ class AudioEngine:
         self._error: str | None = None  # last capture failure, shown in the UI
         # The mic was on before a restart but its device wasn't there.
         self._device_missing: bool = False
+        self._on_capture_lost = None
         self._watch_thread = None   # waits for that device (watch_for_device)
         self._watch_pause = None    # its wait; set() ends it (shutdown)
         # Beat clock (beat_clock.py): a snapshot tuple replaced whole, and
@@ -213,6 +214,11 @@ class AudioEngine:
         self._threading = module
         self._lock = module.Lock()
         self._pa_lock = module.Lock()
+
+    def set_on_capture_lost(self, callback) -> None:
+        """*callback()* runs on the capture thread when a running stream
+        fails (see _capture_ended). app.py hands it to the hub."""
+        self._on_capture_lost = callback
 
     def set_dispatch(self, dispatch) -> None:
         """*dispatch(callback, event)* delivers one event to one subscriber."""
@@ -482,8 +488,40 @@ class AudioEngine:
             except Exception as exc:
                 print(f"[audio-engine] subscriber error: {exc}")
 
+    def _capture_ended(self, error: str | None, streamed: bool) -> None:
+        """Capture stopped. The readings go back to silence either way, so an
+        effect still drawing from the *_snapshot() methods fades to its quiet
+        look instead of holding the last loud frame. A stream that failed
+        after audio had been arriving (the mic unplugged, an ALSA error) is
+        treated like a missing device: on_capture_lost() lets the app start
+        watch_for_device, which restarts capture when the mic is back. A
+        stream that never opened is left off, so a bad setting isn't retried
+        for ever."""
+        with self._lock:
+            lost = error is not None and streamed and self._running
+            self._running = False
+            self._level = 0.0
+            self._bands = (0.0, 0.0, 0.0)
+            self._bpm = 0.0
+            self._beat = None
+            self._beat_confidence = 0.0
+            if error is not None:
+                self._error = error
+            if lost:
+                self._device_missing = True
+                self._error = (f"The mic stopped ({error}). It starts again by itself "
+                               "once it's back, or press Enable.")
+            callback = self._on_capture_lost if lost else None
+        if callback is not None:
+            try:
+                callback()
+            except Exception as exc:
+                print(f"[audio-engine] capture-lost callback failed: {exc}")
+
     def _capture_loop(self) -> None:
         """Background capture thread: read audio → detect BPM + onset → notify."""
+        error = None
+        streamed = False   # audio was arriving before any failure
         try:
             import numpy as np
             import sounddevice as sd
@@ -552,6 +590,7 @@ class AudioEngine:
             with stream:   # starts it; closes it when capture ends
                 while self._running:
                     data, _ = stream.read(hop)
+                    streamed = True
                     read_at = time.time()
                     samples = data[:, 0]
                     rms = float(np.sqrt(np.mean(samples ** 2)))
@@ -644,10 +683,9 @@ class AudioEngine:
 
         except Exception as exc:
             print(f"[audio-engine] capture error: {exc}")
-            self._error = str(exc)
+            error = str(exc)
         finally:
-            with self._lock:
-                self._running = False
+            self._capture_ended(error, streamed)
 
 
 # Module-level singleton — imported and used by app.py

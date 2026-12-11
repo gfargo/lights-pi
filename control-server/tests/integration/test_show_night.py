@@ -111,21 +111,15 @@ def test_a_running_fade_stops_when_the_generation_changes(rig, monkeypatch):
     _client, app_module, _ = rig
     sent = []
 
-    class _WS:
-        async def send(self, cmd):
-            sent.append(cmd)
-
-    async def ws():
-        return _WS()
+    async def send(commands):              # each step is one batched send
+        sent.append(list(commands))
 
     async def sleep(_s):
         app_module._fade_gen += 1          # a blackout lands mid-fade
 
-    monkeypatch.setattr(app_module, "_ensure_qlc_ws", ws)
-    monkeypatch.setattr(app_module, "_qlc_ws_lock", None)
+    monkeypatch.setattr(app_module, "_qlc_send_commands", send)
 
     async def run():
-        app_module._qlc_ws_lock = asyncio.Lock()
         monkeypatch.setattr(app_module.asyncio, "sleep", sleep)
         return await app_module._fade_brightness_async([(1, 0)], 255, 2.0, 10)
 

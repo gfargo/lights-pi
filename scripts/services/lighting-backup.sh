@@ -38,8 +38,14 @@ create_snapshot() {
   [[ -e "${HOME}/control-server" ]] && dirs+=("control-server")
 
   # .env holds production secrets — only archived when explicitly opted in.
-  if [[ "$BACKUP_INCLUDE_ENV" == "1" && -e "${HOME}/.env" ]]; then
-    dirs+=(".env")
+  # That covers both copies: ~/.env and the service's ~/control-server/.env
+  # (plus the .env.new / .env.bak files left beside it).
+  local excludes=()
+  if [[ "$BACKUP_INCLUDE_ENV" != "1" ]]; then
+    excludes+=(--exclude='control-server/.env' --exclude='control-server/.env.*')
+  fi
+  if [[ "$BACKUP_INCLUDE_ENV" == "1" && ( -e "${HOME}/.env" || -e "${HOME}/control-server/.env" ) ]]; then
+    [[ -e "${HOME}/.env" ]] && dirs+=(".env")
     if [[ -n "$BACKUP_REMOTE" ]]; then
       log "WARN: BACKUP_INCLUDE_ENV=1 and BACKUP_REMOTE is set — this snapshot's .env (production secrets) will be pushed unencrypted to ${BACKUP_REMOTE}"
     fi
@@ -52,7 +58,8 @@ create_snapshot() {
 
   local tmp="${snapshot}.tmp"
   log "INFO: creating snapshot ${snapshot}"
-  tar -czf "${tmp}" -C "${HOME}" "${dirs[@]}"
+  # ${arr[@]+...}: an empty array is "unbound" under set -u on older bash.
+  tar -czf "${tmp}" -C "${HOME}" ${excludes[@]+"${excludes[@]}"} "${dirs[@]}"
   gzip -t "${tmp}"
   mv -f "${tmp}" "${snapshot}"
   log "INFO: snapshot created ($(du -sh "${snapshot}" | cut -f1))"
