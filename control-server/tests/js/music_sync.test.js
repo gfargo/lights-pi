@@ -147,3 +147,97 @@ test('every MusicSync function the pages call exists', () => {
         }
     }
 });
+
+// ── anchorPoll: Show mode's timed-list poll (show.html pollList) ──
+const run = (elapsed_ms, extra = {}) => ({ running: true, paused: false, elapsed_ms, ...extra });
+
+test('anchorPoll: a poll that agrees keeps the old anchor, so the clock doesn\'t jitter', () => {
+    const prev = { runtime: run(10000), at: 5000 };
+    // 120 ms after the anchor the estimate is 10120; the Pi read 10100 sometime in a 40 ms round trip.
+    const a = MS.anchorPoll(prev, run(10100, { cues_fired: 3 }), 40, false, 5120, 10120);
+    assert.deepEqual(a, { runtime: run(10000, { cues_fired: 3 }), at: 5000, missed: false });
+});
+
+test('anchorPoll: one stray poll waits, the second one in a row moves the clock', () => {
+    const prev = { runtime: run(10000), at: 5000 };
+    const first = MS.anchorPoll(prev, run(10700), 40, false, 5100, 10100);
+    assert.deepEqual(first, { runtime: run(10000), at: 5000, missed: true });
+    const second = MS.anchorPoll(prev, run(10700), 40, true, 5100, 10100);
+    assert.deepEqual(second, { runtime: run(10720), at: 5100, missed: false });
+});
+
+test('anchorPoll: a jump from another device moves it at once', () => {
+    const a = MS.anchorPoll({ runtime: run(10000), at: 5000 }, run(60000), 40, false, 5100, 10100);
+    assert.deepEqual(a, { runtime: run(60020), at: 5100, missed: false });
+});
+
+test('anchorPoll: a list that just started (or nothing held) takes the poll plus half its round trip', () => {
+    assert.deepEqual(MS.anchorPoll(null, run(2000), 60, true, 900, 0), { runtime: run(2030), at: 900, missed: false });
+    const stopped = { runtime: { running: false }, at: 100 };
+    assert.deepEqual(MS.anchorPoll(stopped, run(2000), 60, false, 900, 0), { runtime: run(2030), at: 900, missed: false });
+});
+
+test('anchorPoll: paused or stopped answers are taken as they are', () => {
+    const prev = { runtime: run(10000), at: 5000 };
+    assert.deepEqual(MS.anchorPoll(prev, { running: false }, 40, true, 6000, 11000),
+        { runtime: { running: false }, at: 6000, missed: false });
+    // Paused (with no Resume pressed here): the paused time, no latency added.
+    assert.deepEqual(MS.anchorPoll(prev, run(10500, { paused: true }), 40, true, 6000, 11000),
+        { runtime: run(10500, { paused: true }), at: 6000, missed: false });
+});
+
+test('anchorPoll: a poll sent before the Pi took a Resume pressed here is skipped', () => {
+    const prev = { runtime: run(10000), at: 5000, resumedAt: 5000 };
+    assert.deepEqual(MS.anchorPoll(prev, run(10000, { paused: true }), 40, false, 6999, 12000), { skip: true });
+    // After RESUME_GRACE_MS a paused answer is real (paused from another device).
+    assert.deepEqual(MS.anchorPoll(prev, run(10000, { paused: true }), 40, false, 7000, 12000),
+        { runtime: run(10000, { paused: true }), at: 7000, missed: false });
+});
+
+test('anchorPoll: leaves the answer it was given untouched', () => {
+    const answer = run(2000);
+    MS.anchorPoll(null, answer, 60, false, 900, 0);
+    assert.deepEqual(answer, run(2000));
+});
+
+test('anchorPoll: does exactly what show.html pollList did inline before it moved here', () => {
+    // pollList's runtime handling as it was (main before the light poll),
+    // with performance.now() and listElapsed() passed in.
+    function legacy(listState, runtime, rtt, listMissed, now, estimate) {
+        runtime = { ...runtime };
+        let at = now;
+        const prev = listState && listState.runtime;
+        if (prev && prev.running && !prev.paused && runtime.running && runtime.paused
+            && listState.resumedAt && now - listState.resumedAt < 2000) return { skip: true };
+        if (prev && prev.running && !prev.paused && runtime.running && !runtime.paused) {
+            const v = MS.pollVerdict(estimate, runtime.elapsed_ms, rtt, listMissed);
+            if (v.to == null) {
+                listMissed = !!v.wait;
+                runtime.elapsed_ms = prev.elapsed_ms;
+                at = listState.at;
+            } else {
+                listMissed = false;
+                runtime.elapsed_ms = v.to;
+            }
+        } else {
+            listMissed = false;
+            if (runtime.running && !runtime.paused && typeof runtime.elapsed_ms === 'number') runtime.elapsed_ms += rtt / 2;
+        }
+        return { runtime, at, missed: listMissed };
+    }
+    let seed = 7;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    const pick = (xs) => xs[Math.floor(rnd() * xs.length)];
+    const rt = () => pick([{ running: false }, run(Math.floor(rnd() * 120000)),
+                           run(Math.floor(rnd() * 120000), { paused: true }), run(undefined)]);
+    for (let i = 0; i < 5000; i++) {
+        const now = 1000 + rnd() * 20000;
+        const prev = pick([null, { runtime: rt(), at: now - rnd() * 3000,
+                                   ...(rnd() < 0.3 ? { resumedAt: now - rnd() * 4000 } : {}) }]);
+        const answer = rt();
+        // Estimates near the polled time (agrees, or a stray poll) and anywhere (a jump).
+        const near = (answer.elapsed_ms || 0) + (rnd() - 0.3) * 1500;
+        const args = [prev, answer, rnd() * 400, rnd() < 0.5, now, rnd() < 0.6 ? near : rnd() * 120000];
+        assert.deepEqual(MS.anchorPoll(...args), legacy(...args), JSON.stringify(args));
+    }
+});

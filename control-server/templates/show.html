@@ -583,30 +583,15 @@
         const cl = r.body.cue_list;
         chosen.name = cl.name;
         const before = listSig();
-        const runtime = cl.runtime || { running: false };
-        let at = performance.now();
         // A poll checks the running clock (see apply): one that agrees keeps
         // its anchor, so the clock (and the music) doesn't jitter by its latency.
-        const prev = listState && listState.runtime;
-        // A poll sent before the Pi took the Resume still says paused: keep the press's clock.
-        if (prev && prev.running && !prev.paused && runtime.running && runtime.paused
-            && listState.resumedAt && performance.now() - listState.resumedAt < 2000) return;
-        if (prev && prev.running && !prev.paused && runtime.running && !runtime.paused) {
-            const v = MusicSync.pollVerdict(listElapsed(), runtime.elapsed_ms, rtt, listMissed);
-            if (v.to == null) {
-                listMissed = !!v.wait;
-                runtime.elapsed_ms = prev.elapsed_ms;
-                at = listState.at;
-            } else {
-                listMissed = false;
-                runtime.elapsed_ms = v.to;
-            }
-        } else {
-            listMissed = false;
-            if (runtime.running && !runtime.paused && typeof runtime.elapsed_ms === 'number') runtime.elapsed_ms += rtt / 2;
-        }
-        listState = { cues: [...cl.cues].sort((a, b) => a.at_ms - b.at_ms), runtime,
-                      duration_ms: cl.duration_ms || 0, at, marks: cl.marks || [],
+        // One sent before the Pi took the Resume still says paused: keep the press's clock.
+        const a = MusicSync.anchorPoll(listState, cl.runtime || { running: false }, rtt, listMissed,
+                                       performance.now(), listElapsed());
+        if (a.skip) return;
+        listMissed = a.missed;
+        listState = { cues: [...cl.cues].sort((a, b) => a.at_ms - b.at_ms), runtime: a.runtime,
+                      duration_ms: cl.duration_ms || 0, at: a.at, marks: cl.marks || [],
                       audio: cl.audio || null };
         if (listSig() !== before) render();
         renderMarks();
