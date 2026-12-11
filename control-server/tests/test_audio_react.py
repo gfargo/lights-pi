@@ -63,6 +63,84 @@ class TestClassifyHit:
             assert ar.classify_hit(*ar.band_energies(mags, sr, n)) == kind
 
 
+def _reference_band_energies(magnitudes, sample_rate, fft_size):
+    """The capture loop's classifier before band_energies_from_power: a
+    Python loop over every rfft bin. Kept here as the reference."""
+    bin_hz = sample_rate / fft_size
+    low = mid = high = 0.0
+    for i, m in enumerate(magnitudes):
+        f = i * bin_hz
+        e = float(m) * float(m)
+        if ar.LOW_BAND[0] <= f < ar.LOW_BAND[1]:
+            low += e
+        elif ar.MID_BAND[0] <= f < ar.MID_BAND[1]:
+            mid += e
+        elif ar.HIGH_BAND[0] <= f < ar.HIGH_BAND[1]:
+            high += e
+    return low, mid, high
+
+
+def _synthetic_hits(np, sr, n):
+    """Named test signals: drums, tones on and either side of the band
+    edges, noise, silence and random mixes."""
+    t = np.arange(n) / sr
+    rng = np.random.default_rng(7)
+    freqs = np.fft.rfftfreq(n, 1 / sr)
+
+    def filtered(lo, hi):
+        return np.fft.irfft(np.fft.rfft(rng.standard_normal(n)) * ((freqs >= lo) & (freqs < hi)), n)
+
+    signals = {
+        "kick": np.sin(2 * np.pi * 55 * t) * np.exp(-t * 30),
+        "snare": filtered(2500, sr / 2),
+        "hat": filtered(6000, 12000),
+        "vocal": sum(np.sin(2 * np.pi * f * t) for f in (220, 440, 660, 880)),
+        "white noise": rng.standard_normal(n),
+        "bass + hiss": np.sin(2 * np.pi * 80 * t) + 0.3 * filtered(3000, 8000),
+        "silence": np.zeros(n),
+        "dc": np.ones(n),
+        "near nyquist": np.sin(2 * np.pi * (sr / 2 - 50) * t),
+    }
+    for edge in (*ar.LOW_BAND, *ar.MID_BAND, *ar.HIGH_BAND):
+        for nudge in (-15.0, 0.0, 15.0):
+            signals[f"tone {edge + nudge:g} Hz"] = np.sin(2 * np.pi * (edge + nudge) * t)
+    for seed in range(40):
+        r = np.random.default_rng(seed)
+        mix = sum(r.uniform(0, 2) * np.sin(2 * np.pi * r.uniform(20, 9000) * t + r.uniform(0, 6))
+                  for _ in range(r.integers(1, 6)))
+        signals[f"mix {seed}"] = mix + r.uniform(0, 0.5) * r.standard_normal(n)
+    return signals
+
+
+class TestBandEnergiesFromPower:
+    """The capture loop sums slices of the squared spectrum (band_bins)
+    instead of looping over every bin: same energies, same kinds."""
+
+    @pytest.mark.parametrize("sr", [44100, 48000])
+    def test_matches_the_per_bin_loop(self, sr):
+        np = pytest.importorskip("numpy")
+        n = 2048                                      # the capture loop's fft_size
+        window = np.hanning(n).astype("float32")      # as the capture loop builds it
+        bins = ar.band_bins(sr, n)
+        kinds = set()
+        for name, signal in _synthetic_hits(np, sr, n).items():
+            ring = (0.1 * signal).astype("float32")   # float32 samples, as captured
+            spectrum = np.abs(np.fft.rfft(ring * window))
+            old = _reference_band_energies(spectrum, sr, n)
+            new = ar.band_energies_from_power(spectrum * spectrum, bins)
+            assert all(isinstance(e, float) for e in new), name
+            assert new == pytest.approx(old, rel=1e-9, abs=1e-12), name
+            assert ar.classify_hit(*new) == ar.classify_hit(*old), name
+            kinds.add(ar.classify_hit(*old))
+        assert kinds == {"kick", "snare", "other"}     # the signals exercise every kind
+
+    def test_energy_lands_in_the_right_band(self):
+        np = pytest.importorskip("numpy")
+        mags = np.array(_spectrum(44100, 2048, {60: 3.0, 500: 2.0, 4000: 1.0}))
+        energies = ar.band_energies_from_power(mags * mags, ar.band_bins(44100, 2048))
+        assert energies == pytest.approx((9.0, 4.0, 1.0))
+
+
 # ---------------------------------------------------------------------------
 # Loudness and curves
 # ---------------------------------------------------------------------------

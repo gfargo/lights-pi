@@ -81,6 +81,18 @@ def band_bins(sample_rate: float, fft_size: int, n_bins: int | None = None) -> d
             for name, (lo, hi) in zip(BANDS, (LOW_BAND, MID_BAND, HIGH_BAND), strict=True)}
 
 
+def band_energies_from_power(power, bins: dict):
+    """``band_energies`` for the capture loop: (low, mid, high) sums of
+    *power*, a numpy array of squared rfft magnitudes, over the ``band_bins``
+    ranges *bins*.
+
+    Three slice sums instead of a Python loop over every bin. The sums can
+    differ from ``band_energies`` in the last bits (numpy adds in another
+    order), which never changes the hit's kind.
+    """
+    return tuple(float(power[a:b].sum()) for a, b in (bins[name] for name in BANDS))
+
+
 def classify_hit(low: float, mid: float, high: float) -> str:
     """Return "kick", "snare" or "other" from band energies."""
     total = low + mid + high
