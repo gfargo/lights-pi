@@ -5072,7 +5072,7 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
     elif action == "blackout":
         r = _do_blackout(target_groups or None, pause_cue_lists=not from_cue_list)
         return {"success": r["success"], "output": f"Blackout: {r['channels_zeroed']} channels at 0",
-                "error": "" if r["success"] else "Blackout write failed"}
+                "error": r["error"]}
 
     elif action == "activate_scene":
         scene = params.get("scene") or params.get("name") or params.get("id")
@@ -8314,8 +8314,18 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
     # A test on a channel going dark is over: releasing it later could light it again.
     _channel_test_drop({channel for channel, _ in updates})
     success = set_channel_values(updates) if updates else True
-    if target_groups is None:
-        # Show mode shows BLACKOUT until a GO, a restore or any light comes back.
+    error = "" if success else "Blackout didn't reach the lights: QLC+ didn't take the write"
+    if target_groups is None and success:
+        # Zeroed channels don't stop a chase running inside QLC+: its next
+        # step would light the rig again.
+        stuck = _stop_qlc_chases()
+        if stuck:
+            success = False
+            error = "Blackout didn't stop every chase: QLC+ didn't take the stop for " + \
+                ", ".join(str(fid) for fid in stuck)
+    if target_groups is None and success:
+        # Show mode shows BLACKOUT until a GO, a restore or any light comes
+        # back; only once the blackout has reached QLC+.
         _stack_rt["blackout"] = True
         _emit_cue_stack_state()
     return {
@@ -8323,6 +8333,7 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
         "fixtures": len(fixtures),
         "channels_zeroed": len(updates),
         "groups": target_groups,
+        "error": error,
     }
 
 
@@ -8474,7 +8485,8 @@ def blackout():
     """
     data = request.get_json(silent=True) or {}
     target_groups = data.get("groups") or None
-    return jsonify(_do_blackout(target_groups))
+    result = _do_blackout(target_groups)
+    return jsonify(result), 200 if result["success"] else 502
 
 
 # ----------------------------------------------------------------------------
@@ -10084,8 +10096,38 @@ async def _set_function_status_async(function_id: int, running: bool) -> str:
     )
 
 
+# Chases the server started in QLC+ (function ids) and hasn't stopped since.
+# Zeroed channels don't stop a QLC+ chase lighting its next step, so a full
+# blackout stops each of these (_stop_qlc_chases). Only the hub touches it.
+_qlc_started_chases: set[int] = set()
+
+
 def set_function_status(function_id: int, running: bool) -> tuple[bool, str]:
     """Sync wrapper around setFunctionStatus. Returns (ok, raw_response)."""
+    ok, raw = _send_function_status(function_id, running)
+    if ok and running:
+        _qlc_started_chases.add(int(function_id))
+    elif ok:
+        _qlc_started_chases.discard(int(function_id))
+    return ok, raw
+
+
+def _stop_qlc_chases() -> list[int]:
+    """Stop every chase the server started in QLC+. Returns the ids QLC+
+    didn't take the stop for (they stay listed, so the next blackout tries
+    again)."""
+    failed = []
+    for fid in sorted(_qlc_started_chases):
+        ok, _raw = set_function_status(fid, running=False)
+        if not ok:
+            failed.append(fid)
+            continue
+        chase = _find_function_element(str(fid), function_type="Chaser")
+        _emit("chase_stopped", {"chase_id": fid, "chase_name": chase.get("Name") if chase is not None else None})
+    return failed
+
+
+def _send_function_status(function_id: int, running: bool) -> tuple[bool, str]:
     if MOCK_DMX:
         if running:
             started = _mock_chase_start(function_id)

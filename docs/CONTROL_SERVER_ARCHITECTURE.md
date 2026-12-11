@@ -508,7 +508,7 @@ Token usage is logged at debug level (`ai_usage`).
 | POST, DELETE | `/api/fixture_test` | Drive one channel `{"fixture_id", "channel", "value"}`; release it |
 | POST | `/api/channel` | Set a single fixture channel value |
 | GET | `/api/channel_values` | Live DMX channel values from QLC+ |
-| POST | `/api/blackout` | Instantly zero every channel on targeted fixtures |
+| POST | `/api/blackout` | Instantly zero every channel on targeted fixtures. With no groups it also stops the chases the server started in QLC+; 502 when the blackout didn't reach QLC+ |
 | POST | `/api/batch` | Execute an ordered list of actions in one request |
 | POST | `/api/diagnostics/test_dmx` | Run R→G→B→restore sweep across fixtures |
 | GET | `/api/diagnostics/logs/<service>` | Tail systemd journal for an allowlisted service |
