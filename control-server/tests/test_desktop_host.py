@@ -9,8 +9,14 @@ from pathlib import Path
 
 import desktop_host
 import pytest
-from desktop_host import (DesktopHost, find_qlc_binary, listens_on, password_file_line, sync_fixtures,
-                          tail_lines)
+from desktop_host import (
+    DesktopHost,
+    find_qlc_binary,
+    listens_on,
+    password_file_line,
+    sync_fixtures,
+    tail_lines,
+)
 from host import CAPABILITIES, choose_host
 
 from tests import fake_qlc

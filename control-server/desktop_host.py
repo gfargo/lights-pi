@@ -44,8 +44,8 @@ import shutil
 import socket
 import subprocess
 import sys
-import time
 import threading
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Mapping
 from pathlib import Path

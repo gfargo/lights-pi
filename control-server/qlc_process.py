@@ -77,8 +77,8 @@ class QlcSupervisor:
 
     def __init__(self, argv: Callable[[], list], *, pid_file: Path, log_file: Path,
                  identity: Sequence[str], on_event: Callable[[str], None] = lambda kind: None,
-                 env: Callable[[], Mapping] | None = None, popen=subprocess.Popen, clock=time.monotonic, sleep=time.sleep,
-                 stop_sleep=None, kill=os.kill, command_of=process_command):
+                 env: Callable[[], Mapping] | None = None, popen=subprocess.Popen, clock=time.monotonic,
+                 sleep=time.sleep, stop_sleep=None, kill=os.kill, command_of=process_command):
         self._argv = argv
         self._env = env
         self._pid_file = Path(pid_file)
