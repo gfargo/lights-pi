@@ -1736,6 +1736,7 @@ def _look_fade(channel_values, fade_ms: int) -> bool:
     pairs = sorted(target.items())
     _note_audio_react_base(pairs)
     _note_cue_stack_external_write(pairs)
+    _note_brightness_fade_external_write(pairs)
     state = {"run": _look_state["run"], "overridden": set(), "fading": True, "target": set(target)}
     _look_state = state
     _look_task = _qlc_submit(_run_look_fade_async(state, target, int(fade_ms)))
@@ -1816,6 +1817,7 @@ def set_channel_values(channel_values):
     _note_flash_strobe_base(channel_values)
     _note_cue_stack_external_write(channel_values)
     _note_look_fade_external_write(channel_values)
+    _note_brightness_fade_external_write(channel_values)
     try:
         _qlc_run(_qlc_send_commands(commands), timeout=5)
         _emit("channel_change", _channel_change_payload(commands))
@@ -2058,7 +2060,26 @@ def _active_workspace_name() -> str:
 def _set_active_workspace_name(stem: str) -> None:
     WORKSPACE_POINTER_PARENT = _WORKSPACE_POINTER.parent
     WORKSPACE_POINTER_PARENT.mkdir(parents=True, exist_ok=True)
-    _WORKSPACE_POINTER.write_text(stem)
+    _atomic_write_text(_WORKSPACE_POINTER, stem)
+
+
+def _atomic_copy(src, dest) -> None:
+    """Copy *src* over *dest* so a power cut leaves the old *dest* or the
+    whole new one, never a truncated file: temp copy in the same directory,
+    fsync, then rename over the original (as _atomic_write_text does)."""
+    src, dest = Path(src), Path(dest)
+    fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as out, open(src, "rb") as inp:
+            shutil.copyfileobj(inp, out)
+            out.flush()
+            os.fsync(out.fileno())
+        shutil.copystat(src, tmp)
+        os.replace(tmp, dest)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def _validate_qxw(path: Path) -> bool:
@@ -4130,29 +4151,58 @@ FADE_MAX_S = 600            # longest brightness fade an action may ask for (#16
 _fade_gen = 0               # a full blackout bumps this; running fades stop (#161)
 
 
-async def _fade_brightness_async(channels, target_value, seconds, steps):
+# The brightness fade that is running, if any. Same hand-off as _look_state:
+# the hub starts a fade by replacing the dict (one assignment) and the loop
+# task stops once the dict isn't its own any more, so a new fade ends the old
+# one. A hub write to a channel mid-fade (a scene, a fader, MIDI) adds it to
+# "overridden" and the fade leaves that channel alone from then on.
+_bright_fade: dict = {"overridden": set(), "fading": False}
+
+
+def _note_brightness_fade_external_write(channel_values) -> None:
+    state = _bright_fade
+    if not state.get("fading"):
+        return
+    for ch, _val in channel_values:
+        try:
+            state["overridden"].add(int(ch))
+        except (TypeError, ValueError):
+            continue
+
+
+def _fade_brightness_frame(channels, target_value, ratio: float, overridden) -> list:
+    """(channel, level) pairs for one step of a brightness fade, without the
+    channels something else has written since it started. Pure."""
+    return [(channel, max(0, min(255, round(start + (target_value - start) * ratio))))
+            for channel, start in channels if channel not in overridden]
+
+
+async def _fade_brightness_async(channels, target_value, seconds, steps, state=None):
     """Run a multi-step fade over the persistent QLC+ WebSocket. Stops early
-    when a full blackout bumps _fade_gen (a plain int read: loop-thread safe)."""
+    when a full blackout bumps _fade_gen (a plain int read: loop-thread safe)
+    or a newer fade replaces *state*. Each step goes through
+    _qlc_send_commands, so a reconnect part-way doesn't end the fade."""
     gen = _fade_gen
-    ws = await _ensure_qlc_ws()
+    if state is None:
+        state = _bright_fade
     try:
         for step in range(1, steps + 1):
-            if _fade_gen != gen:
+            if _fade_gen != gen or _bright_fade is not state:
                 return False
-            ratio = step / steps
-            commands = []
-            for channel, start in channels:
-                val = max(0, min(255, round(start + (target_value - start) * ratio)))
-                commands.append(f"CH|{channel}|{val}")
-            async with _qlc_ws_lock:
-                for cmd in _flash.filter_commands(commands):
-                    await ws.send(cmd)
+            frame = _fade_brightness_frame(channels, target_value, step / steps, state["overridden"])
+            if frame:
+                await _qlc_send_commands([f"CH|{channel}|{val}" for channel, val in frame])
             if step < steps and seconds > 0:
                 await asyncio.sleep(seconds / steps)
         return True
+    except asyncio.CancelledError:
+        raise
     except Exception as e:
         print(f"Fade WebSocket error: {e}")
         return False
+    finally:
+        if _bright_fade is state:
+            state["fading"] = False
 
 
 def fade_brightness_live(target, duration, target_groups=None, *, wait=True):
@@ -4177,8 +4227,12 @@ def fade_brightness_live(target, duration, target_groups=None, *, wait=True):
     steps = max(1, min(30, math.ceil(seconds * 10)))
     target_value = _parse_level(target, default=0)
 
+    # A new fade takes over from one still running (they'd fight otherwise).
+    global _bright_fade
+    state = _bright_fade = {"overridden": set(), "fading": True}
+
     if not wait:
-        _qlc_submit(_fade_brightness_async(channels, target_value, seconds, steps))
+        _qlc_submit(_fade_brightness_async(channels, target_value, seconds, steps, state))
         return {
             "success": True,
             "output": f"Fading {len(channels)} brightness channels to {target_value} over {seconds:g}s",
@@ -4187,7 +4241,7 @@ def fade_brightness_live(target, duration, target_groups=None, *, wait=True):
 
     try:
         success = _qlc_run(
-            _fade_brightness_async(channels, target_value, seconds, steps),
+            _fade_brightness_async(channels, target_value, seconds, steps, state),
             timeout=seconds + 5,
         )
     except Exception as e:
@@ -7083,15 +7137,18 @@ def load_workspace(name):
     # default.qxw is where the ACTIVE workspace is edited (scenes saved through the API, QLC+ saves),
     # so write it back to its named file before overwriting it, or edits made since the last
     # switch would be lost. An unnamed live default has no file to go back to: keep a copy instead.
+    # Each file is replaced whole (the Pi browns out: a copy cut short would
+    # leave QLC+ a truncated workspace to start from), and under the lock so
+    # a scene save can't land in default.qxw between the copies.
     default_path = WORKSPACE_DIR / "default.qxw"
-    backup = _backup_unnamed_live_workspace()
-    if active != "default" and default_path.exists() and (WORKSPACE_DIR / f"{active}.qxw").exists():
-        shutil.copy2(default_path, WORKSPACE_DIR / f"{active}.qxw")
-    autostart_path = WORKSPACE_DIR / "autostart.qxw"
-    shutil.copy2(src, default_path)
-    shutil.copy2(src, autostart_path)
-
-    _set_active_workspace_name(src.stem)
+    with _WORKSPACE_LOCK:
+        backup = _backup_unnamed_live_workspace()
+        if active != "default" and default_path.exists() and (WORKSPACE_DIR / f"{active}.qxw").exists():
+            _atomic_copy(default_path, WORKSPACE_DIR / f"{active}.qxw")
+        autostart_path = WORKSPACE_DIR / "autostart.qxw"
+        _atomic_copy(src, default_path)
+        _atomic_copy(src, autostart_path)
+        _set_active_workspace_name(src.stem)
     _bust_scene_swatch_cache()
     _show_changed("workspace.qxw", "fixture_groups.json")
 
@@ -10927,7 +10984,24 @@ async def _run_cue_list_async(
             _active_cue_lists.pop(cue_list_id, None)
 
 
+# Cue actions that wait on something slow (an AI provider, tens of seconds).
+SLOW_CUE_ACTIONS = frozenset({"generate_scene"})
+
+
 def _fire_cue(cue_list_id, idx, action, action_data, groups, late_ms: float = 0) -> None:
+    """Fire one cue. A slow action gets its own greenlet (a thread without
+    eventlet): cues run on the one hub drainer, and a 30 s AI call there would
+    hold back every later cue, MIDI message and event until it returned."""
+    if action in SLOW_CUE_ACTIONS:
+        threading.Thread(
+            target=_fire_cue_now, args=(cue_list_id, idx, action, action_data, groups, late_ms),
+            daemon=True, name=f"cue-{action}",
+        ).start()
+        return
+    _fire_cue_now(cue_list_id, idx, action, action_data, groups, late_ms)
+
+
+def _fire_cue_now(cue_list_id, idx, action, action_data, groups, late_ms: float = 0) -> None:
     """Run one cue's action, reporting (not raising) failures so one bad cue
     doesn't stop the rest of the list. *late_ms*: replayed this long after
     its time, so only the rest of its fade runs (see _late_action)."""
@@ -16388,6 +16462,14 @@ def _restore_audio_settings() -> str:
     return "on" if _audio_engine.start() else "failed"
 
 
+def _audio_capture_lost() -> None:
+    """The mic's stream failed mid-capture (unplugged, ALSA error). Tell the
+    browsers and wait for the device, as at startup. Hub side."""
+    log.warning("audio_capture_lost", error=_audio_engine.get_state().get("error"))
+    _emit_audio_state()
+    _audio_engine.watch_for_device(on_started=lambda: _call_on_hub(_emit_audio_state))
+
+
 def _emit_audio_state() -> None:
     """Push the engine state to every browser (the Audio tab listens)."""
     socketio.emit("audio_state", {**_audio_engine.get_state(), "react": _audio_react_state()})
@@ -18304,6 +18386,7 @@ def init_runtime() -> None:
     # AudioEngine's docstring) — never a green thread under eventlet.
     _audio_engine.use_threading(_native_threading_module())
     _audio_engine.set_dispatch(lambda cb, event: _call_on_hub(cb, event))
+    _audio_engine.set_on_capture_lost(lambda: _call_on_hub(_audio_capture_lost))
     _audio_engine.subscribe(_audio_socketio_subscriber)
     if _audio_engine.available:
         print("✓ Audio engine ready (numpy + sounddevice found)")

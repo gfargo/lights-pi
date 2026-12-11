@@ -349,6 +349,32 @@ class TestLoadWorkspaceRoute:
         # Pointer file updated
         assert (ws_dir / "current_workspace").read_text() == "venue-a"
 
+    def test_load_replaces_files_whole(self, client, ws_dir, monkeypatch):
+        """A switch must never leave a half-written default/autostart: a copy
+        that dies part-way leaves the old file as it was, and no temp file."""
+        import app as app_module
+        (ws_dir / "venue-a.qxw").write_text(_VALID_QXW)
+        (ws_dir / "default.qxw").write_text(_VALID_QXW + "<!-- old -->")
+        monkeypatch.setattr("app._restart_qlc", lambda: {"success": True, "output": "", "error": ""})
+
+        def power_cut(*a, **k):
+            raise OSError("power cut")
+        monkeypatch.setattr(app_module.os, "replace", power_cut)
+        try:
+            client.post("/api/workspaces/venue-a.qxw/load")
+        except OSError:
+            pass
+        assert (ws_dir / "default.qxw").read_text() == _VALID_QXW + "<!-- old -->"
+        assert not list(ws_dir.glob(".*.tmp"))
+
+    def test_atomic_copy(self, tmp_path):
+        from app import _atomic_copy
+        (tmp_path / "a").write_text("new")
+        (tmp_path / "b").write_text("old")
+        _atomic_copy(tmp_path / "a", tmp_path / "b")
+        assert (tmp_path / "b").read_text() == "new"
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["a", "b"]
+
     def test_load_already_active_noop(self, client, ws_dir):
         pointer = ws_dir / "current_workspace"
         pointer.write_text("venue-a")

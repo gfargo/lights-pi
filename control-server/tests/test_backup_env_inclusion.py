@@ -96,3 +96,35 @@ class TestBackupIncludeEnvGate:
         _, stderr = run_create_snapshot(tmp_path)
 
         assert "WARN" not in stderr
+
+
+def control_server_members(tmp_path, include_env=None):
+    """As run_create_snapshot, with the service's own .env files beside the
+    code, returning the archive's control-server/ members."""
+    home = tmp_path / "home"
+    cs = home / "control-server"
+    cs.mkdir(parents=True)
+    (cs / "app.py").write_text("# fixture\n")
+    (cs / ".env").write_text("ANTHROPIC_API_KEY=sk-fixture-secret\n")
+    (cs / ".env.new").write_text("ANTHROPIC_API_KEY=sk-fixture-secret\n")
+    env = {"BACKUP_DIR": str(tmp_path / "backups"), "HOME": str(home), "PATH": "/usr/bin:/bin"}
+    if include_env is not None:
+        env["BACKUP_INCLUDE_ENV"] = include_env
+    result = subprocess.run(["bash", "-c", f"source {SCRIPT}; create_snapshot"],
+                            env=env, check=True, capture_output=True, text=True)
+    with tarfile.open(Path(result.stdout.strip().splitlines()[-1])) as tf:
+        return {n for n in tf.getnames() if n.startswith("control-server/")}
+
+
+class TestControlServerEnvGate:
+    """~/control-server/.env is the unit's EnvironmentFile: the same secrets
+    as ~/.env, so the same opt-in."""
+
+    def test_service_env_excluded_by_default(self, tmp_path):
+        members = control_server_members(tmp_path)
+        assert "control-server/app.py" in members
+        assert not {m for m in members if ".env" in m}
+
+    def test_service_env_included_when_opted_in(self, tmp_path):
+        members = control_server_members(tmp_path, include_env="1")
+        assert {"control-server/.env", "control-server/.env.new"} <= members

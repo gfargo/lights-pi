@@ -443,3 +443,44 @@ class TestShutdown:
         if out.stdout.strip() == "skip":
             pytest.skip("sounddevice is not installed")
         assert out.stdout.split() == ["engine", "sounddevice"], out.stderr
+
+
+class TestCaptureEnded:
+    def running(self):
+        eng = AudioEngine()
+        eng._running = True
+        eng._level, eng._bands, eng._bpm = 0.8, (0.5, 0.4, 0.3), 120.0
+        return eng
+
+    def test_a_stream_that_fails_mid_capture_waits_for_the_mic(self):
+        eng, lost = self.running(), []
+        eng.set_on_capture_lost(lambda: lost.append(True))
+        eng._capture_ended("device unavailable", streamed=True)
+        state = eng.get_state()
+        assert (state["enabled"], state["device_missing"]) == (False, True)
+        assert "device unavailable" in state["error"]
+        assert (state["level"], state["bpm"]) == (0.0, 0.0)   # effects go quiet, not frozen
+        assert eng.bands_snapshot() == {"low": 0.0, "mid": 0.0, "high": 0.0}
+        assert lost == [True]
+
+    def test_a_stream_that_never_opened_is_not_retried(self):
+        eng, lost = self.running(), []
+        eng.set_on_capture_lost(lambda: lost.append(True))
+        eng._capture_ended("bad sample rate", streamed=False)
+        state = eng.get_state()
+        assert (state["device_missing"], state["error"]) == (False, "bad sample rate")
+        assert lost == []
+
+    def test_an_error_while_stopping_is_not_a_lost_mic(self):
+        eng, lost = self.running(), []
+        eng.set_on_capture_lost(lambda: lost.append(True))
+        eng._running = False            # stop() asked for it
+        eng._capture_ended("stream closed", streamed=True)
+        assert eng.get_state()["device_missing"] is False
+        assert lost == []
+
+    def test_a_normal_stop_clears_the_readings(self):
+        eng = self.running()
+        eng._capture_ended(None, streamed=True)
+        state = eng.get_state()
+        assert (state["enabled"], state["error"], state["level"]) == (False, None, 0.0)
