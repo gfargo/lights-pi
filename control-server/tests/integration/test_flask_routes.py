@@ -281,3 +281,12 @@ class TestApiCueLists:
         r2 = client.get("/api/cue_lists")
         names = [cl["name"] for cl in r2.get_json()["cue_lists"]]
         assert "Test Cue List" in names
+
+
+def test_channel_past_the_fixture_is_refused(flask_client):
+    """Fixture 1 has one channel: offset 1 would write to the next fixture."""
+    client, recorded = flask_client
+    recorded.clear()
+    r = client.post("/api/channel", json={"fixture_id": 1, "channel": 1, "value": 200})
+    assert r.status_code == 400 and "1 channel (0 to 0)" in r.get_json()["error"]
+    assert recorded == []

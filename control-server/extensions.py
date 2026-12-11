@@ -239,6 +239,8 @@ def write_json_atomic(path: Path, data: Any) -> None:
     try:
         with os.fdopen(fd, "w") as f:
             json.dump(data, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())        # on disk before it replaces the old file
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
