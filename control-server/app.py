@@ -758,7 +758,9 @@ def _should_gzip(status: int, mimetype: str | None, content_encoding: str | None
 # this version gets a 304. The ETag is a hash of the rendered page, so any
 # change (a deploy, the brand settings) makes a new one; "no-cache" has the
 # browser ask each time, which also means a deploy shows up without a hard
-# refresh.
+# refresh. Pages are still rendered for every request (brand, Show mode's
+# settings), so only the compressed copy of the same bytes is ever reused;
+# _warm_pages makes the control page's at startup.
 _page_gz_cache: dict = {}
 
 
@@ -779,13 +781,29 @@ def _page_response(html: str):
         body = _page_gz_cache.get(etag)
         if body is None:
             body = gzip.compress(raw, compresslevel=6)
-            if len(_page_gz_cache) > 4:          # older versions of the page
+            if len(_page_gz_cache) > 8:          # older versions of the pages
                 _page_gz_cache.clear()
             _page_gz_cache[etag] = body
         headers["Content-Encoding"] = "gzip"
     response = app.response_class(body, mimetype="text/html")
     response.headers.update(headers)
     return response
+
+
+PAGE_TEMPLATES = ("index.html", "show.html", "login.html")
+
+
+def _warm_pages() -> None:
+    """Compile the page templates and compress the control page once, at
+    startup, before the worker takes requests. Compiling index.html takes
+    Jinja ~150 ms on x86 (several times that on a Pi) and gzipping it tens
+    more; done by the first visitor after a restart, that stalled every
+    other client. The page doesn't depend on the request, so the copy made
+    here is the one the first visitor gets."""
+    for name in PAGE_TEMPLATES:
+        app.jinja_env.get_template(name)
+    with app.test_request_context("/", headers={"Accept-Encoding": "gzip"}):
+        _page_response(render_template("index.html"))
 
 
 # Vendored libraries (three.js for the virtual rig, ~2 MB) are sent from disk,
@@ -5307,7 +5325,7 @@ def index():
 def show_mode():
     """Show mode (#141): a locked full-screen page for running a cue stack.
     Its own page, so no editing control from index.html is reachable."""
-    return render_template("show.html", show_settings=_show_settings())
+    return _page_response(render_template("show.html", show_settings=_show_settings()))
 
 
 # Show mode's options, set on the Settings tab (never from Show mode itself).
@@ -11636,27 +11654,33 @@ def _stop_cue_list(cl_id: int) -> bool:
 def list_cue_lists():
     """List every saved cue list with runtime status for any currently playing.
     ?colors=1 adds "colors": the main colour of each scene or palette cue, in
-    time order, for the swatch strips in the cue stack picker."""
+    time order, for the swatch strips in the cue stack picker. ?summary=1
+    leaves out each list's "cues" (cue_count stays), for pickers that only
+    show the lists: the cues are most of the reply."""
     data = _cue_lists_view()
-    out = [_serialize_cue_list(cl, include_runtime=True) for cl in data["cue_lists"]]
+    summary = bool(request.args.get("summary"))
+    out = [_serialize_cue_list(cl, include_runtime=True, include_cues=not summary)
+           for cl in data["cue_lists"]]
     if request.args.get("colors"):
         try:
             fixtures = get_workspace_fixtures()
         except Exception:       # noqa: BLE001
             fixtures = []
+        seen: dict = {}         # one look's colour, shared by every list that uses it
         for row, cl in zip(out, data["cue_lists"], strict=True):
-            row["colors"] = _cue_list_colors(cl, fixtures)
+            row["colors"] = _cue_list_colors(cl, fixtures, seen)
     return jsonify({"cue_lists": out})
 
 
 CUE_LIST_SWATCH_MAX = 24
 
 
-def _cue_list_colors(cl: dict, fixtures: list) -> list:
+def _cue_list_colors(cl: dict, fixtures: list, seen: dict | None = None) -> list:
     """The main colour of each scene or palette cue in a timeline, in time
     order (None for a dark one), for the swatch strips in the pickers. Each
-    look is read once however often the timeline uses it."""
-    seen: dict = {}
+    look is read once however often the timeline uses it; pass the same
+    *seen* for every list in a request to read it once for all of them."""
+    seen = {} if seen is None else seen
     out = []
     for cue in sorted(cl.get("cues") or [], key=lambda c: c.get("at_ms", 0)):
         params = cue.get("parameters") or {}
@@ -12387,6 +12411,10 @@ PREVIEW_UNSIMULATED = {
     "apply_template": "builds its scene when it fires, so there's nothing to show yet",
 }
 PREVIEW_VIBRATE_NOTE = "; on the rig each hit flashes and vibrates as it fades"
+# Frames simulated between pauses for the rest of the server: about 10 ms
+# of work on x86, a few times that on a Pi.
+PREVIEW_PAUSE_EVERY = 25
+PREVIEW_COLOUR_MEMO_MAX = 512             # colours kept per fixture, per request
 
 
 def _strobe_hz(dmx) -> float:
@@ -12806,10 +12834,11 @@ def _preview_run(body: dict, cues: list, cue_errors: list, default_end: float, s
     if stack_cues is not None:
         sim.set_stack(stack_cues)
     frames = []
+    fixture_colours = _preview_fixture_colors(fixtures, info)
     for _t, out in sim.run(cues, start_ms=start_ms, end_ms=end_ms, step_ms=step_ms):
-        if len(frames) % 50 == 49:
+        if len(frames) % PREVIEW_PAUSE_EVERY == PREVIEW_PAUSE_EVERY - 1:
             _cooperative_pause()   # up to 3000 frames: let cues, MIDI and SSE through
-        colours = _live_fixture_colors(fixtures, out, lambda f: info[str(f["id"])])
+        colours = fixture_colours(out)
         hz = [sim.flash.get(str(f["id"]), _strobe_hz(out.get(ch, 0)) if ch else 0.0)
               for f, ch in zip(fixtures, strobe_ch, strict=True)]
         frames.append(preview_sim.fixture_frame(colours, hz))
@@ -12836,6 +12865,57 @@ def _preview_run(body: dict, cues: list, cue_errors: list, default_end: float, s
                        "colors": _look_colors(r["pairs"], fixtures)}
                       for c, r in zip(stack, stack_cues, strict=True)]} if stack is not None else {}),
     })
+
+
+_INT_ONLY = frozenset({int})
+
+
+def _preview_fixture_colors(fixtures: list, info: dict):
+    """colours(values) -> what _live_fixture_colors(fixtures, values, ...)
+    returns, for the preview, which asks once per frame (up to 3000) with
+    the same fixtures. Each fixture's channels are worked out once, and its
+    colour is kept by its channel values, which repeat from frame to frame
+    (a held look, a fade on another fixture). *info* is each fixture's
+    _fixture_channels_info by str(id). The simulator keys values by int
+    channel; other keys are read as _live_fixture_colors reads them. The
+    dicts returned are shared between frames: read them, don't change them."""
+    plans = []
+    for fixture in fixtures:
+        base = int(fixture.get("universe", 0)) * 512 + int(fixture.get("address", 0))
+        chans = []
+        for ci in info[str(fixture["id"])]:
+            offset = int(ci.get("offset", 0))
+            chans.append((base + offset + 1, offset, ci.get("role")))
+        plans.append((fixture, chans, {}))
+
+    def colours(values: dict) -> list:
+        if _INT_ONLY.issuperset(map(type, values)):
+            get = values.get
+        else:                    # read as _live_fixture_colors does
+            lookup = {str(k): v for k, v in values.items()}
+            get = lambda ch, default: lookup.get(str(ch), default)    # noqa: E731
+        out = []
+        for fixture, chans, memo in plans:
+            key = []
+            for ch, _offset, _role in chans:
+                try:
+                    key.append(int(get(ch, 0)))
+                except (TypeError, ValueError):
+                    key.append(0)
+            key = tuple(key)
+            entry = memo.get(key)
+            if entry is None:
+                rgb = _fixture_values_to_rgb([{"offset": offset, "role": role, "value": value}
+                                              for (_ch, offset, role), value in zip(chans, key, strict=True)])
+                entry = {"id": fixture.get("id"), "name": fixture.get("name", ""),
+                         "rgb": list(rgb) if rgb else None, "level": max((0, *key))}
+                if len(memo) >= PREVIEW_COLOUR_MEMO_MAX:   # always changing (an effect): keep memory flat
+                    memo.clear()
+                memo[key] = entry
+            out.append(entry)
+        return out
+
+    return colours
 
 
 def _preview_stack_cue(cue: dict, resolve) -> dict:
@@ -18954,6 +19034,12 @@ def init_runtime() -> None:
 
     # Mark the workspace so the grand master dims every fixture evenly.
     _mark_even_master_at_startup()
+
+    # Ready the pages now rather than on the first visitor's request.
+    try:
+        _warm_pages()
+    except Exception as e:      # noqa: BLE001 - the first request does it instead
+        print(f"Warning: couldn't prepare the pages at startup: {e}")
 
     # A host that runs QLC+ itself starts it now (after the marks above), and
     # stops it on the way out.

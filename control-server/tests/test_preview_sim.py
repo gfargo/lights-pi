@@ -466,6 +466,108 @@ class TestCuts:
         assert data["cuts"] == [9000.0]
 
 
+# ── per-frame fixture colours: worked out once per channel values ────────
+
+# Every colour path of _fixture_values_to_rgb: RGB, dimmer + RGBA (with a
+# strobe), dimmer + warm/cool/amber, dimmer + RGBW, and an 8th fixture on a
+# second universe with str-keyed ids.
+BIG_RIG = [
+    {"id": i, "name": f"Fixture {i}", "manufacturer": "Test", "model": model, "mode": "",
+     "universe": universe, "address": address, "channels": channels}
+    for i, (model, channels, universe, address) in enumerate([
+        ("RGB", 3, 0, 0), ("SlimPAR Pro H", 7, 0, 3), ("SlimPAR Pro W", 9, 0, 10),
+        ("RGBW par", 8, 0, 19), ("RGB", 3, 0, 27), ("SlimPAR Pro H", 7, 0, 30),
+        ("SlimPAR Pro W", 9, 0, 37), ("RGBW par", 8, 1, 0)])
+]
+
+
+def _big_scene(scene_id, seed):
+    rows = []
+    for f in BIG_RIG:
+        vals = ",".join(f"{o},{(seed * 37 + f['id'] * 53 + o * 91) % 256}" for o in range(f["channels"]))
+        rows.append(f'<FixtureVal ID="{f["id"]}">{vals}</FixtureVal>')
+    return ET.fromstring(f'<Function ID="{scene_id}" Type="Scene" Name="Look {scene_id}">'
+                         f'<Speed FadeIn="0"/>{"".join(rows)}</Function>')
+
+
+class TestFixtureColours:
+    @pytest.fixture
+    def rig(self, client, monkeypatch):
+        scenes = {str(i): _big_scene(i, i + 1) for i in range(6)}
+        monkeypatch.setattr(app, "get_workspace_fixtures", lambda root=None: [dict(f) for f in BIG_RIG])
+        monkeypatch.setattr(app, "_find_scene_element", lambda ref: scenes.get(str(ref)))
+        monkeypatch.setattr(app, "_load_palettes", lambda: {"palettes": [
+            {"id": 1, "name": "Amber", "values": {"11": 255, "12": 200, "15": 180}},
+            {"id": 2, "name": "Blue", "values": {"1": 0, "2": 0, "3": 255, "28": 0, "29": 0, "30": 255}}]})
+        rainbow, _ = app.effects.normalize({"name": "Rainbow", "type": "rainbow",
+                                            "speed": {"mode": "bpm", "bpm": 120}})
+        wave, _ = app.effects.normalize({"name": "Wave", "type": "dimmer_wave",
+                                         "speed": {"mode": "bpm", "bpm": 90}})
+        monkeypatch.setattr(app, "_load_effects", lambda: {"effects": [{**rainbow, "id": 1}, {**wave, "id": 2}]})
+        return client
+
+    TIMELINE = [
+        {"at": 0, "scene": "0", "fade": 0},
+        {"at": 1000, "scene": "1", "fade": 2000},
+        {"at": 3500, "action": "apply_palette", "parameters": {"palette": "Amber", "fade_ms": 500}},
+        {"at": 4000, "action": "start_effect", "parameters": {"effect": "Rainbow"}},
+        {"at": 6000, "action": "adjust_color", "parameters": {"color": "blue", "intensity": "80%"}},
+        {"at": 6500, "action": "stop_effect", "parameters": {"effect": "Rainbow"}},
+        {"at": 7000, "scene": "2", "fade": 1500},
+        {"at": 8000, "action": "strobe", "parameters": {"rate": 8}},
+        {"at": 9000, "action": "strobe", "parameters": {"rate": "off"}},
+        {"at": 9500, "action": "start_effect", "parameters": {"effect": "Wave"}},
+        {"at": 11000, "action": "color_temperature", "parameters": {"kelvin": 3200}},
+        {"at": 12000, "action": "apply_palette", "parameters": {"palette": "Blue"}},
+        {"at": 13000, "action": "stop_effect", "parameters": {"effect": "all"}},
+        {"at": 13500, "scene": "3", "fade": 0},
+        {"at": 14000, "action": "fade", "parameters": {"target": 0, "duration": 2}},
+        {"at": 17000, "scene": "4", "fade": 1000},
+        {"at": 19000, "action": "blackout"},
+    ]
+
+    def test_whole_reply_matches_the_per_frame_path(self, rig, monkeypatch):
+        body = {"cues": self.TIMELINE, "end_ms": 21000, "step_ms": 50, "bpm": 120}
+        code, new = post(rig, body)
+        assert code == 200 and new["success"]
+        # Non-trivial: fades, effects and holds give many different frames,
+        # and many frames repeat one before them.
+        frames = new["frames"]
+        assert len(frames) == 421
+        assert 150 < sum(f is not None for f in frames) < 421
+        assert {px[0] for f in frames if f for px in f} > {0, 255}
+        assert not any(n for e in new["events"] for n in e.get("notes", []))
+
+        # The same request through _live_fixture_colors, once per frame, as before.
+        monkeypatch.setattr(app, "_preview_fixture_colors", lambda fixtures, info: lambda values:
+                            app._live_fixture_colors(fixtures, values, lambda f: info[str(f["id"])]))
+        code, old = post(rig, body)
+        assert code == 200
+        assert new == old
+
+    def test_colours_are_kept_by_channel_values(self, rig, monkeypatch):
+        calls = []
+        real = app._fixture_values_to_rgb
+        monkeypatch.setattr(app, "_fixture_values_to_rgb", lambda ch: calls.append(1) or real(ch))
+        _, data = post(rig, {"cues": [{"at": 0, "scene": "0"}], "end_ms": 5000, "step_ms": 50})
+        assert len(data["frames"]) == 101
+        assert len(calls) == len(BIG_RIG)          # once per fixture, not once per frame (808)
+
+    def test_matches_live_colours_for_any_values(self, monkeypatch):
+        monkeypatch.setattr(app.fixture_definitions, "get_mode", lambda *a: None)
+        info = {str(f["id"]): app._fixture_channels_info(f) for f in BIG_RIG}
+        colours = app._preview_fixture_colors(BIG_RIG, info)
+        live = lambda values: app._live_fixture_colors(BIG_RIG, values, lambda f: info[str(f["id"])])  # noqa: E731
+        cases = [
+            {},
+            {1: 255, 2: 10.7, 4: 200, 5: 0, 11: 128, 12: 255, 13: 3, 513: 200, 514: 255},
+            {"1": 255, "4": "200", "11": None, "12": "x", 513: 90, "514": 255},   # str keys, as the API sends
+            {1: 255, "1": 10, 4: -5},                                           # both forms of one channel
+        ]
+        for values in cases * 2:                    # twice: the second pass comes from the memo
+            assert colours(values) == live(values)
+
+
 # ── vendored three.js: gzipped once, cached ──────────────────────────────
 
 class TestVendorStatic:

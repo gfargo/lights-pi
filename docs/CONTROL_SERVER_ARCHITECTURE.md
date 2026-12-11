@@ -48,7 +48,9 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:$CONTROL_PORT -c gunicorn.conf.py app:app
   a second WS connection and duplicate every background thread
   (boot-restore, audio subscription).
 - Startup side effects (starting the QLC+ loop, boot-restoring state,
-  subscribing to audio) live in `init_runtime()` in `app.py`, called once
+  subscribing to audio, compiling the page templates and compressing the
+  control page so the first visitor doesn't stall the worker) live in
+  `init_runtime()` in `app.py`, called once
   from gunicorn's `post_worker_init` hook in `control-server/gunicorn.conf.py`
   — i.e. after eventlet's monkey-patching has happened inside the forked
   worker. `preload_app` is `False` so each worker imports (and patches)
@@ -489,7 +491,7 @@ Extension routes under `/api/ext/` read their own bodies.
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/` | Live control UI |
+| GET | `/` | Live control UI. Rendered per request; the gzipped copy is kept per version (ETag, `no-cache`, 304 when unchanged) and made at startup |
 | POST | `/api/command` | AI natural-language command (interprets, then dispatches) |
 | POST | `/api/action` | Structured action dispatch — skips the AI interpreter (used by the MCP server) |
 | GET | `/api/status` | Multi-service health JSON |
@@ -555,7 +557,7 @@ Extension routes under `/api/ext/` read their own bodies.
 | DELETE | `/api/chases/<id>` | Remove a chase from the workspace (a running one is stopped first) |
 | POST | `/api/chases/<id>/start` | Start chase playback (QLC+API setFunctionStatus 1) |
 | POST | `/api/chases/<id>/stop` | Stop chase playback (QLC+API setFunctionStatus 0) |
-| GET | `/api/cue_lists` | List saved cue lists + runtime status |
+| GET | `/api/cue_lists` | List saved cue lists + runtime status. `?colors=1` adds each list's swatch colours; `?summary=1` leaves out each list's `cues` (`cue_count` stays), for pickers that only show the lists |
 | GET | `/api/cue_lists/active` | Currently-playing cue lists, with elapsed time |
 | GET | `/api/cue_lists/<id>` | Describe a cue list (full cue array, timing, runtime, song, rehearsal marks) with a `version` that changes whenever the stored list does. `?known_version=<version>` leaves out `cues` (and sets `cues_unchanged`) while it still matches: Show mode polls a running list that way twice a second and gets the cues only after an edit |
 | POST | `/api/cue_lists` | Create a new cue list |
@@ -583,7 +585,7 @@ Extension routes under `/api/ext/` read their own bodies.
 | DELETE | `/api/cue_lists/<id>/marks/resolved` | Delete every resolved note on the list. Notes live in `~/.qlcplus/rehearsal_marks.json` (`rehearsal_marks.py`), apart from the cues: they never change a cue, saving the cues never drops them, deleting the list does |
 | GET | `/api/cue_stacks` | Cue stacks (#140) and the active stack's state |
 | GET | `/api/cue_stacks/active` | Active stack: current and next cue, running fade, follow, blackout flag |
-| GET | `/show` | Show mode (#141): locked full-screen page for running a cue stack (`templates/show.html`) |
+| GET | `/show` | Show mode (#141): locked full-screen page for running a cue stack (`templates/show.html`). Served like `/`: gzipped copy kept per version, with an ETag |
 | POST | `/api/cue_stacks` | Create a cue stack (`name`, `description`, `cues`) |
 | GET/PATCH/DELETE | `/api/cue_stacks/<id>` | Describe / rename or replace cues / delete a cue stack |
 | POST | `/api/cue_stacks/<id>/record` | Add (or replace by number) a cue holding the current output |
