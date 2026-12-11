@@ -342,6 +342,10 @@ Long-form guides also live on the [wiki](https://github.com/gfargo/lights-pi/wik
 The [releases page](https://github.com/gfargo/lights-pi/releases) has every
 release with full notes.
 
+**v2.47.0: Section info.** Select a stretch of a timeline's song and press
+Get info for its tempo, beats and downbeats, loudness, mix and key, worked out
+in the browser. One click puts a cue on every beat or bar of it.
+
 **v2.46.0: Cues move with the song.** Change a timeline's "Song starts at"
 and the editor offers to move every cue by the same amount, so the cues stay
 in time with the music. ⌘/Ctrl Z puts them back.
