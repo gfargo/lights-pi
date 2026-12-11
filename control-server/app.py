@@ -9658,6 +9658,17 @@ def _tap_runner_blackout_commands(scene_ids: list) -> list:
     return [f"CH|{ch}|0" for ch in channels]
 
 
+def _tap_next_step(due: float, step_s: float, now: float) -> tuple:
+    """When the next chase step is due and how long to sleep until then.
+    Pure. *due* is when the step just sent was due. A runner that has fallen
+    a whole step behind (a send that stalled) starts a new grid from *now*
+    instead of firing a burst to catch up."""
+    due += max(0.01, step_s)
+    if due < now:
+        due = now
+    return due, due - now
+
+
 def _start_tap_runner(chase_id: str, scene_ids: list, initial_step_ms: float) -> bool:
     """Start a server-side asyncio loop that steps a tap-source chase through scenes.
 
@@ -9691,6 +9702,8 @@ def _start_tap_runner(chase_id: str, scene_ids: list, initial_step_ms: float) ->
     async def _loop() -> None:
         idx = 0
         failed = False
+        loop = asyncio.get_running_loop()
+        due = loop.time()
         while state["running"]:
             commands = steps[idx % n]
             try:
@@ -9701,7 +9714,11 @@ def _start_tap_runner(chase_id: str, scene_ids: list, initial_step_ms: float) ->
                 if not failed:  # once per run of failures; the loop thread can't log
                     print(f"[tap-runner {chase_id}] send failed: {type(exc).__name__}: {exc}")
                 failed = True
-            await asyncio.sleep(max(0.01, state["step_ms"] / 1000.0))
+            # Steps land on a fixed grid from the first one: sleeping a whole
+            # step after each send would add the send time to every step and
+            # the chase would drift behind the tapped tempo.
+            due, pause = _tap_next_step(due, state["step_ms"] / 1000.0, loop.time())
+            await asyncio.sleep(pause)
             idx = (idx + 1) % n
 
     state["task"] = _qlc_submit(_loop())
@@ -17607,6 +17624,18 @@ def _no_ai_error(chain: list, builtin_message: str) -> str:
 # /api/chat endpoint
 # ----------------------------------------------------------------------------
 
+def _chat_turns_to_store(incoming: list, result: dict, existing_count: int) -> list:
+    """The messages of this turn that aren't in the conversation yet. Pure.
+
+    A turn that failed keeps what the user sent and nothing of the half
+    answer: the browser shows the error, drops that half, and sends the same
+    message again on retry. The stored history then matches what it sends,
+    so the retry's answer is saved whole (stored half-turns pushed the count
+    past it, and the answer was cut off or lost)."""
+    messages = incoming if result.get("stop_reason") == "error" else result.get("messages", [])
+    return list(messages[existing_count:])
+
+
 @app.route("/api/chat", methods=["POST"])
 def handle_chat():
     """Stateless agentic chat — client sends full message history, server
@@ -17664,7 +17693,7 @@ def handle_chat():
     served_model = result.get("served_model") or (_provider_config(served_by)[0] if served_by else AI_MODEL)
 
     # Persist the new turns (everything that wasn't already in the DB).
-    new_turns = result.get("messages", [])[existing_count:]
+    new_turns = _chat_turns_to_store(incoming_messages, result, existing_count)
     if new_turns:
         chat_store.append_messages(CHAT_DB_PATH, conv_id, new_turns)
 
