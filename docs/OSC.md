@@ -43,7 +43,7 @@ network.
 | `/scene/<id or name>` | none, or 1 | Activates the scene |
 | `/chase/<id or name>` | none or 1 starts, 0 stops | Starts or stops the chase |
 | `/master` | 0.0–1.0 (or 0–255) | Sets every fixture's brightness |
-| `/fixture/<id>/<channel>` | 0.0–1.0 (or 0–255) | Sets one channel; channels count from 0 |
+| `/fixture/<id>/<channel>` | 0.0–1.0 (or 0–255) | Sets one channel; channels count from 0. A channel past the fixture's last is ignored (and logged once), never written to the next fixture |
 | `/blackout` | none, or 1 | Blackout |
 | `/cue/go`, `/cue/stop` | optional cue-list name | Start the cue list from the top, or stop it. Without a name, works when there is one cue list |
 | `/cue/pause`, `/cue/resume` | optional cue-list name | Pause or resume; the look and the time hold while paused. Without a name: every cue list that's playing |
