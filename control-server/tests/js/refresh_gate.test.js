@@ -21,6 +21,21 @@ test('due: a time in the future (the clock went back) loads again', () => {
     assert.equal(RG.due({ k: '5' }, 'k', 9_000), true);
 });
 
+test('readRelease: the kept tag and its repo within the hour', () => {
+    const raw = RG.packRelease('gfargo/lights-pi', 'v2.30.0', 1_000_000);
+    const kept = { repo: 'gfargo/lights-pi', tag: 'v2.30.0' };
+    assert.deepEqual(RG.readRelease(raw, 1_000_000 + 59 * 60_000), kept);
+    assert.equal(RG.readRelease(raw, 1_000_000 + 60 * 60_000), null);
+    assert.equal(RG.readRelease(raw, 999_000), null);                         // kept "later" than now
+});
+
+test('readRelease: anything unreadable is nothing kept', () => {
+    for (const raw of [null, '', 'not json', '[]', 'null', '{"repo":"r","at":1}', '{"repo":"r","tag":"","at":1}',
+                       '{"repo":"","tag":"v1","at":1}', '{"repo":"r","tag":"v1"}', '{"repo":"r","tag":5,"at":1}']) {
+        assert.equal(RG.readRelease(raw, 2), null, raw);
+    }
+});
+
 test('every RefreshGate function index.html calls exists', () => {
     const fs = require('node:fs');
     const src = fs.readFileSync(path.join(__dirname, '..', '..', 'templates', 'index.html'), 'utf8');

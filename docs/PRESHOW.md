@@ -106,7 +106,9 @@ Three more tiles open a deeper test (SD card, Clock and Snapshot share one):
 - **Version** shows what `scripts/deploy.sh` last put on the Pi (it writes
   `control-server/.deployed.json`: `git describe`, commit, branch, time),
   and the browser compares it with the latest GitHub release. The Pi never
-  goes to the internet for this. Set `RELEASES_REPO` in `.env` for a fork,
+  goes to the internet for this. The browser keeps GitHub's answer for an
+  hour in that tab (GitHub allows 60 lookups an hour per address); the
+  panel's **Check** asks again. Set `RELEASES_REPO` in `.env` for a fork,
   or to empty to skip the lookup. Uncommitted changes or a branch other
   than main show as a warning.
 - **This device** runs only in the browser: whether it can keep the screen

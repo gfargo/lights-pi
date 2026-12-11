@@ -3881,7 +3881,7 @@
                     <div class="pre-detail" id="preDetail-version">
                         <div class="pre-detail-head">
                             <div class="field-hint">What scripts/deploy.sh last put on the Pi, compared with the latest release on GitHub (this browser asks GitHub; the Pi doesn't need the internet).</div>
-                            <button class="btn-secondary btn-tiny" onclick="loadVersion()">Check</button>
+                            <button class="btn-secondary btn-tiny" onclick="loadVersion(true)">Check</button>
                         </div>
                         <div id="versionResult" class="result-bar"></div>
                     </div>
@@ -16228,24 +16228,46 @@
             }
         }
 
-        async function loadVersion() {
+        // The latest release GitHub reported, kept for an hour in this tab
+        // (RefreshGate.readRelease): GitHub allows 60 lookups an hour per address.
+        const RELEASE_KEY = 'lights.latestRelease';
+        function keptRelease() {
+            try { return window.RefreshGate ? RefreshGate.readRelease(sessionStorage.getItem(RELEASE_KEY), Date.now()) : null; }
+            catch { return null; }
+        }
+        function keepRelease(repo, tag) {
+            try { if (window.RefreshGate) sessionStorage.setItem(RELEASE_KEY, RefreshGate.packRelease(repo, tag, Date.now())); }
+            catch { /* private mode: ask GitHub next time */ }
+        }
+
+        // force (the Check button): ask GitHub even when a recent answer is kept.
+        async function loadVersion(force) {
             const el = document.getElementById('versionResult');
             stBar(el, 'skip', 'Checking…');
             let latest = '', note = '';
             try {
-                const info = await (await fetch('/api/diagnostics/version')).json();
-                if (info.releases_repo) {
-                    const ctrl = new AbortController();
-                    const timer = setTimeout(() => ctrl.abort(), 5000);
-                    try {
-                        const r = await fetch(`https://api.github.com/repos/${info.releases_repo}/releases/latest`,
-                            { signal: ctrl.signal, headers: { Accept: 'application/vnd.github+json' } });
-                        if (r.ok) latest = (await r.json()).tag_name || '';
-                        else note = ' (couldn’t read the latest release from GitHub)';
-                    } catch { note = ' (GitHub isn’t reachable from this device)'; }
-                    finally { clearTimeout(timer); }
+                const kept = force ? null : keptRelease();
+                let d = null, info = null;
+                if (kept) {
+                    info = await (await fetch('/api/diagnostics/version?latest=' + encodeURIComponent(kept.tag))).json();
+                    if (info.releases_repo === kept.repo) d = info;
                 }
-                const d = latest ? await (await fetch('/api/diagnostics/version?latest=' + encodeURIComponent(latest))).json() : info;
+                if (!d) {
+                    if (!info) info = await (await fetch('/api/diagnostics/version')).json();
+                    if (info.releases_repo) {
+                        const ctrl = new AbortController();
+                        const timer = setTimeout(() => ctrl.abort(), 5000);
+                        try {
+                            const r = await fetch(`https://api.github.com/repos/${info.releases_repo}/releases/latest`,
+                                { signal: ctrl.signal, headers: { Accept: 'application/vnd.github+json' } });
+                            if (r.ok) latest = (await r.json()).tag_name || '';
+                            else note = ' (couldn’t read the latest release from GitHub)';
+                        } catch { note = ' (GitHub isn’t reachable from this device)'; }
+                        finally { clearTimeout(timer); }
+                        if (latest) keepRelease(info.releases_repo, latest);
+                    }
+                    d = latest ? await (await fetch('/api/diagnostics/version?latest=' + encodeURIComponent(latest))).json() : info;
+                }
                 let text = d.detail;
                 if (d.deployed && d.deployed.deployed_at) {
                     text += ' · deployed ' + new Date(d.deployed.deployed_at * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
