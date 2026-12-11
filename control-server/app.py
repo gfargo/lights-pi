@@ -5080,40 +5080,21 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
         fade_ms = _parse_time_ms(fade) if fade not in (None, "") else None
         return apply_existing_scene_live(scene, fade_ms)
 
-    elif action == "start_chase":
-        # Dispatch through the same helper the /api/chases/<id>/start endpoint uses.
-        # Lets cue lists + batch_action fire chases composably.
+    elif action in ("start_chase", "stop_chase"):
+        # The same helpers as /api/chases/<id>/start and /stop, so cue lists,
+        # batch and the AI start tap chases on the tap clock, stop them, and
+        # end a blackout like the Chases tab does.
         chase_ref = params.get("chase") or params.get("name") or params.get("id")
         if chase_ref is None:
             return {"success": False, "output": "", "error": "Missing 'chase' parameter"}
-        chase = _find_function_element(chase_ref, function_type="Chaser")
-        if chase is None:
-            return {"success": False, "output": "", "error": f"Chase not found: {chase_ref}"}
-        fid = chase.get("ID")
-        if not (fid and fid.isdigit()):
-            return {"success": False, "output": "", "error": f"Chase has no numeric ID: {chase.get('Name')}"}
-        ok, raw = set_function_status(int(fid), running=True)
+        start = action == "start_chase"
+        result, _status = (_start_chase_by_ref if start else _stop_chase_by_ref)(chase_ref)
+        ok = bool(result.get("success"))
+        name = (result.get("chase") or {}).get("name")
         return {
             "success": ok,
-            "output": f"Started chase '{chase.get('Name')}'" if ok else "",
-            "error": "" if ok else raw,
-        }
-
-    elif action == "stop_chase":
-        chase_ref = params.get("chase") or params.get("name") or params.get("id")
-        if chase_ref is None:
-            return {"success": False, "output": "", "error": "Missing 'chase' parameter"}
-        chase = _find_function_element(chase_ref, function_type="Chaser")
-        if chase is None:
-            return {"success": False, "output": "", "error": f"Chase not found: {chase_ref}"}
-        fid = chase.get("ID")
-        if not (fid and fid.isdigit()):
-            return {"success": False, "output": "", "error": f"Chase has no numeric ID: {chase.get('Name')}"}
-        ok, raw = set_function_status(int(fid), running=False)
-        return {
-            "success": ok,
-            "output": f"Stopped chase '{chase.get('Name')}'" if ok else "",
-            "error": "" if ok else raw,
+            "output": f"{'Started' if start else 'Stopped'} chase '{name}'" if ok else "",
+            "error": "" if ok else result.get("error") or "Chase didn't respond",
         }
 
     elif action == "apply_palette":
@@ -10523,7 +10504,15 @@ def create_chase():
 
 @app.route("/api/chases/<chase_id>", methods=["DELETE"])
 def delete_chase(chase_id):
-    """Remove a chase from the workspace."""
+    """Remove a chase from the workspace. A running one is stopped first:
+    once it's gone from the workspace nothing can find it to stop it."""
+    chase = _find_function_element(chase_id, function_type="Chaser")
+    fid = chase.get("ID") if chase is not None else None
+    if fid and fid.isdigit() and (fid in _tap_runners or int(fid) in _qlc_started_chases):
+        result, _status = _stop_chase_by_ref(fid)
+        if not result.get("success"):
+            return jsonify({"success": False, "error": "The chase is running and didn't stop, so it wasn't deleted: "
+                            + (result.get("error") or "QLC+ didn't answer")}), 502
     try:
         with _WORKSPACE_LOCK:
             tree = ET.parse(WORKSPACE_PATH)
@@ -17018,36 +17007,17 @@ def _midi_resolve_channel(fixture_id, channel_offset):
 
 
 def _midi_start_chase(chase_id) -> bool:
-    """Start chase playback for MIDI dispatch — same primitives as the
-    /api/chases/<id>/start route, without the Flask request/response wrapping
-    (the dispatch runs on the listener thread, outside a request context)."""
-    chase = _find_function_element(chase_id, function_type="Chaser")
-    if chase is None:
-        return False
-    fid = chase.get("ID")
-    if not (fid and fid.isdigit()):
-        return False
-    if chase.get("TempoSource", "fixed") == "tap":
-        scene_ids = _chase_step_scene_ids(chase)
-        speed = next(iter(_find_children(chase, "Speed")), None)
-        initial_step_ms = float(speed.get("Duration", "500")) if speed is not None else 500.0
-        _start_tap_runner(fid, scene_ids, initial_step_ms)
-        return True
-    ok, _raw = set_function_status(int(fid), running=True)
-    return ok
+    """Start chase playback for MIDI dispatch: the /api/chases/<id>/start
+    helper, without the Flask request/response wrapping (the dispatch runs on
+    the hub, outside a request context)."""
+    result, _status = _start_chase_by_ref(chase_id)
+    return bool(result.get("success"))
 
 
 def _midi_stop_chase(chase_id) -> bool:
-    """Stop chase playback for MIDI dispatch — mirrors /api/chases/<id>/stop."""
-    chase = _find_function_element(chase_id, function_type="Chaser")
-    if chase is None:
-        return False
-    fid = chase.get("ID")
-    if not (fid and fid.isdigit()):
-        return False
-    tap_was_running = _stop_tap_runner(fid)
-    ok, _raw = set_function_status(int(fid), running=False)
-    return ok or tap_was_running
+    """Stop chase playback for MIDI dispatch: the /api/chases/<id>/stop helper."""
+    result, _status = _stop_chase_by_ref(chase_id)
+    return bool(result.get("success"))
 
 
 def _midi_stack_go(stack_id) -> None:

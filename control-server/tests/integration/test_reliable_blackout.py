@@ -4,6 +4,9 @@
   BLACKOUT flag alone.
 - A full blackout stops the chases the server started inside QLC+; a group
   blackout doesn't.
+- Cue lists, batch, the AI and MIDI start and stop chases through the same
+  helpers as the Chases tab (tap tempo, blackout flag, chase_started).
+- Deleting a running chase stops it first.
 
 QLC+'s setFunctionStatus is replaced by a recorder; tap runners are captured,
 not run."""
@@ -153,3 +156,86 @@ def test_a_chase_that_wont_stop_fails_the_blackout(rig):
     assert body["success"] is False and str(fid) in body["error"]
     assert rig.app._stack_rt["blackout"] is False
     assert rig.app._qlc_started_chases == {fid}       # the next blackout tries again
+
+
+# ── Cue lists, batch, AI and MIDI go through the chase helpers ──
+
+def test_a_start_chase_cue_ends_the_blackout_and_says_so(rig):
+    fid = _chase(rig, "Spin")
+    rig.app._stack_rt["blackout"] = True
+    result = rig.app.execute_lighting_action({"action": "start_chase", "parameters": {"chase": "Spin"}})
+    assert result == {"success": True, "output": "Started chase 'Spin'", "error": ""}
+    assert rig.app._stack_rt["blackout"] is False
+    assert ("chase_started", {"chase_id": fid, "chase_name": "Spin"}) in rig.events
+
+
+def test_a_start_chase_cue_runs_a_tap_chase_on_the_tap_clock(rig):
+    fid = _chase(rig, "Tapped", tempo_source="tap")
+    result = rig.app.execute_lighting_action({"action": "start_chase", "parameters": {"chase": fid}})
+    assert result["success"] is True
+    assert str(fid) in rig.app._tap_runners
+    assert rig.status_calls == []                     # not handed to QLC+'s own timing
+
+
+def test_a_stop_chase_cue_stops_a_tap_chase(rig):
+    fid = _chase(rig, "Tapped", tempo_source="tap")
+    _ok(rig.client.post(f"/api/chases/{fid}/start"))
+    assert str(fid) in rig.app._tap_runners
+    result = rig.app.execute_lighting_action({"action": "stop_chase", "parameters": {"chase": "Tapped"}})
+    assert result["success"] is True and result["output"] == "Stopped chase 'Tapped'"
+    assert str(fid) not in rig.app._tap_runners
+
+
+def test_batch_start_chase_is_tracked_for_the_blackout(rig):
+    fid = _chase(rig, "Spin")
+    _ok(rig.client.post("/api/batch", json={"actions": [{"action": "start_chase", "parameters": {"chase": "Spin"}}]}))
+    assert rig.app._qlc_started_chases == {fid}
+
+
+def test_an_unknown_chase_cue_still_says_not_found(rig):
+    result = rig.app.execute_lighting_action({"action": "stop_chase", "parameters": {"chase": "Nope"}})
+    assert result == {"success": False, "output": "", "error": "Chase not found: Nope"}
+
+
+def test_midi_chase_toggle_uses_the_chase_helpers(rig):
+    fid = _chase(rig, "Tapped", tempo_source="tap")
+    rig.app._stack_rt["blackout"] = True
+    assert rig.app._midi_start_chase(str(fid)) is True
+    assert str(fid) in rig.app._tap_runners
+    assert ("chase_started", {"chase_id": fid, "chase_name": "Tapped"}) in rig.events
+    assert rig.app._midi_stop_chase(str(fid)) is True
+    assert str(fid) not in rig.app._tap_runners
+    assert ("chase_stopped", {"chase_id": fid, "chase_name": "Tapped"}) in rig.events
+
+
+# ── Deleting a running chase stops it first ──
+
+def test_deleting_a_running_qlc_chase_stops_it(rig):
+    fid = _chase(rig, "Spin")
+    _ok(rig.client.post(f"/api/chases/{fid}/start"))
+    _ok(rig.client.delete(f"/api/chases/{fid}"))
+    assert rig.status_calls[-1] == (fid, False)
+    assert rig.app._qlc_started_chases == set()
+    assert rig.app._find_function_element(str(fid), function_type="Chaser") is None
+
+
+def test_deleting_a_running_tap_chase_stops_its_runner(rig):
+    fid = _chase(rig, "Tapped", tempo_source="tap")
+    _ok(rig.client.post(f"/api/chases/{fid}/start"))
+    _ok(rig.client.delete("/api/chases/Tapped"))
+    assert str(fid) not in rig.app._tap_runners
+
+
+def test_a_running_chase_that_wont_stop_is_not_deleted(rig):
+    fid = _chase(rig, "Spin")
+    _ok(rig.client.post(f"/api/chases/{fid}/start"))
+    rig.status_ok["value"] = False
+    body = _ok(rig.client.delete(f"/api/chases/{fid}"), 502)
+    assert "didn't stop" in body["error"]
+    assert rig.app._find_function_element(str(fid), function_type="Chaser") is not None
+
+
+def test_deleting_an_idle_chase_sends_nothing_to_qlc(rig):
+    fid = _chase(rig, "Spin")
+    _ok(rig.client.delete(f"/api/chases/{fid}"))
+    assert rig.status_calls == []

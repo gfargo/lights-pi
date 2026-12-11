@@ -516,7 +516,7 @@ Token usage is logged at debug level (`ai_usage`).
 | GET | `/api/chases` | List chases in the workspace |
 | GET | `/api/chases/<id>` | Describe a chase (full step list, scene names, timing) |
 | POST | `/api/chases` | Create a new chase from name + ordered step list |
-| DELETE | `/api/chases/<id>` | Remove a chase from the workspace |
+| DELETE | `/api/chases/<id>` | Remove a chase from the workspace (a running one is stopped first) |
 | POST | `/api/chases/<id>/start` | Start chase playback (QLC+API setFunctionStatus 1) |
 | POST | `/api/chases/<id>/stop` | Stop chase playback (QLC+API setFunctionStatus 0) |
 | GET | `/api/cue_lists` | List saved cue lists + runtime status |
