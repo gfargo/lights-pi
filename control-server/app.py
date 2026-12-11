@@ -699,7 +699,9 @@ def _should_gzip(status: int, mimetype: str | None, content_encoding: str | None
 # this version gets a 304. The ETag is a hash of the rendered page, so any
 # change (a deploy, the brand settings) makes a new one; "no-cache" has the
 # browser ask each time, which also means a deploy shows up without a hard
-# refresh.
+# refresh. Pages are still rendered for every request (brand, Show mode's
+# settings), so only the compressed copy of the same bytes is ever reused;
+# _warm_pages makes the control page's at startup.
 _page_gz_cache: dict = {}
 
 
@@ -720,13 +722,29 @@ def _page_response(html: str):
         body = _page_gz_cache.get(etag)
         if body is None:
             body = gzip.compress(raw, compresslevel=6)
-            if len(_page_gz_cache) > 4:          # older versions of the page
+            if len(_page_gz_cache) > 8:          # older versions of the pages
                 _page_gz_cache.clear()
             _page_gz_cache[etag] = body
         headers["Content-Encoding"] = "gzip"
     response = app.response_class(body, mimetype="text/html")
     response.headers.update(headers)
     return response
+
+
+PAGE_TEMPLATES = ("index.html", "show.html", "login.html")
+
+
+def _warm_pages() -> None:
+    """Compile the page templates and compress the control page once, at
+    startup, before the worker takes requests. Compiling index.html takes
+    Jinja ~150 ms on x86 (several times that on a Pi) and gzipping it tens
+    more; done by the first visitor after a restart, that stalled every
+    other client. The page doesn't depend on the request, so the copy made
+    here is the one the first visitor gets."""
+    for name in PAGE_TEMPLATES:
+        app.jinja_env.get_template(name)
+    with app.test_request_context("/", headers={"Accept-Encoding": "gzip"}):
+        _page_response(render_template("index.html"))
 
 
 # Vendored libraries (three.js for the virtual rig, ~2 MB) are sent from disk,
@@ -5240,7 +5258,7 @@ def index():
 def show_mode():
     """Show mode (#141): a locked full-screen page for running a cue stack.
     Its own page, so no editing control from index.html is reachable."""
-    return render_template("show.html", show_settings=_show_settings())
+    return _page_response(render_template("show.html", show_settings=_show_settings()))
 
 
 # Show mode's options, set on the Settings tab (never from Show mode itself).
@@ -18785,6 +18803,12 @@ def init_runtime() -> None:
 
     # Mark the workspace so the grand master dims every fixture evenly.
     _mark_even_master_at_startup()
+
+    # Ready the pages now rather than on the first visitor's request.
+    try:
+        _warm_pages()
+    except Exception as e:      # noqa: BLE001 - the first request does it instead
+        print(f"Warning: couldn't prepare the pages at startup: {e}")
 
     # A host that runs QLC+ itself starts it now (after the marks above), and
     # stops it on the way out.

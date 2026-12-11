@@ -4142,7 +4142,7 @@
             </div>
         </div>
 
-        <footer>{{ request.host or "lights.local" }}</footer>
+        <footer id="pageHost">lights.local</footer>
     </div>
 
     <!-- Fixture profile editor -->
@@ -17123,6 +17123,10 @@
            loads showed "Checking services…" forever and empty scene grids.
            ══════════════════════════════════════════════════════════════ */
         (function boot() {
+            // The address this page was opened at. Set here, not by the
+            // server, so the page is the same whichever name reached it and
+            // its compressed copy is made once (_page_response).
+            document.getElementById('pageHost').textContent = location.host || 'lights.local';
             // Health widget: initial check + 15s poll for service status.
             // Not from a hidden tab (a phone in a pocket, a forgotten laptop):
             // each one would cost the Pi two requests every 15 s for nothing.
