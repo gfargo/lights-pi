@@ -1,0 +1,53 @@
+Description: Universe threads: blocking semaphore wait instead of a timed one
+ Universe::run() waited for the MasterTimer tick with
+ QSemaphore::tryAcquire(1, 2 * tick ms). On Debian trixie armhf (64-bit
+ time_t) Qt 5.15 passes a 64-bit struct timespec to the 32-bit futex
+ syscall, so the kernel sees a zero timeout and each wait returns at once;
+ Qt retries until the deadline. Every idle universe thread spun at ~18%
+ CPU on a Pi 3 (~15,700 futex calls/s). A timeout only looped back to the
+ wait, so nothing used it as a heartbeat: wait without a timeout, and have
+ the destructor release the semaphore so a stopping thread wakes even
+ when the MasterTimer has stopped ticking.
+Author: lights-pi
+Forwarded: no
+---
+diff --git a/engine/src/universe.cpp b/engine/src/universe.cpp
+index 25fdcbc..7ca6bc2 100644
+--- a/engine/src/universe.cpp
++++ b/engine/src/universe.cpp
+@@ -85,6 +85,9 @@ Universe::~Universe()
+             usleep(10000);
+ 
+         m_running = false;
++        // run() blocks in acquire() until a tick arrives: wake it so it
++        // sees m_running == false even if the MasterTimer has stopped.
++        m_semaphore.release(1);
+         wait(1000);
+     }
+ 
+@@ -351,17 +354,19 @@ void Universe::processFaders()
+ void Universe::run()
+ {
+     m_running = true;
+-    int timeout = int(MasterTimer::tick()) * 2;
+ 
+     qDebug() << "Universe thread started" << id();
+ 
+     while (m_running)
+     {
+-        if (m_semaphore.tryAcquire(1, timeout) == false)
+-        {
+-            //qWarning() << "Semaphore not acquired on universe" << id();
+-            continue;
+-        }
++        // Untimed wait: a timed QSemaphore::tryAcquire() busy-polls on
++        // 32-bit ARM with 64-bit time_t (Qt 5 passes a 64-bit timespec to
++        // the 32-bit futex syscall, so every wait times out at once).
++        // A timeout only looped back here anyway; the destructor
++        // releases the semaphore to wake a stopping thread.
++        m_semaphore.acquire(1);
++        if (m_running == false)
++            break;
+ #if 0
+         if (m_faders.count())
+             qDebug() << "<<<<<<<< UNIVERSE TICK - id" << id() << "faders:" << m_faders.count();
