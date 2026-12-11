@@ -11,6 +11,7 @@ import base64
 import collections
 import concurrent.futures
 import contextlib
+import copy
 import functools
 import gzip
 import hashlib
@@ -2663,6 +2664,53 @@ def _quarantine_corrupt(path) -> None:
         log.error("data_file_unreadable", path=str(path), moved_to=str(dest))
     except OSError as exc:
         log.error("data_file_unreadable", path=str(path), error=str(exc))
+    _store_view_drop(path)
+
+
+# Parsed JSON stores for READ-ONLY views: {path: (file identity, parsed store)}.
+# Show mode polls the cue stack and the open timeline every half second or so
+# and a large show's files take a few ms to parse each time; this keeps the
+# parsed store until the file changes, as _workspace_root does for the XML.
+# Callers of _store_view() share one object, so they must never change it:
+# anything that edits a store parses its own copy (_load_cue_lists() etc.).
+# None of these views is reachable from the QLC+ loop thread (only hub
+# greenlets and tpool workers use them), so a plain dict with whole-tuple
+# writes is enough: no lock.
+_store_view_cache: dict = {}
+
+
+def _store_identity(path) -> tuple:
+    st = os.stat(path)
+    return (str(path), st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+def _store_view(path, parse):
+    """parse() of the store at *path*, parsed once per version of the file
+    (inode, mtime and size: a save replaces the file, so it always shows).
+    A missing file isn't cached, so parse() decides what an absent store is."""
+    path = Path(path)
+    try:
+        key = _store_identity(path)
+    except OSError:
+        _store_view_cache.pop(str(path), None)
+        return parse()
+    hit = _store_view_cache.get(str(path))
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    data = parse()
+    # Keep it only if the file is still the one we stat'ed: parse() may have
+    # moved a corrupt file aside, or a save may have landed in between.
+    try:
+        if _store_identity(path) == key:
+            _store_view_cache[str(path)] = (key, data)
+    except OSError:
+        pass
+    return data
+
+
+def _store_view_drop(path) -> None:
+    """Forget the cached view of *path* (after a save, or a corrupt file moved aside)."""
+    _store_view_cache.pop(str(Path(path)), None)
 
 
 def _parse_last_look(text: str) -> dict[int, int]:
@@ -10711,6 +10759,14 @@ def _load_cue_lists() -> dict:
 def _save_cue_lists(data: dict) -> None:
     CUE_LISTS_FILE.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write_text(CUE_LISTS_FILE, json.dumps(data, indent=2))
+    _store_view_drop(CUE_LISTS_FILE)
+
+
+def _cue_lists_view() -> dict:
+    """The cue-list registry for READING only: shared between calls, parsed
+    once per version of the file (_store_view). Never change it; edits go
+    through _load_cue_lists() / _find_cue_list() and _save_cue_lists()."""
+    return _store_view(CUE_LISTS_FILE, _load_cue_lists)
 
 
 def _parse_time_ms(value) -> int | None:
@@ -11000,7 +11056,16 @@ def _find_cue_list(id_or_name) -> tuple[dict, dict] | tuple[None, None]:
 
     Accepts either an integer ID or a case-insensitive name match.
     """
-    data = _load_cue_lists()
+    return _match_cue_list(_load_cue_lists(), id_or_name)
+
+
+def _find_cue_list_ro(id_or_name) -> dict | None:
+    """The cue list by id or name for READING only (it is the shared
+    _cue_lists_view() copy: never change it), or None."""
+    return _match_cue_list(_cue_lists_view(), id_or_name)[1]
+
+
+def _match_cue_list(data: dict, id_or_name) -> tuple[dict, dict] | tuple[None, None]:
     needle = str(id_or_name).strip().lower()
     for cl in data["cue_lists"]:
         if str(cl["id"]) == str(id_or_name) or cl["name"].lower() == needle:
@@ -11367,7 +11432,7 @@ def list_cue_lists():
     """List every saved cue list with runtime status for any currently playing.
     ?colors=1 adds "colors": the main colour of each scene or palette cue, in
     time order, for the swatch strips in the cue stack picker."""
-    data = _load_cue_lists()
+    data = _cue_lists_view()
     out = [_serialize_cue_list(cl, include_runtime=True) for cl in data["cue_lists"]]
     if request.args.get("colors"):
         try:
@@ -11419,7 +11484,7 @@ def list_active_cue_lists():
         snapshot = dict(_active_cue_lists)
     if not snapshot:
         return jsonify({"active": []})
-    data = _load_cue_lists()
+    data = _cue_lists_view()
     by_id = {cl["id"]: cl for cl in data["cue_lists"]}
     active = []
     for cl_id, runtime in snapshot.items():
@@ -11447,7 +11512,7 @@ def list_active_cue_lists():
 def describe_cue_list(cl_id_or_name):
     """Return a single cue list's full definition plus runtime status and
     what the Pi holds of its song ("audio")."""
-    _, cl = _find_cue_list(cl_id_or_name)
+    cl = _find_cue_list_ro(cl_id_or_name)
     if cl is None:
         return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
     out = _serialize_cue_list(cl, include_runtime=True)
@@ -11714,40 +11779,43 @@ def delete_cue_list(cl_id_or_name):
 # Rehearsal markers: notes dropped at a time during a run (rehearsal_marks.py)
 # ----------------------------------------------------------------------------
 # Their own file, so saving the cues can never lose them and they can never
-# change a cue. Show mode reads them with every cue list poll, so the parsed
-# store is kept in memory and re-read only when the file changes.
+# change a cue. Show mode reads them with every cue list poll, so readers
+# share the parsed store (_store_view), re-read only when the file changes.
 
 _rehearsal_marks_lock = threading.Lock()
-_rehearsal_marks_cache: dict = {"key": None, "data": None}
+
+
+def _read_rehearsal_marks() -> dict:
+    path = REHEARSAL_MARKS_FILE
+    try:
+        raw = json.loads(path.read_text())
+    except FileNotFoundError:
+        return rehearsal_marks.empty_store()
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        _quarantine_corrupt(path)
+        return rehearsal_marks.empty_store()
+    return rehearsal_marks.coerce_store(raw)
+
+
+def _rehearsal_marks_view() -> dict:
+    """The marker store for READING only: shared between calls, so never
+    change it. Edits take _load_rehearsal_marks() under the lock."""
+    return _store_view(REHEARSAL_MARKS_FILE, _read_rehearsal_marks)
 
 
 def _load_rehearsal_marks() -> dict:
-    path = REHEARSAL_MARKS_FILE
-    try:
-        st = path.stat()
-    except FileNotFoundError:
-        return rehearsal_marks.empty_store()
-    key = (str(path), st.st_mtime_ns, st.st_size)
-    if _rehearsal_marks_cache["key"] != key:
-        try:
-            raw = json.loads(path.read_text())
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            _quarantine_corrupt(path)
-            return rehearsal_marks.empty_store()
-        _rehearsal_marks_cache["data"] = rehearsal_marks.coerce_store(raw)
-        _rehearsal_marks_cache["key"] = key
-    # Callers mutate what they get; hand out a copy so a failed save can't leave the cache wrong.
-    return json.loads(json.dumps(_rehearsal_marks_cache["data"]))
+    """A private copy of the marker store, for an edit that is then saved."""
+    return json.loads(json.dumps(_rehearsal_marks_view()))
 
 
 def _save_rehearsal_marks(data: dict) -> None:
     REHEARSAL_MARKS_FILE.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write_text(REHEARSAL_MARKS_FILE, json.dumps(data, indent=2))
-    _rehearsal_marks_cache["key"] = None
+    _store_view_drop(REHEARSAL_MARKS_FILE)
 
 
 def _rehearsal_marks_payload(cl_id) -> dict:
-    marks = rehearsal_marks.marks_for(_load_rehearsal_marks(), cl_id)
+    marks = rehearsal_marks.marks_for(_rehearsal_marks_view(), cl_id)
     return {
         "marks": [rehearsal_marks.serialize(m, _format_time_ms) for m in marks],
         "summary": rehearsal_marks.summary(marks),
@@ -11761,7 +11829,7 @@ def _mark_not_found(cl_id_or_name):
 @app.route("/api/cue_lists/<cl_id_or_name>/marks", methods=["GET"])
 def list_rehearsal_marks(cl_id_or_name):
     """Every rehearsal marker on a cue list, in time order."""
-    _, cl = _find_cue_list(cl_id_or_name)
+    cl = _find_cue_list_ro(cl_id_or_name)
     if cl is None:
         return _mark_not_found(cl_id_or_name)
     return jsonify({"success": True, "cue_list_id": cl["id"], **_rehearsal_marks_payload(cl["id"])})
@@ -13387,11 +13455,28 @@ def _load_cue_stacks() -> dict:
 def _save_cue_stacks(data: dict) -> None:
     CUE_STACKS_FILE.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write_text(CUE_STACKS_FILE, json.dumps(data, indent=2))
+    _store_view_drop(CUE_STACKS_FILE)
+
+
+def _cue_stacks_view() -> dict:
+    """The cue stack store for READING only: shared between calls, parsed
+    once per version of the file (_store_view). Never change it; edits go
+    through _load_cue_stacks() / _find_cue_stack() and _save_cue_stacks()."""
+    return _store_view(CUE_STACKS_FILE, _load_cue_stacks)
 
 
 def _find_cue_stack(ref) -> tuple[dict, dict] | tuple[None, None]:
     """(store, stack) by numeric id or case-insensitive name, else (None, None)."""
-    data = _load_cue_stacks()
+    return _match_cue_stack(_load_cue_stacks(), ref)
+
+
+def _find_cue_stack_ro(ref) -> dict | None:
+    """The stack by id or name for READING only (it is the shared
+    _cue_stacks_view() copy: never change it), or None."""
+    return _match_cue_stack(_cue_stacks_view(), ref)[1]
+
+
+def _match_cue_stack(data: dict, ref) -> tuple[dict, dict] | tuple[None, None]:
     needle = str(ref).strip().lower()
     for stack in data["stacks"]:
         if str(stack["id"]) == str(ref).strip() or stack["name"].lower() == needle:
@@ -13449,7 +13534,7 @@ def _cue_colors(cue: dict, fixtures: list) -> list:
 def _cue_look_label(cue: dict) -> str:
     look = cue.get("look") or {}
     if "cue_list" in look:
-        cl = _find_cue_list(look["cue_list"])[1]
+        cl = _find_cue_list_ro(look["cue_list"])
         return f"Timeline: {cl['name']}" if cl is not None else f"Missing timeline {look['cue_list']}"
     if "values" in look:
         return f"Recorded look ({len(look['values'])} channels)"
@@ -13484,7 +13569,7 @@ def _cue_timeline_summary(cue: dict) -> dict:
     ref = cue_stack.timeline_ref(cue)
     if ref is None:
         return {}
-    cl = _find_cue_list(ref)[1]
+    cl = _find_cue_list_ro(ref)
     if cl is None:
         return {"timeline": None}
     return {"timeline": {"id": cl["id"], "name": cl["name"], "duration_ms": _cue_list_length_ms(cl),
@@ -13496,7 +13581,7 @@ def _cue_timeline_summary(cue: dict) -> dict:
 def _cue_stack_state() -> dict:
     """What GO will do next and what is running, for the UI, OSC and agents."""
     rt = _stack_rt
-    stack = _find_cue_stack(rt["stack_id"])[1] if rt["stack_id"] is not None else None
+    stack = _find_cue_stack_ro(rt["stack_id"]) if rt["stack_id"] is not None else None
     if stack is None:
         return {"active": False, "stack": None, "current": None, "next": None, "fade": None, "following": False,
                 "blackout": rt.get("blackout", False), "timeline": None, "fired": rt.get("fired", 0)}
@@ -13512,11 +13597,15 @@ def _cue_stack_state() -> dict:
     if fade:
         elapsed = max(0, int((time.time() - fade["started_at"]) * 1000))
         fade_out = {**{k: v for k, v in fade.items() if k != "started_at"}, "elapsed_ms": elapsed}
+    # The stack is the shared read-only view and this state goes out as an
+    # event (extensions get the object), so the cues in it are copies.
+    current = cues[idx] if idx is not None and idx < len(cues) else None
+    nxt_cue = cues[nxt] if nxt is not None else None
     return {
         "active": True,
         "stack": {"id": stack["id"], "name": stack["name"], "cue_count": len(cues)},
-        "current": cue_stack.public_cue(cues[idx]) if idx is not None and idx < len(cues) else None,
-        "next": cue_stack.public_cue(cues[nxt]) if nxt is not None else None,
+        "current": cue_stack.public_cue(copy.deepcopy(current)),
+        "next": cue_stack.public_cue(copy.deepcopy(nxt_cue)),
         "fade": fade_out,
         "following": rt["following"],
         "blackout": rt.get("blackout", False),
@@ -14012,7 +14101,7 @@ def list_cue_stacks():
     """All cue stacks, without their cues. ?colors=1 adds "colors" to each:
     the main colour of each cue's look, in cue order (null for a dark cue),
     for the swatch pickers."""
-    data = _load_cue_stacks()
+    data = _cue_stacks_view()
     out = [{"id": s["id"], "name": s["name"], "description": s.get("description", ""),
             "cue_count": len(s.get("cues", []))} for s in data["stacks"]]
     if request.args.get("colors"):
@@ -14069,7 +14158,7 @@ def create_cue_stack():
 
 @app.route("/api/cue_stacks/<stack_ref>", methods=["GET"])
 def describe_cue_stack(stack_ref):
-    _, stack = _find_cue_stack(stack_ref)
+    stack = _find_cue_stack_ro(stack_ref)
     if stack is None:
         return jsonify({"success": False, "error": f"Cue stack not found: {stack_ref}"}), 404
     return jsonify({"success": True, "cue_stack": _serialize_cue_stack(stack), "state": _cue_stack_state()})
