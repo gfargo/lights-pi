@@ -18582,7 +18582,24 @@ def _osc_status() -> dict:
     }
 
 
+# (time.monotonic() of the read, addresses): the Settings tab polls /api/osc
+# every 3 s, and each read runs `hostname -I`.
+_LOCAL_IPV4_TTL_S = 30.0
+_local_ipv4_cache: dict = {"at": None, "addrs": []}
+
+
 def _local_ipv4_addresses() -> list:
+    """Non-loopback IPv4 addresses of this machine, best effort, read at
+    most once every _LOCAL_IPV4_TTL_S seconds."""
+    now = time.monotonic()
+    at = _local_ipv4_cache["at"]
+    if at is None or not 0 <= now - at < _LOCAL_IPV4_TTL_S:
+        _local_ipv4_cache["addrs"] = _read_local_ipv4_addresses()
+        _local_ipv4_cache["at"] = now
+    return list(_local_ipv4_cache["addrs"])
+
+
+def _read_local_ipv4_addresses() -> list:
     """Non-loopback IPv4 addresses of this machine, best effort."""
     addrs = []
     try:
