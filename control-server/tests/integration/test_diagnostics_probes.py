@@ -129,6 +129,26 @@ class TestPreshowLines:
         assert not report["ready"]
         assert any(p.startswith("Show data: 1 problem") for p in report["problems"])
 
+    def test_wrongly_shaped_store_fails_the_line_not_the_route(self, client):
+        import app as app_module
+        app_module.PALETTES_FILE.write_text(json.dumps({"palettes": [
+            {"id": 1, "name": "P", "scope": ["front"], "values": {"1": 5}}]}))
+        app_module.CUE_LISTS_FILE.write_text(json.dumps({"cue_lists": 5}))
+        d = _ok(client.get("/api/diagnostics/integrity"))
+        assert d["status"] == "fail" and d["fails"] == 2
+        by_id = {c["id"]: c for c in _ok(client.get("/api/preshow"))["checks"]}
+        assert by_id["show_data"]["status"] == "fail"
+
+    def test_integrity_crash_is_a_failed_line(self, client, monkeypatch):
+        import app as app_module
+
+        def boom():
+            raise RuntimeError("disk on fire")
+        monkeypatch.setattr(app_module, "_integrity_report", boom)
+        by_id = {c["id"]: c for c in _ok(client.get("/api/preshow"))["checks"]}
+        assert by_id["show_data"]["status"] == "fail"
+        assert "disk on fire" in by_id["show_data"]["detail"]
+
 
 class TestSystemChecks:
     def test_storage_write_test_and_snapshot(self, client):

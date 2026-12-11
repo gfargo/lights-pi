@@ -6459,13 +6459,19 @@
                     body: JSON.stringify({})
                 });
                 const data = await r.json().catch(() => ({ success: false, error: 'HTTP ' + r.status }));
-                if (data.success) {
+                if (data.success === true) {
                     data.output = `${data.channels_zeroed} channel${data.channels_zeroed === 1 ? '' : 's'} on `
                         + `${data.fixtures} fixture${data.fixtures === 1 ? '' : 's'} set to 0`;
+                } else {
+                    data.success = false;
+                    data.error = data.error || 'HTTP ' + r.status;
+                    toast(/^Blackout/.test(data.error) ? data.error : 'Blackout didn’t reach the lights: ' + data.error, 'err');
                 }
                 renderHistoryItem('Blackout', data, new Date().toLocaleTimeString());
             } catch (e) {
                 console.error('blackout failed:', e);
+                toast('Blackout didn’t reach the lights: no answer from the server', 'err');
+                renderHistoryItem('Blackout', { success: false, error: 'No answer from the server' }, new Date().toLocaleTimeString());
             } finally {
                 setTimeout(() => {
                     btn.style.background = '';
@@ -9204,7 +9210,31 @@
         function stkGo() { stkTransport('go'); }
         function stkBack() { stkTransport('back'); }
         function stkRelease() { stkTransport('release'); }
-        function stkJump(i) { stkTransport('go', { cue: stk.cues[i].id }); }
+        // A cue added or copied since the last save has no id yet, and {"cue": undefined}
+        // reaches the server as a plain GO (the next cue). Save first, then find the cue
+        // again: by its id, or by its place in number order, which is how the server
+        // sorts what it saves. Never send a jump without a cue.
+        async function stkJump(i) {
+            if (!stk || !stk.cues[i]) return;
+            const stackId = stk.id;
+            let target = stk.cues[i];
+            if (stk.dirty || !target.id) {
+                const id = target.id;
+                const rank = stk.cues.map((c, j) => j)
+                    .sort((a, b) => (parseFloat(stk.cues[a].number) - parseFloat(stk.cues[b].number)) || (a - b))
+                    .indexOf(i);
+                if (!(await stkSave())) return;
+                if (!stk || stk.id !== stackId) return;
+                target = id ? stk.cues.find(c => c.id === id) : stk.cues[rank];
+            }
+            if (!target || !target.id) {
+                const status = document.getElementById('stkStatus');
+                status.textContent = 'Couldn\'t find that cue after saving; nothing was sent.';
+                status.classList.add('err');
+                return;
+            }
+            stkTransport('go', { cue: target.id });
+        }
 
         // Fast while a fade, delay or follow is running so the bar moves;
         // between cues 1.5 s is enough to notice a GO from another device.
@@ -12599,6 +12629,20 @@
                 edgeEl.firstElementChild.textContent = tip || '';
             };
             const hideEdge = () => { edgeEl.hidden = true; lane.classList.remove('edge-hover', 'edge-drag'); };
+            // Put back whatever a drag under way has moved, as if it never started: for a
+            // cancelled pointer, and for a long-press that opens the menu after the finger
+            // drifted far enough to start a drag. Otherwise the cue keeps a moved place that
+            // isn't marked as a change (so leaving doesn't warn), and tl.dragging stays set,
+            // which blocks undo and auto-follow.
+            const abandonDrag = () => {
+                if (drag && !drag.pending && tl) {
+                    if (drag.origParams) { const c = tl.cues.find(x => x.key === drag.key); if (c) c.parameters = drag.origParams; }
+                    for (const c of tl.cues) if (drag.orig && drag.orig.has(c.key)) c.at_ms = drag.orig.get(c.key);
+                    tl.dragging = false;
+                    tlRender();
+                }
+                drag = null;
+            };
             lane.addEventListener('click', (e) => {
                 const badge = e.target.closest('.tl-cluster');
                 if (!badge || !tl || !tl.lay) return;
@@ -12648,7 +12692,7 @@
                 if (hit && !moveSelection) {
                     const clickKey = block ? block.dataset.key : null;
                     if (e.pointerType === 'touch' && clickKey) {
-                        longPress = setTimeout(() => { longPress = null; drag = null; hideEdge(); tlOpenMenu(clickKey, e.clientX, e.clientY); }, 550);
+                        longPress = setTimeout(() => { longPress = null; abandonDrag(); hideEdge(); tlOpenMenu(clickKey, e.clientX, e.clientY); }, 550);
                     }
                     const prev = hit.sorted[hit.index - 1], next = hit.sorted[hit.index + 1];
                     // Alt/Option-drag sets the fade of the cue that starts at this boundary.
@@ -12674,7 +12718,7 @@
                 if (!block) return;
                 const key = block.dataset.key;
                 if (e.pointerType === 'touch') {
-                    longPress = setTimeout(() => { longPress = null; drag = null; tlOpenMenu(key, e.clientX, e.clientY); }, 550);
+                    longPress = setTimeout(() => { longPress = null; abandonDrag(); tlOpenMenu(key, e.clientX, e.clientY); }, 550);
                     if (!onGrip) { drag = { key, pending: true, touchTap: true, x0: e.clientX }; return; }
                 }
                 if (e.shiftKey || e.metaKey || e.ctrlKey) { tlSelect(key, true); drag = null; return; }
@@ -12768,8 +12812,7 @@
             };
             lane.addEventListener('pointerup', endDrag);
             lane.addEventListener('pointerleave', () => { if (!drag) hideEdge(); });
-            lane.addEventListener('pointercancel', () => { if (longPress) clearTimeout(longPress); longPress = null; hideEdge(); if (drag && !drag.pending) {
-                if (drag.origParams) { const c = tl.cues.find(x => x.key === drag.key); if (c) c.parameters = drag.origParams; } for (const c of tl.cues) if (drag.orig && drag.orig.has(c.key)) c.at_ms = drag.orig.get(c.key); tl.dragging = false; tlRender(); } drag = null; });
+            lane.addEventListener('pointercancel', () => { if (longPress) clearTimeout(longPress); longPress = null; hideEdge(); abandonDrag(); });
             lane.addEventListener('contextmenu', (e) => {
                 const block = e.target.closest('.tl-cue');
                 if (!block || !tl) return;

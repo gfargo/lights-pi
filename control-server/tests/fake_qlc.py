@@ -2,12 +2,17 @@
 
 ``install(folder)`` writes it there as ``qlcplus``. Run, it serves its web port
 with QLC+'s ``--web-auth-file`` login and ``/loadProject`` upload format, notes
-its arguments in ``argv.json`` and what was uploaded in ``loaded.qxw``.
+its arguments in ``argv.json``, its ``HOME`` in ``home.txt`` and what was
+uploaded in ``loaded.qxw``.
 Files in its folder change what it does:
 
 - ``exit``     exit at once with status 3
 - ``stubborn`` ignore SIGTERM
 - ``refuse``   answer /loadProject with a 500
+- ``drop``     stop listening after a /loadProject but keep running, as
+               QLC+ once did after two loads close together
+- ``taken``    keep running with no web server when the port is taken, as
+               QLC+ does (otherwise it exits)
 """
 import sys
 from pathlib import Path
@@ -24,6 +29,7 @@ def option(name):
     return args[args.index(name) + 1] if name in args else None
 
 (here / "argv.json").write_text(json.dumps(args))
+(here / "home.txt").write_text(os.environ.get("HOME", ""))
 print("fake qlcplus starting", flush=True)
 if (here / "exit").exists():
     sys.exit(3)
@@ -59,9 +65,22 @@ class Handler(BaseHTTPRequestHandler):
         xml = body[body.index(b"\n\r\n") + 3:]
         xml = xml[:xml.rindex(b"\n\r\n") + 1]
         (here / "loaded.qxw").write_bytes(xml)
+        if (here / "drop").exists():
+            server.shutdown()        # this handler runs on its own thread
+            server.server_close()
         self.reply(200)
 
-ThreadingHTTPServer(("127.0.0.1", int(option("--web-port"))), Handler).serve_forever()
+import time
+try:
+    server = ThreadingHTTPServer(("127.0.0.1", int(option("--web-port"))), Handler)
+except OSError:
+    if not (here / "taken").exists():
+        raise
+    while True:
+        time.sleep(1)
+server.serve_forever()
+while True:      # "drop": no web server, still running
+    time.sleep(1)
 '''
 
 

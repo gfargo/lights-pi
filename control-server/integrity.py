@@ -35,9 +35,59 @@ STORES = (
 )
 STORE_LABELS = dict(STORES)
 
+# What the app's loaders need at the top of a store: an object, and the list
+# or object kept under one key (file name: (key or None, type under it)). A
+# store that isn't an object is read as empty, so the next save writes over it.
+SHAPES = {
+    "cue_lists.json": ("cue_lists", list),
+    "cue_stacks.json": ("stacks", list),
+    "palettes.json": ("palettes", list),
+    "effects.json": ("effects", list),
+    "fixture_groups.json": (None, dict),
+    "stage_layout.json": (None, dict),
+}
+_TYPE_NAMES = {dict: "an object", list: "a list", str: "text", bool: "true/false",
+               int: "a number", float: "a number", type(None): "null"}
+
 
 def _finding(severity, area, item, message):
     return {"severity": severity, "area": area, "item": item, "message": message}
+
+
+def _type_name(value) -> str:
+    return _TYPE_NAMES.get(type(value), type(value).__name__)
+
+
+def _list(value) -> list:
+    """*value* if it's a list, else empty: a wrongly shaped part is reported
+    once by whoever finds it, never iterated."""
+    return value if isinstance(value, list) else []
+
+
+def _misshapen(area, item, what, value, expected="a list", severity="fail") -> dict:
+    return _finding(severity, area, item,
+                    f"{what} should be {expected}, not {_type_name(value)}, so the app can't use "
+                    "it as it is. Fix the file or restore a show snapshot.")
+
+
+def check_shapes(stores: dict) -> list:
+    """Stores that parse but aren't laid out as the app expects. *stores*:
+    parse_stores()'s parsed JSON."""
+    out = []
+    for name, (key, kind) in SHAPES.items():
+        if name not in stores:
+            continue
+        data, label = stores[name], STORE_LABELS[name]
+        severity = "warn" if name == "stage_layout.json" else "fail"
+        if not isinstance(data, dict):
+            out.append(_finding(severity, label, name,
+                                f"Holds {_type_name(data)}, not an object, so the app reads {label.lower()} "
+                                "as empty and the next save writes over it. Fix the file or restore a show snapshot."))
+        elif key and key in data and not isinstance(data[key], kind):
+            out.append(_finding(severity, label, name,
+                                f"Its {key!r} should be {_TYPE_NAMES[kind]}, not {_type_name(data[key])}, "
+                                f"so the app can't use {label.lower()}. Fix the file or restore a show snapshot."))
+    return out
 
 
 def parse_stores(texts: dict) -> tuple[dict, list]:
@@ -112,12 +162,12 @@ class _Refs:
     """Name and id lookups for everything cues can point at."""
 
     def __init__(self, functions, fixtures, palettes, effects, groups, timelines=None):
-        self.functions = functions or []
-        self.timelines = [t for t in timelines or [] if isinstance(t, dict)]
-        self.fixture_ids = {int(f["id"]) for f in fixtures or [] if _is_int(f.get("id"))}
-        self.palettes = [p for p in palettes or [] if isinstance(p, dict)]
-        self.effects = [e for e in effects or [] if isinstance(e, dict)]
-        self.groups = {str(k).lower() for k in (groups or {})}
+        self.functions = [f for f in _list(functions) if isinstance(f, dict)]
+        self.timelines = [t for t in _list(timelines) if isinstance(t, dict)]
+        self.fixture_ids = {int(f["id"]) for f in _list(fixtures) if isinstance(f, dict) and _is_int(f.get("id"))}
+        self.palettes = [p for p in _list(palettes) if isinstance(p, dict)]
+        self.effects = [e for e in _list(effects) if isinstance(e, dict)]
+        self.groups = {str(k).lower() for k in (groups if isinstance(groups, dict) else {})}
 
     def function(self, ref, ftype):
         if ref in (None, ""):
@@ -194,11 +244,15 @@ def check_cue_lists(store, refs: _Refs, audio_saved: dict | None = None) -> list
     exist. *audio_saved*: {cue list id: bool} whether its song is on the Pi."""
     out = []
     lists = store.get("cue_lists") if isinstance(store, dict) else None
-    for cl in lists or []:
+    for cl in _list(lists):
         if not isinstance(cl, dict):
             continue
         name = cl.get("name") or f"Timeline {cl.get('id')}"
-        for i, cue in enumerate(cl.get("cues") or []):
+        cues = cl.get("cues") or []
+        if not isinstance(cues, list):
+            out.append(_misshapen("Timelines", name, "Its cues", cues))
+            cues = []
+        for i, cue in enumerate(cues):
             if not isinstance(cue, dict):
                 out.append(_finding("fail", "Timelines", name, f"Cue {i + 1} isn't a cue object."))
                 continue
@@ -224,7 +278,11 @@ def check_cue_lists(store, refs: _Refs, audio_saved: dict | None = None) -> list
                                     f"{where} uses {missing}, which doesn't exist: it will fire nothing."))
             if action == "audio_react":
                 out += _audio_react_findings("Timelines", name, where, params, refs)
-            for g in cue.get("groups") or []:
+            groups = cue.get("groups") or []
+            if not isinstance(groups, list):
+                out.append(_misshapen("Timelines", name, f"{where}: its groups", groups))
+                groups = []
+            for g in groups:
                 if not refs.group(g):
                     out.append(_finding("warn", "Timelines", name,
                                         f"{where} is limited to group {g!r}, which doesn't exist."))
@@ -242,12 +300,16 @@ def check_cue_stacks(store, refs: _Refs, patched: set | None = None) -> list:
     fixture uses (recorded looks outside it do nothing)."""
     out = []
     stacks = store.get("stacks") if isinstance(store, dict) else None
-    for st in stacks or []:
+    for st in _list(stacks):
         if not isinstance(st, dict):
             continue
         name = st.get("name") or f"Stack {st.get('id')}"
         numbers = []
-        for i, cue in enumerate(st.get("cues") or []):
+        cues = st.get("cues") or []
+        if not isinstance(cues, list):
+            out.append(_misshapen("Cue stacks", name, "Its cues", cues))
+            cues = []
+        for i, cue in enumerate(cues):
             if not isinstance(cue, dict):
                 out.append(_finding("fail", "Cue stacks", name, f"Cue {i + 1} isn't a cue object."))
                 continue
@@ -271,8 +333,11 @@ def check_cue_stacks(store, refs: _Refs, patched: set | None = None) -> list:
                                         f"{where}: scene {look.get('scene_id')!r} doesn't exist, "
                                         "so GO won't change the lights."))
             elif "palettes" in look:
-                gone = [p for p in look.get("palettes") or [] if not refs.palette(p)]
-                if gone and len(gone) == len(look.get("palettes") or []):
+                palettes = look.get("palettes") or []
+                gone = [p for p in _list(palettes) if not refs.palette(p)]
+                if not isinstance(palettes, list):
+                    out.append(_misshapen("Cue stacks", name, f"{where}: its palettes", palettes))
+                elif gone and len(gone) == len(palettes):
                     out.append(_finding("fail", "Cue stacks", name,
                                         f"{where}: none of its palettes exist ({_names(gone)}), "
                                         "so GO won't change the lights."))
@@ -280,8 +345,11 @@ def check_cue_stacks(store, refs: _Refs, patched: set | None = None) -> list:
                     out.append(_finding("warn", "Cue stacks", name,
                                         f"{where}: palette {_names(gone)} doesn't exist; the rest still apply."))
             elif "values" in look:
-                if patched is not None:
-                    stray = [c for c in (look.get("values") or {}) if _is_int(c) and int(c) not in patched]
+                levels = look.get("values") or {}
+                if not isinstance(levels, dict):
+                    out.append(_misshapen("Cue stacks", name, f"{where}: its recorded levels", levels, "an object"))
+                elif patched is not None:
+                    stray = [c for c in levels if _is_int(c) and int(c) not in patched]
                     if stray:
                         out.append(_finding("warn", "Cue stacks", name,
                                             f"{where} sets {len(stray)} channel{'s' if len(stray) != 1 else ''} "
@@ -308,10 +376,10 @@ def check_cue_stacks(store, refs: _Refs, patched: set | None = None) -> list:
 def _audio_react_findings(area, name, where, settings, refs: _Refs) -> list:
     """Groups an audio react cue aims at (its groups, and its spectrum
     bands' group names) must exist, or those fixtures sit it out."""
-    named = [g for g in settings.get("groups") or [] if isinstance(g, str)]
+    named = [g for g in _list(settings.get("groups")) if isinstance(g, str)]
     bands = settings.get("bands") if isinstance(settings.get("bands"), dict) else {}
     for targets in bands.values():
-        named += [g for g in targets or [] if isinstance(g, str) and not g.strip().isdigit()]
+        named += [g for g in _list(targets) if isinstance(g, str) and not g.strip().isdigit()]
     gone = sorted({g for g in named if not refs.group(g)})
     if not gone:
         return []
@@ -320,11 +388,16 @@ def _audio_react_findings(area, name, where, settings, refs: _Refs) -> list:
 
 
 def _scope_findings(area, name, scope, refs: _Refs):
+    if not isinstance(scope, dict):
+        return [_misshapen(area, name, "Its scope", scope, "an object")]
     out = []
-    for g in scope.get("groups") or []:
+    for key in ("groups", "fixtures"):
+        if not isinstance(scope.get(key) or [], list):
+            out.append(_misshapen(area, name, f"Its {key}", scope[key]))
+    for g in _list(scope.get("groups")):
         if not refs.group(g):
             out.append(_finding("warn", area, name, f"Uses group {g!r}, which doesn't exist."))
-    gone = [f for f in scope.get("fixtures") or [] if _is_int(f) and int(f) not in refs.fixture_ids]
+    gone = [f for f in _list(scope.get("fixtures")) if _is_int(f) and int(f) not in refs.fixture_ids]
     if gone:
         out.append(_finding("warn", area, name,
                             f"Names fixture{'s' if len(gone) != 1 else ''} {', '.join(map(str, gone))}, "
@@ -334,13 +407,15 @@ def _scope_findings(area, name, scope, refs: _Refs):
 
 def check_palettes(store, refs: _Refs, patched: set | None = None) -> list:
     out = []
-    for p in (store.get("palettes") if isinstance(store, dict) else None) or []:
+    for p in _list(store.get("palettes") if isinstance(store, dict) else None):
         if not isinstance(p, dict):
             continue
         name = p.get("name") or f"Palette {p.get('id')}"
         out += _scope_findings("Palettes", name, p.get("scope") or {}, refs)
         values = p.get("values") or {}
-        if not values:
+        if not isinstance(values, dict):
+            out.append(_misshapen("Palettes", name, "Its levels", values, "an object"))
+        elif not values:
             out.append(_finding("warn", "Palettes", name, "Holds no levels, so applying it does nothing."))
         elif patched is not None:
             stray = [c for c in values if _is_int(c) and int(c) not in patched]
@@ -355,12 +430,14 @@ def check_palettes(store, refs: _Refs, patched: set | None = None) -> list:
 
 def check_effects(store, refs: _Refs) -> list:
     out = []
-    for e in (store.get("effects") if isinstance(store, dict) else None) or []:
+    for e in _list(store.get("effects") if isinstance(store, dict) else None):
         if not isinstance(e, dict):
             continue
         name = e.get("name") or f"Effect {e.get('id')}"
         out += _scope_findings("Effects", name, e, refs)
-        gone = [p for p in e.get("palettes") or [] if not refs.palette(p)]
+        if not isinstance(e.get("palettes") or [], list):
+            out.append(_misshapen("Effects", name, "Its palettes", e["palettes"]))
+        gone = [p for p in _list(e.get("palettes")) if not refs.palette(p)]
         if gone:
             out.append(_finding("warn", "Effects", name,
                                 f"Cycles through palette {_names(gone)}, which doesn't exist."))
@@ -369,8 +446,11 @@ def check_effects(store, refs: _Refs) -> list:
 
 def check_groups(groups: dict, refs: _Refs) -> list:
     out = []
-    for name, info in (groups or {}).items():
+    for name, info in (groups if isinstance(groups, dict) else {}).items():
         members = info.get("fixtures") if isinstance(info, dict) else None
+        if members is not None and not isinstance(members, list):
+            out.append(_misshapen("Groups", str(name), "Its fixtures", members))
+            continue
         gone = [f for f in members or [] if _is_int(f) and int(f) not in refs.fixture_ids]
         if gone:
             out.append(_finding("warn", "Groups", str(name),
@@ -383,10 +463,13 @@ def check_groups(groups: dict, refs: _Refs) -> list:
 
 def check_stage(layout, fixtures: list) -> list:
     positions = (layout or {}).get("positions") if isinstance(layout, dict) else None
+    out = []
+    if positions is not None and not isinstance(positions, dict):
+        out.append(_misshapen("Stage plan", "stage_layout.json", "Its positions", positions,
+                              "an object", severity="warn"))
     positions = positions if isinstance(positions, dict) else {}
     ids = {str(f["id"]) for f in fixtures or []}
     unplaced = [f.get("name") or str(f["id"]) for f in fixtures or [] if str(f["id"]) not in positions]
-    out = []
     if unplaced and fixtures:
         out.append(_finding("info", "Stage plan", f"{len(unplaced)} fixture{'s' if len(unplaced) != 1 else ''}",
                             f"Not placed on the Stage plan ({_names(unplaced, 6)}); the virtual rig "
@@ -418,8 +501,9 @@ def scan(texts: dict, fixtures: list, functions: list, *, quarantined=None,
         findings.append(_finding("fail", "Workspace", "workspace", workspace_error))
     stores, bad = parse_stores(texts)
     findings += bad
-    findings += check_quarantined(quarantined or [])
-    findings += check_workspace(fixtures or [])
+    findings += check_shapes(stores)
+    findings += _guarded("Show data", "quarantined files", check_quarantined, quarantined or [])
+    findings += _guarded("Workspace", "fixtures", check_workspace, fixtures or [])
 
     def get(name, key, default):
         data = stores.get(name)
@@ -436,23 +520,37 @@ def scan(texts: dict, fixtures: list, functions: list, *, quarantined=None,
                  get("cue_lists.json", "cue_lists", []))
     patched = patched_channels(fixtures) if fixtures else None
 
-    findings += check_cue_lists(stores.get("cue_lists.json") or {}, refs, audio_saved)
-    findings += check_cue_stacks(stores.get("cue_stacks.json") or {}, refs, patched)
-    findings += check_palettes(stores.get("palettes.json") or {}, refs, patched)
-    findings += check_effects(stores.get("effects.json") or {}, refs)
-    findings += check_groups(groups, refs)
-    findings += check_stage(stores.get("stage_layout.json"), fixtures or [])
+    findings += _guarded("Timelines", "cue_lists.json", check_cue_lists,
+                         stores.get("cue_lists.json") or {}, refs, audio_saved)
+    findings += _guarded("Cue stacks", "cue_stacks.json", check_cue_stacks,
+                         stores.get("cue_stacks.json") or {}, refs, patched)
+    findings += _guarded("Palettes", "palettes.json", check_palettes, stores.get("palettes.json") or {}, refs, patched)
+    findings += _guarded("Effects", "effects.json", check_effects, stores.get("effects.json") or {}, refs)
+    findings += _guarded("Groups", "fixture_groups.json", check_groups, groups, refs)
+    findings += _guarded("Stage plan", "stage_layout.json", check_stage,
+                         stores.get("stage_layout.json"), fixtures or [])
 
     counts = {
         "fixtures": len(fixtures or []),
-        "scenes": sum(1 for f in functions or [] if f.get("type") == "Scene"),
-        "timelines": len(get("cue_lists.json", "cue_lists", []) or []),
-        "cue_stacks": len(get("cue_stacks.json", "stacks", []) or []),
+        "scenes": sum(1 for f in refs.functions if f.get("type") == "Scene"),
+        "timelines": len(refs.timelines),
+        "cue_stacks": len(_list(get("cue_stacks.json", "stacks", []))),
         "palettes": len(refs.palettes),
         "effects": len(refs.effects),
         "groups": len(groups),
     }
     return {"findings": findings, "counts": counts, **summarize(findings, counts)}
+
+
+def _guarded(area, item, check, *args) -> list:
+    """Run one check; if the data trips it up anyway, that's a finding, not
+    a crash that takes the whole report (and the pre-show check) down."""
+    try:
+        return check(*args)
+    except Exception as exc:  # noqa: BLE001 - any surprise in the data is reported, not raised
+        return [_finding("fail", area, item,
+                         f"Couldn't be checked ({type(exc).__name__}: {exc}): part of it isn't shaped as the "
+                         "app expects. Fix the file or restore a show snapshot.")]
 
 
 def summarize(findings: list, counts: dict | None = None) -> dict:

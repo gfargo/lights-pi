@@ -101,7 +101,9 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:$CONTROL_PORT -c gunicorn.conf.py app:app
   `./lightsctl.sh control-install` followed by `sudo systemctl restart
   lighting-control` (install uses `systemctl start`, a no-op on a running
   unit) to pick up the new `ExecStart`.
-- `scripts/deploy.sh` waits for `/healthz` before reporting success. The Pi
+- `scripts/deploy.sh` waits for `/healthz` before reporting success. It
+  reads `CONTROL_PORT`, `QLC_PORT` and `MCP_PORT` from the environment or
+  `.env` (defaults 5000, 9999, 5001), as the service installers do. The Pi
   runs Raspberry Pi OS trixie with Python 3.13, which CI also tests.
 
 ## Host Layer
@@ -148,12 +150,26 @@ say otherwise, and prints `READY port=<n>` once it is up. It refuses any other
 address unless `LIGHTS_PASSWORD` is set. SIGTERM, SIGINT and SIGHUP stop it
 and QLC+.
 
-`desktop_host.py` starts QLC+ with `--nogui --web --web-auth` on a free port
-(never 9999), with a password file written afresh each start (mode 0600), and
-sends that login on the WebSocket and `/loadProject`. It also passes
+`desktop_host.py` starts QLC+ with `--nogui --nowm --web --web-auth` on a
+free port (never 9999), with a password file written afresh each start (mode
+0600), and sends that login on the WebSocket and `/loadProject`. It also passes
 `--web-bind 127.0.0.1`, which stock QLC+ ignores: it listens on every
 interface, so the password is what keeps others out. The module docstring
 lists the settings (`QLC_BIN`, `QLC_PORT`, log and run directories).
+
+QLC+ runs with `HOME` set to `home/` in its run directory, so it never reads
+or changes the user's own QLC+ folders. Before each start the server's custom
+fixture definitions (`fixture_definitions.USER_FIXTURE_DIR`) are copied to
+where QLC+ looks under that home (`.qlcplus/fixtures` on Linux,
+`Library/Application Support/QLC+/Fixtures` on macOS). On macOS its settings
+still live in the shared `org.qlcplus` preferences domain, which `HOME`
+doesn't move.
+
+QLC+ carries on with no web server when its port is taken, and on macOS a
+QLC+ on `*:<port>` and ours on `127.0.0.1:<port>` can both bind. So before a
+start the host checks that nothing answers on the port, and once QLC+ is up,
+that the listening process is its child (psutil, else `lsof`). Either way it
+moves to a free port and the server follows (`port_moved`).
 
 `qlc_process.py` supervises the child:
 
@@ -162,7 +178,7 @@ lists the settings (`QLC_BIN`, `QLC_PORT`, log and run directories).
 | QLC+ exits | Started again after 1, 2, 5, then 10 s. The last look is restored and the UI says so. |
 | Five restarts in five minutes | No more tries; the UI says QLC+ keeps stopping. |
 | QLC+ stops answering | The same watchdog as on the Pi, which kills and restarts it. |
-| `restart_qlc()` (workspace switch, snapshot restore) | The workspace is loaded through `/loadProject`; a restart only if that fails. |
+| `restart_qlc()` (workspace switch, snapshot restore) | The workspace is loaded through `/loadProject`, one load at a time. A restart instead if the load fails, if QLC+ stops listening after it, or if the custom fixtures changed (QLC+ reads them only on start). |
 | The server stops | SIGTERM, then SIGKILL after 3 s. |
 | A QLC+ left by a crashed server | Stopped on the next start (pid file, and its command line must be ours). |
 
@@ -468,6 +484,11 @@ Token usage is logged at debug level (`ai_usage`).
 
 ## API Surface
 
+Every core `/api/` route that takes a body takes a JSON object. A body that
+doesn't parse, or is an array, a string or `null`, gets a 400 before the
+handler runs; so does a text field (a name, a path) sent as another type.
+Extension routes under `/api/ext/` read their own bodies.
+
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/` | Live control UI. Rendered per request; the gzipped copy is kept per version (ETag, `no-cache`, 304 when unchanged) and made at startup |
@@ -485,7 +506,7 @@ Token usage is logged at debug level (`ai_usage`).
 | POST | `/api/scenes/<id>/activate` | Apply existing workspace scene live. Optional `fade_ms` crossfades (default: the scene's own fade-in) |
 | POST | `/api/scenes/<id>/record` | Update a scene from the live output (its own fixtures, or `all`) |
 | POST | `/api/channel_values` | Put `values` on the rig, optionally over `fade_ms` (the Console's Blind mode) |
-| POST | `/api/scenes/save` | Save a scene (XML or snapshot) into the workspace |
+| POST | `/api/scenes/save` | Save a scene (XML or snapshot) into the workspace. `scene_xml` must be one QLC+ `<Function Type="Scene">` element; anything else is a 400 |
 | POST | `/api/scenes/snapshot` | Snapshot the current live state as a new scene |
 | POST | `/api/scenes/<id>/duplicate` | Clone a scene under a new name |
 | PATCH | `/api/scenes/<id>` | Rename a scene and/or move its folder Path |
@@ -523,9 +544,9 @@ Token usage is logged at debug level (`ai_usage`).
 | POST | `/api/fixture_profiles/import` | Add an uploaded `.qxf` (`?replace=1` to overwrite) |
 | POST | `/api/fixture_profiles/apply` | Restart QLC+ so it reads the definitions |
 | POST, DELETE | `/api/fixture_test` | Drive one channel `{"fixture_id", "channel", "value"}`; release it |
-| POST | `/api/channel` | Set a single fixture channel value |
+| POST | `/api/channel` | Set a single fixture channel value (`channel` is 0-based; past the fixture's last channel answers 400) |
 | GET | `/api/channel_values` | Live DMX channel values from QLC+ |
-| POST | `/api/blackout` | Instantly zero every channel on targeted fixtures |
+| POST | `/api/blackout` | Instantly zero every channel on targeted fixtures. With no groups it also stops the chases the server started in QLC+; 502 when the blackout didn't reach QLC+ |
 | POST | `/api/batch` | Execute an ordered list of actions in one request |
 | POST | `/api/diagnostics/test_dmx` | Run R→G→B→restore sweep across fixtures |
 | GET | `/api/diagnostics/logs/<service>` | Tail systemd journal for an allowlisted service |
@@ -533,7 +554,7 @@ Token usage is logged at debug level (`ai_usage`).
 | GET | `/api/chases` | List chases in the workspace |
 | GET | `/api/chases/<id>` | Describe a chase (full step list, scene names, timing) |
 | POST | `/api/chases` | Create a new chase from name + ordered step list |
-| DELETE | `/api/chases/<id>` | Remove a chase from the workspace |
+| DELETE | `/api/chases/<id>` | Remove a chase from the workspace (a running one is stopped first) |
 | POST | `/api/chases/<id>/start` | Start chase playback (QLC+API setFunctionStatus 1) |
 | POST | `/api/chases/<id>/stop` | Stop chase playback (QLC+API setFunctionStatus 0) |
 | GET | `/api/cue_lists` | List saved cue lists + runtime status. `?colors=1` adds each list's swatch colours; `?summary=1` leaves out each list's `cues` (`cue_count` stays), for pickers that only show the lists |

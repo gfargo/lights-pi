@@ -9,7 +9,9 @@ into 10 ms buckets as they stream in (a 20-minute track is 120,000 of them),
 then, once the duration is known, merged into the final resolution chosen by
 the browser's rule (``resolution_ms``). Only the bucketing is pure; the two
 decoders read a file and call ``pause()`` between chunks so the eventlet hub
-keeps serving other requests while a long song decodes.
+keeps serving other requests while a long song decodes. The bucketing (and
+the WAV decoder's reads) go through ``offload(fn, *args)``: the server passes
+its thread pool runner, so that CPU work runs off the hub altogether.
 
 Decoders:
   * ffmpeg, when it is installed: any format, mono, 8 kHz, piped as float32.
@@ -148,8 +150,25 @@ def _noop() -> None:
     return None
 
 
-def decode_ffmpeg(path: Path, ffmpeg: str, pause=_noop, timeout_s: float = 600) -> dict:
-    """Decode any format ffmpeg reads. ``pause`` runs between chunks."""
+def _direct(fn, *args):
+    return fn(*args)
+
+
+def _feed_f32(env: Envelope, raw: bytes) -> None:
+    samples = array.array("f")
+    samples.frombytes(raw)
+    env.feed([samples])
+
+
+def _finish(env: Envelope) -> dict:
+    env.finish()
+    return waveform_from_envelope(env)
+
+
+def decode_ffmpeg(path: Path, ffmpeg: str, pause=_noop, timeout_s: float = 600, offload=_direct) -> dict:
+    """Decode any format ffmpeg reads. ``pause`` runs between chunks; the
+    bucketing runs through ``offload``. The process and its pipes stay with
+    the caller, so a green (eventlet) caller keeps green pipes."""
     cmd = [ffmpeg, "-nostdin", "-v", "error", "-i", str(path),
            "-vn", "-ac", "1", "-ar", str(FFMPEG_RATE), "-f", "f32le", "-"]
     env = Envelope(FFMPEG_RATE)
@@ -168,9 +187,7 @@ def decode_ffmpeg(path: Path, ffmpeg: str, pause=_noop, timeout_s: float = 600) 
             chunk = leftover + chunk
             cut = len(chunk) - (len(chunk) % 4)
             leftover = chunk[cut:]
-            samples = array.array("f")
-            samples.frombytes(chunk[:cut])
-            env.feed([samples])
+            offload(_feed_f32, env, chunk[:cut])
             if time.monotonic() > deadline:
                 raise DecodeError(f"Decoding took longer than {int(timeout_s)} s")
             pause()
@@ -182,15 +199,32 @@ def decode_ffmpeg(path: Path, ffmpeg: str, pause=_noop, timeout_s: float = 600) 
             proc.wait()
     if code != 0:
         raise DecodeError(f"ffmpeg couldn't decode the song: {err.splitlines()[-1] if err else f'exit {code}'}")
-    env.finish()
-    return waveform_from_envelope(env)
+    return offload(_finish, env)
 
 
 _WAV_TYPES = {1: ("B", 128.0), 2: ("h", 32768.0), 4: ("i", 2147483648.0)}
 
 
-def decode_wav(path: Path, pause=_noop) -> dict:
-    """Decode a PCM WAV with the stdlib, striding down to about 8 kHz."""
+def _wav_chunk(wf, env: Envelope, frames: int, code: str, width: int, channels: int, step: int) -> bool:
+    """Read, convert and bucket one chunk of a WAV. False at the end."""
+    raw = wf.readframes(frames)
+    if not raw:
+        return False
+    raw = raw[: len(raw) - (len(raw) % (width * channels))]
+    samples = array.array(code)
+    samples.frombytes(raw)
+    if width == 1:      # 8-bit WAV is unsigned
+        samples = array.array("d", (s - 128 for s in samples))
+    stride = channels * step
+    parts = [samples[c::stride] for c in range(channels)]
+    n = min(len(part) for part in parts)
+    env.feed([part[:n] for part in parts])
+    return True
+
+
+def decode_wav(path: Path, pause=_noop, offload=_direct) -> dict:
+    """Decode a PCM WAV with the stdlib, striding down to about 8 kHz. Each
+    chunk is read and bucketed through ``offload``; ``pause`` runs between."""
     try:
         wf = wave.open(str(path), "rb")
     except (wave.Error, EOFError) as e:
@@ -203,19 +237,6 @@ def decode_wav(path: Path, pause=_noop) -> dict:
         step = max(1, rate // WAV_TARGET_RATE)
         env = Envelope(rate / step, scale=full)
         frames_per_read = step * max(1, CHUNK_BYTES // (width * channels * step))
-        while True:
-            raw = wf.readframes(frames_per_read)
-            if not raw:
-                break
-            raw = raw[: len(raw) - (len(raw) % (width * channels))]
-            samples = array.array(code)
-            samples.frombytes(raw)
-            if width == 1:      # 8-bit WAV is unsigned
-                samples = array.array("d", (s - 128 for s in samples))
-            stride = channels * step
-            parts = [samples[c::stride] for c in range(channels)]
-            n = min(len(part) for part in parts)
-            env.feed([part[:n] for part in parts])
+        while offload(_wav_chunk, wf, env, frames_per_read, code, width, channels, step):
             pause()
-    env.finish()
-    return waveform_from_envelope(env)
+    return offload(_finish, env)
