@@ -2328,6 +2328,7 @@ def _restart_qlc(recover: bool = False, fresh: bool = False) -> dict:
         return {"success": False, "error": "not local — restart manually"}
     global _qlc_service_status_cache
     _qlc_service_status_cache = None
+    _qlc_started_chases.clear()     # a restarted QLC+ runs nothing until told to
     # QLC+ reads the even-master marks when it loads the workspace, so put
     # them in first (a switched or restored workspace may not have them).
     try:
@@ -7336,6 +7337,7 @@ def load_workspace(name):
     _bust_scene_swatch_cache()
     _show_changed("workspace.qxw", "fixture_groups.json")
 
+    _qlc_started_chases.clear()     # the old workspace's chase ids mean nothing now
     restart_result = _restart_qlc()
     return jsonify({
         "success": True,
@@ -10099,12 +10101,18 @@ def _stop_qlc_chases() -> list[int]:
     again)."""
     failed = []
     for fid in sorted(_qlc_started_chases):
+        chase = _find_function_element(str(fid), function_type="Chaser")
+        if chase is None:
+            # Not a chase in this workspace any more (switched, restored or
+            # deleted): there is nothing in QLC+ to stop, and a stop that
+            # gets no answer must not fail every blackout from now on.
+            _qlc_started_chases.discard(fid)
+            continue
         ok, _raw = set_function_status(fid, running=False)
         if not ok:
             failed.append(fid)
             continue
-        chase = _find_function_element(str(fid), function_type="Chaser")
-        _emit("chase_stopped", {"chase_id": fid, "chase_name": chase.get("Name") if chase is not None else None})
+        _emit("chase_stopped", {"chase_id": fid, "chase_name": chase.get("Name")})
     return failed
 
 

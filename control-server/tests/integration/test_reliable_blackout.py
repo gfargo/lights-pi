@@ -158,6 +158,38 @@ def test_a_chase_that_wont_stop_fails_the_blackout(rig):
     assert rig.app._qlc_started_chases == {fid}       # the next blackout tries again
 
 
+
+def test_a_chase_gone_from_the_workspace_never_fails_a_blackout(rig):
+    """After a workspace switch or restore the old ids mean nothing in QLC+:
+    a stop that gets no answer must not fail this and every later blackout."""
+    rig.app._qlc_started_chases.add(98765)      # not a chase in this workspace
+    rig.status_ok["value"] = False             # QLC+ wouldn't answer a stop for it
+    body = _ok(rig.client.post("/api/blackout", json={}))
+    assert body["success"] is True
+    assert (98765, False) not in rig.status_calls
+    assert rig.app._qlc_started_chases == set()
+    assert not any(e == "chase_stopped" for e, _ in rig.events)
+
+
+def test_a_qlc_restart_forgets_the_started_chases(rig, monkeypatch):
+    """A restarted QLC+ runs nothing until told to, so the list starts again."""
+    class Host:
+        def __init__(self, can):
+            self._can = can
+        def can(self, what):
+            return self._can
+        def restart_qlc(self):
+            return {"success": True}
+    monkeypatch.setattr(rig.app, "_ensure_even_master", lambda: None)
+    rig.app._qlc_started_chases.update({1, 2})
+    monkeypatch.setattr(rig.app, "HOST", Host(can=False))
+    rig.app._restart_qlc()
+    assert rig.app._qlc_started_chases == {1, 2}   # not restarted here: nothing forgotten
+    monkeypatch.setattr(rig.app, "HOST", Host(can=True))
+    rig.app._restart_qlc()
+    assert rig.app._qlc_started_chases == set()
+
+
 # ── Cue lists, batch, AI and MIDI go through the chase helpers ──
 
 def test_a_start_chase_cue_ends_the_blackout_and_says_so(rig):
