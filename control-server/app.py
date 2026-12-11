@@ -64,6 +64,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 sys.path.insert(0, str(Path(__file__).parent))
 import ai_models
 import ai_providers
+import atomic_file
 import audio_react
 import beat_clock
 import chat_store
@@ -16133,10 +16134,10 @@ def _snapshot_list() -> list:
 
 
 def _write_file_atomic(path: Path, data: bytes) -> None:
+    """Replace *path* with *data* so a power cut leaves the old file or the
+    whole new one (atomic_file.write_bytes: temp file, fsync, rename)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+    atomic_file.write_bytes(path, data)
     _note_show_write(path)
 
 
