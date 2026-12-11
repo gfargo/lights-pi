@@ -6,6 +6,10 @@
 #
 # Or with explicit host:
 #   PI_HOST=192.168.1.50 bash scripts/deploy.sh
+#
+# Ports come from the environment or .env, as for lightsctl.sh and the
+# service installers: CONTROL_PORT (default 5000), QLC_PORT (QLC+'s web
+# server, default 9999) and MCP_PORT (default 5001).
 
 set -euo pipefail
 
@@ -27,6 +31,17 @@ else
   PI_HOST="${PI_HOST:-${TAILSCALE_HOST:-lights.local}}"
 fi
 PI_HOME="/home/${PI_USER}"
+CONTROL_PORT="${CONTROL_PORT:-5000}"
+QLC_PORT="${QLC_PORT:-9999}"
+MCP_PORT="${MCP_PORT:-5001}"
+# They go into commands run on the Pi, so only a plain port number will do.
+for _port_var in CONTROL_PORT QLC_PORT MCP_PORT; do
+  _port="${!_port_var}"
+  if ! [[ "$_port" =~ ^[0-9]{1,5}$ ]] || [ "$_port" -lt 1 ] || [ "$_port" -gt 65535 ]; then
+    echo "ERROR: ${_port_var} must be a port number (1-65535), not '${_port}'" >&2
+    exit 1
+  fi
+done
 
 SSH_OPTIONS=()
 if [ -n "${SSH_KEY:-}" ]; then
@@ -85,14 +100,14 @@ echo "--- Syncing Python dependencies ---"
 echo ""
 echo "--- Checking QLC+ before restart ---"
 # The control server holds the only QLC+ link. If QLC+'s web server is wedged
-# (port 9999 stops answering), restarting lighting-control drops that link.
-if ! "${SSH_CMD[@]}" "${PI_USER}@${PI_HOST}" "curl -s -m 5 -o /dev/null http://localhost:9999/"; then
-  echo "WARNING: QLC+'s web server on :9999 is not answering (wedged)."
+# (its port stops answering), restarting lighting-control drops that link.
+if ! "${SSH_CMD[@]}" "${PI_USER}@${PI_HOST}" "curl -s -m 5 -o /dev/null http://localhost:${QLC_PORT}/"; then
+  echo "WARNING: QLC+'s web server on :${QLC_PORT} is not answering (wedged)."
   echo "  Restarting lighting-control will drop the working QLC+ link."
   echo "  The control server's watchdog (v2.23) will restart QLC+ within ~2 minutes;"
   echo "  expect the lights to blink when it does."
 else
-  echo "✓ QLC+ web server answering on :9999"
+  echo "✓ QLC+ web server answering on :${QLC_PORT}"
 fi
 
 echo ""
@@ -109,7 +124,7 @@ echo "--- Restarting control server ---"
   for i in \$(seq 1 20); do
     # 503 is fine here: it means Flask is up but a subsystem (QLC+ ws) is red,
     # which is a rig problem, not a deploy failure. Only no-answer is a failure.
-    code=\$(curl -s -o \"\$hz\" --max-time 3 -w '%{http_code}' http://localhost:5000/healthz 2>/dev/null || true)
+    code=\$(curl -s -o \"\$hz\" --max-time 3 -w '%{http_code}' http://localhost:${CONTROL_PORT}/healthz 2>/dev/null || true)
     if [ \"\$code\" = 200 ] || [ \"\$code\" = 503 ]; then
       up=1
       echo \"✓ lighting-control.service serving (/healthz \$code after \${i}s)\"
@@ -126,14 +141,14 @@ echo "--- Restarting control server ---"
   # HTTP being up is not success: wait (up to ~180s) for the QLC+ link itself.
   echo 'Waiting for /healthz to report qlc_ws: true (up to 180s)...'
   for i in \$(seq 1 90); do
-    if curl -s --max-time 3 http://localhost:5000/healthz 2>/dev/null | tr -d ' ' | grep -q '\"qlc_ws\":true'; then
+    if curl -s --max-time 3 http://localhost:${CONTROL_PORT}/healthz 2>/dev/null | tr -d ' ' | grep -q '\"qlc_ws\":true'; then
       echo \"✓ QLC+ link up (qlc_ws: true after ~\$((i * 2))s)\"
       exit 0
     fi
     sleep 2
   done
   echo '✗ qlc_ws is still not true after ~180s: the control server is up but cannot reach QLC+.'
-  echo \"   /healthz: \$(curl -s --max-time 3 http://localhost:5000/healthz 2>/dev/null)\"
+  echo \"   /healthz: \$(curl -s --max-time 3 http://localhost:${CONTROL_PORT}/healthz 2>/dev/null)\"
   exit 1
 "
 
@@ -155,14 +170,14 @@ if "${SSH_CMD[@]}" "${PI_USER}@${PI_HOST}" "systemctl cat lighting-mcp.service >
     sudo systemctl restart lighting-mcp.service
     for i in \$(seq 1 30); do
       # Any HTTP answer means uvicorn is up (GET /mcp without a session is a 4xx).
-      code=\$(curl -s -o /dev/null --max-time 3 -w '%{http_code}' http://localhost:5001/mcp 2>/dev/null || true)
+      code=\$(curl -s -o /dev/null --max-time 3 -w '%{http_code}' http://localhost:${MCP_PORT}/mcp 2>/dev/null || true)
       if [ \"\$code\" != 000 ] && [ -n \"\$code\" ]; then
-        echo \"✓ lighting-mcp.service answering on :5001 (HTTP \$code after \${i}s)\"
+        echo \"✓ lighting-mcp.service answering on :${MCP_PORT} (HTTP \$code after \${i}s)\"
         exit 0
       fi
       sleep 1
     done
-    echo '✗ lighting-mcp.service did not answer on :5001 within 30s'
+    echo '✗ lighting-mcp.service did not answer on :${MCP_PORT} within 30s'
     echo \"   state: \$(systemctl is-active lighting-mcp.service)\"
     journalctl -u lighting-mcp.service --since '45 sec ago' --no-pager | tail -25
     exit 1
@@ -173,5 +188,5 @@ fi
 
 echo ""
 echo "=== Done ==="
-echo "Control server: http://${PI_HOST}:5000"
-echo "QLC+ web:       http://${PI_HOST}:9999"
+echo "Control server: http://${PI_HOST}:${CONTROL_PORT}"
+echo "QLC+ web:       http://${PI_HOST}:${QLC_PORT}"

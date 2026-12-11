@@ -134,6 +134,21 @@ class TestDecodeWav:
         waveform.decode_wav(write_wav(tmp_path / "s.wav", seconds=20), pause=lambda: calls.append(1))
         assert len(calls) > 1
 
+    def test_every_chunk_is_read_and_bucketed_through_offload(self, tmp_path):
+        """The server passes its thread pool runner, so the hub never does
+        the CPU work."""
+        offloaded = []
+
+        def offload(fn, *args):
+            offloaded.append(fn.__name__)
+            return fn(*args)
+
+        plain = waveform.decode_wav(write_wav(tmp_path / "s.wav", seconds=20))
+        out = waveform.decode_wav(write_wav(tmp_path / "s.wav", seconds=20), offload=offload)
+        assert out == plain
+        assert offloaded.count("_wav_chunk") > 1 and offloaded[-1] == "_finish"
+        assert set(offloaded) == {"_wav_chunk", "_finish"}
+
     def test_not_a_wav(self, tmp_path):
         bad = tmp_path / "x.wav"
         bad.write_bytes(b"ID3 not really")
@@ -152,6 +167,19 @@ class TestDecodeFfmpeg:
         assert len(out["peaks"]) == 60
         assert out["peaks"][10][0] == pytest.approx(0.5, abs=0.03)
         assert calls
+
+    def test_bucketing_runs_through_offload(self, tmp_path):
+        offloaded = []
+
+        def offload(fn, *args):
+            offloaded.append(fn.__name__)
+            return fn(*args)
+
+        song = write_wav(tmp_path / "s.wav", rate=44100, seconds=3)
+        out = waveform.decode_ffmpeg(song, shutil.which("ffmpeg"), offload=offload)
+        assert out == waveform.decode_ffmpeg(song, shutil.which("ffmpeg"))
+        assert offloaded.count("_feed_f32") >= 1 and offloaded[-1] == "_finish"
+        assert set(offloaded) == {"_feed_f32", "_finish"}
 
     def test_garbage_is_a_decode_error(self, tmp_path):
         bad = tmp_path / "x.mp3"

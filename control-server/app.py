@@ -64,6 +64,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 sys.path.insert(0, str(Path(__file__).parent))
 import ai_models
 import ai_providers
+import atomic_file
 import audio_react
 import beat_clock
 import chat_store
@@ -638,6 +639,64 @@ def _require_auth():
     if request.path not in ("/", ""):
         return redirect(f"/login?next={urllib.parse.quote(request.path)}")
     return redirect("/login")
+
+
+# 9. A JSON body that isn't an object. Handlers read fields with body.get(),
+# so invalid JSON, an array or a bare string used to end in a 500 (or, with
+# get_json(silent=True), in an empty body that still acted). Every core
+# /api/ route takes an object, so anything else is refused here with a 400.
+# Extension routes (/api/ext/...) parse their own bodies. A body over the
+# app-wide limit is left alone: the routes that take one raise their own
+# limit before reading it.
+_JSON_BODY_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _json_body_error(raw: bytes) -> str | None:
+    """Why *raw* can't be a JSON request body, or None. Empty is allowed. Pure."""
+    if not raw or not raw.strip():
+        return None
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return "The request body is not valid JSON"
+    if not isinstance(value, dict):
+        return "The request body must be a JSON object"
+    return None
+
+
+@app.before_request
+def _require_json_object():
+    if (request.method not in _JSON_BODY_METHODS or not request.is_json
+            or not request.path.startswith("/api/")
+            or request.path.startswith(extensions.URL_PREFIX + "/")):
+        return None
+    length = request.content_length
+    if not length or length > app.config["MAX_CONTENT_LENGTH"]:
+        return None
+    err = _json_body_error(request.get_data(cache=True))
+    if err:
+        return jsonify({"success": False, "error": err}), 400
+    return None
+
+
+class _FieldError(ValueError):
+    """A body field of the wrong type; answered with a 400 (see below)."""
+
+
+def _text_field(body: dict, key: str, default: str = "") -> str:
+    """body[key] stripped, *default* when it's missing or null. Anything but
+    a string raises _FieldError, which the handler below answers with a 400."""
+    value = body.get(key)
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise _FieldError(f"{key} must be a string")
+    return value.strip()
+
+
+@app.errorhandler(_FieldError)
+def _bad_field(err):
+    return jsonify({"success": False, "error": str(err)}), 400
 
 
 @app.errorhandler(413)
@@ -5728,6 +5787,53 @@ def healthz():
     return jsonify(payload), 200 if all_ok else 503
 
 
+SSE_HEARTBEAT_S = 15.0
+# How often a quiet stream looks whether the server is stopping.
+SSE_STOP_POLL_S = 1.0
+# Whether the server is shutting down; gunicorn.conf.py's post_worker_init
+# points it at the worker (alive goes false on SIGTERM).
+_stream_stop_check = [lambda: False]
+
+
+def set_stream_stop_check(check) -> None:
+    """Tell open event streams how to see that the server is stopping:
+    *check()* is true from then on."""
+    _stream_stop_check[0] = check
+
+
+def _sse_stream(q, allowed, heartbeat, *, stopping=None, heartbeat_s=SSE_HEARTBEAT_S,
+                poll_s=SSE_STOP_POLL_S, clock=time.monotonic):
+    """SSE frames from subscriber queue *q* until the server stops.
+
+    A heartbeat (service_status, from *heartbeat()*) goes out after
+    *heartbeat_s* without an event: it keeps proxies from closing the
+    connection, and it is the write that finds a client that has gone, so the
+    caller's finally unsubscribes. The queue is read in *poll_s* slices, so
+    on shutdown the stream ends within one: gunicorn waits for open requests
+    before the worker exits, and a stream that never ended held every restart
+    up for the whole graceful timeout."""
+    stopping = stopping or (lambda: _stream_stop_check[0]())
+    quiet_since = clock()
+    while not stopping():
+        try:
+            envelope = q.get(timeout=poll_s)
+        except queue.Empty:
+            if clock() - quiet_since >= heartbeat_s:
+                quiet_since = clock()
+                yield format_sse("service_status", heartbeat())
+            continue
+        quiet_since = clock()
+        if allowed is None or envelope["type"] in allowed:
+            yield format_sse(envelope["type"], envelope["data"])
+
+
+def _sse_heartbeat() -> dict:
+    return {
+        "uptime_s": round(time.time() - START_TIME),
+        "qlc_connected": _qlc_ws is not None and not getattr(_qlc_ws, "closed", False),
+    }
+
+
 @app.route("/api/events", methods=["GET"])
 def sse_events():
     """Server-Sent Events stream for real-time rig state changes.
@@ -5760,21 +5866,7 @@ def sse_events():
             yield ": connected\n\n"
             if allowed is not None and "audio_state" in allowed:
                 yield format_sse("audio_state", _audio_engine.get_state())
-            while True:
-                try:
-                    envelope = q.get(timeout=15)
-                    evt_type = envelope["type"]
-                    if allowed is None or evt_type in allowed:
-                        yield format_sse(evt_type, envelope["data"])
-                except queue.Empty:
-                    # Heartbeat keeps the connection alive through idle periods
-                    # and through proxies that close idle TCP connections.
-                    uptime = round(time.time() - START_TIME)
-                    qlc_connected = _qlc_ws is not None and not getattr(_qlc_ws, "closed", False)
-                    yield format_sse("service_status", {
-                        "uptime_s": uptime,
-                        "qlc_connected": qlc_connected,
-                    })
+            yield from _sse_stream(q, allowed, _sse_heartbeat)
         except GeneratorExit:
             pass
         finally:
@@ -6000,16 +6092,19 @@ def save_scene():
     Required: name (the scene name to save as)
     Optional: path (folder path within QLC+, e.g. "AI Generated")
     """
+    data = request.get_json(silent=True) or {}
+    name = _text_field(data, "name")
+    if not name:
+        return jsonify({"success": False, "error": "Scene name is required"}), 400
+    scene_xml = _text_field(data, "scene_xml")
+    snapshot = data.get("snapshot", False)
+    path = _text_field(data, "path", "AI Generated")
+    if scene_xml:
+        err = _scene_xml_error(scene_xml)
+        if err:
+            return jsonify({"success": False, "error": err}), 400
+
     try:
-        data = request.get_json()
-        name = (data.get("name") or "").strip()
-        if not name:
-            return jsonify({"success": False, "error": "Scene name is required"}), 400
-
-        scene_xml = data.get("scene_xml", "").strip()
-        snapshot = data.get("snapshot", False)
-        path = data.get("path", "AI Generated").strip()
-
         if not scene_xml and snapshot:
             # Build scene XML from current live channel values
             scene_xml = _snapshot_current_state_as_xml(name, path)
@@ -6051,12 +6146,12 @@ def snapshot_scene():
     Body: { "name": "My Scene Name", "path": "AI Generated",
             "values": {"1": 255, ...} }   # optional: levels edited blind, not the live output
     """
+    data = request.get_json(silent=True) or {}
+    name = _text_field(data, "name")
+    if not name:
+        return jsonify({"success": False, "error": "Scene name is required"}), 400
+    path = _text_field(data, "path", "AI Generated")
     try:
-        data = request.get_json()
-        name = (data.get("name") or "").strip()
-        if not name:
-            return jsonify({"success": False, "error": "Scene name is required"}), 400
-        path = data.get("path", "AI Generated").strip()
         blind, err = _blind_values(data.get("values"))
         if err:
             return jsonify({"success": False, "error": err}), 400
@@ -6184,6 +6279,32 @@ def _normalize_scene_fixture_vals(scene_root, fixtures=None) -> int:
     return changed
 
 
+def _parse_scene_xml(scene_xml: str):
+    """The root element of a scene's XML (its <!DOCTYPE Function> line, if
+    any, dropped). Raises ET.ParseError."""
+    text = scene_xml.strip()
+    if "<!DOCTYPE" in text:
+        text = text.split("<!DOCTYPE Function>")[-1].strip()
+    return ET.fromstring(text)
+
+
+def _scene_xml_error(scene_xml: str) -> str | None:
+    """Why *scene_xml* can't be saved as a scene, or None. It must be one QLC+
+    <Function Type="Scene"> element (with or without the workspace
+    namespace), as the workspace's Engine holds them: anything else would be
+    appended to the Engine as it is."""
+    try:
+        root = _parse_scene_xml(scene_xml)
+    except ET.ParseError as e:
+        return f"scene_xml is not valid XML: {e}"
+    tag = root.tag.rsplit("}", 1)[-1]
+    if tag != "Function":
+        return f"scene_xml must be a QLC+ <Function Type=\"Scene\"> element, not <{tag}>"
+    if root.get("Type") != "Scene":
+        return f"scene_xml must be a scene (Type=\"Scene\"), not Type=\"{root.get('Type') or ''}\""
+    return None
+
+
 def _inject_scene_into_workspace(scene_xml: str, scene_id: int) -> bool:
     """Inject scene XML into the workspace file's Engine element.
 
@@ -6198,9 +6319,7 @@ def _inject_scene_into_workspace(scene_xml: str, scene_id: int) -> bool:
                 print("Error: No Engine element in workspace")
                 return False
 
-            # Parse the scene XML
-            scene_root = ET.fromstring(scene_xml.strip().split("<!DOCTYPE Function>")[-1].strip()
-                                       if "<!DOCTYPE" in scene_xml else scene_xml.strip())
+            scene_root = _parse_scene_xml(scene_xml)
 
             # Set the ID attribute
             scene_root.set("ID", str(scene_id))
@@ -6242,7 +6361,7 @@ def list_groups():
 def apply_group_template(group_name):
     """Apply a template to a specific fixture group"""
     try:
-        data = request.get_json()
+        data = request.get_json(silent=True) or {}
         template = data.get("template")
 
         if not template:
@@ -6855,7 +6974,8 @@ def create_group():
         }
     """
     data = request.get_json(silent=True) or {}
-    name = (data.get("name") or "").strip()
+    name = _text_field(data, "name")
+    description = _text_field(data, "description")
     if not name:
         return jsonify({"success": False, "error": "name is required"}), 400
     if "/" in name:
@@ -6877,7 +6997,7 @@ def create_group():
 
     groups[name] = {
         "fixtures": fixture_ids,
-        "description": (data.get("description") or "").strip(),
+        "description": description,
     }
     _save_groups(groups)
     _emit("group_modified", {"group_name": name, "action": "created"})
@@ -7278,7 +7398,8 @@ def create_workspace():
         return jsonify({"success": False, "error": "workspace ops require local mode"}), 503
 
     data = request.get_json(silent=True) or {}
-    raw_name = (data.get("name") or "").strip()
+    raw_name = _text_field(data, "name")
+    copy_from = _text_field(data, "copy_from")
     if not raw_name.endswith(".qxw"):
         raw_name = raw_name + ".qxw"
     name = _safe_workspace_name(raw_name)
@@ -7289,7 +7410,6 @@ def create_workspace():
     if dest.exists():
         return jsonify({"success": False, "error": f"Workspace '{name}' already exists"}), 409
 
-    copy_from = (data.get("copy_from") or "").strip()
     if copy_from:
         if not copy_from.endswith(".qxw"):
             copy_from = copy_from + ".qxw"
@@ -8037,8 +8157,8 @@ def rename_scene(scene_id):
     fade_ms is the scene's own fade-in (QLC+ <Speed FadeIn>), used when it's
     recalled without a fade of its own."""
     data = request.get_json(silent=True) or {}
-    new_name = (data.get("name") or "").strip()
-    new_path = data.get("path")
+    new_name = _text_field(data, "name")
+    new_path = _text_field(data, "path", None)
     fade_ms = None
     if data.get("fade_ms", data.get("fade")) not in (None, ""):
         fade_ms = _parse_time_ms(data.get("fade_ms", data.get("fade")))
@@ -8156,7 +8276,7 @@ def record_scene(scene_id):
 def duplicate_scene(scene_id):
     """Duplicate an existing scene under a new name. Body: { "name": "..." }"""
     data = request.get_json(silent=True) or {}
-    new_name = (data.get("name") or "").strip()
+    new_name = _text_field(data, "name")
     if not new_name:
         return jsonify({"success": False, "error": "name is required"}), 400
     if "/" in new_name:
@@ -11508,7 +11628,8 @@ def create_cue_list():
         }
     """
     body = request.get_json(silent=True) or {}
-    name = (body.get("name") or "").strip()
+    name = _text_field(body, "name")
+    description = _text_field(body, "description")
     if not name:
         return jsonify({"success": False, "error": "name is required"}), 400
     if "/" in name:
@@ -11555,10 +11676,10 @@ def create_cue_list():
     new_cl = {
         "id": cl_id,
         "name": name,
-        "description": (body.get("description") or "").strip(),
+        "description": description,
         "duration_ms": duration_ms,
         "cues": cues,
-        "audio_file": (body.get("audio_file") or "").strip() or None,
+        "audio_file": _text_field(body, "audio_file") or None,
     }
     if offset:
         new_cl["audio_offset_ms"] = offset
@@ -13065,9 +13186,11 @@ def delete_cue_list_waveform(cl_id_or_name):
 # waveform the browser would make (waveform.py), and stores both.
 #
 # The decode runs inside the request, not as a background job: ffmpeg's
-# output is read through eventlet's green pipe and the bucketing yields to
-# the hub between 16 KB chunks (p99 25 ms each on a Pi 3), so other requests keep being served while it
-# runs. One decode at a time; a second attach gets 409 until the first ends.
+# output is read through eventlet's green pipe on the hub, and each 16 KB
+# chunk is bucketed (and a WAV read) in eventlet's thread pool through
+# _run_blocking, so that CPU work never holds the hub (it used to run there,
+# p99 25 ms a chunk on a Pi 3). The bucketing touches no green primitive.
+# One decode at a time; a second attach gets 409 until the first ends.
 CUE_AUDIO_BASE64_MAX_BYTES = int(float(os.environ.get("CUE_AUDIO_BASE64_MAX_MB", "10")) * 1024 * 1024)
 CUE_AUDIO_DECODE_TIMEOUT_S = float(os.environ.get("CUE_AUDIO_DECODE_TIMEOUT_S", "600"))
 CUE_AUDIO_FETCH_TIMEOUT_S = 120
@@ -13216,9 +13339,9 @@ def _decode_waveform(path: Path, ext: str) -> dict:
     ffmpeg = _ffmpeg_path()
     if ffmpeg:
         return waveform.decode_ffmpeg(path, ffmpeg, pause=_cooperative_pause,
-                                      timeout_s=CUE_AUDIO_DECODE_TIMEOUT_S)
+                                      timeout_s=CUE_AUDIO_DECODE_TIMEOUT_S, offload=_run_blocking)
     if ext == "wav":
-        return waveform.decode_wav(path, pause=_cooperative_pause)
+        return waveform.decode_wav(path, pause=_cooperative_pause, offload=_run_blocking)
     raise _AttachError(
         f"The Pi can't decode {ext.upper()} without ffmpeg. Install it (./lightsctl.sh control-install, "
         "or sudo apt install --no-install-recommends ffmpeg on the Pi) or attach a WAV.", 501)
@@ -13256,7 +13379,7 @@ def attach_cue_list_audio(cl_id_or_name):
         except waveform.DecodeError as e:
             raise _AttachError(str(e), 422) from None
         name = str(body.get("name") or "").strip() or _attach_default_name(kind, value) or f"song.{ext}"
-        clean, err = _validate_waveform({"audio_file": name, **wave_data})
+        clean, err = _run_blocking(_validate_waveform, {"audio_file": name, **wave_data})
         if err:
             raise _AttachError(err, 422)
         # The decode can take a while: re-read the store so edits made
@@ -16176,10 +16299,10 @@ def _snapshot_list() -> list:
 
 
 def _write_file_atomic(path: Path, data: bytes) -> None:
+    """Replace *path* with *data* so a power cut leaves the old file or the
+    whole new one (atomic_file.write_bytes: temp file, fsync, rename)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+    atomic_file.write_bytes(path, data)
     _note_show_write(path)
 
 

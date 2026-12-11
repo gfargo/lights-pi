@@ -84,7 +84,9 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:$CONTROL_PORT -c gunicorn.conf.py app:app
   `./lightsctl.sh control-install` followed by `sudo systemctl restart
   lighting-control` (install uses `systemctl start`, a no-op on a running
   unit) to pick up the new `ExecStart`.
-- `scripts/deploy.sh` waits for `/healthz` before reporting success. The Pi
+- `scripts/deploy.sh` waits for `/healthz` before reporting success. It
+  reads `CONTROL_PORT`, `QLC_PORT` and `MCP_PORT` from the environment or
+  `.env` (defaults 5000, 9999, 5001), as the service installers do. The Pi
   runs Raspberry Pi OS trixie with Python 3.13, which CI also tests.
 
 ## Host Layer
@@ -465,6 +467,11 @@ Token usage is logged at debug level (`ai_usage`).
 
 ## API Surface
 
+Every core `/api/` route that takes a body takes a JSON object. A body that
+doesn't parse, or is an array, a string or `null`, gets a 400 before the
+handler runs; so does a text field (a name, a path) sent as another type.
+Extension routes under `/api/ext/` read their own bodies.
+
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/` | Live control UI |
@@ -482,7 +489,7 @@ Token usage is logged at debug level (`ai_usage`).
 | POST | `/api/scenes/<id>/activate` | Apply existing workspace scene live. Optional `fade_ms` crossfades (default: the scene's own fade-in) |
 | POST | `/api/scenes/<id>/record` | Update a scene from the live output (its own fixtures, or `all`) |
 | POST | `/api/channel_values` | Put `values` on the rig, optionally over `fade_ms` (the Console's Blind mode) |
-| POST | `/api/scenes/save` | Save a scene (XML or snapshot) into the workspace |
+| POST | `/api/scenes/save` | Save a scene (XML or snapshot) into the workspace. `scene_xml` must be one QLC+ `<Function Type="Scene">` element; anything else is a 400 |
 | POST | `/api/scenes/snapshot` | Snapshot the current live state as a new scene |
 | POST | `/api/scenes/<id>/duplicate` | Clone a scene under a new name |
 | PATCH | `/api/scenes/<id>` | Rename a scene and/or move its folder Path |

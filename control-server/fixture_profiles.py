@@ -7,6 +7,7 @@ the state and this stays testable.
 import os
 from pathlib import Path
 
+import atomic_file
 import qxf
 
 LIBRARY_RESULTS = 50
@@ -62,9 +63,7 @@ def find(base: Path, manufacturer: str, model: str, exclude: str | None = None) 
 
 
 def _replace(path: Path, data: bytes) -> None:
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+    atomic_file.write_bytes(path, data)
 
 
 def write(base: Path, profile: dict, profile_id: str | None = None) -> str:

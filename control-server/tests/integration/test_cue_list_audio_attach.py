@@ -41,6 +41,26 @@ def _attach(client, cl_id, status=200, **body):
 
 
 class TestAttach:
+    def test_the_decode_runs_off_the_hub(self, flask_client, songs, monkeypatch):
+        """Reading and bucketing the song, and checking the waveform, go
+        through _run_blocking (eventlet's thread pool in production), so the
+        hub keeps serving other requests."""
+        client, _ = flask_client
+        import app as app_module
+
+        offloaded = []
+        real = app_module._run_blocking
+
+        def recording(fn, *args, **kwargs):
+            offloaded.append(fn.__name__)
+            return real(fn, *args, **kwargs)
+
+        monkeypatch.setattr(app_module, "_run_blocking", recording)
+        cl_id = _make(client)
+        _attach(client, cl_id, path=str(write_wav(songs / "song.wav", seconds=3)))
+        assert "_wav_chunk" in offloaded and "_finish" in offloaded
+        assert "_validate_waveform" in offloaded
+
     def test_path_stores_song_and_waveform(self, flask_client, songs):
         client, recorded = flask_client
         import app as app_module
