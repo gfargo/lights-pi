@@ -2012,13 +2012,27 @@ def _fixture_to_dict(fixture):
     }
 
 
+_workspace_fixtures_cache: tuple | None = None   # (parsed root, fixture dicts)
+
+
 def get_workspace_fixtures(root=None):
-    """Return fixture metadata from the configured workspace."""
-    if root is None:
-        if not WORKSPACE_PATH.exists():
-            return []
-        root = _workspace_root()
-    return [_fixture_to_dict(f) for f in _fixture_elements(root)]
+    """Return fixture metadata from the configured workspace, as new dicts
+    each call (callers add keys to them).
+
+    Without *root* the dicts are built once per parse of the workspace
+    (_workspace_root) and copied: MIDI faders, the Console and Stage polls
+    call this many times a second, and building them is ~100x the copy."""
+    global _workspace_fixtures_cache
+    if root is not None:
+        return [_fixture_to_dict(f) for f in _fixture_elements(root)]
+    if not WORKSPACE_PATH.exists():
+        return []
+    root = _workspace_root()
+    cached = _workspace_fixtures_cache
+    if cached is None or cached[0] is not root:
+        cached = (root, [_fixture_to_dict(f) for f in _fixture_elements(root)])
+        _workspace_fixtures_cache = cached
+    return [dict(f) for f in cached[1]]
 
 
 def _engine_element(root):
