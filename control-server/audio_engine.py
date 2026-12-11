@@ -8,6 +8,7 @@ hardware-gated code lives inside the capture thread and is guarded by the
 `available` flag.  Pure helpers at module level are unit-testable with no
 hardware dependency.
 """
+import atexit
 import statistics
 import threading
 import time
@@ -180,6 +181,7 @@ class AudioEngine:
         # The mic was on before a restart but its device wasn't there.
         self._device_missing: bool = False
         self._watch_thread = None   # waits for that device (watch_for_device)
+        self._watch_pause = None    # its wait; set() ends it (shutdown)
         # Beat clock (beat_clock.py): a snapshot tuple replaced whole, and
         # how sure the tracker is of the beat (0–1).
         self._beat: tuple | None = None
@@ -264,6 +266,25 @@ class AudioEngine:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=3)
 
+    def shutdown(self) -> None:
+        """Stop capture and the device watcher before the process exits.
+
+        Registered with atexit for the module's engine, after sounddevice is
+        imported, so it runs first (atexit is last in, first out). Without
+        it, sounddevice's own exit handler terminates PortAudio under a
+        capture thread that is still reading: the read fails ("Invalid
+        stream pointer", "File descriptor in bad state") and native code can
+        touch freed memory, which crashed the worker on its way out
+        (SIGSEGV, or SIGABRT from malloc_consolidate)."""
+        if self._watch_pause is not None:
+            self._watch_pause.set()
+        try:
+            self.stop()
+        except Exception as exc:   # exiting anyway: say why, don't raise
+            print(f"[audio-engine] shutdown failed: {exc}")
+        if self._watch_thread is not None and self._watch_thread.is_alive():
+            self._watch_thread.join(timeout=3)
+
     def get_state(self) -> dict:
         """Thread-safe snapshot of current engine state."""
         with self._lock:
@@ -323,6 +344,7 @@ class AudioEngine:
         interval = self.DEVICE_WATCH_INTERVAL_S if interval is None else interval
         # A native Event's wait: time.sleep is a green sleep under eventlet.
         pause = self._threading.Event()
+        self._watch_pause = pause
 
         def loop():
             while not pause.wait(interval):
@@ -630,3 +652,12 @@ class AudioEngine:
 
 # Module-level singleton — imported and used by app.py
 _engine = AudioEngine()
+
+
+def _shutdown_at_exit() -> None:
+    _engine.shutdown()
+
+
+# After AudioEngine() imported sounddevice, so this runs before its exit
+# handler terminates PortAudio (see AudioEngine.shutdown).
+atexit.register(_shutdown_at_exit)
