@@ -6040,6 +6040,10 @@ def save_scene():
     scene_xml = _text_field(data, "scene_xml")
     snapshot = data.get("snapshot", False)
     path = _text_field(data, "path", "AI Generated")
+    if scene_xml:
+        err = _scene_xml_error(scene_xml)
+        if err:
+            return jsonify({"success": False, "error": err}), 400
 
     try:
         if not scene_xml and snapshot:
@@ -6216,6 +6220,32 @@ def _normalize_scene_fixture_vals(scene_root, fixtures=None) -> int:
     return changed
 
 
+def _parse_scene_xml(scene_xml: str):
+    """The root element of a scene's XML (its <!DOCTYPE Function> line, if
+    any, dropped). Raises ET.ParseError."""
+    text = scene_xml.strip()
+    if "<!DOCTYPE" in text:
+        text = text.split("<!DOCTYPE Function>")[-1].strip()
+    return ET.fromstring(text)
+
+
+def _scene_xml_error(scene_xml: str) -> str | None:
+    """Why *scene_xml* can't be saved as a scene, or None. It must be one QLC+
+    <Function Type="Scene"> element (with or without the workspace
+    namespace), as the workspace's Engine holds them: anything else would be
+    appended to the Engine as it is."""
+    try:
+        root = _parse_scene_xml(scene_xml)
+    except ET.ParseError as e:
+        return f"scene_xml is not valid XML: {e}"
+    tag = root.tag.rsplit("}", 1)[-1]
+    if tag != "Function":
+        return f"scene_xml must be a QLC+ <Function Type=\"Scene\"> element, not <{tag}>"
+    if root.get("Type") != "Scene":
+        return f"scene_xml must be a scene (Type=\"Scene\"), not Type=\"{root.get('Type') or ''}\""
+    return None
+
+
 def _inject_scene_into_workspace(scene_xml: str, scene_id: int) -> bool:
     """Inject scene XML into the workspace file's Engine element.
 
@@ -6230,9 +6260,7 @@ def _inject_scene_into_workspace(scene_xml: str, scene_id: int) -> bool:
                 print("Error: No Engine element in workspace")
                 return False
 
-            # Parse the scene XML
-            scene_root = ET.fromstring(scene_xml.strip().split("<!DOCTYPE Function>")[-1].strip()
-                                       if "<!DOCTYPE" in scene_xml else scene_xml.strip())
+            scene_root = _parse_scene_xml(scene_xml)
 
             # Set the ID attribute
             scene_root.set("ID", str(scene_id))

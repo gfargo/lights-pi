@@ -1223,7 +1223,8 @@ def save_scene(
 
     Args:
         name:      Display name for the saved scene.
-        scene_xml: QLC+ Scene XML to inject. Mutually exclusive with snapshot.
+        scene_xml: QLC+ Scene XML to inject: one <Function Type="Scene">
+                   element. Mutually exclusive with snapshot.
         snapshot:  When True, capture current live state instead.
         path:      Folder path within QLC+ (defaults to 'AI Generated').
     """

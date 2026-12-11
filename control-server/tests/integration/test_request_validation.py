@@ -4,6 +4,8 @@
   core /api/ route before the handler runs (app._require_json_object).
 - Text fields of the wrong type are refused by the routes that read them
   (app._text_field).
+- /api/scenes/save only takes a QLC+ <Function Type="Scene"> element; anything
+  else would be appended to the workspace's Engine as it is.
 """
 import json
 
@@ -114,3 +116,39 @@ def test_a_form_post_gets_a_400_not_a_500(flask_client, path):
     client, _ = flask_client
     r = client.post(path, data={"name": "x"})
     assert r.status_code == 400, r.get_data(as_text=True)[:300]
+
+
+# --- /api/scenes/save takes only a scene -------------------------------------
+
+SCENE = ('<Function Type="Scene" Name="x" Path="Tests"><Speed FadeIn="0" FadeOut="0" Duration="0"/>'
+         '<FixtureVal ID="1">0,200</FixtureVal></Function>')
+
+
+@pytest.mark.parametrize("xml,fragment", [
+    ("<Fixture><ID>9</ID></Fixture>", "not <Fixture>"),
+    ('<Function Type="Chaser" Name="x"><Step Number="0">1</Step></Function>', 'not Type="Chaser"'),
+    ("<Function Name='x'/>", 'not Type=""'),
+    ("<Function Type='Scene'", "not valid XML"),
+    ("just words", "not valid XML"),
+    ('<Workspace xmlns="http://www.qlcplus.org/Workspace"><Engine/></Workspace>', "not <Workspace>"),
+])
+def test_scene_save_refuses_anything_but_a_scene(flask_client, xml, fragment):
+    import app as app_module
+    client, _ = flask_client
+    before = app_module.WORKSPACE_PATH.read_bytes()
+    r = client.post("/api/scenes/save", json={"name": "Bad", "scene_xml": xml})
+    assert fragment in _error(r)
+    assert app_module.WORKSPACE_PATH.read_bytes() == before
+
+
+@pytest.mark.parametrize("xml", [
+    SCENE,
+    '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE Function>\n' + SCENE,
+    SCENE.replace("<Function ", '<Function xmlns="http://www.qlcplus.org/Workspace" ', 1),
+])
+def test_scene_save_still_takes_a_scene(flask_client, xml):
+    import app as app_module
+    client, _ = flask_client
+    r = client.post("/api/scenes/save", json={"name": "Good", "scene_xml": xml})
+    assert r.status_code == 200, r.get_data(as_text=True)[:300]
+    assert any(s["name"] == "Good" for s in app_module.get_workspace_scenes())
