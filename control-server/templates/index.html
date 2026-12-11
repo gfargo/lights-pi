@@ -50,6 +50,7 @@
             /* ── Hairline rules ── */
             --rule:          rgba(241, 241, 238, 0.08);
             --rule-strong:   rgba(241, 241, 238, 0.16);
+            --rule-faint:    rgba(241, 241, 238, 0.045);
 
             /* ── Brand accent — the one action colour. Overridden per
                install by BRAND_ACCENT (a :root rule right after this
@@ -2024,6 +2025,19 @@
             touch-action: none; user-select: none; -webkit-user-select: none;
         }
         .stage-room.drop-target { border-color: var(--amber-tungsten); }
+        /* Snap finer than 1 m: faint lines at the snap step under the metre grid. */
+        .stage-room.snap-grid {
+            background-image:
+                linear-gradient(to right, var(--rule) 1px, transparent 1px),
+                linear-gradient(to bottom, var(--rule) 1px, transparent 1px),
+                linear-gradient(to right, var(--rule-faint) 1px, transparent 1px),
+                linear-gradient(to bottom, var(--rule-faint) 1px, transparent 1px);
+            background-size:
+                calc(100% / var(--stage-w, 10)) calc(100% / var(--stage-h, 6)),
+                calc(100% / var(--stage-w, 10)) calc(100% / var(--stage-h, 6)),
+                calc(100% / var(--stage-mw, 20)) calc(100% / var(--stage-mh, 12)),
+                calc(100% / var(--stage-mw, 20)) calc(100% / var(--stage-mh, 12));
+        }
         /* Floor-plan image under the grid, dimmed so the fixtures stay the
            brightest thing; the grid sits on top of it. */
         .stage-room.has-plan { background-image: none; }
@@ -2031,6 +2045,19 @@
             content: ''; position: absolute; inset: 0; pointer-events: none;
         }
         .stage-room.has-plan::before { background: var(--stage-plan-url) center / 100% 100% no-repeat; opacity: 0.5; }
+        .stage-room.has-plan.snap-grid { background-image: none; }
+        .stage-room.has-plan.snap-grid::after {
+            background-image:
+                linear-gradient(to right, var(--rule) 1px, transparent 1px),
+                linear-gradient(to bottom, var(--rule) 1px, transparent 1px),
+                linear-gradient(to right, var(--rule-faint) 1px, transparent 1px),
+                linear-gradient(to bottom, var(--rule-faint) 1px, transparent 1px);
+            background-size:
+                calc(100% / var(--stage-w, 10)) calc(100% / var(--stage-h, 6)),
+                calc(100% / var(--stage-w, 10)) calc(100% / var(--stage-h, 6)),
+                calc(100% / var(--stage-mw, 20)) calc(100% / var(--stage-mh, 12)),
+                calc(100% / var(--stage-mw, 20)) calc(100% / var(--stage-mh, 12));
+        }
         .stage-room.has-plan::after {
             background-image:
                 linear-gradient(to right, var(--rule) 1px, transparent 1px),
@@ -2039,7 +2066,13 @@
         }
         .stage-room .stage-fx.placed { z-index: 1; }
         .stage-room .stage-lasso { z-index: 2; }
-        .stage-tools { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-left: auto; }
+        /* Plan tools get a row of their own (the group chips above can be many):
+           snap, edge, lock and undo on the left, file actions on the right. */
+        .stage-tools {
+            display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; align-items: center; flex-basis: 100%;
+            padding-top: 0.6rem; border-top: 1px solid var(--rule);
+        }
+        .stage-tools-files { display: inline-flex; flex-wrap: wrap; gap: 0.5rem; margin-left: auto; }
         .stage-file { position: relative; display: inline-flex; align-items: center; cursor: pointer; }
         .stage-file input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
         .stage-file:focus-within { outline: 2px solid var(--paper); outline-offset: 2px; }
@@ -2053,8 +2086,7 @@
         .stage-fx.selected .stage-fx-aim::after { border-top-color: var(--amber-tungsten); }
         .stage-fx:not(.aimed) .stage-fx-aim { display: none; }
         .stage-fx.aimed .stage-fx-name { top: calc(100% + 6px); }
-        .stage-aim { display: inline-flex; align-items: center; gap: 0.25rem; }
-        .stage-aim-label { font-size: var(--fs-small); color: var(--paper-60); }
+        .stage-aim { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; max-width: 100%; }
         .stage-target-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: -0.5rem 0 1.25rem; }
         .stage-target-row[hidden] { display: none; }
         .stage-target-chip { display: inline-flex; align-items: center; gap: 0.4rem; }
@@ -2322,6 +2354,9 @@
         .stage-num input { width: 5.5rem; min-height: 36px; padding: 0 0.5rem; font-family: var(--font-mono); }
         .stage-num input::placeholder { color: var(--paper-40); }
         .stage-spacing { font-size: var(--fs-small); color: var(--paper-60); }
+        .stage-ico { width: 14px; height: 14px; flex: 0 0 auto; vertical-align: -2px; margin-right: 0.35rem; }
+        .stage-arr, #stageAimAtBtn { display: inline-flex; align-items: center; }
+        .stage-aim-turn { min-width: 2.25rem; }
         /* Stage edge: a dashed line across the room; the audience side is shaded. */
         .stage-audience { position: absolute; left: 0; right: 0; bottom: 0; background: var(--ink-2); opacity: 0.6; pointer-events: none; }
         .stage-audience span {
@@ -2340,6 +2375,7 @@
             font-size: var(--fs-meta); color: var(--paper-80); background: var(--ink-1); white-space: nowrap;
         }
         .stage-room.locked .stage-fx.placed, .stage-room.locked .stage-edge { cursor: default; }
+        .rp-edge { pointer-events: none; cursor: default; }
         .stage-lock-note { color: var(--amber-tungsten); }
         .stage-lock-note[hidden] { display: none; }
         #stageLockBtn[aria-pressed="true"], #stageEdgeBtn[aria-pressed="true"] { color: var(--paper); border-color: var(--amber-tungsten); }
@@ -3377,9 +3413,11 @@
                         <button class="btn-ghost btn-tiny" id="stageUndoBtn" onclick="stageUndo()" disabled title="Undo the last change to the plan (⌘/Ctrl Z)" aria-keyshortcuts="Control+Z Meta+Z">↶ Undo</button>
                         <button class="btn-ghost btn-tiny" id="stageRedoBtn" onclick="stageRedo()" disabled title="Redo (⇧⌘/Ctrl Z)" aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y">↷ Redo</button>
                     </span>
+                    <span class="stage-tools-files">
                     <label class="btn-ghost btn-tiny stage-file" id="stagePlanBtn">Floor plan…<input type="file" id="stagePlanInput" accept="image/png,image/jpeg,image/webp" onchange="uploadStagePlan(this)"></label>
                     <button class="btn-ghost btn-tiny" id="stagePlanRemoveBtn" onclick="removeStagePlan()" hidden>Remove floor plan</button>
                     <button class="btn-ghost btn-tiny" onclick="exportStagePng(this)">Save as image</button>
+                    </span>
                 </div>
             </div>
             <div class="stage-tray" id="stageTray" hidden>
@@ -3399,11 +3437,6 @@
                 <span class="stage-selcount" id="stageSelCount">Tap fixtures to select them, or drag across the floor.</span>
                 <button class="btn-primary btn-tiny" id="stageLightBtn" onclick="lightStageSelection()" disabled>Light these</button>
                 <button class="btn-secondary btn-tiny" id="stageIdentifyBtn" onclick="identifyStageSelection(this)" disabled>Identify</button>
-                <span class="stage-aim" role="group" aria-label="Aim">
-                    <button class="btn-ghost btn-tiny" id="stageAimL" onclick="aimStageSelection(-15)" disabled aria-label="Turn aim 15 degrees anticlockwise" title="Turn aim anticlockwise ( [ )">↺</button>
-                    <span class="stage-aim-label">Aim</span>
-                    <button class="btn-ghost btn-tiny" id="stageAimR" onclick="aimStageSelection(15)" disabled aria-label="Turn aim 15 degrees clockwise" title="Turn aim clockwise ( ] )">↻</button>
-                </span>
                 <button class="btn-ghost btn-tiny" id="stageRemoveBtn" onclick="removeStageSelection()" disabled>Take off plan</button>
                 <button class="btn-ghost btn-tiny" id="stageClearBtn" onclick="clearStageSelection()" disabled>Clear</button>
                 <div class="stage-groupmake">
@@ -3414,39 +3447,43 @@
                     <span class="stage-arrange-label" id="stagePosLabel">Position</span>
                     <label class="stage-num">X<input type="number" id="stagePosX" class="field-input" step="0.05" min="0" disabled onchange="setStagePosField('x', this)" aria-label="Distance from the left wall, metres"><span>m</span></label>
                     <label class="stage-num">Y<input type="number" id="stagePosY" class="field-input" step="0.05" min="0" disabled onchange="setStagePosField('y', this)" aria-label="Distance from the back wall, metres"><span>m</span></label>
-                    <label class="stage-num">Aim<input type="number" id="stagePosAim" class="field-input" step="5" min="0" max="359" disabled onchange="setStagePosField('aim', this)" aria-label="Aim in degrees, 0 toward the front, clockwise; empty for no aim"><span>°</span></label>
-                    <button class="btn-ghost btn-tiny" id="stageAimAtBtn" onclick="toggleStageAimPick()" disabled aria-pressed="false" title="Then tap a spot on the floor, or a fixture, to aim the selection at it (Esc cancels)">Aim at a spot…</button>
+                    <span class="stage-aim" role="group" aria-label="Aim">
+                        <label class="stage-num">Aim<input type="number" id="stagePosAim" class="field-input" step="5" min="0" max="359" disabled onchange="setStagePosField('aim', this)" aria-label="Aim in degrees, 0 toward the front, clockwise; empty for no aim"><span>°</span></label>
+                        <button class="btn-ghost btn-tiny stage-aim-turn" id="stageAimL" onclick="aimStageSelection(-15)" disabled aria-label="Turn aim 15 degrees anticlockwise" title="Turn 15° anticlockwise ( [ )">↺</button>
+                        <button class="btn-ghost btn-tiny stage-aim-turn" id="stageAimR" onclick="aimStageSelection(15)" disabled aria-label="Turn aim 15 degrees clockwise" title="Turn 15° clockwise ( ] )">↻</button>
+                        <button class="btn-ghost btn-tiny" id="stageAimAtBtn" onclick="toggleStageAimPick()" disabled aria-pressed="false" title="Then tap a spot on the floor, or a fixture, to aim the selection at it (Esc cancels)"><svg class="stage-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5" stroke="currentColor" stroke-width="1.5" fill="none"/><path d="M8 1v4M8 11v4M1 8h4M11 8h4" stroke="currentColor" stroke-width="1.5" fill="none"/></svg>Aim at a spot…</button>
+                    </span>
                     <span class="stage-spacing mono" id="stageSpacing" aria-live="polite"></span>
                 </div>
                 <div class="stage-arrange" id="stageArrange">
                     <span class="stage-arrange-group" role="group" aria-labelledby="stageAlignXLabel">
                         <span class="stage-arrange-label" id="stageAlignXLabel">Line up</span>
-                        <button class="btn-ghost btn-tiny stage-arr" data-arr="align:left" onclick="arrangeStageSelection('align', 'left')" disabled title="Line up on the leftmost fixture">Left</button>
-                        <button class="btn-ghost btn-tiny stage-arr" data-arr="align:centre" onclick="arrangeStageSelection('align', 'centre')" disabled title="Line up on the middle of the selection, left to right">Centre</button>
-                        <button class="btn-ghost btn-tiny stage-arr" data-arr="align:right" onclick="arrangeStageSelection('align', 'right')" disabled title="Line up on the rightmost fixture">Right</button>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="align:left" onclick="arrangeStageSelection('align', 'left')" disabled title="Line up on the leftmost fixture"><svg class="stage-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 1v14" stroke="currentColor" stroke-width="1.5" fill="none"/><rect x="4" y="3" width="9" height="3" fill="currentColor"/><rect x="4" y="10" width="6" height="3" fill="currentColor"/></svg>Left</button>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="align:centre" onclick="arrangeStageSelection('align', 'centre')" disabled title="Line up on the middle of the selection, left to right"><svg class="stage-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1v14" stroke="currentColor" stroke-width="1.5" fill="none"/><rect x="3" y="3" width="10" height="3" fill="currentColor"/><rect x="5" y="10" width="6" height="3" fill="currentColor"/></svg>Centre</button>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="align:right" onclick="arrangeStageSelection('align', 'right')" disabled title="Line up on the rightmost fixture"><svg class="stage-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M14 1v14" stroke="currentColor" stroke-width="1.5" fill="none"/><rect x="3" y="3" width="9" height="3" fill="currentColor"/><rect x="6" y="10" width="6" height="3" fill="currentColor"/></svg>Right</button>
                     </span>
                     <span class="stage-arrange-group" role="group" aria-label="Line up front to back">
-                        <button class="btn-ghost btn-tiny stage-arr" data-arr="align:back" onclick="arrangeStageSelection('align', 'back')" disabled title="Line up on the fixture nearest the back wall">Back</button>
-                        <button class="btn-ghost btn-tiny stage-arr" data-arr="align:middle" onclick="arrangeStageSelection('align', 'middle')" disabled title="Line up on the middle of the selection, back to front">Middle</button>
-                        <button class="btn-ghost btn-tiny stage-arr" data-arr="align:front" onclick="arrangeStageSelection('align', 'front')" disabled title="Line up on the fixture nearest the front">Front</button>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="align:back" onclick="arrangeStageSelection('align', 'back')" disabled title="Line up on the fixture nearest the back wall"><svg class="stage-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 2h14" stroke="currentColor" stroke-width="1.5" fill="none"/><rect x="3" y="4" width="3" height="9" fill="currentColor"/><rect x="10" y="4" width="3" height="6" fill="currentColor"/></svg>Back</button>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="align:middle" onclick="arrangeStageSelection('align', 'middle')" disabled title="Line up on the middle of the selection, back to front"><svg class="stage-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8h14" stroke="currentColor" stroke-width="1.5" fill="none"/><rect x="3" y="3" width="3" height="10" fill="currentColor"/><rect x="10" y="5" width="3" height="6" fill="currentColor"/></svg>Middle</button>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="align:front" onclick="arrangeStageSelection('align', 'front')" disabled title="Line up on the fixture nearest the front"><svg class="stage-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 14h14" stroke="currentColor" stroke-width="1.5" fill="none"/><rect x="3" y="3" width="3" height="9" fill="currentColor"/><rect x="10" y="6" width="3" height="6" fill="currentColor"/></svg>Front</button>
                     </span>
                     <span class="stage-arrange-group" role="group" aria-labelledby="stageSpaceLabel">
                         <span class="stage-arrange-label" id="stageSpaceLabel">Space evenly</span>
-                        <button class="btn-ghost btn-tiny stage-arr" data-arr="distribute:x" onclick="arrangeStageSelection('distribute', 'x')" disabled title="Equal gaps left to right; the two end fixtures stay put">Across</button>
-                        <button class="btn-ghost btn-tiny stage-arr" data-arr="distribute:y" onclick="arrangeStageSelection('distribute', 'y')" disabled title="Equal gaps back to front; the two end fixtures stay put">Back to front</button>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="distribute:x" onclick="arrangeStageSelection('distribute', 'x')" disabled title="Equal gaps left to right; the two end fixtures stay put"><svg class="stage-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="1" y="4" width="3" height="8" fill="currentColor"/><rect x="6.5" y="4" width="3" height="8" fill="currentColor"/><rect x="12" y="4" width="3" height="8" fill="currentColor"/></svg>Across</button>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="distribute:y" onclick="arrangeStageSelection('distribute', 'y')" disabled title="Equal gaps back to front; the two end fixtures stay put"><svg class="stage-ico" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="1" width="8" height="3" fill="currentColor"/><rect x="4" y="6.5" width="8" height="3" fill="currentColor"/><rect x="4" y="12" width="8" height="3" fill="currentColor"/></svg>Back to front</button>
                     </span>
                     <span class="stage-arrange-group" role="group" aria-labelledby="stageShapeLabel">
                         <span class="stage-arrange-label" id="stageShapeLabel">Shape</span>
-                        <button class="btn-ghost btn-tiny stage-arr" data-arr="line" data-min="3" onclick="arrangeStageSelection('line')" disabled title="A straight line between the two end fixtures, evenly spaced (a truss)">Line</button>
-                        <button class="btn-ghost btn-tiny stage-arr" data-arr="arc:0.25" data-min="3" onclick="arrangeStageSelection('arc', 0.25)" disabled title="A gentle arc through the two end fixtures, bowing toward the middle of the room">Arc</button>
-                        <button class="btn-ghost btn-tiny stage-arr" data-arr="arc:0.5" data-min="3" onclick="arrangeStageSelection('arc', 0.5)" disabled title="A semicircle through the two end fixtures, bowing toward the middle of the room">Semicircle</button>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="line" data-min="3" onclick="arrangeStageSelection('line')" disabled title="A straight line between the two end fixtures, evenly spaced (a truss)"><svg class="stage-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="2.5" cy="8" r="1.7" fill="currentColor"/><circle cx="6.2" cy="8" r="1.7" fill="currentColor"/><circle cx="9.8" cy="8" r="1.7" fill="currentColor"/><circle cx="13.5" cy="8" r="1.7" fill="currentColor"/></svg>Line</button>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="arc:0.25" data-min="3" onclick="arrangeStageSelection('arc', 0.25)" disabled title="A gentle arc through the two end fixtures, bowing toward the middle of the room"><svg class="stage-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="2.5" cy="5" r="1.7" fill="currentColor"/><circle cx="6" cy="9" r="1.7" fill="currentColor"/><circle cx="10" cy="9" r="1.7" fill="currentColor"/><circle cx="13.5" cy="5" r="1.7" fill="currentColor"/></svg>Arc</button>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="arc:0.5" data-min="3" onclick="arrangeStageSelection('arc', 0.5)" disabled title="A semicircle through the two end fixtures, bowing toward the middle of the room"><svg class="stage-ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="2.5" cy="3" r="1.7" fill="currentColor"/><circle cx="4.5" cy="10" r="1.7" fill="currentColor"/><circle cx="8" cy="13" r="1.7" fill="currentColor"/><circle cx="11.5" cy="10" r="1.7" fill="currentColor"/><circle cx="13.5" cy="3" r="1.7" fill="currentColor"/></svg>Semicircle</button>
                     </span>
                     <span class="stage-arrange-group">
-                        <button class="btn-ghost btn-tiny stage-arr" data-arr="mirror" data-min="1" onclick="arrangeStageSelection('mirror')" disabled title="Flip across the room’s centre line, left ↔ right; aims flip too">Mirror ↔</button>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="mirror" data-min="1" onclick="arrangeStageSelection('mirror')" disabled title="Flip across the room’s centre line, left ↔ right; aims flip too"><svg class="stage-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1v14" stroke="currentColor" stroke-width="1.2" stroke-dasharray="2 2" fill="none"/><path d="M6 4 2 8l4 4z" fill="currentColor"/><path d="M10 4l4 4-4 4z" fill="currentColor"/></svg>Mirror ↔</button>
                     </span>
                     <span class="stage-arrange-group" role="group" aria-labelledby="stageGapLabel">
                         <label class="stage-num" id="stageGapLabel">Gap<input type="number" id="stageGap" class="field-input" step="0.05" min="0.05" disabled aria-label="Gap between neighbouring fixtures, metres" onkeydown="if(event.key==='Enter')setStageGap()"><span>m</span></label>
-                        <button class="btn-ghost btn-tiny stage-arr" data-arr="gap" data-min="2" id="stageGapBtn" onclick="setStageGap()" disabled title="Space the selection this far apart along its line; the end nearest the left wall stays put">Set</button>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="gap" data-min="2" id="stageGapBtn" onclick="setStageGap()" disabled title="Space the selection this far apart along its line; the end nearest the left wall stays put"><svg class="stage-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3v10M14.5 3v10M4 8h8M6 6 4 8l2 2M10 6l2 2-2 2" stroke="currentColor" stroke-width="1.5" fill="none"/></svg>Set</button>
                     </span>
                 </div>
             </div>
@@ -4450,7 +4487,12 @@
             }
 
             // Stage colour polling runs only while the Stage tab is open.
-            if (tabName !== 'stage') stopStagePolling();
+            if (tabName !== 'stage') {
+                stopStagePolling();
+                // A half-done Aim at a spot doesn't wait for the next visit.
+                // (try: switchTab can run before the Stage state is declared.)
+                try { if (stage.picking) stopStageAimPick(); } catch (e) { /* not set up yet */ }
+            }
             if (tabName !== 'midi') stopMidiPolling();
 
             // Lazy-load tab content on switch (idempotent — each loader is safe to re-call).
@@ -6428,6 +6470,9 @@
         // arrow nudges or of typing in one name is one step.
         const stageHist = UndoHistory.createHistory({ limit: 100, coalesceMs: 1200 });
         let stageHistCues = null;   // the state the history last saw, to keep it across tab visits
+        let stageSent = { edge: null, locked: false };   // the lock and edge as the server last had them
+        let stageSavePending = false;
+        let stagePollCount = 0;
         // Snap grid in metres (0 = off), kept per browser.
         let stageSnapStep = (() => {
             const v = parseFloat(localStorage.getItem('lightsPi.stageSnap'));
@@ -6455,6 +6500,7 @@
                 stage.plan = layout.background || null;
                 stage.edge = Number.isFinite(layout.stage_edge) ? layout.stage_edge : null;
                 stage.locked = layout.locked === true;
+                stageSent = { edge: stage.edge, locked: stage.locked };
                 stage.fixtures = colors.fixtures || [];
                 // Keep the history when the plan is as we left it; start over
                 // when it changed elsewhere (another browser, the MCP server).
@@ -6485,6 +6531,7 @@
 
         async function refreshStageColors() {
             if (currentTab !== 'stage' || document.hidden) return;
+            if (++stagePollCount % 5 === 0) syncStageLockAndEdge();   // every 10 s
             try {
                 const r = await fetch('/api/stage/colors');
                 const data = await r.json();
@@ -6512,6 +6559,7 @@
             document.getElementById('stagePlanRemoveBtn').hidden = !stage.plan;
             renderStageEdge();
             applyStageLockUI();
+            applyStageSnapGrid();
 
             room.querySelectorAll('.stage-fx').forEach(n => n.remove());
             const tray = document.getElementById('stageTrayList');
@@ -7129,10 +7177,24 @@
 
         /* ── snap to grid ── */
         function stageSnapped(p) { return p && stageSnapStep ? StageArrange.snapPoint(p, stageSnapStep, stage.room) : p; }
+        // Faint lines at the snap step, when it's finer than the metre grid and
+        // the lines would sit at least 6 px apart.
+        function applyStageSnapGrid() {
+            const room = document.getElementById('stageRoom');
+            const g = stageSnapStep;
+            const px = room.clientWidth / stage.room.width * g;
+            const on = g > 0 && g < 1 && px >= 6;
+            room.classList.toggle('snap-grid', on);
+            if (on) {
+                room.style.setProperty('--stage-mw', String(stage.room.width / g));
+                room.style.setProperty('--stage-mh', String(stage.room.height / g));
+            }
+        }
         function setStageSnap(v) {
             const n = parseFloat(v);
             stageSnapStep = [0.1, 0.25, 0.5, 1].includes(n) ? n : 0;
             localStorage.setItem('lightsPi.stageSnap', String(stageSnapStep));
+            applyStageSnapGrid();
             stageSay(stageSnapStep ? `Drags and arrow keys now land on a ${stageSnapStep} m grid.` : 'Snap is off.');
         }
 
@@ -7307,22 +7369,96 @@
             renderStageNames(false);   // a move can change the order
             updateStagePosFields();
             clearTimeout(stageSaveTimer);
+            stageSavePending = true;
             stageSaveTimer = setTimeout(async () => {
                 const status = document.getElementById('stageStatus');
+                // The lock and the stage edge go only when they changed on this
+                // page, so a page open since before another device locked the
+                // plan (or moved the edge) can't undo that by saving a move.
+                const body = { room: stage.room, positions: stage.positions, labels: stage.labels };
+                const sentEdge = stage.edge;
+                if (stage.edge !== stageSent.edge) body.stage_edge = stage.edge;
+                if (stage.locked !== stageSent.locked) body.locked = stage.locked;
                 try {
                     const r = await fetch('/api/stage_layout', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ room: stage.room, positions: stage.positions, labels: stage.labels,
-                                               stage_edge: stage.edge, locked: stage.locked }),
+                        body: JSON.stringify(body),
                     });
+                    if (r.status === 409) {
+                        const data = await r.json().catch(() => ({}));
+                        if (data.layout) { stageCatchUp(data.layout); return; }
+                    }
                     if (!r.ok) throw new Error('HTTP ' + r.status);
+                    stageAdoptServer(await r.json().catch(() => ({})), sentEdge);
                     if (status.dataset.kind === 'save-error') { status.textContent = ''; delete status.dataset.kind; }
                 } catch (e) {
                     status.textContent = 'Could not save the plan. Your last change may be lost on reload.';
                     status.dataset.kind = 'save-error';
+                } finally {
+                    stageSavePending = false;
                 }
             }, 400);
+        }
+
+        // The server's lock and stage edge after a save (or a check): take
+        // them when another device changed them. *sentEdge* is the edge this
+        // page had when it asked; a newer local edge isn't overwritten.
+        function stageAdoptServer(data, sentEdge) {
+            const edge = Number.isFinite(data.stage_edge) ? data.stage_edge : null;
+            const locked = data.locked === true;
+            stageSent = { edge, locked };
+            if (locked !== stage.locked) {
+                stage.locked = locked;
+                if (locked && stage.picking) stopStageAimPick();
+                applyStageLockUI();
+                stageSay(locked ? 'The layout was locked on another device.' : 'The layout was unlocked on another device.');
+            }
+            if (edge !== stage.edge && stage.edge === sentEdge) {
+                stage.edge = edge;
+                renderStageEdge();
+                // Another device moved it: undo here must not put the old one back.
+                const snap = stageSnapshot();
+                stageHist.reset(snap);
+                stageHistCues = snap.cues;
+                stageHistUI();
+            }
+        }
+
+        // A save was refused because the plan is locked (on another device):
+        // put back the stored plan and start the undo history over from it.
+        function stageCatchUp(layout) {
+            const room = layout.room || {};
+            stage.room = { width: stagePosNum(room.width, 10), height: stagePosNum(room.height, 6) };
+            stage.positions = layout.positions || {};
+            stage.labels = layout.labels || {};
+            stage.edge = Number.isFinite(layout.stage_edge) ? layout.stage_edge : null;
+            stage.locked = layout.locked === true;
+            stageSent = { edge: stage.edge, locked: stage.locked };
+            if (stage.picking) stopStageAimPick();
+            document.getElementById('stageRoomW').value = stage.room.width;
+            document.getElementById('stageRoomH').value = stage.room.height;
+            renderStage();
+            applyStageColors(stage.fixtures);
+            renderStageNames(true);
+            const snap = stageSnapshot();
+            stageHist.reset(snap);
+            stageHistCues = snap.cues;
+            stageHistUI();
+            const status = document.getElementById('stageStatus');
+            delete status.dataset.kind;
+            status.textContent = 'The layout was locked on another device, so that change wasn’t saved. Unlock it to move fixtures.';
+        }
+
+        // While the tab is open, now and then pick up a lock or stage edge
+        // set on another device (positions stay as this page has them).
+        async function syncStageLockAndEdge() {
+            if (stageSavePending || stageDrag || document.querySelector('#stageEdge.dragging')) return;
+            try {
+                const layout = await (await fetch('/api/stage_layout')).json();
+                if (stageSavePending || stageDrag) return;
+                stageAdoptServer(layout, stage.edge);
+            } catch (e) { /* next check retries */ }
         }
 
         function removeStageSelection() {
@@ -14070,6 +14206,13 @@
                     + `<button type="button" class="rp-hit" aria-pressed="${n === rp.sel}" aria-label="${escHtml(fxName(f))}: details" title="${escHtml(fxName(f))}: details" onclick="rigPreviewSelect(${n}, true)"></button></div>`;
             }).join('');
             if (!d.fixtures.length) room.innerHTML = '<div class="stage-empty">No fixtures in the workspace.</div>';
+            // The stage edge from the Stage tab, with the audience side shaded.
+            if (Number.isFinite(d.stage_edge)) {
+                const top = Math.min(H, Math.max(0, d.stage_edge)) / H * 100;
+                room.insertAdjacentHTML('afterbegin',
+                    `<div class="stage-audience" style="top:${top}%"><span>Audience</span></div>`
+                    + `<div class="stage-edge rp-edge" style="top:${top}%"><span class="stage-edge-label">Stage edge</span></div>`);
+            }
             room.querySelectorAll('.rp-fx').forEach(el => el.classList.toggle('sel', +el.dataset.n === rp.sel));
             rigPreview2dFit();
         }
@@ -14240,6 +14383,12 @@
             wall.position.set(0, 2, -D / 2);
             root.add(wall);
             root.add(rigPreview3dLines([-W / 2, 0.004, D / 2, W / 2, 0.004, D / 2], t.css.getPropertyValue('--paper').trim() || '#f1f1ee', 0.5));
+            // The stage edge from the Stage tab: a dashed line across the floor.
+            if (Number.isFinite(d.stage_edge)) {
+                const ez = Math.min(D, Math.max(0, d.stage_edge)) - D / 2, dash = [];
+                for (let x = 0; x < W; x += 0.5) dash.push(x - W / 2, 0.006, ez, Math.min(W, x + 0.3) - W / 2, 0.006, ez);
+                root.add(rigPreview3dLines(dash, t.css.getPropertyValue('--paper').trim() || '#f1f1ee', 0.45));
+            }
             root.add(new THREE.HemisphereLight(0xffffff, 0x222222, 0.9));
             root.add(new THREE.AmbientLight(0xffffff, 0.35));
             // Fixtures: a small can, a beam cone down to the floor and a pool where it lands.

@@ -7276,6 +7276,12 @@ def save_stage_layout():
     wall; null removes it) and "locked" (the Stage tab won't move placed
     fixtures; false removes it) are optional too: left out, the stored ones
     stay. They're stored only when set, so a plain layout keeps its shape.
+
+    While the stored layout is locked, a save that moves, turns or removes a
+    placed fixture, or moves the stage edge, is refused with 409 and the
+    stored layout (so a page open since before the lock catches up). New
+    fixtures, names and the room size still save. A body with "locked": false
+    unlocks and saves in one go.
     """
     data = request.get_json(silent=True) or {}
 
@@ -7303,7 +7309,16 @@ def save_stage_layout():
     else:
         labels = stage_names.clean_labels(_load_stage_layout().get("labels"))
     layout = {"room": room, "positions": positions, "labels": labels}
-    stored = _load_stage_layout() if ("stage_edge" not in data or "locked" not in data) else {}
+    stored = _load_stage_layout()
+    unlocking = "locked" in data and not bool(data["locked"])
+    if stored.get("locked") is True and not unlocking:
+        moved = _stage_lock_violations(stored, positions, data)
+        if moved:
+            return jsonify({
+                "success": False, "locked": True, "moved": moved,
+                "error": "The stage layout is locked. Unlock it to move fixtures or the stage edge.",
+                "layout": {**stored, "background": _stage_background_version()},
+            }), 409
     edge = _normalize_stage_edge(data["stage_edge"] if "stage_edge" in data else stored.get("stage_edge"))
     if edge is not None:
         layout["stage_edge"] = edge
@@ -7311,6 +7326,34 @@ def save_stage_layout():
         layout["locked"] = True
     _save_stage_layout(layout)
     return jsonify({"success": True, **layout, "background": _stage_background_version()})
+
+
+def _stage_lock_violations(stored: dict, positions: dict, body: dict) -> list:
+    """What a save would change that a locked layout keeps still.
+
+    Fixture ids (as strings) whose stored position is removed, moved or
+    turned by *positions*, plus "stage_edge" when *body* moves the edge.
+    Fixtures with no stored position are free to be placed. Pure.
+    """
+    out = []
+    for fid, old in (stored.get("positions") or {}).items():
+        if not isinstance(old, dict):
+            continue
+        new = positions.get(str(fid))
+        if new is None:
+            out.append(str(fid))
+            continue
+        try:
+            same = (round(float(old["x"]), 3) == round(new["x"], 3)
+                    and round(float(old["y"]), 3) == round(new["y"], 3))
+        except (KeyError, TypeError, ValueError):
+            same = False
+        if not same or _normalize_aim(old.get("rotation")) != new.get("rotation"):
+            out.append(str(fid))
+    edge = _normalize_stage_edge(stored.get("stage_edge"))
+    if "stage_edge" in body and _normalize_stage_edge(body["stage_edge"]) != edge:
+        out.append("stage_edge")
+    return out
 
 
 def _normalize_stage_edge(value):
@@ -12169,7 +12212,8 @@ def _preview_run(body: dict, cues: list, cue_errors: list, default_end: float, s
     for f in fixtures:
         off = _fixture_roles(f).get("strobe")
         strobe_ch.append(_absolute_channel(f, off) if isinstance(off, int) else None)
-    room, placed = _preview_fixture_layout(fixtures, _load_stage_layout())
+    stage_layout = _load_stage_layout()
+    room, placed = _preview_fixture_layout(fixtures, stage_layout)
 
     resolve = _preview_resolver(fixtures)
     sim = preview_sim.Sim(resolve, initial=levels, bpm=bpm, tempo_map=tempo_map, beat_map=beat_map)
@@ -12190,6 +12234,7 @@ def _preview_run(body: dict, cues: list, cue_errors: list, default_end: float, s
         "step_ms": step_ms,
         "bpm": bpm,
         "room": room,
+        "stage_edge": _normalize_stage_edge(stage_layout.get("stage_edge")),
         "background": _stage_background_version(),
         "fixtures": placed,
         "frames": preview_sim.compress(frames),
