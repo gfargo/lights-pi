@@ -520,7 +520,7 @@ Token usage is logged at debug level (`ai_usage`).
 | POST | `/api/fixture_profiles/import` | Add an uploaded `.qxf` (`?replace=1` to overwrite) |
 | POST | `/api/fixture_profiles/apply` | Restart QLC+ so it reads the definitions |
 | POST, DELETE | `/api/fixture_test` | Drive one channel `{"fixture_id", "channel", "value"}`; release it |
-| POST | `/api/channel` | Set a single fixture channel value |
+| POST | `/api/channel` | Set a single fixture channel value (`channel` is 0-based; past the fixture's last channel answers 400) |
 | GET | `/api/channel_values` | Live DMX channel values from QLC+ |
 | POST | `/api/blackout` | Instantly zero every channel on targeted fixtures |
 | POST | `/api/batch` | Execute an ordered list of actions in one request |

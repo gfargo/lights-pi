@@ -393,6 +393,10 @@ function wifi_add_network() {
     echo "Priority: Higher number = higher priority (default: 0)"
     return 1
   fi
+  if [[ ! "$priority" =~ ^-?[0-9]+$ ]]; then
+    echo "Error: priority must be a whole number (got: ${priority})"
+    return 1
+  fi
   
   if [[ -z "$password" ]]; then
     echo "Error: Password is required"
@@ -408,8 +412,8 @@ function wifi_add_network() {
   # default gives up after 4 attempts, which is fatal on a headless box.
   # Args cross ssh as one string; %q survives the remote shell re-parsing them
   # (SSIDs with spaces or apostrophes would otherwise split into several words).
-  local q_ssid q_pass
-  q_ssid=$(printf '%q' "$ssid"); q_pass=$(printf '%q' "$password")
+  local q_ssid q_pass q_priority
+  q_ssid=$(printf '%q' "$ssid"); q_pass=$(printf '%q' "$password"); q_priority=$(printf '%q' "$priority")
   run_sudo nmcli connection add \
     type wifi \
     con-name "${q_ssid}" \
@@ -418,7 +422,7 @@ function wifi_add_network() {
     wifi-sec.key-mgmt wpa-psk \
     wifi-sec.psk "${q_pass}" \
     connection.autoconnect yes \
-    connection.autoconnect-priority "${priority}" \
+    connection.autoconnect-priority "${q_priority}" \
     connection.autoconnect-retries 0 \
     ipv4.dhcp-timeout 60
   

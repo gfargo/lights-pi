@@ -132,6 +132,12 @@ class TestDispatchFixture:
         assert actions.calls == []
         assert result["ok"] is False
 
+    def test_negative_channel_errors_without_calling(self):
+        actions = RecordingActions()
+        result = dispatch_osc("/fixture/1/-1", (128,), actions)
+        assert actions.calls == []
+        assert result["ok"] is False
+
     def test_non_numeric_ids_error_without_calling(self):
         actions = RecordingActions()
         result = dispatch_osc("/fixture/foo/0", (128,), actions)

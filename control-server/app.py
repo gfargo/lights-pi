@@ -3047,6 +3047,20 @@ def _absolute_channel(fixture, offset):
     return fixture["universe"] * 512 + fixture["address"] + offset + 1
 
 
+def _fixture_offset_error(fixture: dict, offset) -> str | None:
+    """Why *offset* (0-based) isn't one of *fixture*'s channels, or None.
+    Past the last channel a write lands on the next fixture, or the next
+    universe; a negative one on the fixture before."""
+    if isinstance(offset, bool) or not isinstance(offset, int):
+        return "channel must be a whole number (a 0-based offset within the fixture)"
+    count = max(0, int(fixture.get("channels") or 0))
+    if not 0 <= offset < count:
+        name = fixture.get("name") or f"Fixture {fixture.get('id')}"
+        return (f"channel {offset} is outside {name}, which has {count} channel{'s' if count != 1 else ''} "
+                f"(0 to {count - 1})")
+    return None
+
+
 def _parse_level(value, current=None, default=200):
     if value is None:
         return default
@@ -6661,9 +6675,13 @@ def release_channel_test():
 def set_channel():
     """Set DMX channel value"""
     try:
-        data = request.get_json()
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"success": False, "error": "Body must be a JSON object"}), 400
         fixture_id = data.get("fixture_id")
         channel_offset = data.get("channel", 0)  # 0-based offset within fixture
+        if isinstance(channel_offset, str) and channel_offset.strip().lstrip("-").isdigit():
+            channel_offset = int(channel_offset)
         value = data.get("value", 0)
 
         if fixture_id is None or value is None:
@@ -6678,11 +6696,12 @@ def set_channel():
         if fixture is None:
             return jsonify({"success": False, "error": f"Fixture {fixture_id} not found"}), 404
 
-        universe_elem = fixture.find("qlc:Universe", ns)
-        address_elem = fixture.find("qlc:Address", ns)
-
-        universe = int(universe_elem.text) if universe_elem is not None else 0
-        base_address = int(address_elem.text) if address_elem is not None else 0
+        info = _fixture_to_dict(fixture)
+        err = _fixture_offset_error(info, channel_offset)
+        if err:
+            return jsonify({"success": False, "error": err, "channels": info["channels"]}), 400
+        universe = info["universe"]
+        base_address = info["address"]
 
         # Calculate actual DMX address (1-based)
         dmx_address = base_address + channel_offset + 1
@@ -15630,10 +15649,17 @@ def _preshow_system_facts() -> dict:
 def _ai_cues() -> list:
     """Timeline cues that generate a scene when they fire; *index* counts the
     cue list's cues in time order from 0."""
-    return [{"cue_list_id": cl["id"], "cue_list": cl["name"], "index": i}
-            for cl in _load_cue_lists()["cue_lists"]
-            for i, cue in enumerate(sorted(cl.get("cues", []), key=lambda c: c["at_ms"]))
-            if cue.get("action") == "generate_scene"]
+    lists = _load_cue_lists().get("cue_lists")
+    out = []
+    for cl in lists if isinstance(lists, list) else []:   # a wrongly shaped file is the integrity line's to report
+        cues = cl.get("cues") if isinstance(cl, dict) else None
+        if not isinstance(cues, list):
+            continue
+        timed = sorted((c for c in cues if isinstance(c, dict)),
+                       key=lambda c: c["at_ms"] if isinstance(c.get("at_ms"), (int, float)) else 0)
+        out += [{"cue_list_id": cl.get("id"), "cue_list": cl.get("name"), "index": i}
+                for i, cue in enumerate(timed) if cue.get("action") == "generate_scene"]
+    return out
 
 
 def _preshow_report() -> dict:
@@ -15651,7 +15677,12 @@ def _preshow_report() -> dict:
     facts["readback"] = _dmx_readback() if link_ok else None
     if link_ok:
         _qlc_probe_once()  # a fresh QLC+ timing, so the line isn't empty right after a restart
-    facts["integrity"] = _integrity_report()
+    try:
+        facts["integrity"] = _integrity_report()
+    except Exception as e:  # noqa: BLE001 - one broken check mustn't take the whole pre-show check down
+        log.warning("preshow_integrity_failed", error=str(e))
+        facts["integrity"] = {"status": "fail", "findings": [],
+                              "summary": f"Couldn't check the show data ({type(e).__name__}: {e})"}
     facts["response_times"] = _response_times()
     facts["clock"] = _clock_check()
     facts["storage"] = _storage_check()
@@ -15846,7 +15877,7 @@ def _integrity_report() -> dict:
         for cl in json.loads(texts.get("cue_lists.json") or "{}").get("cue_lists", []):
             if isinstance(cl, dict) and cl.get("audio_file") and _is_int_like(cl.get("id")):
                 audio_saved[cl["id"]] = _cue_list_audio_source(cl) is not None
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, TypeError):
         pass
     report = integrity.scan(texts, fixtures, functions, quarantined=sorted(quarantined),
                             audio_saved=audio_saved, workspace_error=ws_error)
@@ -18270,6 +18301,9 @@ def _resolve_osc_ref(ref, items):
     return ref
 
 
+_osc_bad_channels: set = set()   # (fixture id, channel) already logged as out of range
+
+
 class _OscActions:
     def activate_scene(self, name):
         apply_existing_scene_live(_resolve_osc_ref(name, get_workspace_scenes()))
@@ -18285,6 +18319,14 @@ class _OscActions:
         fixture = fixtures.get(str(fixture_id))
         if fixture is None:
             log.warning("osc_set_channel_unknown_fixture", fixture_id=fixture_id)
+            return
+        err = _fixture_offset_error(fixture, channel)
+        if err:
+            # A fader sends dozens of these a second: say so once per address.
+            key = (fixture["id"], channel)
+            if key not in _osc_bad_channels and len(_osc_bad_channels) < 256:
+                _osc_bad_channels.add(key)
+                log.warning("osc_set_channel_out_of_range", fixture_id=fixture_id, channel=channel, error=err)
             return
         set_channel_values([(_absolute_channel(fixture, channel), value)])
 

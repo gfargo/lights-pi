@@ -24,6 +24,44 @@ class TestResolveOscRef:
         assert app._resolve_osc_ref(ref, self.ITEMS) == expected
 
 
+class TestOscSetChannel:
+    FIXTURES = [{"id": 1, "name": "Par", "universe": 0, "address": 10, "channels": 4},
+                {"id": 2, "name": "Wash", "universe": 0, "address": 14, "channels": 6}]
+
+    @pytest.fixture
+    def sent(self, monkeypatch):
+        sent = []
+        monkeypatch.setattr(app, "get_workspace_fixtures", lambda: self.FIXTURES)
+        monkeypatch.setattr(app, "set_channel_values", lambda updates: sent.extend(updates))
+        monkeypatch.setattr(app, "_osc_bad_channels", set())
+        return sent
+
+    def test_writes_inside_the_fixture(self, sent):
+        app._OscActions().set_channel(1, 3, 200)
+        assert sent == [(14, 200)]
+
+    def test_past_the_last_channel_is_ignored_and_logged_once(self, sent, monkeypatch):
+        logged = []
+        monkeypatch.setattr(app.log, "warning", lambda event, **kw: logged.append((event, kw)))
+        for _ in range(3):
+            app._OscActions().set_channel(1, 4, 200)   # would be fixture 2's first channel
+        app._OscActions().set_channel(1, 999, 200)     # would be in another universe
+        assert sent == []
+        assert [kw["channel"] for event, kw in logged if event == "osc_set_channel_out_of_range"] == [4, 999]
+
+
+class TestFixtureOffsetError:
+    FIX = {"id": 3, "name": "Spot", "channels": 2}
+
+    @pytest.mark.parametrize("offset", [0, 1])
+    def test_inside(self, offset):
+        assert app._fixture_offset_error(self.FIX, offset) is None
+
+    @pytest.mark.parametrize("offset", [-1, 2, 512, True, "1", 1.0, None])
+    def test_outside_or_not_a_whole_number(self, offset):
+        assert app._fixture_offset_error(self.FIX, offset)
+
+
 class TestValidateSettings:
     def test_modes(self):
         assert app._validate_osc_settings({"mode": "sender", "port": 9000}) == (

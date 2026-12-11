@@ -17,6 +17,7 @@ What's NOT covered here (by design):
   - /api/channel_values — requires live QLC+ WebSocket reply
 """
 
+import pytest
 
 # ---------------------------------------------------------------------------
 # /api/action
@@ -221,6 +222,33 @@ class TestApiChannel:
         # Fixture 1: universe=0, address=0, channel_offset=0 → absolute = 0*512+0+0+1 = 1
         client.post("/api/channel", json={"fixture_id": 1, "channel": 0, "value": 77})
         assert recorded == ["CH|1|77"]
+
+    def test_last_channel_of_fixture(self, flask_client):
+        client, recorded = flask_client
+        recorded.clear()
+        # Fixture 2: address 1, 3 channels → offsets 0-2 are absolute 2-4.
+        r = client.post("/api/channel", json={"fixture_id": 2, "channel": 2, "value": 9})
+        assert r.status_code == 200
+        assert recorded == ["CH|4|9"]
+
+    @pytest.mark.parametrize("fixture_id,channel", [(1, 1), (2, 3), (2, 600), (1, -1), (2, "x"), (2, 1.5)])
+    def test_channel_outside_fixture_is_refused(self, flask_client, fixture_id, channel):
+        """Past the last channel would write the next fixture (or universe);
+        negative, the one before."""
+        client, recorded = flask_client
+        recorded.clear()
+        r = client.post("/api/channel", json={"fixture_id": fixture_id, "channel": channel, "value": 255})
+        assert r.status_code == 400
+        body = r.get_json()
+        assert body["success"] is False and "channel" in body["error"]
+        assert recorded == []
+
+    def test_non_object_body_returns_400(self, flask_client):
+        client, recorded = flask_client
+        recorded.clear()
+        r = client.post("/api/channel", json=[1, 0, 5])
+        assert r.status_code == 400
+        assert recorded == []
 
 
 # ---------------------------------------------------------------------------
