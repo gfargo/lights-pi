@@ -480,8 +480,8 @@ Token usage is logged at debug level (`ai_usage`).
 | POST | `/api/groups/<name>/fixtures` | Append fixtures to a group |
 | DELETE | `/api/groups/<name>/fixtures` | Remove fixtures from a group |
 | POST | `/api/groups/<name>/template` | Apply template to a group |
-| GET | `/api/stage_layout` | Get stored room dimensions + fixture positions (each with an optional `rotation` in degrees, 0 = toward the front), plus `background`, the floor plan's version or null. Positions are returned as-is, no workspace cross-check. `labels` maps fixture ids to optional stage names ("L1") |
-| POST | `/api/stage_layout` | Save room dimensions + fixture positions, and `labels` (stage names; left out = keep the stored ones). Every fixture list in the UI follows the plan left to right and shows the stage name before the QLC+ name |
+| GET | `/api/stage_layout` | Get stored room dimensions + fixture positions (each with an optional `rotation` in degrees, 0 = toward the front), plus `background`, the floor plan's version or null. Positions are returned as-is, no workspace cross-check. `labels` maps fixture ids to optional stage names ("L1"), `stage_edge` (metres from the back wall) and `locked` (true) appear only when set |
+| POST | `/api/stage_layout` | Save room dimensions + fixture positions, and `labels` (stage names), `stage_edge` (null clears it) and `locked` (false clears it); each of those three left out = keep the stored one. Every fixture list in the UI follows the plan left to right and shows the stage name before the QLC+ name |
 | GET | `/api/stage/colors` | Live display colour (`rgb`, or null without colour channels) and peak `level` per fixture, for the Stage tab |
 | GET | `/api/stage/background` | The floor-plan image drawn under the Stage grid (404 when none) |
 | POST | `/api/stage/background` | Upload a floor plan (multipart field `image`; PNG, JPEG or WebP, 8 MB max), replacing any old one |

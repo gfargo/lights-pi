@@ -1,7 +1,7 @@
 /*
  * Stage arrange: the geometry behind the Stage tab's layout tools (align,
  * distribute, snap to grid, exact positions, line and arc, mirror, gaps,
- * aim at a point).
+ * aim at a point, where to put the stage edge).
  *
  * Pure: no DOM, no network. Loaded by templates/index.html as
  * window.StageArrange, and by tests/js/stage_arrange.test.js under node.
@@ -315,6 +315,19 @@
         return out;
     }
 
+    /*
+     * Where a new stage edge goes, in metres from the back wall: a metre in
+     * front of the frontmost fixture, but leaving at least a metre (or a
+     * quarter of the room, if smaller) for the audience. With nothing placed,
+     * at 70% of the depth.
+     */
+    function defaultEdge(positions, room) {
+        const ys = Object.values(positions || {}).map(p => p && p.y).filter(Number.isFinite);
+        const keep = Math.min(1, room.height / 4);
+        const want = ys.length ? Math.max(...ys) + 1 : room.height * 0.7;
+        return round(Math.min(room.height - keep, Math.max(0, want)));
+    }
+
     /* How many fixtures moved or turned between two position maps (for "Already aligned"). */
     function countMoved(before, after) {
         let n = 0;
@@ -327,7 +340,7 @@
 
     return {
         align, distribute, snap, snapPoint, clampPoint, setXY, shared,
-        along, line, arc, mirror, spacing, setGap, aimToward, aimAt, countMoved,
+        along, line, arc, mirror, spacing, setGap, aimToward, aimAt, defaultEdge, countMoved,
         EDGES: Object.keys(EDGES),
     };
 });
