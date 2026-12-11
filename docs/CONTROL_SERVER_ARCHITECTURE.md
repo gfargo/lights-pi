@@ -76,6 +76,21 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:$CONTROL_PORT -c gunicorn.conf.py app:app
   hand work to the hub with `_call_on_hub()`. For MIDI, fader messages are
   coalesced on the way: the hub applies the newest value per control, so a
   fader sweep costs one QLC+ write per hub pass rather than one per message.
+- Files read on every poll are parsed once per version of the file (its
+  path, inode, modification time and size), since the one worker answers
+  every Show mode, Console and Stage poll. `_workspace_root()` keeps the
+  workspace XML and `get_workspace_fixtures()` the fixture list built from
+  it (copied per call). `_store_view()` keeps `cue_lists.json`,
+  `cue_stacks.json` and `rehearsal_marks.json` for the read-only routes
+  (`_cue_lists_view()`, `_find_cue_list_ro()`, `_cue_stacks_view()`,
+  `_find_cue_stack_ro()`, `_rehearsal_marks_view()`): those share one object
+  and must never change it. Code that edits a store parses its own copy
+  (`_load_cue_lists()`, `_find_cue_stack()`, ...) and its `_save_*` drops the
+  cached view. A file written by anything else, a snapshot restore included,
+  is replaced or changes size or time, so the next read parses it again. No
+  lock: the store views are never reached from the QLC+ loop thread, and the
+  workspace caches only swap a module-level tuple, which touches no green
+  primitive.
 - Local dev (`python app.py`) is unaffected — it still runs via
   `socketio.run(...)`, calling the same `init_runtime()` directly instead of
   through a gunicorn hook.

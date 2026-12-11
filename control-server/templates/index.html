@@ -4497,7 +4497,12 @@
 
             // Lazy-load tab content on switch (idempotent — each loader is safe to re-call).
             if (tabName === 'stage') initStage();
-            else if (tabName === 'cuelists') { loadCueStacks(); loadCueLists(); ensureCueListPolling(); }
+            else if (tabName === 'cuelists') {
+                loadCueStacks(); loadCueLists(); ensureCueListPolling();
+                // An open timeline's notes weren't polled while away: catch up now.
+                // (try: switchTab can run before the timeline state is declared.)
+                try { if (tlMarksTimer) tlMarksRefresh(); } catch (e) { /* not set up yet */ }
+            }
             else if (tabName === 'chases') loadChases();
             else if (tabName === 'audio')  initAudio();
             else if (tabName === 'midi')   initMidi();
@@ -11507,7 +11512,8 @@
            afterwards. Stored per cue list on the server (/api/cue_lists/<id>/marks),
            separate from the cues: dropping, editing or deleting one never
            changes a cue or makes the timeline dirty. Show mode drops them too,
-           so an open timeline re-reads them every few seconds. */
+           so an open timeline re-reads them every few seconds while the Cue
+           lists tab is showing, and at once when the tab is opened again. */
         let tlMarksTimer = null;
         function tlMarksPollStart() { tlMarksPollStop(); tlMarksTimer = setInterval(tlMarksRefresh, 4000); }
         function tlMarksPollStop() { clearInterval(tlMarksTimer); tlMarksTimer = null; }
@@ -11516,7 +11522,7 @@
             return !!(a && a.matches && a.matches('#tlMarkList input'));
         }
         async function tlMarksRefresh() {
-            if (!tl || document.hidden) return;
+            if (!tl || document.hidden || currentTab !== 'cuelists') return;
             const id = tl.id;
             try {
                 const d = await fetch(`/api/cue_lists/${id}/marks`, { cache: 'no-store' }).then(r => r.json());
