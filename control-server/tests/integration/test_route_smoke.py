@@ -7,7 +7,8 @@ client, against the mocked QLC+ link and the tmp_path data directory from
 - URL parameters get a value that names nothing (``missing``, ``999``),
   so lookups take their not-found path;
 - POST, PATCH and DELETE send an empty JSON object, so validation takes its
-  bad-request path.
+  bad-request path; then invalid JSON, an array and a bare string, which
+  must get a 4xx too.
 
 A 2xx, 3xx or 4xx is a pass; a 5xx or an exception is a failure, except a
 503 from a route in ``UNAVAILABLE_OK`` (it reports a service that is down). That catches
@@ -84,6 +85,24 @@ def test_route_does_not_error(method, rule, flask_client):
         response = client.get(path)
     else:
         response = client.open(path, method=method, json={})
+    if (method, rule) in UNAVAILABLE_OK and response.status_code == 503:
+        return
+    assert response.status_code < 500, (
+        f"{method} {path} returned {response.status_code}: "
+        f"{response.get_data(as_text=True)[:300]}"
+    )
+
+
+_WRITES = [r for r in _ALL if r not in SKIPPED and r[0] != "GET"]
+
+
+@pytest.mark.parametrize("raw", ["{not json", "[1, 2]", '"x"'], ids=["invalid", "array", "string"])
+@pytest.mark.parametrize("method,rule", _WRITES, ids=[f"{m} {r}" for m, r in _WRITES])
+def test_route_does_not_error_on_a_body_that_is_not_an_object(method, rule, raw, flask_client):
+    """Invalid JSON, an array or a bare string: a 4xx, never a 500."""
+    client, _recorded = flask_client
+    path = _fill(rule)
+    response = client.open(path, method=method, data=raw, content_type="application/json")
     if (method, rule) in UNAVAILABLE_OK and response.status_code == 503:
         return
     assert response.status_code < 500, (

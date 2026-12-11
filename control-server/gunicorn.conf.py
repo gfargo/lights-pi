@@ -29,6 +29,10 @@ def post_worker_init(worker):
     QLC+ background loop, boot-restore threads, and audio subscription start;
     see app.py's init_runtime() for what that covers and why it must run here
     rather than at module import time or in a pre-fork hook.
+
+    Open /api/events streams end once the worker is told to stop (alive goes
+    false on SIGTERM), so a restart doesn't wait out graceful_timeout on them.
     """
-    from app import init_runtime
+    from app import init_runtime, set_stream_stop_check
+    set_stream_stop_check(lambda: not worker.alive)
     init_runtime()

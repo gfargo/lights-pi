@@ -194,6 +194,8 @@ def _dispatch(address, args, actions):
             channel = int(parts[2])
         except ValueError:
             return _err(address, "fixture id and channel must be integers")
+        if channel < 0:
+            return _err(address, "channel must be 0 or more (a 0-based offset within the fixture)")
         value = _normalize_level(args[0])
         if value is None:
             return _err(address, "invalid channel value")

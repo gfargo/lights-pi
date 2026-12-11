@@ -175,6 +175,7 @@ For agents, the MCP server has `get_audio_state`, `enable_audio_react`,
 |---|---|
 | `available: false` | numpy, sounddevice or PortAudio missing; redeploy or rerun provisioning |
 | Enable fails, or BPM stays at 0 | No capture device (`arecord -l` is empty), or the gate is above the music; lower **Sensitivity** |
+| The mic was plugged back in but capture hasn't started | On a Pi (Linux) it starts within about 5 s of the card appearing. Off Linux the server looks for the mic less often the longer it's gone, down to once a minute, so it can take that long; press **Enable** to start it now |
 | Lights flash on talking or footsteps | Gate too low; **Calibrate** in a quiet moment, or raise **Sensitivity** |
 | *Kick* never fires, or every hit is a kick | Room mic hearing mostly bass or mostly treble; try *Any hit*, or move the mic |
 | Colour stays blue | Loudness meter near 0: the gate is above the music; lower **Sensitivity** |

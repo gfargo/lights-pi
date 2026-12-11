@@ -12,9 +12,11 @@ import pytest
 from audio_engine import (
     DEFAULT_SENSITIVITY,
     AudioEngine,
+    RescanGate,
     device_label,
     input_device_present,
     parse_audio_settings,
+    sound_cards_fingerprint,
 )
 
 USB_MIC = {"name": "USB Composite Device: Audio (hw:1,0)", "max_input_channels": 1}
@@ -207,11 +209,12 @@ class TestDeviceWatch:
     """The mic was on before a restart but unplugged: capture starts by
     itself once it's plugged in."""
 
-    def _engine(self, monkeypatch, devices):
+    def _engine(self, monkeypatch, devices, fingerprint=lambda: ("cards", ())):
         eng = AudioEngine()
         eng.available = True
         eng.configure(device="hw:1,0", sensitivity=0.01)
         eng.mark_device_missing("not plugged in")
+        eng._sound_fingerprint = fingerprint      # not this machine's sound cards
         monkeypatch.setattr(eng, "list_devices", lambda: devices())
         started = []
 
@@ -253,7 +256,8 @@ class TestDeviceWatch:
 
     def test_watcher_thread_starts_capture_and_reports(self, monkeypatch):
         plugged = {"in": False}
-        eng, started = self._engine(monkeypatch, lambda: [USB_MIC] if plugged["in"] else [])
+        eng, started = self._engine(monkeypatch, lambda: [USB_MIC] if plugged["in"] else [],
+                                    fingerprint=lambda: ("cards", plugged["in"]))
         reported = threading.Event()
         eng.watch_for_device(on_started=reported.set, interval=0.01)
         eng.watch_for_device(on_started=reported.set, interval=0.01)   # one watcher only
@@ -264,6 +268,150 @@ class TestDeviceWatch:
         assert started == [True]
         assert not eng._watch_thread.is_alive()
         eng._running = False
+
+
+class TestSoundCardsFingerprint:
+    def _paths(self, tmp_path, cards=" 0 [vc4hdmi0 ]: vc4-hdmi\n", nodes=("controlC0", "timer")):
+        tmp_path.mkdir(parents=True, exist_ok=True)
+        cards_path, dev = tmp_path / "cards", tmp_path / "snd"
+        if cards is not None:
+            cards_path.write_text(cards)
+        if nodes is not None:
+            dev.mkdir()
+            for n in nodes:
+                (dev / n).touch()
+        return {"cards_path": str(cards_path), "dev_dir": str(dev), "platform": "linux"}
+
+    def test_changes_when_a_usb_card_arrives(self, tmp_path):
+        paths = self._paths(tmp_path)
+        before = sound_cards_fingerprint(**paths)
+        assert before is not None
+        assert sound_cards_fingerprint(**paths) == before            # steady
+        (tmp_path / "cards").write_text(" 0 [vc4hdmi0 ]: vc4-hdmi\n 1 [Device ]: USB-Audio\n")
+        after_card = sound_cards_fingerprint(**paths)
+        assert after_card != before
+        (tmp_path / "snd" / "pcmC1D0c").touch()                      # its node, a moment later
+        assert sound_cards_fingerprint(**paths) != after_card
+
+    def test_either_source_is_enough(self, tmp_path):
+        assert sound_cards_fingerprint(**self._paths(tmp_path, cards=None)) is not None
+        assert sound_cards_fingerprint(**self._paths(tmp_path / "b", nodes=None)) is not None
+
+    def test_none_when_unreadable_or_not_linux(self, tmp_path):
+        assert sound_cards_fingerprint(**self._paths(tmp_path, cards=None, nodes=None)) is None
+        paths = {**self._paths(tmp_path / "mac"), "platform": "darwin"}
+        assert sound_cards_fingerprint(**paths) is None
+
+
+def _looks(gate, n):
+    """The looks (1-based) of the next *n* on which *gate* re-scans."""
+    return [i for i in range(1, n + 1) if gate.due()]
+
+
+class TestRescanGate:
+    def test_linux_rescans_on_the_first_look_then_only_on_a_change(self):
+        cards = {"fp": "hdmi"}
+        gate = RescanGate(lambda: cards["fp"], max_gap=12, settle=2)
+        assert _looks(gate, 11) == [1]
+        cards["fp"] = "hdmi + usb"                   # the mic is plugged in
+        assert _looks(gate, 5) == [1, 2, 3]          # that look, then two to settle
+        assert _looks(gate, 8) == []
+
+    def test_linux_still_rescans_once_every_max_gap(self):
+        gate = RescanGate(lambda: "hdmi", max_gap=12)
+        assert _looks(gate, 40) == [1, 13, 25, 37]
+
+    def test_elsewhere_backs_off_to_max_gap(self):
+        gate = RescanGate(lambda: None, max_gap=12)
+        # Every 5 s look: re-scans at 5, 15, 35, 75 s, then every 60 s.
+        assert _looks(gate, 60) == [1, 3, 7, 15, 27, 39, 51]
+
+    def test_a_failing_fingerprint_backs_off(self):
+        def boom():
+            raise OSError("no /proc")
+        assert _looks(RescanGate(boom, max_gap=12), 16) == [1, 3, 7, 15]
+
+    def test_fingerprint_appearing_is_a_baseline_not_a_change(self):
+        cards = {"fp": None}
+        gate = RescanGate(lambda: cards["fp"], max_gap=12, settle=2)
+        assert _looks(gate, 2) == [1]
+        cards["fp"] = "hdmi"
+        assert _looks(gate, 3) == [1]                # no settle looks after it
+
+
+class _WatchedSoundDevice(types.ModuleType):
+    """sounddevice for the watcher: counts re-scans; the mic is listed
+    once plugged in and PortAudio has re-scanned since."""
+
+    def __init__(self):
+        super().__init__("sounddevice")
+        self.plugged = False
+        self.listed = False
+        self.rescans = 0
+
+    def _terminate(self):
+        pass
+
+    def _initialize(self):
+        self.rescans += 1
+        self.listed = self.plugged
+
+    def query_devices(self):
+        return [HDMI, USB_MIC] if self.listed else [HDMI]
+
+
+class TestDeviceWatchRescans:
+    """The watcher re-scans PortAudio only when the sound cards change (on
+    Linux), yet still finds a mic on the look after it's plugged in."""
+
+    def _watch(self, monkeypatch):
+        eng = AudioEngine()
+        eng.available = True
+        eng.configure(device="hw:1,0")
+        eng.mark_device_missing("not plugged in")
+        sd = _WatchedSoundDevice()
+        monkeypatch.setitem(sys.modules, "sounddevice", sd)
+        looks = []
+        enough = threading.Event()
+
+        def fingerprint():
+            looks.append(1)
+            if len(looks) >= 30:
+                enough.set()
+            return ("hdmi", "usb") if sd.plugged else ("hdmi",)
+        eng._sound_fingerprint = fingerprint
+
+        def start(device=None, sensitivity=None):
+            eng._running = True
+            eng._device_missing = False
+            return True
+        monkeypatch.setattr(eng, "start", start)
+        return eng, sd, looks, enough
+
+    def test_quiet_until_the_mic_is_plugged_in(self, monkeypatch):
+        eng, sd, looks, enough = self._watch(monkeypatch)
+        reported = threading.Event()
+        eng.watch_for_device(on_started=reported.set, interval=0.005)
+        assert enough.wait(5)
+        assert sd.rescans == 1                       # the first look only, not one a look
+        plugged_at = len(looks)
+        sd.plugged = True
+        assert reported.wait(5)
+        assert len(looks) - plugged_at <= 2          # found on the next look or so
+        eng._watch_thread.join(2)
+        assert not eng._watch_thread.is_alive()
+        eng._running = False
+
+    def test_shutdown_ends_the_watch(self, monkeypatch):
+        eng, sd, looks, enough = self._watch(monkeypatch)
+        eng.watch_for_device(interval=0.005)
+        assert enough.wait(5)
+        eng.shutdown()
+        assert not eng._watch_thread.is_alive()
+        count = len(looks)
+        time.sleep(0.05)
+        assert len(looks) == count                   # no looks after it ended
+        assert sd.rescans == 1
 
 
 class FakeSoundDevice(types.ModuleType):
@@ -379,6 +527,47 @@ class _FakeStream:
 
     def __exit__(self, *exc):
         self.close()
+
+
+class TestHitSpectrum:
+    """A hit on a hop that already took the spectrum for the band levels
+    classifies from it rather than taking a second FFT."""
+
+    def test_one_fft_per_hop_when_every_hop_is_a_hit(self, monkeypatch):
+        np = pytest.importorskip("numpy")
+        import onset_detect
+        eng = AudioEngine()
+        eng.available = True
+        sd = FakeSoundDevice(eng)
+        rng = np.random.default_rng(3)
+        hops = 10
+
+        class LoudStream(_FakeStream):
+            reads = 0
+
+            def read(self, n):
+                LoudStream.reads += 1
+                if LoudStream.reads >= hops:
+                    eng._running = False      # this hop is the last
+                return (0.3 * rng.standard_normal((n, 1))).astype("float32"), False
+
+        sd.InputStream = lambda **kw: LoudStream()
+        monkeypatch.setitem(sys.modules, "sounddevice", sd)
+        monkeypatch.setattr(onset_detect, "OnsetDetector", lambda *a: (lambda samples: (True, 1.0)))
+        ffts = []
+        real_rfft = np.fft.rfft
+
+        def counting_rfft(*args, **kwargs):
+            ffts.append(1)
+            return real_rfft(*args, **kwargs)
+        monkeypatch.setattr(np.fft, "rfft", counting_rfft)
+        kinds = []
+        eng.subscribe(lambda evt: kinds.append(evt["kind"]) if evt["type"] == "onset" else None)
+        eng._running = True
+        eng._capture_loop()
+        assert eng.get_state()["error"] is None
+        assert len(kinds) == hops and set(kinds) <= {"kick", "snare", "other"}
+        assert len(ffts) == hops      # was hops * 1.5: the band-level hops took two
 
 
 class TestShutdown:

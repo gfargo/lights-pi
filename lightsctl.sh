@@ -634,14 +634,22 @@ function command_static_ip() {
     return 0
   fi
   local dhcpcd_conf="/etc/dhcpcd.conf"
-  run_sudo sed -i '/^# lightsctl static IP/,/^[[:space:]]*$/d' "$dhcpcd_conf" || true
+  # Drop the block an earlier run added (from its header to the blank line that
+  # ends it, or the end of the file), so a re-run replaces it instead of adding a
+  # second "interface wlan0". The sed script crosses ssh as one string, so %q
+  # keeps it a single word through the remote shell (unescaped, that shell splits
+  # it at the spaces, sed gets just "/^#" as its script and fails).
+  local q_drop
+  q_drop=$(printf '%q' '/^# lightsctl static IP/,/^[[:space:]]*$/d')
+  run_sudo sed -i "$q_drop" "$dhcpcd_conf" || true
+  # The block ends with a blank line, the end mark the sed above looks for.
   run_sudo tee -a "$dhcpcd_conf" >/dev/null <<DHCP
-
 # lightsctl static IP
 interface wlan0
 static ip_address=${ip}
 static routers=${gateway}
 static domain_name_servers=${dns}
+
 DHCP
   echo "Static IP configured: ${ip} (gateway: ${gateway}, DNS: ${dns})"
   echo "Restarting network..."

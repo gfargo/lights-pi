@@ -22,7 +22,8 @@ scenarios:
   decode - attach a 3-minute song to a cue list through the real route (#224):
            ffmpeg (or the stdlib WAV decoder when ffmpeg is missing) runs
            inside the request, and a ticker greenlet must keep getting the
-           hub: the longest gap between its ticks must stay under 250 ms.
+           hub: the longest gap between its ticks must stay under 250 ms,
+           and the bucketing must never run on the hub's own thread.
   strobe - strobes started, taken over and stopped, hand-set channels and
            blackouts from hub greenlets while dimmer-flash strobes (lights
            with no strobe channel) run on the loop thread.
@@ -344,6 +345,19 @@ def _decode():
         wf.setframerate(rate)
         wf.writeframes(second.tobytes() * 180)
 
+    # The bucketing must run in the thread pool, never on the hub's thread.
+    import waveform
+    hub_thread = eventlet.patcher.original("threading").get_ident()
+    real_feed = waveform.Envelope.feed
+    stats["fed_on_hub"] = 0
+
+    def feed(self, channels):
+        if eventlet.patcher.original("threading").get_ident() == hub_thread:
+            stats["fed_on_hub"] += 1
+        return real_feed(self, channels)
+
+    waveform.Envelope.feed = feed
+
     client = app.app.test_client()
     made = client.post("/api/cue_lists", json={"name": "Stress song", "cues": [{"at_ms": 0, "action": "blackout"}]})
     cl_id = made.get_json()["cue_list"]["id"]
@@ -591,7 +605,8 @@ if scenario == "preview":
     passed = (passed and stats["ok"] == 1 and stats["connections"] == PREVIEW_DROPS + 1
               and stats["unpatched_first"] and stats["max_gap_ms"] < 500)
 if scenario == "decode":
-    passed = passed and stats["ok"] == 1 and (stats.get("max_gap_ms") or 1e9) < DECODE_MAX_GAP_S * 1000
+    passed = (passed and stats["ok"] == 1 and (stats.get("max_gap_ms") or 1e9) < DECODE_MAX_GAP_S * 1000
+              and stats["fed_on_hub"] == 0)
 print(f"RESULT scenario={scenario} passed={passed} loop_alive={alive} stuck={stuck} "
       f"cross_thread_switches={cross_thread} restarts={app._qlc_loop_restarts} stats={stats}",
       file=real_stderr)

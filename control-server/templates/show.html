@@ -234,6 +234,8 @@
         .picker { overflow: auto; -webkit-overflow-scrolling: touch; }
         .picker h2 { font-size: 1.5rem; font-weight: 600; margin-bottom: 6px; }
         .picker p { color: var(--text-60); margin-bottom: 16px; font-size: 1rem; }
+        .picker-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 0 16px; }
+        .picker-top .black { flex: none; min-height: 72px; padding: 0 28px; }
         .picker-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 12px; }
         .pick { text-align: left; padding: 20px; min-height: 88px; background: var(--ink-1); border: 1px solid var(--rule); }
         .pick b { display: block; font-size: 1.375rem; color: var(--text); }
@@ -375,8 +377,13 @@
     </div>
 
     <div class="picker" id="picker" hidden>
-        <h2>Pick what to run</h2>
-        <p>Build stacks on the Show tab. GO, Back and Blackout are all you can do here.</p>
+        <div class="picker-top">
+            <div>
+                <h2>Pick what to run</h2>
+                <p>Build stacks on the Show tab. GO, Back and Blackout are all you can do here.</p>
+            </div>
+            <button class="black" id="pickerBlackBtn">Blackout</button>
+        </div>
         <div class="picker-list" id="pickerList"></div>
     </div>
 </div>
@@ -410,6 +417,7 @@
     let raf = 0;
     let msgTimer = null;
     let lastBanners = '';
+    let blackoutFailed = '';         // why the last Blackout didn't reach the lights, until one does
 
     const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const sec = (ms) => (ms / 1000).toFixed(ms % 1000 ? 1 : 0);
@@ -465,8 +473,12 @@
 
     function renderBanners(justBack = false) {
         const out = [];
+        if (blackoutFailed) {
+            out.push('<div class="banner down" role="alert">Blackout didn’t reach the lights' +
+                `<div class="banner-note">${esc(blackoutFailed)}. Press Blackout again.</div></div>`);
+        }
         if (connected === false) {
-            out.push('<div class="banner down" role="alert">No connection to the lights. GO is off until it comes back.</div>');
+            out.push('<div class="banner down" role="alert">No connection to the lights. GO is off until it comes back; Blackout still tries.</div>');
         } else if (justBack) {
             out.push('<div class="banner up" role="status">Reconnected</div>');
         }
@@ -1297,6 +1309,7 @@
     function apply(s, rttMs = 0) {
         const changed = sig(s) !== lastSig;
         const blackoutChanged = !state || state.blackout !== s.blackout;
+        if (s.blackout && blackoutChanged) blackoutFailed = '';   // a blackout got through after all
         const was = state && state.timeline, now = s.timeline;
         const at = performance.now();
         if (was && now && was.cue_id === now.cue_id && was.running && !was.paused && now.running && !now.paused) {
@@ -1531,7 +1544,6 @@
             const back = $('backBtn');
             back.textContent = 'Hold to stop';
             back.disabled = connected !== true || !rt.running;
-            $('blackBtn').disabled = connected !== true;
             return;
         }
         const tlPaused = (() => { const t = curTimeline(); return !!(t && t.running && t.paused); })();
@@ -1543,7 +1555,6 @@
         if (tlPaused) $('goHint').textContent = 'carry on with the timeline';
         $('goBtn').disabled = connected !== true || busy || !(next || tlPaused);
         $('backBtn').disabled = connected !== true || busy || !(here && state.current && chosen.cues && chosen.cues[0] && chosen.cues[0].id !== state.current.id);
-        $('blackBtn').disabled = connected !== true;
     }
 
     function say(text) {
@@ -1557,20 +1568,34 @@
         if (!chosen || connected !== true) return;
         busy = true; renderControls();
         try {
-            const path = action === 'blackout' ? '/api/blackout'
-                : isList() ? `/api/cue_lists/${encodeURIComponent(chosen.id)}/${action}`
+            const path = isList() ? `/api/cue_lists/${encodeURIComponent(chosen.id)}/${action}`
                 : `/api/cue_stacks/${encodeURIComponent(chosen.id)}/${action}`;
             const r = await api(path, { method: 'POST', body: JSON.stringify(body || {}) }, 3000);
             if (r.body && r.body.state) apply(r.body.state);
             if (!r.ok) say(r.body.error || `Didn’t work (${r.status})`);
-            else say('');
-            if (action === 'blackout' && r.ok) { state = { ...(state || {}), blackout: true }; renderBanners(); }
-            if (isList() && action !== 'blackout') await pollList();
+            else { say(''); if (blackoutFailed) { blackoutFailed = ''; renderBanners(); } }
+            if (isList()) await pollList();
         } catch {
             say('No answer from the lights');
         } finally {
             busy = false; renderControls();
         }
+    }
+
+    // Blackout always sends, with or without a stack and even when this page
+    // thinks the Pi is gone: only the answer says whether it reached the lights.
+    async function sendBlackout() {
+        let r = null;
+        try { r = await api('/api/blackout', { method: 'POST', body: '{}' }, 5000); } catch { /* no answer */ }
+        const ok = !!(r && r.ok && r.body && r.body.success === true);
+        if (ok) {
+            blackoutFailed = '';
+            state = { ...(state || {}), blackout: true };
+        } else {
+            const why = (r && r.body && r.body.error) || (r ? `The server answered ${r.status}` : 'No answer from the server');
+            blackoutFailed = why.replace(/^Blackout didn.t reach the lights:?\s*/i, '') || 'The lights didn’t confirm it';
+        }
+        renderBanners();
     }
 
     function go() {
@@ -1605,7 +1630,8 @@
     $('backBtn').onclick = (e) => { e.currentTarget.blur(); back(); };
     // In cue list mode the same button stops the list, and needs a hold.
     holdableWhen($('backBtn'), 1000, () => isList(), () => send('stop'));
-    $('blackBtn').onclick = (e) => { e.currentTarget.blur(); send('blackout'); };
+    $('blackBtn').onclick = (e) => { e.currentTarget.blur(); sendBlackout(); };
+    $('pickerBlackBtn').onclick = (e) => { e.currentTarget.blur(); sendBlackout(); };
 
     // Bluetooth page-turner pedals and keyboards: they send these keys.
     document.addEventListener('keydown', (e) => {
