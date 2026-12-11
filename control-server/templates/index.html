@@ -4932,7 +4932,7 @@
                     // The chip clicked stays lit while the page scrolls to it, even
                     // when the page can't scroll far enough to bring the panel to the top.
                     subnavPinned = Date.now();
-                    panel.scrollIntoView({ block: 'start', behavior: smooth ? 'smooth' : 'auto' });
+                    holdPanelInView(panel, smooth);
                     markSubnav(nav, chip);
                 });
             });
@@ -4948,6 +4948,39 @@
                 if (c.left < r.left) nav.scrollLeft -= r.left - c.left + 16;
                 else if (c.right > r.right) nav.scrollLeft += c.right - r.right + 16;
             }
+        }
+
+        /* Jumping to a panel while the panels above it are still filling in
+           (an extension card fetching its data can grow by a screen or more)
+           would leave it pushed down the page, and a click aimed at it lands
+           on something else. Keep it at the top until the grid has been still
+           for a moment (at most a few seconds), or until the user scrolls. */
+        let panelHold = null;
+        function holdPanelInView(panel, smooth) {
+            if (panelHold) panelHold.stop();
+            panel.scrollIntoView({ block: 'start', behavior: smooth ? 'smooth' : 'auto' });
+            const grid = panel.parentElement;
+            if (!grid || typeof ResizeObserver !== 'function') return;
+            const started = Date.now();
+            let quiet = 0;
+            const hold = {
+                stop() {
+                    ro.disconnect();
+                    clearTimeout(quiet);
+                    if (panelHold === hold) panelHold = null;
+                },
+            };
+            const ro = new ResizeObserver(() => {
+                if (Date.now() - started > 8000) { hold.stop(); return; }
+                if (Math.abs(panel.getBoundingClientRect().top - parseFloat(getComputedStyle(panel).scrollMarginTop || 0)) > 2) {
+                    panel.scrollIntoView({ block: 'start' });
+                }
+                clearTimeout(quiet);
+                quiet = setTimeout(() => hold.stop(), 1500);
+            });
+            ro.observe(grid);
+            quiet = setTimeout(() => hold.stop(), 1500);
+            panelHold = hold;
         }
 
         let subnavFrame = 0, subnavPinned = 0;
@@ -4972,7 +5005,7 @@
         window.addEventListener('scroll', () => { if (!subnavFrame) subnavFrame = requestAnimationFrame(syncSubnav); }, { passive: true });
         // A wheel, touch or key scroll is the user's own: the pin ends there.
         ['wheel', 'touchstart', 'keydown'].forEach(ev =>
-            window.addEventListener(ev, () => { subnavPinned = 0; }, { passive: true }));
+            window.addEventListener(ev, () => { subnavPinned = 0; if (panelHold) panelHold.stop(); }, { passive: true }));
         initSubnavs();
 
         /* ── More sheet (phone): the tabs that don't fit the bottom bar ── */
@@ -15810,7 +15843,7 @@
         function openRfSettings() {
             switchTab('settings');
             const panel = document.getElementById('rfSettingsPanel');
-            if (panel) requestAnimationFrame(() => panel.scrollIntoView({ block: 'start' }));
+            if (panel) requestAnimationFrame(() => holdPanelInView(panel, false));
         }
 
         async function saveRfSettings() {
