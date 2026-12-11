@@ -408,6 +408,8 @@
     let pickedHere = false;          // the operator chose (or is choosing) here: don't follow the server's stack
     let chosen = null;               // {id, name, cues} picked here before the first GO
     let lastOk = 0;
+    let wokeAt = 0;                  // Date.now() the page last came back into view: quiet before it isn't the Pi's
+    let pollParked = false;          // polling paused while the page is hidden (see SU.keepPolling)
     let connected = null;            // null until the first answer
     let piBusy = false;              // status answers late, but songs are arriving: the Pi is busy, not gone
     let songBytesAt = 0;             // Date.now() a piece of a song last arrived from the Pi
@@ -576,8 +578,15 @@
                 apply(r.body, rtt);
             }
         } catch { /* timeout or network: the watchdog decides */ }
-        setTimeout(poll, POLL_MS);
+        // Hidden and not playing songs: stop asking until the page is seen again.
+        if (SU.keepPolling({ hidden: document.visibilityState === 'hidden', musicOn: music.on })) setTimeout(poll, POLL_MS);
+        else pollParked = true;
     }
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState !== 'visible') return;
+        wokeAt = Date.now();         // timers were paused or slowed meanwhile: give the next answer its time
+        if (pollParked) { pollParked = false; poll(); }
+    });
 
     // ── Timed cue lists ──
     const isList = () => !!(chosen && chosen.kind === 'list');
@@ -684,7 +693,7 @@
         ['pointerdown', 'touchstart', 'touchmove', 'wheel'].forEach(t => list.addEventListener(t, touched, { passive: true }));
         // Momentum and scrollbar drags keep it "in hand" while they last.
         list.addEventListener('scroll', () => { if (upTouch && Date.now() - upTouch < 1000) touched(); }, { passive: true });
-        setInterval(() => snapUpcoming(false), 1000);
+        setInterval(() => { if (document.visibilityState !== 'hidden') snapUpcoming(false); }, 1000);
     }
 
     function renderList() {
@@ -729,7 +738,8 @@
        core encrypting a download), and GO stays on. Not for more than
        BUSY_MAX_MS: past that the page can't see the lights' state. */
     setInterval(() => {
-        const quiet = lastOk ? Date.now() - lastOk : 0;
+        if (pollParked) return;      // not asking while hidden: nothing to judge
+        const quiet = SU.linkQuiet({ now: Date.now(), lastOk, wokeAt });
         if (!lastOk || quiet <= DOWN_AFTER_MS) { setPiBusy(false); return; }
         if (Date.now() - songBytesAt < DOWN_AFTER_MS && quiet < BUSY_MAX_MS) {
             setPiBusy(true);
