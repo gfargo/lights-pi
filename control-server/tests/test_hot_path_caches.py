@@ -36,6 +36,24 @@ class TestWorkspaceRootCache:
         app_module.get_workspace_fixtures()[0]["name"] = "scribbled"
         assert app_module.get_workspace_fixtures()[0]["name"] != "scribbled"
 
+    def test_fixture_dicts_are_built_once_per_parse(self, monkeypatch, tmp_path):
+        ws, _parses = self.setup(monkeypatch, tmp_path)
+        built = []
+        real = app_module._fixture_to_dict
+        monkeypatch.setattr(app_module, "_fixture_to_dict", lambda f: built.append(1) or real(f))
+        first = app_module.get_workspace_fixtures()
+        for _ in range(3):
+            assert app_module.get_workspace_fixtures() == first
+        assert len(built) == len(first)
+        new = tmp_path / "new.qxw"
+        new.write_text(_FIXTURE.read_text().replace("</Workspace>", "<!-- x --></Workspace>"))
+        os.replace(new, ws)
+        assert app_module.get_workspace_fixtures() == first
+        assert len(built) == 2 * len(first)
+        # An explicit root (an edit's own parse) is read as given.
+        app_module.get_workspace_fixtures(app_module.ET.parse(ws).getroot())
+        assert len(built) == 3 * len(first)
+
     def test_a_replaced_file_is_parsed_again(self, monkeypatch, tmp_path):
         ws, parses = self.setup(monkeypatch, tmp_path)
         before = app_module._workspace_root()
