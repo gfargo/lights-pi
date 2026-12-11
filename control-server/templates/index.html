@@ -8853,6 +8853,7 @@
         function stkSetDirty(dirty) {
             if (!stk) return;
             stk.dirty = dirty;
+            if (dirty) stk.rev = (stk.rev || 0) + 1;      // stkSave: was it edited while saving?
             document.getElementById('stkDirty').hidden = !dirty;
             document.getElementById('stkSave').disabled = !dirty;
         }
@@ -9187,8 +9188,28 @@
         async function stkSave() {
             if (!stk) return false;
             const status = document.getElementById('stkStatus');
-            const r = await fetch(`/api/cue_stacks/${stk.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cues: stk.cues }) });
-            const d = await r.json();
+            // As saveTimeline: the answer belongs to the stack and the edits
+            // it was sent for. Another stack opened meanwhile is left alone,
+            // edits typed meanwhile are kept (and still unsaved), and a
+            // dropped connection says so instead of failing without a word
+            // (GO and Back on an unsaved stack wait on this).
+            const ed = stk, rev = ed.rev || 0;
+            let d;
+            try {
+                const r = await fetch(`/api/cue_stacks/${ed.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cues: ed.cues }) });
+                d = await r.json();
+            } catch (e) {
+                if (stk === ed) { status.textContent = 'Not saved: no answer from the Pi. Your changes are still here; try again.'; status.classList.add('err'); }
+                return false;
+            }
+            if (stk !== ed) return false;
+            if (d.success && (ed.rev || 0) !== rev) {
+                ed.state = d.state;
+                status.textContent = 'Saved, but you changed it since; save again to keep the newest edits.';
+                status.classList.remove('err');
+                stkRenderState();
+                return true;
+            }
             if (!d.success) {
                 const first = (d.cue_errors || [])[0];
                 status.textContent = 'Not saved: ' + (d.error || 'error') + (first && first.index != null ? ` (row ${first.index + 1})` : '');

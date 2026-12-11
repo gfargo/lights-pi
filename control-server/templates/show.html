@@ -1572,9 +1572,15 @@
                 : `/api/cue_stacks/${encodeURIComponent(chosen.id)}/${action}`;
             const r = await api(path, { method: 'POST', body: JSON.stringify(body || {}) }, 3000);
             if (r.body && r.body.state) apply(r.body.state);
-            if (!r.ok) say(r.body.error || `Didn’t work (${r.status})`);
+            // 409 with already_running: this GO was a second press on a list
+            // the Pi had already started (the first answer got lost). Nothing
+            // was restarted; the poll below shows it running.
+            const repeat = r.status === 409 && r.body && r.body.already_running;
+            if (!r.ok && !repeat) say(r.body.error || `Didn’t work (${r.status})`);
             else { say(''); if (blackoutFailed) { blackoutFailed = ''; renderBanners(); } }
-            if (isList()) await pollList();
+            // The press has been answered. A status read that then times out
+            // is not "no answer": the regular poll catches up.
+            if (isList()) { try { await pollList(); } catch { /* the next poll */ } }
         } catch {
             say('No answer from the lights');
         } finally {
@@ -1617,14 +1623,23 @@
         if (isList()) musicKick(); else musicUnlock();
         if (isList()) {
             const rt = rt0 || { running: false };
-            send(!rt.running ? 'go' : rt.paused ? 'resume' : 'pause');
+            // if_stopped: a start only. Pressed again after a lost answer, it
+            // must not start a running list (and its song) again from the top.
+            if (!rt.running) send('go', { if_stopped: true });
+            else send(rt.paused ? 'resume' : 'pause');
             return;
         }
         const t = curTimeline();
-        if (t && t.running && t.paused) { send('go', { cue: state.current.id }); return; }   // carries the timeline on
-        send('go');
+        // resume: carries the timeline on, and never restarts one that is already running.
+        if (t && t.running && t.paused) { send('go', { cue: state.current.id, resume: true }); return; }
+        send('go', { from: shownCueId() });
     }
-    function back() { if (!isList() && !$('backBtn').disabled) send('back'); }
+    function back() { if (!isList() && !$('backBtn').disabled) send('back', { from: shownCueId() }); }
+    // The cue this page shows as current (null before the first). GO and
+    // Back say which cue they were pressed on, so the same press arriving
+    // twice, or after another device has moved the stack, is refused
+    // instead of moving a second cue.
+    function shownCueId() { return activeHere() && state && state.current ? state.current.id : null; }
 
     $('goBtn').onclick = (e) => { e.currentTarget.blur(); go(); };
     $('backBtn').onclick = (e) => { e.currentTarget.blur(); back(); };

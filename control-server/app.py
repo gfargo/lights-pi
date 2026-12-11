@@ -11330,11 +11330,24 @@ def _find_cue_list_ro(id_or_name) -> dict | None:
 
 
 def _match_cue_list(data: dict, id_or_name) -> tuple[dict, dict] | tuple[None, None]:
-    needle = str(id_or_name).strip().lower()
-    for cl in data["cue_lists"]:
-        if str(cl["id"]) == str(id_or_name) or cl["name"].lower() == needle:
-            return data, cl
-    return None, None
+    match = id_then_name(data["cue_lists"], id_or_name)
+    return (data, match) if match is not None else (None, None)
+
+
+def id_then_name(items: list, ref):
+    """The item whose id is *ref*, else the one named *ref* (case ignored),
+    else None. Ids first, over the whole list: the page always asks by id,
+    and in one pass a timeline NAMED "2" ahead of the one whose ID is 2 was
+    opened, run or deleted in its place. Pure."""
+    needle = str(ref).strip()
+    for item in items:
+        if str(item["id"]) == needle:
+            return item
+    needle = needle.lower()
+    for item in items:
+        if str(item.get("name") or "").lower() == needle:
+            return item
+    return None
 
 
 def _cue_active_at(cues: list[dict], at_ms: int) -> dict | None:
@@ -12276,6 +12289,16 @@ def go_cue_list(cl_id_or_name):
     at_ms, err = _cue_list_at_ms(request)
     if err:
         return jsonify({"success": False, "error": err}), 400
+    # {"if_stopped": true}: a start, never a restart. Show mode sends it: a
+    # GO whose answer was lost on the way back looks unanswered there, and the
+    # second press would otherwise start a running list (and its song) again
+    # from the top.
+    body = request.get_json(silent=True) if request.data else None
+    if isinstance(body, dict) and body.get("if_stopped") is True:
+        running = _cue_list_runtime(_active_cue_lists.get(cl["id"]))
+        if running.get("running"):
+            return jsonify({"success": False, "already_running": True, "runtime": running,
+                            "error": f"{cl['name']} is already running"}), 409
     _go_cue_list(cl, at_ms or 0)
     return jsonify({
         "success": True,
@@ -13823,11 +13846,8 @@ def _find_cue_stack_ro(ref) -> dict | None:
 
 
 def _match_cue_stack(data: dict, ref) -> tuple[dict, dict] | tuple[None, None]:
-    needle = str(ref).strip().lower()
-    for stack in data["stacks"]:
-        if str(stack["id"]) == str(ref).strip() or stack["name"].lower() == needle:
-            return data, stack
-    return None, None
+    match = id_then_name(data["stacks"], ref)
+    return (data, match) if match is not None else (None, None)
 
 
 def _cue_stack_target_ref(ref):
@@ -14096,9 +14116,30 @@ def _cue_stack_cancel() -> None:
     _stack_rt["following"] = False
 
 
-def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None) -> tuple[dict, str | None, int]:
+STACK_FROM_ANY = object()       # _cue_stack_go(expect_from=...): the caller didn't say
+
+
+def stack_from_mismatch(expected_from, current_id) -> bool:
+    """Whether a GO or Back that says which cue it was pressed on
+    (*expected_from*: a cue id, or None for "before the first cue") no longer
+    matches the cue the stack is on. Pure."""
+    if expected_from is STACK_FROM_ANY:
+        return False
+    return (None if expected_from is None else str(expected_from)) != (None if current_id is None else str(current_id))
+
+
+def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None, *, expect_from=STACK_FROM_ANY,
+                  resume_only: bool = False) -> tuple[dict, str | None, int]:
     """GO (direction "next"), Back ("back") or jump (cue_ref given).
-    Returns (state, error, http_status)."""
+    Returns (state, error, http_status).
+
+    GO and Back step from wherever the stack is, so the same press arriving
+    twice (the first answer lost, the operator pressing again) moved two
+    cues. A caller that passes *expect_from* (the id of the cue it was
+    showing as current, None for none) is refused with 409 when the stack
+    has already moved on; the state in the answer shows where it is.
+    *resume_only*: a jump to the current cue to carry its paused timeline on
+    never restarts a timeline that is already running."""
     global _stack_task
     _, stack = _find_cue_stack(stack_ref)
     if stack is None:
@@ -14108,6 +14149,11 @@ def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None) -> tuple[dic
         return _cue_stack_state(), "This cue stack has no cues", 400
     rt = _stack_rt
     same_stack = rt["stack_id"] == stack["id"]
+    if expect_from is not STACK_FROM_ANY:
+        state = _cue_stack_state()
+        shown = (state["current"] or {}).get("id") if same_stack else None
+        if stack_from_mismatch(expect_from, shown):
+            return state, "The show has already moved on from that cue", 409
     current = None
     if same_stack and rt["cue_id"] is not None:
         current = cue_stack.find_cue_index(cues, rt["cue_id"])
@@ -14122,7 +14168,8 @@ def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None) -> tuple[dic
             return _cue_stack_state(), msg, 409
     cue = cues[index]
     if cue_stack.timeline_ref(cue) is not None:
-        return _cue_stack_go_timeline(stack, index, cue, resume=current == index and cue_ref is not None)
+        return _cue_stack_go_timeline(stack, index, cue, resume=current == index and cue_ref is not None,
+                                      resume_only=resume_only)
     target = _cue_look_values(cue)
     if not target:
         number = cue_stack.format_cue_number(cue["number"])
@@ -14267,7 +14314,7 @@ def _late_action(action_data: dict, late_ms: float, scene_fade=None) -> dict:
     return {**action_data, "parameters": params}
 
 
-def _cue_stack_go_timeline(stack: dict, index: int, cue: dict, *, resume: bool = False):
+def _cue_stack_go_timeline(stack: dict, index: int, cue: dict, *, resume: bool = False, resume_only: bool = False):
     """GO on a cue that runs a timeline: start it from the top (its own
     timing, effects and song), and follow on when it ends if the cue says so.
     A jump to the current cue while its timeline is paused (a blackout, a
@@ -14289,6 +14336,9 @@ def _cue_stack_go_timeline(stack: dict, index: int, cue: dict, *, resume: bool =
         rt["blackout"] = False
         _stack_task = _qlc_submit(_run_cue_stack_timeline_async(rt["run"], cue, tl["entry"], tl["length_ms"]))
         _emit_cue_stack_state()
+        return _cue_stack_state(), None, 200
+    if resume and resume_only and live:
+        # Already carried on (this is the press's second arrival): leave it running.
         return _cue_stack_state(), None, 200
 
     _cue_stack_cancel()
@@ -14432,8 +14482,7 @@ def _link_cue_timelines(cues: list) -> str | None:
             continue
         if stored is None:
             stored = _load_cue_lists()["cue_lists"]
-        needle = ref.strip().lower()
-        found = next((cl for cl in stored if str(cl["id"]) == ref.strip() or cl["name"].lower() == needle), None)
+        found = id_then_name(stored, ref)
         if found is None:
             return f"Cue {cue_stack.format_cue_number(cue['number'])}: timeline not found: {ref}"
         cue["look"]["cue_list"] = str(found["id"])
@@ -14619,8 +14668,11 @@ def record_cue(stack_ref):
 def cue_stack_go(stack_ref):
     """GO: fade to the next cue. With {"cue": 12} (number or id), jump to it."""
     body = request.get_json(silent=True) or {}
-    cue_ref = body.get("cue") if isinstance(body, dict) else None
-    state, err, status = _cue_stack_go(stack_ref, "next", cue_ref=cue_ref if cue_ref not in (None, "") else None)
+    body = body if isinstance(body, dict) else {}
+    cue_ref = body.get("cue")
+    state, err, status = _cue_stack_go(stack_ref, "next", cue_ref=cue_ref if cue_ref not in (None, "") else None,
+                                       expect_from=body["from"] if "from" in body else STACK_FROM_ANY,
+                                       resume_only=body.get("resume") is True)
     if err:
         return jsonify({"success": False, "error": err, "state": state}), status
     return jsonify({"success": True, "state": state})
@@ -14629,7 +14681,10 @@ def cue_stack_go(stack_ref):
 @app.route("/api/cue_stacks/<stack_ref>/back", methods=["POST"])
 def cue_stack_back(stack_ref):
     """Back: fade to the previous cue, using that cue's fade time."""
-    state, err, status = _cue_stack_go(stack_ref, "back")
+    body = request.get_json(silent=True) if request.data else None
+    body = body if isinstance(body, dict) else {}
+    state, err, status = _cue_stack_go(stack_ref, "back",
+                                       expect_from=body["from"] if "from" in body else STACK_FROM_ANY)
     if err:
         return jsonify({"success": False, "error": err, "state": state}), status
     return jsonify({"success": True, "state": state})
