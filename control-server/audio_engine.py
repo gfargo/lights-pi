@@ -602,7 +602,9 @@ class AudioEngine:
                 while self._running and self._run == run:
                     data, _ = stream.read(hop)
                     streamed = True
-                    read_at = time.time()
+                    # Monotonic, not the time of day: the beat clock must not
+                    # jump when NTP sets the Pi's clock (app.py: _fx_clock).
+                    read_at = time.monotonic()
                     samples = data[:, 0]
                     rms = float(np.sqrt(np.mean(samples ** 2)))
                     ring = np.concatenate((ring[hop:], samples))
@@ -629,7 +631,7 @@ class AudioEngine:
                             prev_low, low_flux = None, 0.0
                         self._bands = tuple(t.update(a) for t, a in zip(band_trackers, amps, strict=True))
 
-                    now = time.time()
+                    now = time.monotonic()
                     if now - last_level_emit >= 0.1:
                         last_level_emit = now
                         self._notify({

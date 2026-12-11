@@ -227,14 +227,14 @@ def test_audio_speed_follows_the_mic_beat_clock(rig, monkeypatch):
     client, _, submitted, app_module = rig
     _ok(client.post("/api/effects", json={"name": "Pulse", "type": "dimmer_pulse", "fixtures": [1], "beats": 2,
                                            "speed": {"mode": "audio", "bpm": 60}}))
-    snap = (time.time() - 3.3, 0.0, 0.5, 0.0)        # 120 BPM, beat 0 was 3.3 s ago
+    snap = (time.monotonic() - 3.3, 0.0, 0.5, 0.0)        # 120 BPM, beat 0 was 3.3 s ago
     monkeypatch.setattr(app_module._audio_engine, "beat_snapshot", lambda: (snap, 0.5))
     monkeypatch.setattr(app_module, "FX_BEAT_LEAD_S", 0.0)
     seen = []
     real_frame = app_module.effects.frame
 
     def frame(effect, plan, base, cycles):
-        seen.append((time.time(), cycles))
+        seen.append((time.monotonic(), cycles))
         return real_frame(effect, plan, base, cycles)
     monkeypatch.setattr(app_module.effects, "frame", frame)
     _ok(client.post("/api/effects/pulse/start"))
@@ -254,10 +254,10 @@ def test_tap_sets_the_phase(rig, monkeypatch):
     client, _, _, app_module = rig
     monkeypatch.setattr(app_module, "_fx_taps", [])
     monkeypatch.setattr(app_module, "_fx_tap_clock", beat_clock.BeatClock(min_bpm=10, max_bpm=300))
-    t0 = time.time()
+    t0 = time.monotonic()       # effects keep time on a monotonic clock, not the time of day
     for k in range(4):
         with monkeypatch.context() as m:
-            m.setattr(time, "time", lambda k=k: t0 + 0.6 * k + (0.02 if k == 2 else 0.0))
+            m.setattr(app_module, "_fx_clock", lambda k=k: t0 + 0.6 * k + (0.02 if k == 2 else 0.0))
             last = _ok(client.post("/api/effects/tap"))
     assert last["tap_bpm"] == 100
     snap = app_module._fx_tap_clock.snapshot()

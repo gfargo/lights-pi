@@ -220,7 +220,7 @@ class TestRunner:
         sent = []
         clock = {"ms": 1_000_000.0}
         monkeypatch.setattr(app, "_audio_engine", engine)
-        monkeypatch.setattr(app.time, "time", lambda: clock["ms"] / 1000)
+        monkeypatch.setattr(app, "_fx_clock", lambda: clock["ms"] / 1000)
 
         async def send(commands):
             sent.append(list(commands))
