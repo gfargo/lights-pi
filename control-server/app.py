@@ -12185,6 +12185,10 @@ PREVIEW_UNSIMULATED = {
     "apply_template": "builds its scene when it fires, so there's nothing to show yet",
 }
 PREVIEW_VIBRATE_NOTE = "; on the rig each hit flashes and vibrates as it fades"
+# Frames simulated between pauses for the rest of the server: about 10 ms
+# of work on x86, a few times that on a Pi.
+PREVIEW_PAUSE_EVERY = 25
+PREVIEW_COLOUR_MEMO_MAX = 512             # colours kept per fixture, per request
 
 
 def _strobe_hz(dmx) -> float:
@@ -12604,10 +12608,11 @@ def _preview_run(body: dict, cues: list, cue_errors: list, default_end: float, s
     if stack_cues is not None:
         sim.set_stack(stack_cues)
     frames = []
+    fixture_colours = _preview_fixture_colors(fixtures, info)
     for _t, out in sim.run(cues, start_ms=start_ms, end_ms=end_ms, step_ms=step_ms):
-        if len(frames) % 50 == 49:
+        if len(frames) % PREVIEW_PAUSE_EVERY == PREVIEW_PAUSE_EVERY - 1:
             _cooperative_pause()   # up to 3000 frames: let cues, MIDI and SSE through
-        colours = _live_fixture_colors(fixtures, out, lambda f: info[str(f["id"])])
+        colours = fixture_colours(out)
         hz = [sim.flash.get(str(f["id"]), _strobe_hz(out.get(ch, 0)) if ch else 0.0)
               for f, ch in zip(fixtures, strobe_ch, strict=True)]
         frames.append(preview_sim.fixture_frame(colours, hz))
@@ -12634,6 +12639,57 @@ def _preview_run(body: dict, cues: list, cue_errors: list, default_end: float, s
                        "colors": _look_colors(r["pairs"], fixtures)}
                       for c, r in zip(stack, stack_cues, strict=True)]} if stack is not None else {}),
     })
+
+
+_INT_ONLY = frozenset({int})
+
+
+def _preview_fixture_colors(fixtures: list, info: dict):
+    """colours(values) -> what _live_fixture_colors(fixtures, values, ...)
+    returns, for the preview, which asks once per frame (up to 3000) with
+    the same fixtures. Each fixture's channels are worked out once, and its
+    colour is kept by its channel values, which repeat from frame to frame
+    (a held look, a fade on another fixture). *info* is each fixture's
+    _fixture_channels_info by str(id). The simulator keys values by int
+    channel; other keys are read as _live_fixture_colors reads them. The
+    dicts returned are shared between frames: read them, don't change them."""
+    plans = []
+    for fixture in fixtures:
+        base = int(fixture.get("universe", 0)) * 512 + int(fixture.get("address", 0))
+        chans = []
+        for ci in info[str(fixture["id"])]:
+            offset = int(ci.get("offset", 0))
+            chans.append((base + offset + 1, offset, ci.get("role")))
+        plans.append((fixture, chans, {}))
+
+    def colours(values: dict) -> list:
+        if _INT_ONLY.issuperset(map(type, values)):
+            get = values.get
+        else:                    # read as _live_fixture_colors does
+            lookup = {str(k): v for k, v in values.items()}
+            get = lambda ch, default: lookup.get(str(ch), default)    # noqa: E731
+        out = []
+        for fixture, chans, memo in plans:
+            key = []
+            for ch, _offset, _role in chans:
+                try:
+                    key.append(int(get(ch, 0)))
+                except (TypeError, ValueError):
+                    key.append(0)
+            key = tuple(key)
+            entry = memo.get(key)
+            if entry is None:
+                rgb = _fixture_values_to_rgb([{"offset": offset, "role": role, "value": value}
+                                              for (_ch, offset, role), value in zip(chans, key, strict=True)])
+                entry = {"id": fixture.get("id"), "name": fixture.get("name", ""),
+                         "rgb": list(rgb) if rgb else None, "level": max((0, *key))}
+                if len(memo) >= PREVIEW_COLOUR_MEMO_MAX:   # always changing (an effect): keep memory flat
+                    memo.clear()
+                memo[key] = entry
+            out.append(entry)
+        return out
+
+    return colours
 
 
 def _preview_stack_cue(cue: dict, resolve) -> dict:
