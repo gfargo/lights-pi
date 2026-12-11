@@ -14331,6 +14331,17 @@ try:
 except ValueError:
     FX_BEAT_LEAD_S = 0.05
 
+def _fx_clock() -> float:
+    """The time effects, tap tempo and the mic's beat clock are measured on:
+    seconds that only go forward at one rate. Not the wall clock: the Pi has
+    no RTC, so NTP steps it by minutes or hours some time after a cold boot,
+    and on the wall clock that step finished every running fade at once and
+    threw effects and chases off the beat (or, stepping back, froze them
+    until the clock caught up). The mic's capture thread stamps its beat
+    clock with the same call (audio_engine.py)."""
+    return time.monotonic()
+
+
 # Tap tempo's beat clock: the taps give the phase as well as the tempo.
 _fx_tap_clock = beat_clock.BeatClock(min_bpm=effects.MIN_BPM, max_bpm=effects.MAX_BPM)
 
@@ -14361,13 +14372,13 @@ async def _run_effects_async() -> None:
     last_sent: dict = {}
     cycles: dict = {}
     anchors: dict = {}   # eid → where its cycles count from on a beat clock
-    last_t = time.time()
+    last_t = _fx_clock()
     resend_gen = _output_resend_gen
     speed_gen = _fx_speed["gen"]
     write_fails = _WriteFailures("effects")
     try:
         while True:
-            now = time.time()
+            now = _fx_clock()
             if resend_gen != _output_resend_gen:   # QLC+ restarted: what we sent is gone
                 resend_gen = _output_resend_gen
                 last_sent.clear()
@@ -14480,7 +14491,7 @@ def _fx_start(ref, fade_ms: int | None = 0) -> dict:
     fade_ms = 0 if effect["id"] in _fx_running else max(0, min(int(fade_ms or 0), cue_stack.MAX_TIME_MS))
     _fx_running = {**{k: v for k, v in _fx_running.items() if k != effect["id"]},
                    effect["id"]: {"effect": effect, "plan": plan, "channels": channels, "steps": steps,
-                                  "started": time.time(), "fade_ms": fade_ms}}
+                                  "started": _fx_clock(), "fade_ms": fade_ms}}
     _fx_ensure_task()
     _clear_blackout_flag()
     _emit("effects", {"running": sorted(_fx_running)})
@@ -14508,7 +14519,7 @@ def _fx_stop(ref=None, *, restore: bool = True, fade_ms: int | None = 0) -> list
     fades = {r["effect"]["id"]: _fx_stop_fade_for(r, fade_ms) for r in stopping}
     fading = {k for k, f in fades.items() if f}
     if fading:
-        now = time.time()
+        now = _fx_clock()
         _fx_running = {k: ({**v, "stop_at": now, "stop_ms": fades[k]} if k in fading and not v.get("stop_ms") else v)
                        for k, v in _fx_running.items()}
         stopping = [r for r in stopping if r["effect"]["id"] not in fading]
@@ -14842,7 +14853,7 @@ def effects_speed():
 def tap_effect_tempo():
     """Tap tempo: call on every beat. Effects set to "tap" follow it."""
     global _fx_taps, _fx_tap_bpm
-    now = time.time()
+    now = _fx_clock()
     _fx_taps, bpm = effects.tap_tempo(_fx_taps, now)
     if bpm:
         _fx_tap_bpm = bpm
@@ -14853,13 +14864,16 @@ def tap_effect_tempo():
 
 def _fx_tempo_state(now: float | None = None) -> dict:
     """The tap tempo effects on "tap" speed follow, and where its beat is."""
-    now = time.time() if now is None else now
+    now = _fx_clock() if now is None else now
     snap = _fx_tap_clock.snapshot() if _fx_tap_bpm else None
     last = beat_clock.last_beat_at(snap, now)
+    # The beat clock runs on _fx_clock(); the API gives times of day, so the
+    # last beat is reported as that long before the server's time now.
+    wall = time.time()
     return {"bpm": _fx_tap_bpm,
             "period_ms": round(snap[2] * 1000, 1) if snap else None,
-            "last_beat_ms": round(last * 1000) if last is not None else None,
-            "server_ms": round(now * 1000),
+            "last_beat_ms": round((wall - (now - last)) * 1000) if last is not None else None,
+            "server_ms": round(wall * 1000),
             "audio_bpm": _fx_audio_bpm()}
 
 
@@ -14875,7 +14889,7 @@ def effects_tempo():
         bpm, phase, err = effects.parse_tempo(request.get_json(silent=True))
         if err:
             return jsonify({"success": False, "error": err}), 400
-        now = time.time()
+        now = _fx_clock()
         _fx_taps, _fx_tap_bpm = [], bpm
         if phase is None:
             _fx_tap_clock.set_tempo(bpm, now)
@@ -16387,12 +16401,14 @@ async def _run_audio_react_async(cfg: dict) -> None:
             if resend_gen != _output_resend_gen:   # QLC+ restarted: what we sent is gone
                 resend_gen = _output_resend_gen
                 last_sent.clear()
-            now_ms = time.time() * 1000
+            now_ms = _fx_clock() * 1000
             onset_ms, kind = _audio_engine.onset_snapshot()
             if onset_ms != seen_onset:
                 seen_onset = onset_ms
                 if audio_react.hit_matches(cfg["react_to"], kind):
-                    flash_at = onset_ms
+                    # Timed from when this loop saw the hit (at most a frame
+                    # late), on its own clock: onset_ms is a time of day.
+                    flash_at = now_ms
                     if vibrate:
                         hit_strength = _audio_engine.hit_strength_snapshot()
             if cfg["effect"] == "flash" and vibrate:
@@ -16564,7 +16580,7 @@ async def _run_audio_chase_async(chase_key: str, step_channel_values: list) -> N
             # Step on the next beat of the mic's beat clock; without one,
             # every beat of the detected tempo from here.
             snap, _conf = _audio_engine.beat_snapshot()
-            at = time.time() + FX_BEAT_LEAD_S
+            at = _fx_clock() + FX_BEAT_LEAD_S
             pos = beat_clock.position_at(snap, at)
             if pos is not None:
                 target = math.floor(pos) + 1
@@ -16729,7 +16745,8 @@ def _audio_capture_on(device=None, sensitivity=None) -> bool:
     _audio_engine.subscribe(_audio_socketio_subscriber)
     if _audio_engine.get_state()["enabled"] and device is None and sensitivity is None:
         return True
-    if not _audio_engine.start(device=device, sensitivity=sensitivity):
+    # Off the hub: a restart waits (up to 2 s) for the old capture thread.
+    if not _run_blocking(_audio_engine.start, device=device, sensitivity=sensitivity):
         return False
     _save_audio_settings(enabled=True)
     return True
@@ -16793,7 +16810,7 @@ def enable_audio():
 def disable_audio():
     """Stop the effect (restoring the look underneath) and the audio engine."""
     _stop_audio_react()
-    _audio_engine.stop()
+    _run_blocking(_audio_engine.stop)     # waits for the capture thread: off the hub
     _audio_engine.unsubscribe(_audio_socketio_subscriber)
     _save_audio_settings(enabled=False)
     return jsonify({"success": True, **_audio_engine.get_state(), "react": None})
