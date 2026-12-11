@@ -112,7 +112,50 @@ def _get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
 def _post(path: str, payload: dict[str, Any] | None = None,
           timeout: float | None = None) -> dict[str, Any]:
     """``timeout`` lengthens the wait for slow calls (a song decoding on the Pi)."""
-    return _result(_http().post(path, json=payload or {}, timeout=max(timeout or 0, HTTP_TIMEOUT)))
+    wait = max(timeout or 0, HTTP_TIMEOUT, _action_timeout(path, payload))
+    try:
+        return _result(_http().post(path, json=payload or {}, timeout=wait))
+    except httpx.TimeoutException:
+        # The control server keeps working after we stop waiting, so a retry
+        # would do the thing twice (a second scene, a fade started again).
+        return {
+            "success": False,
+            "timed_out": True,
+            "error": (f"No answer from the control server after {wait:g}s. It may still be "
+                      "working on this: check get_status before trying again."),
+        }
+
+
+def _fade_timeout(duration) -> float:
+    """How long to wait for a fade of *duration* seconds: the fade (the
+    server caps it at 10 minutes) plus room to answer."""
+    try:
+        seconds = float(duration)
+    except (TypeError, ValueError):
+        seconds = 3.0
+    if seconds != seconds:      # NaN
+        seconds = 3.0
+    return min(600.0, max(0.0, seconds)) + 15.0
+
+
+def _generate_timeout(groups) -> float:
+    """The server gives the AI up to 60 s for each group's scene."""
+    return 60.0 * max(1, len(groups or [])) + 30.0
+
+
+def _action_timeout(path: str, payload) -> float:
+    """How long an /api/action call may take on the server, for the actions
+    that outlast the default wait (0 for the rest). Worked out here, not in
+    the tools: the Chat agent runs the tools' own code with another transport
+    (control-server/mcp_tools.py is generated from them)."""
+    if path != "/api/action" or not isinstance(payload, dict):
+        return 0.0
+    action = payload.get("action")
+    if action == "fade":
+        return _fade_timeout((payload.get("parameters") or {}).get("duration"))
+    if action == "generate_scene":
+        return _generate_timeout(payload.get("groups"))
+    return 0.0
 
 
 def _patch(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
