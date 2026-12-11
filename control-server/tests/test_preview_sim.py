@@ -269,10 +269,16 @@ SCENE = ET.fromstring(
 def client(monkeypatch, tmp_path):
     def tripwire(*a, **k):
         raise AssertionError("the preview must not write to the rig")
-    for name in ("set_channel_values", "_look_fade", "_qlc_submit", "_qlc_run", "_emit",
+
+    def emit(event_type, data):
+        # Saving show files (the tests' own setup) says so; nothing else may be published.
+        if event_type != "show_changed":
+            tripwire()
+    for name in ("set_channel_values", "_look_fade", "_qlc_submit", "_qlc_run",
                  "set_function_status", "_fx_start", "_fx_stop", "execute_lighting_action",
                  "get_current_channel_values"):
         monkeypatch.setattr(app, name, tripwire)
+    monkeypatch.setattr(app, "_emit", emit)
     monkeypatch.setattr(app, "get_workspace_fixtures", lambda root=None: [dict(f) for f in FIXTURES])
     monkeypatch.setattr(app.fixture_definitions, "get_mode", lambda *a: None)
     monkeypatch.setattr(app, "_find_scene_element", lambda ref: SCENE if str(ref) in ("5", "Red wash") else None)

@@ -60,6 +60,18 @@ def seconds_to_beat(snapshot, t: float, target: float) -> float | None:
     return max(0.0, (target - pos) * period / max(rate, 0.1))
 
 
+def last_beat_at(snapshot, t: float) -> float | None:
+    """The time of the last beat at or before *t* (where the position was a
+    whole number), or None when the clock has no tempo yet. The slew a
+    correction leaves is ignored: it bends at most the beat after an anchor,
+    so the answer is within that correction of the true beat."""
+    pos = position_at(snapshot, t)
+    if pos is None:
+        return None
+    period = snapshot[2]
+    return t - (pos - math.floor(pos)) * period
+
+
 def cycle_anchor(position: float, beats_per_cycle: float) -> float:
     """Where an effect's cycles count from when it starts at *position*: the
     beat at or before it, so the cycle's start lands on a beat."""
@@ -123,6 +135,16 @@ class BeatClock:
         self._rebase(now)
         self.period = self._clamp(period)
         self._publish()
+
+    def set_tempo(self, bpm: float, now: float) -> None:
+        """Change the tempo and keep the phase: the position carries on from
+        where it is at *now*, at the new period. Starts the clock (a beat at
+        *now*) when it has no tempo yet."""
+        if not bpm or bpm <= 0:
+            return
+        if not self.period:
+            self.anchor_t, self.anchor_pos, self.slew = now, 0.0, 0.0
+        self._set_period(60.0 / bpm, now)
 
     def tempo_hint(self, bpm: float, now: float) -> None:
         """A tempo estimate. Starts the clock; afterwards it only re-seeds

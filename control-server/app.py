@@ -200,7 +200,14 @@ CORS(app, origins=_ALLOWED_ORIGINS)
 # async_mode pinned explicitly (issue #47): engineio would auto-select
 # "eventlet" anyway once the package is importable, but pinning it protects
 # against a future dependency (e.g. gevent) silently changing the pick.
-socketio = SocketIO(app, cors_allowed_origins=_ALLOWED_ORIGINS, async_mode="eventlet")
+#
+# Socket.IO checks the Origin of its handshake itself. A page served by this
+# server under a name that isn't in _ALLOWED_ORIGINS (a LAN address, a second
+# hostname) is still same-origin, so the same rule as for HTTP writes
+# applies: an Origin naming the Host the request came to is accepted, as long
+# as that Host passes the DNS-rebinding check. See _socket_origin_allowed.
+socketio = SocketIO(app, cors_allowed_origins=lambda origin, environ=None: _socket_origin_allowed(origin, environ),
+                    async_mode="eventlet")
 
 
 @socketio.on("connect")
@@ -495,6 +502,41 @@ def _is_loopback(addr: str | None) -> bool:
         return ipaddress.ip_address((addr or "").strip()).is_loopback
     except ValueError:
         return False
+
+
+def _socket_origin_ok(origin: str | None, host: str | None, forwarded_host: str | None,
+                      from_loopback: bool, sec_fetch_site: str | None, allowed_origins,
+                      extra_hosts: frozenset = frozenset()) -> bool:
+    """Whether a Socket.IO handshake from *origin* may connect. Pure.
+
+    The rule HTTP writes follow (_write_origin_allowed): a configured origin,
+    or the very host the request was sent to. Only a Host this server answers
+    to counts (_host_allowed), so a rebound DNS name can't vouch for itself."""
+    if origin is None:
+        return True
+    if origin.strip() in allowed_origins:
+        return True
+    if not _host_allowed(host, extra_hosts):
+        return False
+    return _write_origin_allowed("POST", origin, sec_fetch_site, host, forwarded_host,
+                                 from_loopback, allowed_origins)
+
+
+_socket_refused_origins: set = set()
+
+
+def _socket_origin_allowed(origin: str | None, environ: dict | None) -> bool:
+    """engineio's origin check (cors_allowed_origins). A refused origin is
+    logged by name, once, with what to do about it."""
+    env = environ or {}
+    ok = _socket_origin_ok(origin, env.get("HTTP_HOST"), env.get("HTTP_X_FORWARDED_HOST"),
+                           _is_loopback(env.get("REMOTE_ADDR")), env.get("HTTP_SEC_FETCH_SITE"),
+                           _ALLOWED_ORIGINS, _EXTRA_ALLOWED_HOSTS)
+    if not ok and origin and origin not in _socket_refused_origins and len(_socket_refused_origins) < 50:
+        _socket_refused_origins.add(origin)
+        log.warning("socket_origin_refused", origin=origin, host=env.get("HTTP_HOST"),
+                    hint="add the origin to LIGHTS_ALLOWED_ORIGINS in the server's .env")
+    return ok
 
 
 @app.before_request
@@ -813,6 +855,35 @@ def _atomic_write_tree(tree: ET.ElementTree) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+    _show_changed("workspace.qxw")
+
+
+# show_changed: published whenever a file a show snapshot carries is written
+# (extensions back the show up on it). The write helpers below call
+# _note_show_write; writes that bypass them call _show_changed. A restore
+# writes everything, so it holds them and publishes one event at the end.
+_show_changed_hold = [0]
+
+
+def _show_changed(*members) -> None:
+    """Publish show_changed for snapshot members just written. Any thread."""
+    names = sorted({m for m in members if m})
+    if names and not _show_changed_hold[0]:
+        _emit("show_changed", {"members": names})
+
+
+_SHOW_FILE_SUFFIXES = (".json", ".qxw", *(f".{ext}" for ext in show_snapshot.IMAGE_TYPES))
+
+
+def _note_show_write(path) -> None:
+    """After a file write: show_changed when the file is part of a snapshot."""
+    if Path(path).suffix not in _SHOW_FILE_SUFFIXES:
+        return
+    try:
+        member = show_snapshot.member_for_path(path, _snapshot_paths(), STAGE_LAYOUT_FILE.parent)
+    except Exception:   # during import, before the paths exist
+        return
+    _show_changed(member)
 
 
 # Scene swatch cache: {scene_id: swatch_data_uri}; cleared when workspace mtime changes.
@@ -2358,6 +2429,7 @@ def _atomic_write_text(path, text: str) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+    _note_show_write(path)
 
 
 def _quarantine_corrupt(path) -> None:
@@ -3803,7 +3875,7 @@ async def _flash_drop_all_async():
 def _flash_after(frame: dict, holds: list) -> None:
     if frame:
         _emit("channel_change", _channel_change_payload(_channel_commands(sorted(frame.items()))))
-    _emit("flash_state", {"holds": holds})
+    _emit("flash_state", {"holds": holds, "owners": flash_layer.owner_count(holds)})
 
 
 def _flash_press(body, *, owner=FLASH_OWNER_API, key=None) -> dict:
@@ -3834,7 +3906,7 @@ def _flash_drop_all() -> None:
     """A blackout: end every flash and restore nothing (it writes 0 itself)."""
     try:
         if _qlc_run(_flash_drop_all_async(), timeout=5):
-            _emit("flash_state", {"holds": []})
+            _emit("flash_state", {"holds": [], "owners": 0})
     except Exception as e:
         print(f"flash drop error: {type(e).__name__}: {e}")
 
@@ -3956,6 +4028,17 @@ def _flash_release_own(owner, hold_id) -> dict:
     if not any(h["id"] == hold_id and h["owner"] == owner for h in holds):
         return {"success": False, "error": "Not a flash this connection holds"}
     return _flash_release(hold_id=hold_id)
+
+
+@socketio.on("latency_ping")
+def _on_socket_latency_ping(data=None):
+    """Answered at once, for a page to time a round trip over its socket:
+    emit {"t": <its own clock>} with an ack; the ack echoes "t" and adds the
+    server's time (epoch ms)."""
+    t = data.get("t") if isinstance(data, dict) else None
+    if isinstance(t, bool) or not isinstance(t, (int, float)):
+        t = None
+    return {"t": t, "server_ms": int(time.time() * 1000)}
 
 
 @socketio.on("disconnect")
@@ -6028,6 +6111,7 @@ def _profile_store(profile: dict, profile_id: str | None = None, *, allow_invali
 def _fixture_definitions_changed() -> None:
     fixture_definitions.reload_user_definitions()
     _bust_scene_swatch_cache()
+    _show_changed(show_snapshot.FIXTURE_PREFIX)
 
 
 @app.route("/api/fixture_profiles", methods=["GET"])
@@ -7009,6 +7093,7 @@ def load_workspace(name):
 
     _set_active_workspace_name(src.stem)
     _bust_scene_swatch_cache()
+    _show_changed("workspace.qxw", "fixture_groups.json")
 
     restart_result = _restart_qlc()
     return jsonify({
@@ -7327,6 +7412,7 @@ def upload_stage_background():
     if old:
         old.unlink(missing_ok=True)
     (STAGE_LAYOUT_FILE.parent / f"stage_background.{kind}").write_bytes(data)
+    _show_changed(show_snapshot.STAGE_BACKGROUND)
     return jsonify({"success": True, "background": _stage_background_version()})
 
 
@@ -7335,6 +7421,7 @@ def delete_stage_background():
     path = _stage_background_file()
     if path:
         path.unlink(missing_ok=True)
+        _show_changed(show_snapshot.STAGE_BACKGROUND)
     return jsonify({"success": True, "background": None})
 
 
@@ -14413,6 +14500,39 @@ def tap_effect_tempo():
     return jsonify({"success": True, "taps": len(_fx_taps), **_fx_state()})
 
 
+def _fx_tempo_state(now: float | None = None) -> dict:
+    """The tap tempo effects on "tap" speed follow, and where its beat is."""
+    now = time.time() if now is None else now
+    snap = _fx_tap_clock.snapshot() if _fx_tap_bpm else None
+    last = beat_clock.last_beat_at(snap, now)
+    return {"bpm": _fx_tap_bpm,
+            "period_ms": round(snap[2] * 1000, 1) if snap else None,
+            "last_beat_ms": round(last * 1000) if last is not None else None,
+            "server_ms": round(now * 1000),
+            "audio_bpm": _fx_audio_bpm()}
+
+
+@app.route("/api/effects/tempo", methods=["GET", "POST"])
+def effects_tempo():
+    """The tap tempo, set in one go rather than tapped: {"bpm": 128} keeps
+    the beat where it is; add "phase" (0 to under 1: how far into a beat
+    this request arrives, 0 = on the beat) to move it. GET reads it, with
+    the time of the last beat (epoch ms, server clock) and the server's
+    own time, so a client can work out its offset."""
+    global _fx_taps, _fx_tap_bpm
+    if request.method == "POST":
+        bpm, phase, err = effects.parse_tempo(request.get_json(silent=True))
+        if err:
+            return jsonify({"success": False, "error": err}), 400
+        now = time.time()
+        _fx_taps, _fx_tap_bpm = [], bpm
+        if phase is None:
+            _fx_tap_clock.set_tempo(bpm, now)
+        else:
+            _fx_tap_clock.align(now - phase * 60.0 / bpm, bpm, now)
+    return jsonify({"success": True, **_fx_tempo_state()})
+
+
 # ---------------------------------------------------------------------------
 # Palettes (#145) — see palettes.py
 # ---------------------------------------------------------------------------
@@ -14985,6 +15105,15 @@ def _show_resume_reattach_timeline(cl: dict) -> None:
     _emit_cue_stack_state()
 
 
+@app.route("/api/show/running", methods=["GET"])
+def show_running():
+    """Is a show running? True while a cue stack is on a cue or a cue list
+    plays (or is paused mid-way)."""
+    with _active_cue_lists_lock:
+        cue_list_ids = list(_active_cue_lists)
+    return jsonify({"success": True, **show_state.running(_cue_stack_state(), cue_list_ids)})
+
+
 @app.route("/api/show/resume", methods=["GET"])
 def show_resume_status():
     """What a restart interrupted: the cue stack position (already back) and
@@ -15140,6 +15269,7 @@ def _preshow_report() -> dict:
     facts["storage"] = _storage_check()
     facts["snapshot"] = _snapshot_check()
     facts["ai_cues"] = _ai_cues()
+    facts["extensions"] = EXTENSIONS.preshow_lines()
     report = preshow.evaluate(facts)
     return {
         **report,
@@ -15557,13 +15687,24 @@ def _install_snapshot_fixtures(files: dict) -> int:
     return len(writes)
 
 
-def _snapshot_save(name: str, note: str = "", auto: bool = False) -> dict:
+def _snapshot_pack(name: str, note: str = "", auto: bool = False) -> tuple[bytes, float]:
+    """The show as it is now, as a snapshot zip, and when it was taken."""
     files = _snapshot_collect()
     if "workspace.qxw" not in files:
         raise FileNotFoundError("There is no workspace to snapshot")
     created = time.time()
     data = show_snapshot.pack(name, files, created=created, workspace_name=_active_workspace_name(),
                               note=("auto" if auto else note))
+    return data, created
+
+
+def _snapshot_saved(snap: dict, *, auto: bool, uploaded: bool = False) -> None:
+    _emit("snapshot_saved", {"file": snap["file"], "name": snap.get("name"), "note": snap.get("note"),
+                             "auto": auto, "uploaded": uploaded})
+
+
+def _snapshot_save(name: str, note: str = "", auto: bool = False) -> dict:
+    data, created = _snapshot_pack(name, note, auto)
     SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
     file = show_snapshot.file_name(name, created)
     path = SNAPSHOT_DIR / file
@@ -15576,7 +15717,16 @@ def _snapshot_save(name: str, note: str = "", auto: bool = False) -> dict:
     if auto:
         _snapshot_prune_auto()
     manifest = show_snapshot.read_manifest(data) or {}
-    return show_snapshot.describe(manifest, file, len(data))
+    snap = show_snapshot.describe(manifest, file, len(data))
+    _snapshot_saved(snap, auto=auto)
+    return snap
+
+
+def _extension_snapshot(name: str, note: str, keep: bool) -> bytes:
+    """ctx.snapshot(): the zip's bytes; saved in the list only with *keep*."""
+    if keep:
+        return (SNAPSHOT_DIR / _snapshot_save(name, note=note)["file"]).read_bytes()
+    return _snapshot_pack(name, note)[0]
 
 
 def _snapshot_prune_auto() -> None:
@@ -15609,6 +15759,7 @@ def _write_file_atomic(path: Path, data: bytes) -> None:
     tmp = path.with_name(f".{path.name}.tmp")
     tmp.write_bytes(data)
     os.replace(tmp, path)
+    _note_show_write(path)
 
 
 def _snapshot_restore(manifest: dict, files: dict, keep_output_patch: bool = True) -> dict:
@@ -15618,7 +15769,18 @@ def _snapshot_restore(manifest: dict, files: dict, keep_output_patch: bool = Tru
     unless *keep_output_patch* is false, and the snapshot's custom fixture
     definitions are installed (none are removed)."""
     before = _snapshot_save(f"Before restoring {manifest.get('name') or 'a snapshot'}", auto=True)
+    _show_changed_hold[0] += 1
+    try:
+        return _snapshot_restore_files(manifest, files, before, keep_output_patch)
+    finally:
+        _show_changed_hold[0] -= 1
+        # Members the snapshot lacks were cleared, so every member changed.
+        _show_changed(*show_snapshot.MEMBERS, show_snapshot.STAGE_BACKGROUND,
+                      *([show_snapshot.FIXTURE_PREFIX] if any(
+                          m.startswith(show_snapshot.FIXTURE_PREFIX) for m in files) else []))
 
+
+def _snapshot_restore_files(manifest: dict, files: dict, before: dict, keep_output_patch: bool) -> dict:
     # Anything running would keep playing the old show.
     _cue_stack_release()
     with _active_cue_lists_lock:
@@ -15661,6 +15823,8 @@ def _snapshot_restore(manifest: dict, files: dict, keep_output_patch: bool = Tru
         _osc_feedback.configure(settings["mode"], settings["host"], settings["port"])
     _bust_scene_swatch_cache()
     _preshow_walk["results"] = {}
+    # Extensions put back files of their own while QLC+ is still down the line.
+    extension_results = EXTENSIONS.run_restore_hooks(files, manifest)
     can_restart = HOST.can("qlc_restart") and not MOCK_DMX
     restart = _restart_qlc() if can_restart else {"success": False, "error": "not on the Pi"}
     _emit("group_modified", {"group_name": None, "action": "restored"})
@@ -15672,6 +15836,7 @@ def _snapshot_restore(manifest: dict, files: dict, keep_output_patch: bool = Tru
         "output_patch_kept": patch_kept,
         "fixtures_installed": fixtures_installed,
         "qlc_restarted": bool(restart.get("success")),
+        "extensions": extension_results,
     }
 
 
@@ -15715,7 +15880,9 @@ def upload_snapshot():
     if path.exists():
         return jsonify({"success": False, "error": "That snapshot is already here", "file": file}), 409
     _write_file_atomic(path, data)
-    return jsonify({"success": True, "snapshot": show_snapshot.describe(manifest, file, len(data))})
+    snap = show_snapshot.describe(manifest, file, len(data))
+    _snapshot_saved(snap, auto=False, uploaded=True)
+    return jsonify({"success": True, "snapshot": snap})
 
 
 def _snapshot_path_or_404(file):
@@ -17957,6 +18124,12 @@ EXTENSIONS_DATA_DIR = Path(os.getenv("LIGHTS_EXTENSIONS_DATA_DIR",
                                      str(data_path("extensions"))))
 
 
+def _extension_paths() -> dict:
+    """ctx.paths: read at call time, since tests and the host layer move them."""
+    return {"data_root": data_dir(), "snapshot_dir": SNAPSHOT_DIR, "audio_dir": CUE_AUDIO_DIR,
+            "chat_db": CHAT_DB_PATH, "user_fixtures_dir": fixture_definitions.USER_FIXTURE_DIR}
+
+
 def _run_blocking(fn, *args, **kwargs):
     """Run a blocking call off the hub (eventlet's thread pool) and wait."""
     if _eventlet_active():
@@ -17969,7 +18142,9 @@ EXTENSIONS = extensions.load_all(
     app,
     extensions.Core(data_dir=EXTENSIONS_DATA_DIR, call_core=functools.partial(_call_self, with_status=True),
                     call_on_hub=_call_on_hub, run_blocking=_run_blocking, log=log, events=EVENT_BUS,
-                    ai_messages=_ai_messages),
+                    ai_messages=_ai_messages, paths=lambda: _extension_paths(),
+                    snapshot=lambda name, note, keep: _extension_snapshot(name, note, keep),
+                    clock_status=lambda: _clock_check(), socket_on=socketio.on_event),
     os.environ,
 )
 

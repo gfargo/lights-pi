@@ -557,6 +557,7 @@ Token usage is logged at debug level (`ai_usage`).
 | GET/POST | `/api/effects` | Effects (#146): saved effects and what's running / save one |
 | PATCH/DELETE | `/api/effects/<ref>` | Change / delete an effect |
 | POST | `/api/effects/<ref>/start`, `/stop`, `/api/effects/stop`, `/api/effects/tap` | Start / stop one / stop all / tap tempo |
+| GET/POST | `/api/effects/tempo` | The tap tempo and the time of its last beat / set it (`bpm`, optional `phase`) |
 | GET/POST | `/api/palettes` | Palettes (#145): list with the cues using each / create (captures the live output unless `values` given) |
 | GET/PATCH/DELETE | `/api/palettes/<ref>` | Describe / rename or replace values / delete (`?force=1` when in use) |
 | POST | `/api/palettes/<ref>/record`, `/apply` | Re-capture from the live output / put on the rig |
@@ -571,6 +572,7 @@ Token usage is logged at debug level (`ai_usage`).
 | POST | `/api/snapshots/upload` | Add a snapshot file (multipart `file`, up to 40 MB) |
 | GET/DELETE | `/api/snapshots/<file>` | Download / delete a snapshot |
 | POST | `/api/snapshots/<file>/restore` | Replace the whole show (`{"confirm": true}`); saves the current show first. Keeps this device's `InputOutputMap` unless `"keep_output_patch": false`, and installs the snapshot's `fixtures/*.qxf` into `~/.qlcplus/fixtures` (a replaced file is kept as `.qxf.bak`) |
+| GET | `/api/show/running` | Is a show running: a cue stack on a cue, or a cue list playing or paused (`running`, `cue_stack`, `cue_lists`) |
 | GET/POST | `/api/show/resume` | After a restart: what was interrupted / resume it (`{"dismiss": true}` forgets it). The GET also carries `show_settings`, so an open Show mode page follows a settings change |
 | GET/POST | `/api/show/settings` | Show mode's options, set on the Settings tab: `{"waveform": true}` draws the song's waveform while ♪ Music is ticked. Stored in `show_settings.json`, held in memory |
 | GET | `/api/extensions` | Installed extensions, their UI panels and feature flags (empty with none installed). See [EXTENSIONS.md](EXTENSIONS.md) |

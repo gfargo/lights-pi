@@ -108,10 +108,17 @@ nothing it declared is mounted.
 | `ctx.add_accent(provider)` | The install's accent colour, decided while the server runs. See [accent colour](#accent-colour). |
 | `ctx.add_service(name, target, native=False)` | A background loop, started after the core runtime is up. See [threads](#threads-eventlet-and-the-qlc-loop). |
 | `ctx.on_event(types, callback)` | Calls `callback(event_type, data)` for each of the server's events of those types. Returns a function that ends the subscription. See [events](#events). |
+| `ctx.on_restore(fn)` | Calls `fn(members, manifest)` during every snapshot restore, before QLC+ restarts. See [show data](#show-data-paths-snapshots-and-restore). |
+| `ctx.add_preshow_check(fn, label=)` | A line in the pre-show check, a warning at most. See [pre-show checks](#pre-show-checks). |
+| `ctx.add_socket_handler(event, fn)` | Answers the Socket.IO event `ext.<name>.<event>`. See [Socket.IO](#socketio). |
 | `ctx.add_ai_provider(name, label=, wire=, endpoint=, headers=, available=, ...)` | A place the core can send its AI requests. See [AI providers](#ai-providers). |
 | `ctx.ai_messages(purpose, messages=, ...)` | One AI request through the core's provider chain. See [AI providers](#ai-providers). |
 | `ctx.settings()` | Current setting values, defaults filled in. |
 | `ctx.call_core(method, path, body)` | An in-process call to the core's own API (`_call_self`, the same path the chat agent uses), with GET, POST, PUT, PATCH or DELETE. Returns the response's JSON object plus `status_code`; check that rather than guessing from the body. The few routes that answer with a JSON list return the list. **The only way an extension changes the lights.** |
+| `ctx.snapshot(name, note="", keep=False)` | The show as it is now, as snapshot bytes; saved in the user's list only with `keep=True`. See [show data](#show-data-paths-snapshots-and-restore). |
+| `ctx.snapshot_bytes(file)` | A saved snapshot's bytes, by file name. |
+| `ctx.paths` | Where the show's files live: `data_root`, `snapshot_dir`, `audio_dir`, `chat_db`, `user_fixtures_dir`. Read-only. |
+| `ctx.clock_status()` | The clock check the pre-show check shows: `status`, `detail`, and `info` (what `timedatectl` said, or None). |
 | `ctx.call_on_hub(fn, ...)` | Hand work from a native thread to the eventlet hub. |
 | `ctx.run_blocking(fn, ...)` | Run a blocking call in eventlet's thread pool and wait for it without freezing other greenlets. |
 | `ctx.data_dir` | `~/.qlcplus/extensions/<name>/`, created on first use (`LIGHTS_DATA_DIR` moves `~/.qlcplus`; `LIGHTS_EXTENSIONS_DATA_DIR` moves just the parent). |
@@ -235,7 +242,8 @@ A page that holds momentary flashes should press and release them over a
 Socket.IO connection (`flash_press` / `flash_release` events) rather than
 HTTP: the server lets go of a connection's flashes when it drops, so a
 tablet that loses Wi-Fi mid-press can't leave a group stuck on
-([EFFECTS.md](EFFECTS.md#flash)).
+([EFFECTS.md](EFFECTS.md#flash)). See [Socket.IO](#socketio) for timing a
+round trip and adding events of your own.
 
 ### Settings
 
@@ -314,10 +322,12 @@ They are the events the browser gets from `GET /api/events`, with the same
 | `master_changed` | The master channel is set. | `value` |
 | `effects` | Effects start or stop. | `running` (effect ids) |
 | `effects_speed` | The effect speed multiplier changes. | `multiplier` |
-| `flash_state` | A flash is pressed or released, or a blackout ends them all. | `holds` (each one's `id`, `owner`, `key`, `channels`, `ltp_channels`) |
+| `flash_state` | A flash is pressed or released, or a blackout ends them all. | `holds` (each one's `id`, `owner`, `key`, `channels`, `ltp_channels`), `owners` (how many different connections or callers hold them) |
 | `chase_started`, `chase_stopped` | A chase starts or stops. | `chase_id`, `chase_name` |
 | `group_modified` | Fixture groups change. | `group_name`, `action` |
 | `show_resume` | The offer to resume an interrupted show changes. | What `GET /api/show/resume` answers with. |
+| `show_changed` | A file a snapshot carries is written: the workspace (scenes, chases, fixtures), cue lists and stacks, groups, palettes, effects, MIDI and OSC settings, the stage plan and its image, custom fixture definitions. A restore sends one for everything. | `members`: snapshot member names (`workspace.qxw`, `palettes.json`, `stage_background`, `fixtures/`, ...) |
+| `snapshot_saved` | A snapshot is saved, by the user, by a restore (the automatic "before" one), by `ctx.snapshot(keep=True)`, or uploaded. | `file`, `name`, `note`, `auto`, `uploaded` |
 | `qlc_reconnect`, `qlc_disconnect` | The link to QLC+ comes up or drops. | `url` |
 | `qlc_watchdog` | QLC+ is found wedged, or recovers. | `wedged` |
 | `qlc_process` | Something happens to a QLC+ the server runs itself. | `event`, and the process's details |
@@ -359,6 +369,107 @@ How delivery works:
 `on_event` is an addition to contract version 1: an extension that should also
 load on an older server checks `hasattr(ctx, "on_event")` first, and polls if
 it is missing.
+
+### Show data: paths, snapshots and restore
+
+A backup or sync extension needs the show's files, to know when they change,
+and to put its own files back when a snapshot is restored.
+
+```python
+def register(ctx):
+    def backup(event_type, data):
+        if event_type == "snapshot_saved":
+            upload(ctx.snapshot_bytes(data["file"]))       # one the user saved
+        else:                                              # show_changed
+            upload(ctx.snapshot("Nightly backup"))         # not added to the user's list
+
+    ctx.on_event(["snapshot_saved", "show_changed"], backup)
+
+    def restore(members, manifest):
+        # The core has written the snapshot's files; QLC+ hasn't restarted yet.
+        restore_own_files(manifest["created"])
+
+    ctx.on_restore(restore)
+```
+
+- **`ctx.snapshot(name, note="", keep=False)`** packs the show exactly as
+  `POST /api/snapshots` does (same zip, same manifest) and returns the bytes.
+  With `keep=False` nothing is written: the user's snapshot list doesn't
+  change and no `snapshot_saved` is sent. `keep=True` saves it in the list as
+  well. A name or note that is too long is an `ExtensionError`; no workspace
+  yet is `FileNotFoundError`.
+- **`ctx.snapshot_bytes(file)`** reads a saved snapshot by the file name the
+  `snapshot_saved` event or `GET /api/snapshots` gives. Any other name is an
+  `ExtensionError`.
+- **`ctx.paths`** says where the files are, read each time (they can move):
+  `data_root` (`~/.qlcplus` or `LIGHTS_DATA_DIR`), `snapshot_dir`,
+  `audio_dir` (cue list audio, which snapshots don't carry), `chat_db` and
+  `user_fixtures_dir`. Read them; change the show only through the API.
+- **`show_changed`** comes once per write, so a burst of edits is a burst of
+  events. Debounce before doing anything slow.
+- **`ctx.on_restore(fn)`** is called with `members` (member name → bytes,
+  read-only, already validated) and the snapshot's `manifest`, after the
+  core has written every file and before QLC+ restarts. Hooks run in load
+  order on the hub, inside the restore request: keep them short, or use
+  `ctx.run_blocking`. One that raises is logged and listed as failed in the
+  restore's answer (`"extensions": [{"extension", "ok", "error"}]`); the
+  restore carries on.
+
+### Pre-show checks
+
+`ctx.add_preshow_check(fn, label=None)` adds a line to the pre-show check
+(the Check tab and `GET /api/preshow`). `fn()` returns `(status, message)`
+or `{"status": ..., "message": ...}`, with status `ok`, `warn`, `fail` or
+`skip`:
+
+```python
+ctx.add_preshow_check(lambda: ("ok", "Backed up 10 min ago") if fresh()
+                      else ("warn", "No backup today"), label="Backup")
+```
+
+- An extension's line is a **warning at most**: `fail` is shown as `warn`,
+  so an extension can never make the check say the show isn't ready.
+- It runs on the hub every time the check runs. Answer from memory, or from
+  something a service keeps up to date; don't use the network here.
+- A function that raises, or returns something else, shows as a warning
+  saying so. The line's id is `ext-<name>-<n>`.
+- `ctx.clock_status()` gives the clock line's verdict, for an extension that
+  must not trust the time before NTP has synchronised (a Pi has no clock
+  battery).
+
+### Socket.IO
+
+Pages that time things (a tap, a flash) are better served by the page's
+Socket.IO connection than by HTTP requests:
+
+- **`latency_ping`** is built in and acknowledged at once:
+  `socket.emit('latency_ping', {t: performance.now()}, ack => ...)` gets
+  `{t, server_ms}` back, `t` echoed. Time a round trip without a route of
+  your own.
+- **`ctx.add_socket_handler(event, fn)`** answers `ext.<name>.<event>`
+  (returned). `fn(data)` runs on the hub, like a route; what it returns is
+  the acknowledgement. The connection is already signed in. Raising answers
+  `{"success": false, "error": ...}` and is logged.
+- **Origins.** The handshake is accepted from a configured origin
+  (`LIGHTS_ALLOWED_ORIGINS` and the built-in names) or from the host the
+  page was served from, provided that host passes the same Host check as
+  every request. That is the rule writes over HTTP follow. A refused origin
+  is logged as `socket_origin_refused`, with the origin.
+
+Two core routes go with these:
+
+- `GET /api/show/running`: `{"running", "cue_stack", "cue_lists"}`. Running
+  means a cue stack is on a cue, or a cue list is playing or paused.
+- `GET/POST /api/effects/tempo`: set the tap tempo in one go
+  (`{"bpm": 128, "phase": 0.25}`, phase optional) and read it back with
+  `last_beat_ms` and `server_ms` ([EFFECTS.md](EFFECTS.md#api)).
+
+### Older servers
+
+`paths`, `snapshot`, `snapshot_bytes`, `clock_status`, `on_restore`,
+`add_preshow_check` and `add_socket_handler` are additions to contract
+version 1, so `LIGHTS_API` stays 1. An extension that should also load on an
+older server checks `hasattr(ctx, "on_restore")` (and so on) first.
 
 ### AI providers
 
@@ -544,6 +655,9 @@ A broken extension must never stop the core or the lights.
 | A flag callable raises | That flag reads false. |
 | A service raises | Status `failed`, error logged through the hub. Not restarted. |
 | An event callback raises or is slow | Only its own subscription is affected. See [events](#events). |
+| A restore hook raises | Logged and listed as failed in the restore's answer. The restore and the other hooks carry on. |
+| A pre-show check raises or answers nonsense | Its line is a warning saying so. It never fails the check. |
+| A Socket.IO handler raises | That message is answered `{"success": false, "error": ...}` and logged. |
 | A panel's script fails to import or `mount()` throws | The error shows in that panel's tab, card or badge only. The rest of the page is untouched. |
 | It hangs the process anyway (an endless CPU loop on the hub) | Not preventable in-process. `LIGHTS_EXTENSIONS=off` or `LIGHTS_EXTENSIONS_DISABLED=<name>` in `.env`, then `sudo systemctl restart lighting-control`. QLC+ keeps the last look throughout. |
 

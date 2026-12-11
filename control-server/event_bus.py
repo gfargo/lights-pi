@@ -29,7 +29,8 @@ EVENT_TYPES: tuple[str, ...] = (
     "midi_dispatch", "midi_mapping_modified",
     "qlc_disconnect", "qlc_process", "qlc_reconnect", "qlc_watchdog",
     "scene_activated",
-    "show_resume",
+    "show_changed", "show_resume",
+    "snapshot_saved",
 )
 
 # ---------------------------------------------------------------------------

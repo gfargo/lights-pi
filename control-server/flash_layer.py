@@ -59,6 +59,13 @@ def parse_channel_command(command) -> tuple[int, int] | None:
     return ch, max(0, min(255, val))
 
 
+def owner_count(holds) -> int:
+    """How many different owners (connections, the API, OSC) hold the flashes
+    in *holds* (a :meth:`FlashLayer.holds` list). Events carry this count
+    rather than who they are."""
+    return len({h.get("owner") for h in holds or ()})
+
+
 class FlashLayer:
     """The holds, and the level underneath each channel they touch."""
 

@@ -149,3 +149,20 @@ def resume_plan(state: dict | None, *, now: float, stacks: list, effects: list, 
 def needs_action(plan: dict | None) -> bool:
     """Whether Resume would do anything (the stack position comes back by itself)."""
     return bool(plan) and bool(plan["effects"] or plan["cue_lists"])
+
+
+def running(stack_state: dict | None, cue_list_ids) -> dict:
+    """``GET /api/show/running``: is a show running? Yes while a cue stack is
+    on a cue or any cue list plays (paused ones count: the show is not
+    over). *stack_state* is what ``GET /api/cue_stacks/active`` answers."""
+    stack = stack_state or {}
+    on_cue = bool(stack.get("active") and stack.get("current"))
+    lists = sorted(int(i) for i in cue_list_ids or ())
+    info = stack.get("stack") or {}
+    current = stack.get("current") or {}
+    return {
+        "running": on_cue or bool(lists),
+        "cue_stack": ({"id": info.get("id"), "name": info.get("name"),
+                       "cue": current.get("number_text") or current.get("id")} if on_cue else None),
+        "cue_lists": lists,
+    }

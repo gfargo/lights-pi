@@ -20,6 +20,7 @@ import re
 import time
 import xml.etree.ElementTree as ET
 import zipfile
+from pathlib import Path
 
 FORMAT = "lights-pi-show"
 VERSION = 1
@@ -60,6 +61,25 @@ def allowed_member(name: str) -> bool:
 
 def is_fixture_member(name: str) -> bool:
     return bool(_FIXTURE_MEMBER.fullmatch(name)) and name.isprintable()
+
+
+# What a show_changed event names for the parts that aren't one fixed file.
+STAGE_BACKGROUND = "stage_background"
+
+
+def member_for_path(path, member_paths: dict, stage_dir=None) -> str | None:
+    """The snapshot member a write to *path* changes, or None when the file
+    isn't part of a snapshot. *member_paths* maps member name → where it
+    lives now (app._snapshot_paths()); *stage_dir* holds the floor-plan
+    image. Paths are compared as given, so pass them the same way. Custom
+    fixture definitions are reported by their callers, not found here."""
+    path = Path(path)
+    for member, where in member_paths.items():
+        if Path(where) == path:
+            return member
+    if stage_dir is not None and path.parent == Path(stage_dir) and path.name.startswith(STAGE_BACKGROUND + "."):
+        return STAGE_BACKGROUND
+    return None
 
 
 def member_label(name: str) -> str:

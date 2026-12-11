@@ -150,6 +150,25 @@ def test_socket_disconnect_releases_its_flashes(rig):
     assert _levels(sent) == {1: 40}
 
 
+def test_flash_state_events_count_owners(rig):
+    client, _sent, app = rig
+    q = app.EVENT_BUS.subscribe(["flash_state"])
+    try:
+        _ok(client.post("/api/flash", json={"group": "Front"}))
+        sio = app.socketio.test_client(app.app)
+        assert sio.emit("flash_press", {"group": "Wash", "key": "pad"}, callback=True)["success"]
+        assert sio.emit("flash_press", {"group": "Front", "key": "pad2"}, callback=True)["success"]
+        sio.disconnect()
+        _ok(client.post("/api/blackout", json={}))
+        states = []
+        while not q.empty():
+            states.append(q.get_nowait()["data"])
+    finally:
+        app.EVENT_BUS.unsubscribe(q)
+    # API, then one connection holding two flashes, then it drops, then the blackout.
+    assert [(len(s["holds"]), s["owners"]) for s in states] == [(1, 1), (2, 2), (3, 2), (1, 1), (0, 0)]
+
+
 def test_effect_speed(rig):
     client, _sent, _app = rig
     assert _ok(client.get("/api/effects/speed"))["multiplier"] == 1
