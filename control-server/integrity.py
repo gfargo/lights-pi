@@ -581,7 +581,7 @@ def _names(items, limit=4) -> str:
 def _fmt_ms(ms) -> str:
     try:
         total = int(ms) / 1000
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return "?"
     m, s = divmod(total, 60)
     return f"{int(m)}:{s:04.1f}"

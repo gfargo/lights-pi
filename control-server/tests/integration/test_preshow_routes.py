@@ -31,7 +31,7 @@ def client(flask_client, monkeypatch):
     for name in ("_clock_check", "_storage_check", "_snapshot_check"):
         monkeypatch.setattr(app_module, name, lambda: {"status": "ok", "detail": "stubbed"})
     monkeypatch.setattr(app_module, "_local_ipv4_addresses", lambda: ["10.0.0.5"])
-    monkeypatch.setattr(app_module, "_preshow_walk", {"results": {}, "updated": None})
+    monkeypatch.setattr(app_module, "_preshow_walk", {"results": {}, "workspace": None})
     return client
 
 

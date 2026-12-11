@@ -39,6 +39,8 @@ scenarios:
            GOs run and the loop thread emits events. A good callback must get
            every event in order, only ever on the hub, see every cue fire, and
            get nothing after unload.
+  preshow - DMX read-backs alone must never count as DMX output; then
+           read-backs beside hand-set channel writes from hub greenlets.
   preview - LIGHTS_OUTPUT=preview against a WebSocket server that keeps
            dropping the connection, as a restarting QLC+ does: every new
            connection must get the unpatch commands first, while an Art-Net
@@ -577,9 +579,40 @@ def _preview():
     return [eventlet.spawn(driver), eventlet.spawn(scanner), eventlet.spawn(ticker)]
 
 
+def _preshow():
+    """DMX read-backs through the real bridge: the probe's writes run on the
+    loop thread marked as a probe, so alone they never count as DMX output;
+    then read-backs beside hand-set channels, which do."""
+    stats.update(readbacks=0, readback_fails=0, probe_counted=False, writes_counted=False)
+    app._last_dmx_write_ts = None
+
+    def prober():
+        while time.monotonic() < deadline - seconds / 2:
+            result = app._dmx_readback()
+            stats["readbacks"] += 1
+            stats["readback_fails"] += result["status"] != "ok"
+        stats["probe_counted"] = app._last_dmx_write_ts is not None
+        writers = [eventlet.spawn(writer) for _ in range(3)]
+        while time.monotonic() < deadline:
+            app._dmx_readback()
+            stats["readbacks"] += 1
+        for w in writers:
+            w.wait()
+        stats["writes_counted"] = app._last_dmx_write_ts is not None
+        stats["ok"] = 1
+
+    def writer():
+        while time.monotonic() < deadline:
+            app._qlc_run(app._qlc_send_commands([f"CH|{random.randint(1, 8)}|{random.randint(0, 255)}"]),
+                         timeout=2)
+            eventlet.sleep(0.005)
+
+    return [eventlet.spawn(prober)]
+
+
 SCENARIOS = {"log": _log_from_loop, "emit": _emit_from_loop, "calls": _calls, "wedge": _wedge, "stack": _stack,
              "fx": _fx, "strobe": _strobe, "osc": _osc, "decode": _decode, "desktop": _desktop,
-             "events": _events, "preview": _preview}
+             "events": _events, "preview": _preview, "preshow": _preshow}
 workers = SCENARIOS[scenario]()
 
 watch_end = deadline + 20
@@ -604,6 +637,9 @@ if scenario == "desktop":
 if scenario == "preview":
     passed = (passed and stats["ok"] == 1 and stats["connections"] == PREVIEW_DROPS + 1
               and stats["unpatched_first"] and stats["max_gap_ms"] < 500)
+if scenario == "preshow":
+    passed = (passed and stats["ok"] == 1 and stats["readbacks"] > 0 and not stats["readback_fails"]
+              and not stats["probe_counted"] and stats["writes_counted"])
 if scenario == "decode":
     passed = (passed and stats["ok"] == 1 and (stats.get("max_gap_ms") or 1e9) < DECODE_MAX_GAP_S * 1000
               and stats["fed_on_hub"] == 0)

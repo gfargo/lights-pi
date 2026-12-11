@@ -489,6 +489,7 @@ def test_coerce_setting():
     assert ext.coerce_setting(s("a", "A", "bool"), True) is True
     assert ext.coerce_setting(s("a", "A", "number"), 2.5) == 2.5
     for bad_type, value in [("bool", 1), ("number", True), ("number", float("nan")), ("number", "3"),
+                            ("number", 10 ** 400), ("number", -(10 ** 400)),
                             ("string", 3), ("string", "x" * (ext.MAX_STRING_SETTING + 1))]:
         with pytest.raises(ValueError):
             ext.coerce_setting(s("a", "A", bad_type), value)

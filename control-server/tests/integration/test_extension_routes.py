@@ -35,6 +35,7 @@ class _EP:
         def register(ctx):
             ctx.add_setting("greeting", label="Greeting", default="Hello")
             ctx.add_setting("loud", label="Loud", type="bool", default=False)
+            ctx.add_setting("level", label="Level", type="number", default=1)
         return register
 
 
@@ -46,16 +47,20 @@ def test_settings_round_trip(flask_client, monkeypatch, tmp_path):
     client, _ = flask_client
 
     body = client.get("/api/extensions/hello/settings").get_json()
-    assert body["values"] == {"greeting": "Hello", "loud": False}
-    assert [s["key"] for s in body["settings"]] == ["greeting", "loud"]
+    assert body["values"] == {"greeting": "Hello", "loud": False, "level": 1}
+    assert [s["key"] for s in body["settings"]] == ["greeting", "loud", "level"]
 
     r = client.put("/api/extensions/hello/settings", json={"loud": True})
-    assert r.status_code == 200 and r.get_json()["values"] == {"greeting": "Hello", "loud": True}
+    assert r.status_code == 200 and r.get_json()["values"] == {"greeting": "Hello", "loud": True, "level": 1}
     assert (tmp_path / "hello.settings.json").exists()
 
     r = client.put("/api/extensions/hello/settings", json={"loud": "very"})
     assert r.status_code == 400 and "loud" in r.get_json()["error"]
     assert client.get("/api/extensions/hello/settings").get_json()["values"]["loud"] is True
+
+    r = client.put("/api/extensions/hello/settings", data='{"level": ' + "9" * 400 + "}",
+                   content_type="application/json")
+    assert r.status_code == 400 and "level" in r.get_json()["error"]
 
     r = client.put("/api/extensions/hello/settings", data="not json", content_type="text/plain")
     assert r.status_code == 400

@@ -181,7 +181,13 @@ def coerce_setting(setting: Setting, value: Any) -> Any:
             raise ValueError(f"{setting.key} must be true or false")
         return value
     if setting.type == "number":
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{setting.key} must be a number")
+        try:
+            finite = math.isfinite(value)
+        except OverflowError:       # an int too large for a float (10**400)
+            finite = False
+        if not finite:
             raise ValueError(f"{setting.key} must be a number")
         return value
     if not isinstance(value, str):

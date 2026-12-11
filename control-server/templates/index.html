@@ -5434,7 +5434,7 @@
                 list.innerHTML = snaps.length ? snaps.map(s => {
                     const when = s.created ? new Date(s.created * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
                     const kb = Math.max(1, Math.round(s.size / 1024));
-                    const auto = s.note === 'auto' ? ' · automatic' : (s.note ? ` · ${escHtml(s.note)}` : '');
+                    const auto = s.auto ? ' · automatic' : (s.note ? ` · ${escHtml(s.note)}` : '');
                     return `<div class="snap-row">
                         <div><div class="snap-name">${escHtml(s.name)}</div><div class="snap-meta">${escHtml(when)} · ${kb} KB${auto}</div></div>
                         <div class="snap-actions">
