@@ -4506,6 +4506,8 @@
                 try { if (stage.picking) stopStageAimPick(); } catch (e) { /* not set up yet */ }
             }
             if (tabName !== 'midi') stopMidiPolling();
+            // The mic's event stream (ten level events a second) is only for the Audio tab.
+            if (tabName !== 'audio') { try { _closeAudioSocket(); } catch (e) { /* not set up yet */ } }
 
             // Lazy-load tab content on switch (idempotent — each loader is safe to re-call).
             if (tabName === 'stage') initStage();
@@ -11946,7 +11948,7 @@
                 const durationMs = Math.round(buffer.duration * 1000);
                 const resolution = Math.max(50, Math.ceil(durationMs / TL.WAVE_MAX_BUCKETS));
                 const peaks = tlComputePeaks(buffer, resolution);
-                const env = tlAudioEnvelope(buffer);
+                const env = await tlAudioEnvelopeAsync(buffer);
                 const r = await fetch(`/api/cue_lists/${id}/waveform`, {
                     method: 'PUT', headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ audio_file: file.name, resolution_ms: resolution, audio_duration_ms: durationMs, peaks }),
@@ -12175,7 +12177,9 @@
                 document.getElementById('sugSource').textContent = `Analysing ${file.name}…`;
                 await new Promise(res => setTimeout(res, 30));
                 if (tl !== ed) return;
-                tl.audioEnv = { env: tlAudioEnvelope(buffer), name: file.name };
+                const env = await tlAudioEnvelopeAsync(buffer);
+                if (tl !== ed) return;
+                tl.audioEnv = { env, name: file.name };
                 tlSugAnalyse();
                 tlRenderSuggestDialog();
                 tlAudioLabel();
@@ -13769,6 +13773,41 @@
            timeline closes. Decoding a 19-minute song makes a ~200 MB buffer;
            doing that on every Get info piled them up faster than the browser
            freed them, which a phone or tablet may not survive. */
+        // The same envelope, worked out in a worker: thousands of FFTs for a
+        // whole song, which on the page froze it for a second or more (longer
+        // on a phone). The samples are copied over (an AudioBuffer's can't be
+        // moved). On the page if workers fail.
+        let tlEnvWorker = null, tlEnvJob = 0;
+        function tlAudioEnvelopeAsync(buffer) {
+            if (!window.AudioCues) return Promise.resolve(null);
+            return new Promise((resolve, reject) => {
+                const here = () => { try { resolve(tlAudioEnvelope(buffer)); } catch (e) { reject(e); } };
+                let w = tlEnvWorker;
+                if (!w) {
+                    try {
+                        const src = `importScripts('${location.origin}/static/js/audio_cues.js');
+                            onmessage = (e) => {
+                                try { postMessage({ id: e.data.id, ok: AudioCues.envelopeFromChannels(e.data.chans, e.data.sampleRate, 10) }); }
+                                catch (err) { postMessage({ id: e.data.id, error: String((err && err.message) || err) }); }
+                            };`;
+                        w = tlEnvWorker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+                    } catch (e) { w = null; }
+                }
+                if (!w) { here(); return; }
+                const id = ++tlEnvJob;
+                const fail = () => { w.terminate(); tlEnvWorker = null; here(); };
+                w.onmessage = (e) => {
+                    if (e.data.id !== id) return;
+                    if (e.data.error) fail(); else resolve(e.data.ok);
+                };
+                w.onerror = (e) => { e.preventDefault(); fail(); };
+                try {
+                    const chans = [];
+                    for (let c = 0; c < buffer.numberOfChannels; c++) chans.push(buffer.getChannelData(c).slice());
+                    w.postMessage({ id, chans, sampleRate: buffer.sampleRate }, chans.map(a => a.buffer));
+                } catch (e) { fail(); }
+            });
+        }
         async function tlSectionSong(ed, step) {
             const url = songUrl(tlMusicDesc());
             if (!url) throw new Error('the song isn’t saved on the Pi, only its waveform. Re-attach it (Replace…) to analyse it here');
@@ -17063,9 +17102,26 @@
             } catch (e) {}
         }
 
+        function _closeAudioSocket() {
+            if (!_socket) return;
+            _socket.close();
+            _socket = null;
+        }
+        // A hidden page needs no meter either; back in view on the Audio
+        // tab, the stream is reopened and the state read again.
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) _closeAudioSocket();
+            else if (currentTab === 'audio') initAudio();
+        });
+
         function initAudio() {
+            const reopened = !_socket;
             _getSocket();
-            if (_audioInitialized) return;
+            if (_audioInitialized) {
+                // Whatever changed while the stream was closed.
+                if (reopened) fetch('/api/audio').then(r => r.json()).then(_applyAudioState).catch(function() {});
+                return;
+            }
             _audioInitialized = true;
             fetch('/api/audio').then(r => r.json()).then(_applyAudioState).catch(function() {});
             fetch('/api/chases?colors=1').then(r => r.json()).then(function(data) {
