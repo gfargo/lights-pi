@@ -11,6 +11,7 @@ import collections
 import os
 import queue
 import re
+import select
 import threading
 import time
 from dataclasses import dataclass
@@ -498,6 +499,58 @@ def start_listener(config: OscConfig, actions, on_message=None):
     return server
 
 
+# A fader on a tablet sends ~60 values a second, and each one is a write to
+# QLC+ that the next packet waits for. Whatever has queued up behind the
+# packet in hand is read in one go and, for the addresses that carry a level
+# (not a press), only the newest value is kept: the rig goes to where the
+# fader is, and a /blackout sent mid-sweep isn't stuck behind sixty writes.
+OSC_BATCH_MAX = 64
+_LEVEL_ADDRESS = re.compile(rb"^/(master|fixture/\d+/\d+)$")
+
+
+def packet_address(data: bytes) -> bytes | None:
+    """The OSC address of a single-message datagram, or None for a bundle or
+    anything that doesn't start like a message. Pure."""
+    if not data.startswith(b"/"):
+        return None
+    end = data.find(b"\0")
+    return data[:end] if end > 0 else None
+
+
+def coalesce_packets(packets: list) -> list:
+    """Drop every level packet that a later one in *packets* (a list of
+    (data, client)) replaces: same address, same sender. Everything else,
+    and the order of what's left, is kept. Pure."""
+    newest = {}
+    for i, (data, client) in enumerate(packets):
+        address = packet_address(data)
+        if address is not None and _LEVEL_ADDRESS.match(address):
+            newest[(address, client)] = i
+    out = []
+    for i, (data, client) in enumerate(packets):
+        address = packet_address(data)
+        if address is not None and _LEVEL_ADDRESS.match(address) and newest[(address, client)] != i:
+            continue
+        out.append((data, client))
+    return out
+
+
+def drain_packets(sock, size: int, limit: int = OSC_BATCH_MAX) -> list:
+    """Datagrams already waiting on *sock*, without waiting for more (at most
+    *limit*). select() with no timeout, then recvfrom: both are green under
+    eventlet, and neither blocks when a packet is there."""
+    packets = []
+    while len(packets) < limit:
+        try:
+            ready, _, _ = select.select([sock], [], [], 0)
+            if not ready:
+                break
+            packets.append(sock.recvfrom(size))
+        except (OSError, ValueError):
+            break
+    return packets
+
+
 def _serve(server):
     """Receive loop that stays cooperative under gunicorn's eventlet worker.
 
@@ -529,10 +582,12 @@ def _serve(server):
             log.warning("osc_listener_recv_failed", error=str(e), retry_in_s=backoff)
             time.sleep(backoff)
             continue
-        try:
-            server.finish_request((data, sock), client)
-        except Exception as e:  # a bad packet must never kill the listener
-            log.warning("osc_listener_handle_failed", error=str(e))
+        batch = [(data, client), *drain_packets(sock, server.max_packet_size)]
+        for data, client in coalesce_packets(batch):
+            try:
+                server.finish_request((data, sock), client)
+            except Exception as e:  # a bad packet must never kill the listener
+                log.warning("osc_listener_handle_failed", error=str(e))
 
 
 def _log_route(result):

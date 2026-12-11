@@ -774,6 +774,73 @@ def vendor_static(name):
     return response
 
 
+# The page's own scripts (static/js, ~200 KB over 17 files). Flask's static
+# handler sends them from disk: uncompressed, and asked for again on every
+# page load. Here they are gzipped once and kept, and the templates link them
+# as /static/js/<name>?v=<version> (static_js() below): a versioned address
+# never changes, so the browser keeps it for a year and asks for nothing; a
+# deploy changes the version. Without ?v= (the section-info worker's
+# importScripts) the browser revalidates and gets a 304.
+STATIC_JS_DIR = Path(__file__).parent / "static" / "js"
+_static_js_gz_cache: dict = {}
+
+
+def _static_js_file(name: str) -> Path | None:
+    """A .js file directly under static/js, or None."""
+    if not name.endswith(".js") or "/" in name or "\\" in name or name.startswith("."):
+        return None
+    path = STATIC_JS_DIR / name
+    return path if path.is_file() else None
+
+
+def _static_js_version(path: Path) -> str:
+    stat = path.stat()
+    return f"{stat.st_mtime_ns:x}-{stat.st_size:x}"
+
+
+def static_js(name: str) -> str:
+    """The address a template links a static/js script by."""
+    path = _static_js_file(name)
+    if path is None:
+        return f"/static/js/{name}"
+    return f"/static/js/{name}?v={_static_js_version(path)}"
+
+
+app.jinja_env.globals["static_js"] = static_js
+
+
+@app.route("/static/js/<name>")
+def static_js_file(name):
+    path = _static_js_file(name)
+    if path is None:
+        return jsonify({"error": "Not found"}), 404
+    version = _static_js_version(path)
+    gzipped = _accepts_gzip(request.headers.get("Accept-Encoding"))
+    etag = f'"{version}-gz"' if gzipped else f'"{version}"'
+    pinned = request.args.get("v") == version
+    headers = {
+        "Cache-Control": "public, max-age=31536000, immutable" if pinned else "no-cache",
+        "ETag": etag,
+        "Vary": "Accept-Encoding",
+    }
+    if request.headers.get("If-None-Match") == etag:
+        return "", 304, headers
+    if gzipped:
+        key = (name, version)
+        body = _static_js_gz_cache.get(key)
+        if body is None:
+            body = gzip.compress(path.read_bytes(), compresslevel=6)
+            if len(_static_js_gz_cache) > 64:       # old versions after deploys
+                _static_js_gz_cache.clear()
+            _static_js_gz_cache[key] = body
+        headers["Content-Encoding"] = "gzip"
+    else:
+        body = path.read_bytes()
+    response = app.response_class(body, mimetype="text/javascript")
+    response.headers.update(headers)
+    return response
+
+
 @app.after_request
 def _gzip_response(response):
     if not _accepts_gzip(request.headers.get("Accept-Encoding")):
@@ -2235,11 +2302,32 @@ def _bust_scene_swatch_cache() -> None:
     _scene_swatch_cache_mtime = 0.0
 
 
+# Every open page asks /api/status every 15 s, and on the Pi the answer
+# forks systemctl each time (a fork of this whole process on 1 GB of RAM).
+# Kept for a few seconds so several pages share one check; a restart from
+# here drops it so the next status shows the change.
+QLC_SERVICE_STATUS_TTL_S = 8.0
+_qlc_service_status_cache: tuple | None = None    # (monotonic time, (running, detail))
+
+
+def _qlc_service_status() -> tuple:
+    global _qlc_service_status_cache
+    now = time.monotonic()
+    cached = _qlc_service_status_cache
+    if cached is not None and now - cached[0] < QLC_SERVICE_STATUS_TTL_S:
+        return cached[1]
+    status = HOST.qlc_status()
+    _qlc_service_status_cache = (now, status)
+    return status
+
+
 def _restart_qlc(recover: bool = False, fresh: bool = False) -> dict:
     """Restart QLC+, on a host that can. *recover*: it stopped answering.
     *fresh*: a new process, for what QLC+ only reads at start."""
     if not HOST.can("qlc_restart"):
         return {"success": False, "error": "not local — restart manually"}
+    global _qlc_service_status_cache
+    _qlc_service_status_cache = None
     # QLC+ reads the even-master marks when it loads the workspace, so put
     # them in first (a switched or restored workspace may not have them).
     try:
@@ -2253,6 +2341,9 @@ def _restart_qlc(recover: bool = False, fresh: bool = False) -> dict:
         result = HOST.recover_qlc()
     else:
         result = HOST.respawn_qlc() if fresh else HOST.restart_qlc()
+    # A status poll during the restart may have kept "activating"; drop it
+    # so the next poll sees the service as it is now.
+    _qlc_service_status_cache = None
     if result.get("success"):
         _gm_file_update(even_pending_qlc_start=None)
         if result.get("reloaded") and level != grand_master.FULL:
@@ -5744,7 +5835,7 @@ def get_status():
     qlc_running = False
     qlc_detail = "unknown"
     try:
-        qlc_running, qlc_detail = HOST.qlc_status()
+        qlc_running, qlc_detail = _qlc_service_status()
     except Exception:
         qlc_detail = "check failed"
 
@@ -16830,6 +16921,29 @@ def _load_midi_mappings() -> list:
     return mappings if isinstance(mappings, list) else []
 
 
+_midi_mappings_cache: tuple | None = None    # (file identity, mappings)
+
+
+def _midi_mappings_for_dispatch() -> list:
+    """The mappings for a MIDI message, READ ONLY: the list is shared between
+    calls (the routes that edit mappings use _load_midi_mappings). Read from
+    disk once per version of the file, not once per message: a moving fader
+    is dozens of messages a second. Saves replace the file, so its identity
+    changes and the next message reads it again."""
+    global _midi_mappings_cache
+    try:
+        st = os.stat(MIDI_MAPPINGS_FILE)
+    except OSError:
+        return []
+    key = (str(MIDI_MAPPINGS_FILE), st.st_ino, st.st_mtime_ns, st.st_size)
+    cached = _midi_mappings_cache
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    mappings = _load_midi_mappings()
+    _midi_mappings_cache = (key, mappings)
+    return mappings
+
+
 def _save_midi_mappings(mappings: list) -> None:
     MIDI_MAPPINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write_text(MIDI_MAPPINGS_FILE, json.dumps({"mappings": mappings}, indent=2))
@@ -16966,7 +17080,7 @@ def _handle_midi_message(port_name: str, parsed: dict) -> None:
     try:
         _midi_monitor.record(port_name, parsed)
         with _midi_mappings_lock:
-            mappings = _load_midi_mappings()
+            mappings = _midi_mappings_for_dispatch()
             result = midi_engine.dispatch_midi_message(
                 parsed, mappings, _midi_actions(), _midi_chase_state
             )

@@ -4241,21 +4241,21 @@
     </section>
 
     <!-- Socket.IO client — served by flask-socketio at this path -->
-    <script src="/static/js/audio_cues.js"></script>
-    <script src="/static/js/section_info.js"></script>
-    <script src="/static/js/timeline_keys.js"></script>
-    <script src="/static/js/rehearsal_marks.js"></script>
-    <script src="/static/js/timeline_edges.js"></script>
-    <script src="/static/js/timeline_lanes.js"></script>
-    <script src="/static/js/music_sync.js"></script>
-    <script src="/static/js/undo_history.js"></script>
-    <script src="/static/js/song_shift.js"></script>
-    <script src="/static/js/swatch_picker.js"></script>
-    <script src="/static/js/console_view.js"></script>
-    <script src="/static/js/stage_names.js"></script>
-    <script src="/static/js/stage_arrange.js"></script>
-    <script src="/static/js/view_url.js"></script>
-    <script src="/static/js/fixture_model.js"></script>
+    <script src="{{ static_js('audio_cues.js') }}"></script>
+    <script src="{{ static_js('section_info.js') }}"></script>
+    <script src="{{ static_js('timeline_keys.js') }}"></script>
+    <script src="{{ static_js('rehearsal_marks.js') }}"></script>
+    <script src="{{ static_js('timeline_edges.js') }}"></script>
+    <script src="{{ static_js('timeline_lanes.js') }}"></script>
+    <script src="{{ static_js('music_sync.js') }}"></script>
+    <script src="{{ static_js('undo_history.js') }}"></script>
+    <script src="{{ static_js('song_shift.js') }}"></script>
+    <script src="{{ static_js('swatch_picker.js') }}"></script>
+    <script src="{{ static_js('console_view.js') }}"></script>
+    <script src="{{ static_js('stage_names.js') }}"></script>
+    <script src="{{ static_js('stage_arrange.js') }}"></script>
+    <script src="{{ static_js('view_url.js') }}"></script>
+    <script src="{{ static_js('fixture_model.js') }}"></script>
     <script>
         /* ── DOM refs ── */
         const commandInput = document.getElementById('commandInput');

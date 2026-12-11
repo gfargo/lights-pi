@@ -382,10 +382,10 @@
 </div>
 <video class="keepawake" id="keepAwake" src="/static/show/keepawake.mp4" muted playsinline loop preload="auto" aria-hidden="true"></video>
 
-<script src="/static/js/show_upcoming.js"></script>
-<script src="/static/js/music_sync.js"></script>
-<script src="/static/js/rehearsal_marks.js"></script>
-<script src="/static/js/show_waveform.js"></script>
+<script src="{{ static_js('show_upcoming.js') }}"></script>
+<script src="{{ static_js('music_sync.js') }}"></script>
+<script src="{{ static_js('rehearsal_marks.js') }}"></script>
+<script src="{{ static_js('show_waveform.js') }}"></script>
 <script>
 (() => {
     const SU = window.ShowUpcoming;

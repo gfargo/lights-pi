@@ -28,3 +28,12 @@ def _audio_settings_in_tmp(monkeypatch, tmp_path):
     app = sys.modules.get("app")
     if app is not None and hasattr(app, "AUDIO_SETTINGS_FILE"):
         monkeypatch.setattr(app, "AUDIO_SETTINGS_FILE", tmp_path / "audio.json")
+
+
+@pytest.fixture(autouse=True)
+def _fresh_qlc_service_status():
+    """/api/status keeps the QLC+ service check for a few seconds; one test's
+    answer must not be the next one's."""
+    app = sys.modules.get("app")
+    if app is not None and hasattr(app, "_qlc_service_status_cache"):
+        app._qlc_service_status_cache = None

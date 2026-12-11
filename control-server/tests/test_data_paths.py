@@ -51,7 +51,7 @@ def test_only_data_paths_builds_the_default_directory():
 _REPORT = """
 import json, app, fixture_definitions
 names = [n for n in vars(app) if n.endswith(("_FILE", "_DIR", "_PATH")) and n not in
-         ("SCRIPT_DIR", "VENDOR_DIR", "DEPLOY_STAMP_FILE", "_WS_DIR")]
+         ("SCRIPT_DIR", "VENDOR_DIR", "STATIC_JS_DIR", "DEPLOY_STAMP_FILE", "_WS_DIR")]
 paths = {n: str(getattr(app, n)) for n in names if hasattr(getattr(app, n), "parts")}
 paths["USER_FIXTURE_DIR"] = str(fixture_definitions.USER_FIXTURE_DIR)
 print("PATHS " + json.dumps(paths))
