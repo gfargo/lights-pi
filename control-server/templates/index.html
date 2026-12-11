@@ -9199,7 +9199,31 @@
         function stkGo() { stkTransport('go'); }
         function stkBack() { stkTransport('back'); }
         function stkRelease() { stkTransport('release'); }
-        function stkJump(i) { stkTransport('go', { cue: stk.cues[i].id }); }
+        // A cue added or copied since the last save has no id yet, and {"cue": undefined}
+        // reaches the server as a plain GO (the next cue). Save first, then find the cue
+        // again: by its id, or by its place in number order, which is how the server
+        // sorts what it saves. Never send a jump without a cue.
+        async function stkJump(i) {
+            if (!stk || !stk.cues[i]) return;
+            const stackId = stk.id;
+            let target = stk.cues[i];
+            if (stk.dirty || !target.id) {
+                const id = target.id;
+                const rank = stk.cues.map((c, j) => j)
+                    .sort((a, b) => (parseFloat(stk.cues[a].number) - parseFloat(stk.cues[b].number)) || (a - b))
+                    .indexOf(i);
+                if (!(await stkSave())) return;
+                if (!stk || stk.id !== stackId) return;
+                target = id ? stk.cues.find(c => c.id === id) : stk.cues[rank];
+            }
+            if (!target || !target.id) {
+                const status = document.getElementById('stkStatus');
+                status.textContent = 'Couldn\'t find that cue after saving; nothing was sent.';
+                status.classList.add('err');
+                return;
+            }
+            stkTransport('go', { cue: target.id });
+        }
 
         // Fast while a fade, delay or follow is running so the bar moves;
         // between cues 1.5 s is enough to notice a GO from another device.
