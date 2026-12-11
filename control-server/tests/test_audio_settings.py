@@ -381,6 +381,47 @@ class _FakeStream:
         self.close()
 
 
+class TestHitSpectrum:
+    """A hit on a hop that already took the spectrum for the band levels
+    classifies from it rather than taking a second FFT."""
+
+    def test_one_fft_per_hop_when_every_hop_is_a_hit(self, monkeypatch):
+        np = pytest.importorskip("numpy")
+        import onset_detect
+        eng = AudioEngine()
+        eng.available = True
+        sd = FakeSoundDevice(eng)
+        rng = np.random.default_rng(3)
+        hops = 10
+
+        class LoudStream(_FakeStream):
+            reads = 0
+
+            def read(self, n):
+                LoudStream.reads += 1
+                if LoudStream.reads >= hops:
+                    eng._running = False      # this hop is the last
+                return (0.3 * rng.standard_normal((n, 1))).astype("float32"), False
+
+        sd.InputStream = lambda **kw: LoudStream()
+        monkeypatch.setitem(sys.modules, "sounddevice", sd)
+        monkeypatch.setattr(onset_detect, "OnsetDetector", lambda *a: (lambda samples: (True, 1.0)))
+        ffts = []
+        real_rfft = np.fft.rfft
+
+        def counting_rfft(*args, **kwargs):
+            ffts.append(1)
+            return real_rfft(*args, **kwargs)
+        monkeypatch.setattr(np.fft, "rfft", counting_rfft)
+        kinds = []
+        eng.subscribe(lambda evt: kinds.append(evt["kind"]) if evt["type"] == "onset" else None)
+        eng._running = True
+        eng._capture_loop()
+        assert eng.get_state()["error"] is None
+        assert len(kinds) == hops and set(kinds) <= {"kick", "snare", "other"}
+        assert len(ffts) == hops      # was hops * 1.5: the band-level hops took two
+
+
 class TestShutdown:
     """Before the process exits, capture stops and its stream closes, so
     sounddevice's exit handler never terminates PortAudio under a read (the
