@@ -10,6 +10,13 @@
 #   headless-load-errors-no-dialog.patch  a workspace that loads with errors
 #     (a missing fixture definition) no longer leaves headless QLC+ waiting on
 #     a dialog nobody can close, with no web server.
+#   universe-blocking-wait.patch  each Universe thread waits for the
+#     MasterTimer tick with an untimed QSemaphore::acquire(). The timed
+#     tryAcquire() busy-polled on armhf (Qt 5 hands a 64-bit timespec to the
+#     32-bit futex syscall, so every wait times out at once): ~18% CPU per
+#     idle universe on a Pi 3. The destructor releases the semaphore and
+#     joins the thread without a timeout, so a workspace load never deletes
+#     a Universe whose thread is still running.
 #
 # Runs on a workstation with Docker. Builds each architecture in a
 # debian:trixie container for that platform (QEMU emulation where needed),
@@ -28,7 +35,7 @@ ARCHES=("$@")
 [[ ${#ARCHES[@]} -gt 0 ]] || ARCHES=(armhf arm64)
 
 UPSTREAM_VERSION="4.14.4"
-PKG_VERSION="4.14.4-0+lightspi2"
+PKG_VERSION="4.14.4-0+lightspi3"
 POOL="https://deb.debian.org/debian/pool/main/q/qlcplus"
 ORIG="qlcplus_${UPSTREAM_VERSION}.orig.tar.gz"
 ORIG_SHA256="f90165e00f9a203fb871f50fa4ffc2ed236dce2a836208de22d63cfdbd8090c1"
@@ -96,6 +103,9 @@ for arch in "${ARCHES[@]}"; do
         echo "    refusing connections after its 30th (upstream 371deebde4)."
         echo "  * Headless (--nogui): log project load errors instead of opening a"
         echo "    modal dialog that blocked the web server from starting."
+        echo "  * Universe threads wait for the MasterTimer tick without a timeout;"
+        echo "    the timed wait busy-polled on armhf with 64-bit time_t. Join the"
+        echo "    thread without a timeout when a Universe is deleted."
         echo
         echo " -- lights-pi <noreply@lights-pi.invalid>  Tue, 01 Dec 2026 00:00:00 +0000"
         echo
