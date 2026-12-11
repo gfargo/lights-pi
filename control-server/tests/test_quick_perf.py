@@ -84,6 +84,29 @@ class TestServiceStatusCache:
         assert len(calls) == 2
 
 
+    def test_a_poll_during_a_restart_is_not_kept_after_it(self, monkeypatch):
+        """A poll while QLC+ restarts caches "activating"; the restart drops
+        it again once QLC+ is back, so the next poll asks afresh."""
+        state = {"now": (False, "activating")}
+
+        class Host:
+            def can(self, what):
+                return True
+
+            def qlc_status(self):
+                return state["now"]
+
+            def restart_qlc(self):
+                app_module._qlc_service_status()       # a page polls mid-restart
+                state["now"] = (True, "active")
+                return {"success": False, "error": "stop here"}
+
+        monkeypatch.setattr(app_module, "HOST", Host())
+        monkeypatch.setattr(app_module, "_qlc_service_status_cache", None)
+        monkeypatch.setattr(app_module, "_ensure_even_master", lambda: None)
+        app_module._restart_qlc()
+        assert app_module._qlc_service_status() == (True, "active")
+
 class TestMidiMappingsCache:
     def test_read_once_per_version_of_the_file(self, monkeypatch, tmp_path):
         path = tmp_path / "midi.json"

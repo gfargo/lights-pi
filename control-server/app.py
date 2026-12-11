@@ -2341,6 +2341,9 @@ def _restart_qlc(recover: bool = False, fresh: bool = False) -> dict:
         result = HOST.recover_qlc()
     else:
         result = HOST.respawn_qlc() if fresh else HOST.restart_qlc()
+    # A status poll during the restart may have kept "activating"; drop it
+    # so the next poll sees the service as it is now.
+    _qlc_service_status_cache = None
     if result.get("success"):
         _gm_file_update(even_pending_qlc_start=None)
         if result.get("reloaded") and level != grand_master.FULL:
