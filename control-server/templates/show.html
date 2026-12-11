@@ -91,9 +91,9 @@
         .chip.busy { color: var(--text); }
         .chip.busy .dot { background: var(--mark); }
         /* Music in this browser: opt in per device, remembered there for a day. */
-        .chip.music { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; min-height: 32px; }
-        .chip.music input { width: 16px; height: 16px; margin: 0; accent-color: var(--amber-tungsten); }
-        .chip.music.on { color: var(--text); border-color: var(--amber-tungsten); }
+        .chip.music, .chip.glow { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; min-height: 32px; }
+        .chip.music input, .chip.glow input { width: 16px; height: 16px; margin: 0; accent-color: var(--amber-tungsten); }
+        .chip.music.on, .chip.glow.on { color: var(--text); border-color: var(--amber-tungsten); }
         .chip.music.blocked { color: var(--signal-red); border-color: var(--signal-red); }
 
         /* Hold-to-act buttons fill from the left while held. */
@@ -210,6 +210,14 @@
         .go:active { filter: brightness(0.82); }
         .go:disabled { background: var(--ink-3); color: var(--text-40); cursor: not-allowed; filter: none; }
         .go small { display: block; font-size: 1rem; font-weight: 500; letter-spacing: 0; margin-top: 4px; }
+        /* Low glow (per device): GO is an outline instead of a lit panel, so
+           the biggest thing on the screen stops lighting the booth. It still
+           fills while pressed, so the press is seen. */
+        body.low-glow .go:not(:disabled) {
+            background: var(--ink); color: var(--amber-tungsten);
+            box-shadow: inset 0 0 0 3px var(--amber-tungsten);
+        }
+        body.low-glow .go:not(:disabled):active { background: var(--amber-tungsten); color: var(--on-accent); filter: none; }
         .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
         .back, .black {
             min-height: 88px; font-size: 1.5rem; font-weight: 600; border: 1px solid var(--rule);
@@ -312,6 +320,8 @@
         <div class="bar-title" id="title">Show mode</div>
         <label class="chip music" id="musicChip" title="Play each timeline's song in this browser, in step with the lights. Off unless you tick it here, in case the music comes from another device. This browser remembers it, and keeps the songs it downloads, for 24 hours or until you untick it.">
             <input type="checkbox" id="musicToggle" aria-describedby="musicChip"> <span id="musicText">♪ Music</span></label>
+        <label class="chip glow" id="glowChip" title="Show GO as an outline instead of a lit panel, so the screen throws less light in a dark booth. This browser remembers it.">
+            <input type="checkbox" id="glowToggle" aria-describedby="glowChip"> <span>Low glow</span></label>
         <span class="chip wake" id="wakeChip" title="">Screen</span>
         <span class="chip" id="connChip"><span class="dot"></span><span id="connText">Connecting…</span></span>
         <button class="hold hold-btn" id="changeBtn" hidden><span class="hold-pre">Hold to </span><span class="hold-word">change stack</span></button>
@@ -800,6 +810,16 @@
         set(on) { try { on ? localStorage.setItem(MUSIC_KEY, String(Date.now() + DAY_MS)) : localStorage.removeItem(MUSIC_KEY); } catch { /* private mode */ } },
     };
 
+    /* Low glow: GO drawn as an outline. Remembered in this browser with no
+       expiry; it's about this screen in this booth, not about one show. */
+    const GLOW_KEY = 'lights.showLowGlow';
+    function lowGlowSet(on) {
+        document.body.classList.toggle('low-glow', on);
+        $('glowChip').classList.toggle('on', on);
+        $('glowToggle').checked = on;
+        try { on ? localStorage.setItem(GLOW_KEY, '1') : localStorage.removeItem(GLOW_KEY); } catch { /* private mode */ }
+    }
+
     /* Downloaded songs, kept in this browser's IndexedDB (the Cache API
        needs HTTPS, and the Pi is plain HTTP) by songKey, so a reload plays
        them without downloading them again. Each is kept for a day; all of
@@ -1139,6 +1159,8 @@
         renderWave();
     }
     $('musicToggle').onchange = (e) => { musicSet(e.target.checked); e.target.blur(); };
+    $('glowToggle').onchange = (e) => { lowGlowSet(e.target.checked); e.target.blur(); };
+    lowGlowSet((() => { try { return localStorage.getItem(GLOW_KEY) === '1'; } catch { return false; } })());
     $('musicChip').addEventListener('click', () => { if (music.on && music.blocked) musicKick(); });
     setInterval(musicSync, 100);
 
