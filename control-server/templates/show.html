@@ -495,7 +495,8 @@
         lastBanners = html;
         $('banners').innerHTML = html;
         const restore = $('restoreBtn');
-        if (restore) holdable(restore, 1000, () => send('go', { cue: state.current.id }));
+        // from: on a page that is behind, Restore must not jump the show back to the cue it still shows.
+        if (restore) holdable(restore, 1000, () => send('go', { cue: state.current.id, from: shownCueId() }));
         const resumeBtn = $('resumeBtn');
         if (resumeBtn) holdable(resumeBtn, 800, () => answerResume(false));
         const dismissBtn = $('dismissResumeBtn');
@@ -1631,7 +1632,7 @@
         }
         const t = curTimeline();
         // resume: carries the timeline on, and never restarts one that is already running.
-        if (t && t.running && t.paused) { send('go', { cue: state.current.id, resume: true }); return; }
+        if (t && t.running && t.paused) { send('go', { cue: state.current.id, resume: true, from: shownCueId() }); return; }
         send('go', { from: shownCueId() });
     }
     function back() { if (!isList() && !$('backBtn').disabled) send('back', { from: shownCueId() }); }

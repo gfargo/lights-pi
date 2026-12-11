@@ -14340,6 +14340,10 @@ def _cue_stack_go_timeline(stack: dict, index: int, cue: dict, *, resume: bool =
     if resume and resume_only and live:
         # Already carried on (this is the press's second arrival): leave it running.
         return _cue_stack_state(), None, 200
+    if resume and resume_only:
+        # Stopped while it was paused: carrying on is no longer possible, and
+        # starting its song again from the top is not what was pressed.
+        return _cue_stack_state(), f"Cue {number}: its timeline has stopped. GO starts the next cue", 409
 
     _cue_stack_cancel()
     _look_cancel()
