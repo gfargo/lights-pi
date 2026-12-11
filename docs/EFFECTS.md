@@ -192,7 +192,9 @@ and its fade box shows that time as a hint.
 
 The event stream (`GET /api/events`) sends `flash_state` (`{"holds": [...], "owners": n}`,
 `owners` being how many connections or callers hold them)
-when flashes change and `effects_speed` when the multiplier does;
+when flashes change, `effects_speed` when the multiplier does, and
+`effects_tempo` (`tap_bpm`, `audio_bpm`, `speed_multiplier`) when the tap
+tempo is tapped or set with `POST /api/effects/tempo`;
 `?filter=flash` and `?filter=effects` select them.
 
 A colour cycle:

@@ -151,6 +151,64 @@ def test_restore_hooks_run_in_order_and_failures_stay_contained(tmp_path):
     assert any(e == "extension_restore_hook_failed" for _lvl, e, _kw in log.lines)
 
 
+class _OwnTimeout(BaseException):
+    """Stands in for an eventlet.Timeout an extension started itself."""
+
+
+@pytest.mark.parametrize("raised", [SystemExit(3), _OwnTimeout("slow"), GeneratorExit()])
+def test_restore_hooks_contain_base_exceptions(tmp_path, raised):
+    """A restore must reach the QLC+ restart: SystemExit or an extension's
+    own eventlet.Timeout in a hook is that hook's failure, not the restore's."""
+    calls = []
+
+    def register(ctx):
+        def broken(members, manifest):
+            raise raised
+        ctx.on_restore(broken)
+        ctx.on_restore(lambda members, manifest: calls.append("after"))
+
+    reg, _rec = _load(tmp_path, register, log=Log())
+    results = reg.run_restore_hooks({}, {})
+    assert [r["ok"] for r in results] == [False, True] and calls == ["after"]
+
+
+@pytest.mark.parametrize("raised", [KeyboardInterrupt(), ext._GreenletExit()])
+def test_stopping_the_process_or_request_still_propagates(tmp_path, raised):
+    def register(ctx):
+        def stop(members, manifest):
+            raise raised
+        ctx.on_restore(stop)
+        ctx.add_preshow_check(lambda: (_ for _ in ()).throw(raised))
+        ctx.add_flag("f", lambda: (_ for _ in ()).throw(raised))
+
+    reg, _rec = _load(tmp_path, register)
+    with pytest.raises(type(raised)):
+        reg.run_restore_hooks({}, {})
+    with pytest.raises(type(raised)):
+        reg.preshow_lines()
+    with pytest.raises(type(raised)):
+        reg.flags()
+
+
+def test_flags_accent_and_socket_handlers_contain_system_exit(tmp_path):
+    registered = {}
+
+    def bail(*_a):
+        raise SystemExit(1)
+
+    def register(ctx):
+        ctx.add_flag("f", bail)
+        ctx.add_accent(bail)
+        ctx.add_socket_handler("go", bail)
+
+    reg, _rec = _load(tmp_path, register, log=Log(),
+                      socket_on=lambda event, fn: registered.__setitem__(event, fn))
+    assert reg.flags() == {"demo.f": False}
+    assert reg.accent(lambda c: c) is None
+    answer = next(iter(registered.values()))({})
+    assert answer["success"] is False
+
+
 def test_on_restore_needs_a_function(tmp_path):
     _reg, rec = _load(tmp_path, lambda ctx: ctx.on_restore("nope"))
     assert rec.status == "failed"
@@ -177,6 +235,44 @@ def test_preshow_lines_are_warnings_at_most(tmp_path):
     assert lines[2]["label"] == "demo"
     assert "ZeroDivisionError" in lines[3]["detail"]
     assert ext.ExtensionRecord.to_json(rec)["preshow_checks"] == [line["id"] for line in lines]
+
+
+def test_preshow_checks_that_dont_answer_in_time(tmp_path):
+    """The core runs the checks side by side with a time limit (call_all);
+    one that didn't answer is a warning saying so."""
+    seen = {}
+
+    def call_all(fns, timeout):
+        seen["timeout"] = timeout
+        return [("ok", fns[0]()), ("timeout", None), ("error", SystemExit(2))]
+
+    def register(ctx):
+        ctx.add_preshow_check(lambda: ("ok", "Fine"), label="Quick")
+        ctx.add_preshow_check(lambda: ("ok", "never asked"), label="Slow")
+        ctx.add_preshow_check(lambda: ("ok", "never asked"), label="Exits")
+
+    reg, _rec = _load(tmp_path, register, call_all=call_all)
+    lines = reg.preshow_lines()
+    assert seen["timeout"] == ext.PRESHOW_CHECK_TIMEOUT_S == 1.0
+    assert [(line["status"], line["detail"]) for line in lines] == [
+        ("ok", "Fine"), ("warn", "Didn't answer within 1 s"), ("warn", "The check failed: SystemExit: 2")]
+
+
+def test_preshow_checks_short_answer_counts_as_no_answer(tmp_path):
+    def register(ctx):
+        ctx.add_preshow_check(lambda: ("ok", "a"))
+        ctx.add_preshow_check(lambda: ("ok", "b"))
+
+    reg, _rec = _load(tmp_path, register, call_all=lambda fns, timeout: [("ok", ("ok", "a"))])
+    assert [line["status"] for line in reg.preshow_lines()] == ["ok", "warn"]
+
+
+def test_preshow_checks_without_a_core_runner_still_contain_system_exit(tmp_path):
+    def register(ctx):
+        ctx.add_preshow_check(lambda: (_ for _ in ()).throw(SystemExit(1)))
+
+    reg, _rec = _load(tmp_path, register)
+    assert reg.preshow_lines()[0]["status"] == "warn"
 
 
 def test_preshow_evaluate_never_fails_on_an_extension_line():
