@@ -8531,7 +8531,7 @@
            whole timeline on GO (its timing, effects and song); "Looks" adds
            its scene and palette cues instead, one cue each. */
         let stkPick = null;   // { mode: 'new' | 'add', source, chosen: [{kind, id, name, ...}] }
-        let stkPickTimelines = null;   // /api/cue_lists?colors=1, loaded on first use
+        let stkPickTimelines = null;   // /api/cue_lists?colors=1&summary=1, loaded on first use
         const STK_PICK_SOURCES = {
             scene: { find: 'Find a scene', hint: 'Tap scenes in the order the show runs them. Each one becomes a cue. A scene can appear more than once.' },
             palette: { find: 'Find a palette', hint: 'Tap palettes in the order the show runs them. Each one becomes a cue that applies it.' },
@@ -8578,7 +8578,7 @@
             if (src === 'palette' && !allPalettes.length) { await loadPalettes(); stkPickRenderScenes(); }
             if (src === 'timeline' && !stkPickTimelines) {
                 try {
-                    const d = await fetch('/api/cue_lists?colors=1').then(r => r.json());
+                    const d = await fetch('/api/cue_lists?colors=1&summary=1').then(r => r.json());
                     stkPickTimelines = d.cue_lists || [];
                 } catch (e) { stkPickTimelines = []; }
                 if (stkPick && stkPick.source === 'timeline') stkPickRenderScenes();
@@ -8786,7 +8786,7 @@
                 if (!allScenesData.length) { try { await loadScenes(); } catch (e) { /* names still show */ } }
                 if (!allPalettes.length) await loadPalettes();
                 try { stkEffects = ((await fetch('/api/effects?colors=1').then(x => x.json())).effects) || []; } catch (e) { stkEffects = []; }
-                try { stkTimelines = ((await fetch('/api/cue_lists?colors=1').then(x => x.json())).cue_lists) || []; } catch (e) { stkTimelines = []; }
+                try { stkTimelines = ((await fetch('/api/cue_lists?colors=1&summary=1').then(x => x.json())).cue_lists) || []; } catch (e) { stkTimelines = []; }
                 const d = await fetch(`/api/cue_stacks/${id}`).then(r => r.json());
                 if (!d.success) { if (!quiet) alert(d.error || 'Could not open the cue stack'); return false; }
                 stk = { id: d.cue_stack.id, name: d.cue_stack.name, cues: d.cue_stack.cues.map(c => ({ ...c })), dirty: false, state: d.state };

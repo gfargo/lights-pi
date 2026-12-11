@@ -534,7 +534,7 @@ Token usage is logged at debug level (`ai_usage`).
 | DELETE | `/api/chases/<id>` | Remove a chase from the workspace |
 | POST | `/api/chases/<id>/start` | Start chase playback (QLC+API setFunctionStatus 1) |
 | POST | `/api/chases/<id>/stop` | Stop chase playback (QLC+API setFunctionStatus 0) |
-| GET | `/api/cue_lists` | List saved cue lists + runtime status |
+| GET | `/api/cue_lists` | List saved cue lists + runtime status. `?colors=1` adds each list's swatch colours; `?summary=1` leaves out each list's `cues` (`cue_count` stays), for pickers that only show the lists |
 | GET | `/api/cue_lists/active` | Currently-playing cue lists, with elapsed time |
 | GET | `/api/cue_lists/<id>` | Describe a cue list (full cue array, timing) |
 | POST | `/api/cue_lists` | Create a new cue list |

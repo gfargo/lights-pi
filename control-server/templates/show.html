@@ -1368,7 +1368,7 @@
         $('changeBtn').hidden = true;
         $('title').innerHTML = 'Show mode';
         try {
-            const [r, rl] = await Promise.all([api('/api/cue_stacks', {}, 3000), api('/api/cue_lists', {}, 3000)]);
+            const [r, rl] = await Promise.all([api('/api/cue_stacks', {}, 3000), api('/api/cue_lists?summary=1', {}, 3000)]);
             const stacks = (r.body && r.body.cue_stacks) || [];
             const lists = (rl.body && rl.body.cue_lists) || [];
             const plural = (n) => `${n} cue${n === 1 ? '' : 's'}`;

@@ -11048,7 +11048,7 @@ def _cue_list_audio_offset(cl: dict) -> int:
     return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else 0
 
 
-def _serialize_cue_list(cl: dict, include_runtime: bool = False) -> dict:
+def _serialize_cue_list(cl: dict, include_runtime: bool = False, include_cues: bool = True) -> dict:
     out = {
         "id": cl["id"],
         "name": cl["name"],
@@ -11056,10 +11056,11 @@ def _serialize_cue_list(cl: dict, include_runtime: bool = False) -> dict:
         "duration_ms": cl.get("duration_ms", 0),
         "duration": _format_time_ms(cl.get("duration_ms", 0)),
         "cue_count": len(cl.get("cues", [])),
-        "cues": [_serialize_cue(c) for c in cl.get("cues", [])],
         "audio_file": cl.get("audio_file"),
         "audio_offset_ms": _cue_list_audio_offset(cl),
     }
+    if include_cues:
+        out["cues"] = [_serialize_cue(c) for c in cl.get("cues", [])]
     if include_runtime:
         out["runtime"] = _cue_list_runtime(_active_cue_lists.get(cl["id"]))
     return out
@@ -11445,27 +11446,33 @@ def _stop_cue_list(cl_id: int) -> bool:
 def list_cue_lists():
     """List every saved cue list with runtime status for any currently playing.
     ?colors=1 adds "colors": the main colour of each scene or palette cue, in
-    time order, for the swatch strips in the cue stack picker."""
+    time order, for the swatch strips in the cue stack picker. ?summary=1
+    leaves out each list's "cues" (cue_count stays), for pickers that only
+    show the lists: the cues are most of the reply."""
     data = _cue_lists_view()
-    out = [_serialize_cue_list(cl, include_runtime=True) for cl in data["cue_lists"]]
+    summary = bool(request.args.get("summary"))
+    out = [_serialize_cue_list(cl, include_runtime=True, include_cues=not summary)
+           for cl in data["cue_lists"]]
     if request.args.get("colors"):
         try:
             fixtures = get_workspace_fixtures()
         except Exception:       # noqa: BLE001
             fixtures = []
+        seen: dict = {}         # one look's colour, shared by every list that uses it
         for row, cl in zip(out, data["cue_lists"], strict=True):
-            row["colors"] = _cue_list_colors(cl, fixtures)
+            row["colors"] = _cue_list_colors(cl, fixtures, seen)
     return jsonify({"cue_lists": out})
 
 
 CUE_LIST_SWATCH_MAX = 24
 
 
-def _cue_list_colors(cl: dict, fixtures: list) -> list:
+def _cue_list_colors(cl: dict, fixtures: list, seen: dict | None = None) -> list:
     """The main colour of each scene or palette cue in a timeline, in time
     order (None for a dark one), for the swatch strips in the pickers. Each
-    look is read once however often the timeline uses it."""
-    seen: dict = {}
+    look is read once however often the timeline uses it; pass the same
+    *seen* for every list in a request to read it once for all of them."""
+    seen = {} if seen is None else seen
     out = []
     for cue in sorted(cl.get("cues") or [], key=lambda c: c.get("at_ms", 0)):
         params = cue.get("parameters") or {}
