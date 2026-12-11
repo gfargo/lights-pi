@@ -2309,6 +2309,20 @@
         }
         .stage-selcount { font-size: var(--fs-body); color: var(--paper-80); margin-right: auto; }
         .stage-groupmake { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+        /* Arrange: its own row under the selection actions, wrapping by group. */
+        .stage-arrange {
+            flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; align-items: center;
+            padding-top: 0.6rem; border-top: 1px solid var(--rule);
+        }
+        .stage-arrange-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; }
+        .stage-arrange-label { font-size: var(--fs-small); color: var(--paper-60); margin-right: 0.25rem; }
+        .stage-undo { display: inline-flex; gap: 0.25rem; }
+        .stage-posrow { gap: 0.5rem 1rem; }
+        .stage-num { display: inline-flex; align-items: center; gap: 0.35rem; font-size: var(--fs-small); color: var(--paper-60); }
+        .stage-num input { width: 5.5rem; min-height: 36px; padding: 0 0.5rem; font-family: var(--font-mono); }
+        .stage-num input::placeholder { color: var(--paper-40); }
+        .stage-snap { display: inline-flex; align-items: center; gap: 0.4rem; font-size: var(--fs-small); color: var(--paper-60); }
+        .stage-snap select { width: auto; min-height: 36px; padding-top: 0; padding-bottom: 0; }
         .stage-groupmake input { width: 11rem; }
         .stage-tray { margin-bottom: 0.75rem; }
         .stage-names { margin-top: 1rem; }
@@ -3316,6 +3330,19 @@
                 </div>
                 <div class="stage-chips" id="stageGroupChips"></div>
                 <div class="stage-tools">
+                    <label class="stage-snap">Snap
+                        <select id="stageSnap" class="field-input" onchange="setStageSnap(this.value)" title="Drags and arrow keys land on this grid">
+                            <option value="0">Off</option>
+                            <option value="0.1">0.1 m</option>
+                            <option value="0.25">0.25 m</option>
+                            <option value="0.5">0.5 m</option>
+                            <option value="1">1 m</option>
+                        </select>
+                    </label>
+                    <span class="stage-undo" role="group" aria-label="Undo and redo plan changes">
+                        <button class="btn-ghost btn-tiny" id="stageUndoBtn" onclick="stageUndo()" disabled title="Undo the last change to the plan (⌘/Ctrl Z)" aria-keyshortcuts="Control+Z Meta+Z">↶ Undo</button>
+                        <button class="btn-ghost btn-tiny" id="stageRedoBtn" onclick="stageRedo()" disabled title="Redo (⇧⌘/Ctrl Z)" aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z Control+Y">↷ Redo</button>
+                    </span>
                     <label class="btn-ghost btn-tiny stage-file" id="stagePlanBtn">Floor plan…<input type="file" id="stagePlanInput" accept="image/png,image/jpeg,image/webp" onchange="uploadStagePlan(this)"></label>
                     <button class="btn-ghost btn-tiny" id="stagePlanRemoveBtn" onclick="removeStagePlan()" hidden>Remove floor plan</button>
                     <button class="btn-ghost btn-tiny" onclick="exportStagePng(this)">Save as image</button>
@@ -3346,6 +3373,30 @@
                 <div class="stage-groupmake">
                     <input type="text" id="stageGroupName" class="field-input" placeholder="Group name" autocomplete="off" aria-label="Name for the new group" onkeydown="if(event.key==='Enter')makeStageGroup()">
                     <button class="btn-secondary btn-tiny" id="stageGroupBtn" onclick="makeStageGroup()" disabled>Make group</button>
+                </div>
+                <div class="stage-arrange stage-posrow" id="stagePosRow" role="group" aria-labelledby="stagePosLabel">
+                    <span class="stage-arrange-label" id="stagePosLabel">Position</span>
+                    <label class="stage-num">X<input type="number" id="stagePosX" class="field-input" step="0.05" min="0" disabled onchange="setStagePosField('x', this)" aria-label="Distance from the left wall, metres"><span>m</span></label>
+                    <label class="stage-num">Y<input type="number" id="stagePosY" class="field-input" step="0.05" min="0" disabled onchange="setStagePosField('y', this)" aria-label="Distance from the back wall, metres"><span>m</span></label>
+                    <label class="stage-num">Aim<input type="number" id="stagePosAim" class="field-input" step="5" min="0" max="359" disabled onchange="setStagePosField('aim', this)" aria-label="Aim in degrees, 0 toward the front, clockwise; empty for no aim"><span>°</span></label>
+                </div>
+                <div class="stage-arrange" id="stageArrange">
+                    <span class="stage-arrange-group" role="group" aria-labelledby="stageAlignXLabel">
+                        <span class="stage-arrange-label" id="stageAlignXLabel">Line up</span>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="align:left" onclick="arrangeStageSelection('align', 'left')" disabled title="Line up on the leftmost fixture">Left</button>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="align:centre" onclick="arrangeStageSelection('align', 'centre')" disabled title="Line up on the middle of the selection, left to right">Centre</button>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="align:right" onclick="arrangeStageSelection('align', 'right')" disabled title="Line up on the rightmost fixture">Right</button>
+                    </span>
+                    <span class="stage-arrange-group" role="group" aria-label="Line up front to back">
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="align:back" onclick="arrangeStageSelection('align', 'back')" disabled title="Line up on the fixture nearest the back wall">Back</button>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="align:middle" onclick="arrangeStageSelection('align', 'middle')" disabled title="Line up on the middle of the selection, back to front">Middle</button>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="align:front" onclick="arrangeStageSelection('align', 'front')" disabled title="Line up on the fixture nearest the front">Front</button>
+                    </span>
+                    <span class="stage-arrange-group" role="group" aria-labelledby="stageSpaceLabel">
+                        <span class="stage-arrange-label" id="stageSpaceLabel">Space evenly</span>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="distribute:x" onclick="arrangeStageSelection('distribute', 'x')" disabled title="Equal gaps left to right; the two end fixtures stay put">Across</button>
+                        <button class="btn-ghost btn-tiny stage-arr" data-arr="distribute:y" onclick="arrangeStageSelection('distribute', 'y')" disabled title="Equal gaps back to front; the two end fixtures stay put">Back to front</button>
+                    </span>
                 </div>
             </div>
             <p class="hint stage-status" id="stageStatus" role="status" aria-live="polite"></p>
@@ -4114,6 +4165,7 @@
     <script src="/static/js/swatch_picker.js"></script>
     <script src="/static/js/console_view.js"></script>
     <script src="/static/js/stage_names.js"></script>
+    <script src="/static/js/stage_arrange.js"></script>
     <script src="/static/js/view_url.js"></script>
     <script src="/static/js/fixture_model.js"></script>
     <script>
@@ -6319,6 +6371,16 @@
         let stageDrag = null;
         let stageLasso = null;
         let stageRoomWired = false;
+        // Undo / redo for the plan (static/js/undo_history.js): room size,
+        // positions, aims and stage names. One action is one step; a run of
+        // arrow nudges or of typing in one name is one step.
+        const stageHist = UndoHistory.createHistory({ limit: 100, coalesceMs: 1200 });
+        let stageHistCues = null;   // the state the history last saw, to keep it across tab visits
+        // Snap grid in metres (0 = off), kept per browser.
+        let stageSnapStep = (() => {
+            const v = parseFloat(localStorage.getItem('lightsPi.stageSnap'));
+            return [0.1, 0.25, 0.5, 1].includes(v) ? v : 0;
+        })();
 
         function stagePosNum(v, fallback) {
             const n = parseFloat(v);
@@ -6329,6 +6391,7 @@
         async function initStage() {
             const status = document.getElementById('stageStatus');
             wireStageRoom();
+            document.getElementById('stageSnap').value = String(stageSnapStep);
             try {
                 const [lr, cr] = await Promise.all([fetch('/api/stage_layout'), fetch('/api/stage/colors')]);
                 const layout = await lr.json();
@@ -6339,6 +6402,11 @@
                 stage.labels = layout.labels || {};
                 stage.plan = layout.background || null;
                 stage.fixtures = colors.fixtures || [];
+                // Keep the history when the plan is as we left it; start over
+                // when it changed elsewhere (another browser, the MCP server).
+                const snap = stageSnapshot();
+                if (snap.cues !== stageHistCues) { stageHist.reset(snap); stageHistCues = snap.cues; }
+                stageHistUI();
                 status.textContent = colors.error ? 'Could not read the fixtures: ' + colors.error : '';
                 document.getElementById('stageRoomW').value = stage.room.width;
                 document.getElementById('stageRoomH').value = stage.room.height;
@@ -6475,7 +6543,7 @@
             if (label) stage.labels[String(fid)] = label; else delete stage.labels[String(fid)];
             refreshStageFxNames();
             document.getElementById('stageNamesClearBtn').disabled = !Object.keys(stage.labels).length;
-            saveStageLayout();
+            saveStageLayout('label:' + fid);
         }
 
         function numberStageLeftToRight() {
@@ -6581,7 +6649,7 @@
                 document.getElementById('stageRoom').classList.toggle('drop-target', !!stagePointToRoom(e.clientX, e.clientY, false));
             } else {
                 d.el.classList.add('dragging');
-                placeStageEl(d.el, stagePointToRoom(e.clientX, e.clientY, true));
+                placeStageEl(d.el, stageSnapped(stagePointToRoom(e.clientX, e.clientY, true)));
             }
         }
 
@@ -6609,13 +6677,13 @@
             if (d.fromTray) {
                 const p = stagePointToRoom(e.clientX, e.clientY, false);
                 if (!p) return;
-                stage.positions[d.fid] = p;
+                stage.positions[d.fid] = stageSnapped(p);
                 renderStage();
                 applyStageColors(stage.fixtures);
                 refreshStageColors();
             } else {
                 const old = stage.positions[d.fid] || {};
-                const p = stagePointToRoom(e.clientX, e.clientY, true);
+                const p = stageSnapped(stagePointToRoom(e.clientX, e.clientY, true));
                 if (Number.isFinite(old.rotation)) p.rotation = old.rotation;
                 stage.positions[d.fid] = p;
             }
@@ -6640,14 +6708,17 @@
                 aimStageFixtures([el.dataset.fid], e.key === '[' ? -15 : 15);
                 return;
             }
-            const step = (e.shiftKey ? 1 : 0.25);
+            // On a grid, a press moves one grid step (Shift: at least 1 m) and lands on the grid.
+            const g = stageSnapStep;
+            const step = g ? (e.shiftKey ? Math.max(1, g) : g) : (e.shiftKey ? 1 : 0.25);
             const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
             if (!d) return;
             e.preventDefault();
-            p.x = stageRound(Math.min(stage.room.width, Math.max(0, p.x + d[0])));
-            p.y = stageRound(Math.min(stage.room.height, Math.max(0, p.y + d[1])));
+            const q = StageArrange.snapPoint({ x: p.x + d[0], y: p.y + d[1] }, g, stage.room);
+            p.x = stageRound(q.x);
+            p.y = stageRound(q.y);
             placeStageEl(el, p);
-            saveStageLayout();
+            saveStageLayout('nudge:' + el.dataset.fid);
         }
 
         // Dragging across empty floor draws a box and selects what is inside;
@@ -6732,6 +6803,11 @@
             document.getElementById('stageLightBtn').disabled = n === 0;
             document.getElementById('stageAimL').disabled = !anyPlaced;
             document.getElementById('stageAimR').disabled = !anyPlaced;
+            const nPlaced = [...stage.selected].filter(id => stage.positions[id]).length;
+            updateStagePosFields();
+            document.querySelectorAll('#stageArrange .stage-arr').forEach(b => {
+                b.disabled = nPlaced < (b.dataset.arr.startsWith('distribute') ? 3 : 2);
+            });
             markStageGroup();
         }
 
@@ -6790,8 +6866,179 @@
             saveStageLayout();
         }
 
-        function saveStageLayout() {
+        /* ── undo / redo ── */
+        // Keys sorted at every level, so a plan read back from the server
+        // compares equal to the same plan built here.
+        function stageCanon(v) {
+            if (Array.isArray(v)) return v.map(stageCanon);
+            if (v && typeof v === 'object') {
+                const out = {};
+                Object.keys(v).sort().forEach(k => { out[k] = stageCanon(v[k]); });
+                return out;
+            }
+            return v;
+        }
+        function stageSnapshot() {
+            return {
+                cues: JSON.stringify(stageCanon({ room: stage.room, positions: stage.positions, labels: stage.labels })),
+                selected: [...stage.selected],
+            };
+        }
+        function stageHistUI() {
+            document.getElementById('stageUndoBtn').disabled = !stageHist.canUndo();
+            document.getElementById('stageRedoBtn').disabled = !stageHist.canRedo();
+        }
+        function stageCommit(tag) {
+            const snap = stageSnapshot();
+            stageHist.commit(snap, tag, performance.now());
+            stageHistCues = snap.cues;
+            stageHistUI();
+        }
+        function stageRestore(snap) {
+            const s = JSON.parse(snap.cues);
+            stage.room = s.room;
+            stage.positions = s.positions || {};
+            stage.labels = s.labels || {};
+            stageHistCues = snap.cues;
+            const known = new Set(stage.fixtures.map(f => String(f.id)));
+            stage.selected = new Set(snap.selected.filter(id => known.has(id)));
+            document.getElementById('stageRoomW').value = stage.room.width;
+            document.getElementById('stageRoomH').value = stage.room.height;
+            renderStage();
+            applyStageColors(stage.fixtures);
+            renderStageNames(true);
+            stageHistUI();
+            persistStageLayout();
+        }
+        function stageUndo() {
+            if (stageDrag || stageLasso) return;
+            const snap = stageHist.undo();
+            if (!snap) { stageSay('Nothing to undo.'); return; }
+            stageRestore(snap);
+            stageSay(`Undone.${stageHist.canRedo() ? ' ⇧⌘/Ctrl Z redoes it.' : ''}`);
+        }
+        function stageRedo() {
+            if (stageDrag || stageLasso) return;
+            const snap = stageHist.redo();
+            if (!snap) { stageSay('Nothing to redo.'); return; }
+            stageRestore(snap);
+            stageSay('Redone.');
+        }
+        // A passing note under the selection bar; a save error stays put.
+        function stageSay(text) {
+            const status = document.getElementById('stageStatus');
+            if (status.dataset.kind === 'save-error') return;
+            status.textContent = text;
+        }
+
+        // ⌘/Ctrl Z, ⇧⌘/Ctrl Z and Ctrl Y on the Stage tab. A name field
+        // keeps its own text undo.
+        document.addEventListener('keydown', e => {
+            if (e.defaultPrevented || e.isComposing || currentTab !== 'stage') return;
+            if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
+            if (typeof TimelineKeys !== 'undefined' && TimelineKeys.isTextEntry(e.target)) return;
+            if (document.querySelector('.modal.open, #moreSheet.open, #groupsDrawer.open')) return;
+            const k = e.key.toLowerCase();
+            if (k === 'z') { e.preventDefault(); if (e.shiftKey) stageRedo(); else stageUndo(); }
+            else if (k === 'y' && !e.shiftKey) { e.preventDefault(); stageRedo(); }
+        });
+
+        /* ── snap to grid ── */
+        function stageSnapped(p) { return p && stageSnapStep ? StageArrange.snapPoint(p, stageSnapStep, stage.room) : p; }
+        function setStageSnap(v) {
+            const n = parseFloat(v);
+            stageSnapStep = [0.1, 0.25, 0.5, 1].includes(n) ? n : 0;
+            localStorage.setItem('lightsPi.stageSnap', String(stageSnapStep));
+            stageSay(stageSnapStep ? `Drags and arrow keys now land on a ${stageSnapStep} m grid.` : 'Snap is off.');
+        }
+
+        /* ── exact position: X, Y and aim for the selection ── */
+        function stageFmtM(n) { return n == null ? '' : String(stageRound(n)); }
+        function updateStagePosFields() {
+            const ids = [...stage.selected];
+            const sh = StageArrange.shared(stage.positions, ids);
+            [['stagePosX', sh.x], ['stagePosY', sh.y], ['stagePosAim', sh.aim]].forEach(([id, v]) => {
+                const el = document.getElementById(id);
+                el.disabled = sh.count === 0;
+                el.max = id === 'stagePosX' ? stage.room.width : id === 'stagePosY' ? stage.room.height : 359;
+                if (document.activeElement === el) return;   // don't fight the typing
+                el.value = stageFmtM(v);
+                el.placeholder = sh.count === 0 || v != null ? '' : (id === 'stagePosAim' && !sh.aimed ? 'none' : 'mixed');
+            });
+        }
+        function setStagePosField(which, input) {
+            const ids = [...stage.selected].filter(id => stage.positions[id]);
+            if (!ids.length) return;
+            const raw = input.value.trim();
+            if (which === 'aim') {
+                if (raw === '') {
+                    ids.forEach(id => { delete stage.positions[id].rotation; });
+                } else {
+                    const deg = parseFloat(raw);
+                    if (!Number.isFinite(deg)) { updateStagePosFields(); return; }
+                    ids.forEach(id => { stage.positions[id].rotation = ((Math.round(deg) % 360) + 360) % 360; });
+                }
+                ids.forEach(id => {
+                    const el = document.querySelector(`#stageRoom .stage-fx[data-fid="${CSS.escape(id)}"]`);
+                    if (el) placeStageEl(el, stage.positions[id]);
+                });
+                saveStageLayout();
+                stageSay(raw === '' ? `Aim cleared on ${ids.length === 1 ? 'that fixture' : ids.length + ' fixtures'}.` : `Aimed at ${input.value}°.`);
+                return;
+            }
+            const v = parseFloat(raw);
+            if (!Number.isFinite(v)) { updateStagePosFields(); return; }
+            const next = StageArrange.setXY(stage.positions, ids, { [which]: v }, stage.room);
+            if (!StageArrange.countMoved(stage.positions, next)) { updateStagePosFields(); return; }
+            stage.positions = next;
+            ids.forEach(id => {
+                const el = document.querySelector(`#stageRoom .stage-fx[data-fid="${CSS.escape(id)}"]`);
+                if (el) placeStageEl(el, stage.positions[id]);
+            });
+            saveStageLayout();
+            const lim = which === 'x' ? stage.room.width : stage.room.height;
+            stageSay(`${which.toUpperCase()} set to ${stageRound(Math.min(lim, Math.max(0, v)))} m${ids.length > 1 ? ' for ' + ids.length + ' fixtures' : ''}.`);
+        }
+
+        /* ── arrange: line up and space evenly (static/js/stage_arrange.js) ── */
+        const STAGE_ARR_SAY = {
+            'align:left': 'on the left', 'align:centre': 'on the centre line', 'align:right': 'on the right',
+            'align:back': 'at the back', 'align:middle': 'across the middle', 'align:front': 'at the front',
+        };
+        function arrangeStageSelection(kind, arg) {
+            const ids = [...stage.selected].filter(id => stage.positions[id]);
+            const need = kind === 'distribute' ? 3 : 2;
+            if (ids.length < need) { stageSay(`Select at least ${need} fixtures on the plan.`); return; }
+            const next = kind === 'distribute'
+                ? StageArrange.distribute(stage.positions, ids, arg)
+                : StageArrange.align(stage.positions, ids, arg);
+            const moved = StageArrange.countMoved(stage.positions, next);
+            if (!moved) {
+                stageSay(kind === 'distribute' ? 'Already evenly spaced.' : `Already lined up ${STAGE_ARR_SAY[kind + ':' + arg]}.`);
+                return;
+            }
+            stage.positions = next;
+            ids.forEach(id => {
+                const el = document.querySelector(`#stageRoom .stage-fx[data-fid="${CSS.escape(id)}"]`);
+                if (el) placeStageEl(el, stage.positions[id]);
+            });
+            saveStageLayout();
+            const what = kind === 'distribute'
+                ? `Spaced ${ids.length} fixtures evenly ${arg === 'x' ? 'left to right' : 'back to front'}`
+                : `Lined up ${ids.length} fixtures ${STAGE_ARR_SAY[kind + ':' + arg]}`;
+            stageSay(`${what}. ⌘/Ctrl Z undoes it.`);
+        }
+
+        // Every change to the plan comes through here: one undo step (or
+        // part of one, for a *tag* run) and a save.
+        function saveStageLayout(tag) {
+            stageCommit(tag);
+            persistStageLayout();
+        }
+
+        function persistStageLayout() {
             renderStageNames(false);   // a move can change the order
+            updateStagePosFields();
             clearTimeout(stageSaveTimer);
             stageSaveTimer = setTimeout(async () => {
                 const status = document.getElementById('stageStatus');
@@ -6844,7 +7091,7 @@
                 if (el) placeStageEl(el, p);
                 changed = true;
             });
-            if (changed) saveStageLayout();
+            if (changed) saveStageLayout('aim');
         }
         function aimStageSelection(delta) { aimStageFixtures([...stage.selected], delta); }
 
