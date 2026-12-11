@@ -11238,7 +11238,7 @@ def _cue_list_audio_offset(cl: dict) -> int:
     return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else 0
 
 
-def _serialize_cue_list(cl: dict, include_runtime: bool = False) -> dict:
+def _serialize_cue_list(cl: dict, include_runtime: bool = False, include_cues: bool = True) -> dict:
     out = {
         "id": cl["id"],
         "name": cl["name"],
@@ -11246,10 +11246,11 @@ def _serialize_cue_list(cl: dict, include_runtime: bool = False) -> dict:
         "duration_ms": cl.get("duration_ms", 0),
         "duration": _format_time_ms(cl.get("duration_ms", 0)),
         "cue_count": len(cl.get("cues", [])),
-        "cues": [_serialize_cue(c) for c in cl.get("cues", [])],
         "audio_file": cl.get("audio_file"),
         "audio_offset_ms": _cue_list_audio_offset(cl),
     }
+    if include_cues:
+        out["cues"] = [_serialize_cue(c) for c in cl.get("cues", [])]
     if include_runtime:
         out["runtime"] = _cue_list_runtime(_active_cue_lists.get(cl["id"]))
     return out
@@ -11712,14 +11713,31 @@ def list_active_cue_lists():
     return jsonify({"active": active})
 
 
+def _cue_list_version(cl: dict) -> str:
+    """A short hash of a cue list as stored (its cues, name, length, song
+    settings): it changes whenever any of them does, and only then."""
+    raw = json.dumps(cl, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.blake2b(raw.encode(), digest_size=8).hexdigest()
+
+
 @app.route("/api/cue_lists/<cl_id_or_name>", methods=["GET"])
 def describe_cue_list(cl_id_or_name):
     """Return a single cue list's full definition plus runtime status and
-    what the Pi holds of its song ("audio")."""
+    what the Pi holds of its song ("audio").
+
+    "version" changes whenever the stored cue list does. ?known_version=<it>
+    leaves out "cues" while it still matches ("cues_unchanged": true), so a
+    page polling a running list (Show mode, twice a second) gets the clock,
+    marks and song details without the whole cue array each time."""
     cl = _find_cue_list_ro(cl_id_or_name)
     if cl is None:
         return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
-    out = _serialize_cue_list(cl, include_runtime=True)
+    version = _cue_list_version(cl)
+    unchanged = request.args.get("known_version") == version
+    out = _serialize_cue_list(cl, include_runtime=True, include_cues=not unchanged)
+    out["version"] = version
+    if unchanged:
+        out["cues_unchanged"] = True
     out["audio"] = _cue_list_audio_info(cl)
     # Rehearsal markers ride along so Show mode's poll sees new ones; they are not cues.
     out["marks"] = _rehearsal_marks_payload(cl["id"])["marks"]
@@ -18761,7 +18779,24 @@ def _osc_status() -> dict:
     }
 
 
+# (time.monotonic() of the read, addresses): the Settings tab polls /api/osc
+# every 3 s, and each read runs `hostname -I`.
+_LOCAL_IPV4_TTL_S = 30.0
+_local_ipv4_cache: dict = {"at": None, "addrs": []}
+
+
 def _local_ipv4_addresses() -> list:
+    """Non-loopback IPv4 addresses of this machine, best effort, read at
+    most once every _LOCAL_IPV4_TTL_S seconds."""
+    now = time.monotonic()
+    at = _local_ipv4_cache["at"]
+    if at is None or not 0 <= now - at < _LOCAL_IPV4_TTL_S:
+        _local_ipv4_cache["addrs"] = _read_local_ipv4_addresses()
+        _local_ipv4_cache["at"] = now
+    return list(_local_ipv4_cache["addrs"])
+
+
+def _read_local_ipv4_addresses() -> list:
     """Non-loopback IPv4 addresses of this machine, best effort."""
     addrs = []
     try:

@@ -152,3 +152,37 @@ class TestRoutes:
         data = client.get("/api/osc/addresses").get_json()
         assert data["scenes"] == [{"id": 3, "name": "Lights ON", "address": "/scene/3", "alias": "/scene/lights-on"}]
         assert data["chases"][0]["alias"] is None
+
+
+class TestLocalAddressesCache:
+    """The Settings tab polls /api/osc every 3 s: `hostname -I` runs at most
+    once per _LOCAL_IPV4_TTL_S, not on every poll."""
+
+    @pytest.fixture
+    def reads(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(app, "_local_ipv4_cache", {"at": None, "addrs": []})
+        monkeypatch.setattr(app, "_read_local_ipv4_addresses",
+                            lambda: calls.append(1) or [f"10.0.0.{len(calls)}"])
+        return calls
+
+    def test_read_once_within_the_ttl(self, reads):
+        assert app._local_ipv4_addresses() == ["10.0.0.1"]
+        assert app._local_ipv4_addresses() == ["10.0.0.1"]
+        assert len(reads) == 1
+
+    def test_read_again_once_it_is_old(self, reads):
+        app._local_ipv4_addresses()
+        app._local_ipv4_cache["at"] -= app._LOCAL_IPV4_TTL_S + 1
+        assert app._local_ipv4_addresses() == ["10.0.0.2"]
+        assert len(reads) == 2
+
+    def test_a_clock_from_the_future_reads_again(self, reads):
+        app._local_ipv4_addresses()
+        app._local_ipv4_cache["at"] += 3600
+        app._local_ipv4_addresses()
+        assert len(reads) == 2
+
+    def test_callers_get_their_own_list(self, reads):
+        app._local_ipv4_addresses().append("scribbled")
+        assert app._local_ipv4_addresses() == ["10.0.0.1"]

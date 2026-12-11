@@ -27,7 +27,9 @@
  * allows, so a slow answer (the Pi busy firing a cue, a Wi-Fi hiccup)
  * doesn't pull the clock back, and the song with it.
  *
- * Loaded by templates/index.html as window.MusicSync, and by
+ * anchorPoll() wraps it for Show mode's timed-list poll (templates/show.html).
+ *
+ * Loaded by templates/index.html and show.html as window.MusicSync, and by
  * tests/js/music_sync.test.js under node (module.exports).
  */
 (function (root, factory) {
@@ -151,5 +153,40 @@
         return far || missed ? { to } : { wait: true };
     }
 
-    return { plan, startAt, fromPoll, pollVerdict, closeEnough, SEEK_MS, SEEK_SETTLE_MS, REANCHOR_MS, JUMP_MS };
+    const RESUME_GRACE_MS = 2000;
+
+    /**
+     * Show mode's timed-list poll, after the answer arrived: the lights'
+     * clock to keep. Both clocks run in real time, so a poll that agrees
+     * keeps the old anchor (the clock, and the music, don't jitter by the
+     * poll's latency); pollVerdict decides when one moves it.
+     *
+     * prev:       the page's last state ({runtime, at, resumedAt}) or null,
+     * runtime:    the answer's runtime ({running, paused, elapsed_ms, ...}),
+     * rttMs:      that request's round trip,
+     * missed:     the previous poll disagreed with the running clock,
+     * nowMs:      performance.now() at arrival,
+     * estimateMs: the running clock's elapsed time now.
+     *
+     * Returns { skip: true } for a poll sent before the Pi took a Resume
+     * pressed here (it still says paused: keep the press's clock), else
+     * { runtime, at, missed }: the runtime to keep (a copy), the
+     * performance.now() it holds at, and the new "missed".
+     */
+    function anchorPoll(prev, runtime, rttMs, missed, nowMs, estimateMs) {
+        const was = prev && prev.runtime;
+        if (was && was.running && !was.paused && runtime.running && runtime.paused
+            && prev.resumedAt && nowMs - prev.resumedAt < RESUME_GRACE_MS) return { skip: true };
+        const rt = { ...runtime };
+        if (was && was.running && !was.paused && runtime.running && !runtime.paused) {
+            const v = pollVerdict(estimateMs, runtime.elapsed_ms, rttMs, missed);
+            if (v.to == null) return { runtime: { ...rt, elapsed_ms: was.elapsed_ms }, at: prev.at, missed: !!v.wait };
+            return { runtime: { ...rt, elapsed_ms: v.to }, at: nowMs, missed: false };
+        }
+        if (rt.running && !rt.paused && typeof rt.elapsed_ms === 'number') rt.elapsed_ms += rttMs / 2;
+        return { runtime: rt, at: nowMs, missed: false };
+    }
+
+    return { plan, startAt, fromPoll, pollVerdict, anchorPoll, closeEnough,
+             SEEK_MS, SEEK_SETTLE_MS, REANCHOR_MS, JUMP_MS, RESUME_GRACE_MS };
 });

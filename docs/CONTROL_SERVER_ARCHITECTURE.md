@@ -557,7 +557,7 @@ Extension routes under `/api/ext/` read their own bodies.
 | POST | `/api/chases/<id>/stop` | Stop chase playback (QLC+API setFunctionStatus 0) |
 | GET | `/api/cue_lists` | List saved cue lists + runtime status |
 | GET | `/api/cue_lists/active` | Currently-playing cue lists, with elapsed time |
-| GET | `/api/cue_lists/<id>` | Describe a cue list (full cue array, timing) |
+| GET | `/api/cue_lists/<id>` | Describe a cue list (full cue array, timing, runtime, song, rehearsal marks) with a `version` that changes whenever the stored list does. `?known_version=<version>` leaves out `cues` (and sets `cues_unchanged`) while it still matches: Show mode polls a running list that way twice a second and gets the cues only after an edit |
 | POST | `/api/cue_lists` | Create a new cue list |
 | PATCH | `/api/cue_lists/<id>` | Rename / re-describe / replace cues array |
 | DELETE | `/api/cue_lists/<id>` | Remove (stops playback first if running) |

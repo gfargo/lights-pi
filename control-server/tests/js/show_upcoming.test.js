@@ -160,3 +160,36 @@ test('timelineNote: the latest fired timeline note, else the stack cue note', ()
     assert.equal(SU.timelineNote(cues, 99, null), 'blackout on the hit');
     assert.equal(SU.timelineNote(null, 3, null), '');
 });
+
+// ── The timed-list poll asks for the cues only when they changed ──
+test('listPollQuery: the version held for that list, else nothing', () => {
+    assert.equal(SU.listPollQuery({ id: 4, version: 'ab12' }, '4'), '?known_version=ab12');
+    assert.equal(SU.listPollQuery({ id: 4, version: 'a b' }, 4), '?known_version=a%20b');
+    assert.equal(SU.listPollQuery({ id: 4, version: 'ab12' }, 5), '');          // another list
+    assert.equal(SU.listPollQuery({ id: 4, version: null }, 4), '');             // an older server sent none
+    assert.equal(SU.listPollQuery(null, 4), '');
+});
+
+test('listCues: the answer\'s cues sorted, else the held ones for that version', () => {
+    const sent = { id: 4, version: 'v2', cues: [{ at_ms: 9000 }, { at_ms: 0 }, { at_ms: 5000 }] };
+    assert.deepEqual(SU.listCues(sent, null).map(c => c.at_ms), [0, 5000, 9000]);
+    assert.deepEqual(sent.cues.map(c => c.at_ms), [9000, 0, 5000]);              // not sorted in place
+    const held = { id: 4, version: 'v2', cues: [{ at_ms: 0 }] };
+    const left = { id: 4, version: 'v2', cues_unchanged: true };
+    assert.equal(SU.listCues(left, held), held.cues);
+    // Left out, but the page holds another version, another list or nothing: skip the answer.
+    assert.equal(SU.listCues(left, { ...held, version: 'v1' }), null);
+    assert.equal(SU.listCues(left, { ...held, id: 5 }), null);
+    assert.equal(SU.listCues(left, null), null);
+    assert.equal(SU.listCues(null, held), null);
+    // An answer with cues always wins, even over held ones of the same version.
+    assert.deepEqual(SU.listCues({ ...sent, version: 'v2' }, held).length, 3);
+});
+
+test('every ShowUpcoming function show.html calls exists', () => {
+    const fs = require('node:fs');
+    const src = fs.readFileSync(path.join(__dirname, '..', '..', 'templates', 'show.html'), 'utf8');
+    for (const [, name] of src.matchAll(/\bSU\.(\w+)/g)) {
+        assert.ok(name in SU, `show.html uses SU.${name}, which show_upcoming.js doesn't export`);
+    }
+});

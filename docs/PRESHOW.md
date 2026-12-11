@@ -63,7 +63,13 @@ off, `QLC_WATCHDOG=0` the whole check.
 
 Some tiles open a deeper test right below them (click or tap the tile; the
 ▾ marks them). These were the separate Self-test panel until it was folded
-into the pre-show check. **DMX read-back, response times and show data**:
+into the pre-show check. Response times, show data and the SD card, clock
+and snapshot checks fill their tiles from the pre-show check itself, and run
+their own panel's test when the tile is opened (again only after a minute,
+or with the panel's button). Switching to the Check tab re-runs the pre-show
+check and its other panels only when their last run is more than a minute
+old; **Run check** always runs it. **DMX read-back, response times and show
+data**:
 
 - **DMX read-back** writes two levels to the highest channel of universe 1
   that no fixture uses (512 on this rig), reads QLC+'s output back after
@@ -100,7 +106,9 @@ Three more tiles open a deeper test (SD card, Clock and Snapshot share one):
 - **Version** shows what `scripts/deploy.sh` last put on the Pi (it writes
   `control-server/.deployed.json`: `git describe`, commit, branch, time),
   and the browser compares it with the latest GitHub release. The Pi never
-  goes to the internet for this. Set `RELEASES_REPO` in `.env` for a fork,
+  goes to the internet for this. The browser keeps GitHub's answer for an
+  hour in that tab (GitHub allows 60 lookups an hour per address); the
+  panel's **Check** asks again. Set `RELEASES_REPO` in `.env` for a fork,
   or to empty to skip the lookup. Uncommitted changes or a branch other
   than main show as a warning.
 - **This device** runs only in the browser: whether it can keep the screen
