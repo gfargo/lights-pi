@@ -23,7 +23,7 @@ def client(flask_client, monkeypatch):
     monkeypatch.setattr(app_module, "_preshow_system_facts",
                         lambda: {"power": None, "temp_c": None, "disk": None, "services": None, "wifi": None})
     monkeypatch.setattr(app_module, "_local_ipv4_addresses", lambda: [])
-    monkeypatch.setattr(app_module, "_preshow_walk", {"results": {}, "updated": None})
+    monkeypatch.setattr(app_module, "_preshow_walk", {"results": {}, "workspace": None})
     for name in ("_qlc_latency", "_qlc_probe_failures", "_hub_lag"):
         getattr(app_module, name).clear()
     yield client

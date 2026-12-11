@@ -11,6 +11,7 @@ import base64
 import collections
 import concurrent.futures
 import contextlib
+import contextvars
 import copy
 import functools
 import gzip
@@ -1817,6 +1818,11 @@ async def _qlc_reader(ws):
             _emit("qlc_disconnect", {"url": QLC_WS_URL})
 
 
+# Set inside the DMX read-back's own task: its test writes aren't the show's
+# output, so they mustn't make the pre-show "DMX output" line read ok.
+_dmx_probe_writes: contextvars.ContextVar = contextvars.ContextVar("dmx_probe_writes", default=False)
+
+
 async def _qlc_send_commands(commands):
     """Send one or more raw QLC+ commands over the persistent WebSocket.
     Channel writes pass through the flash layer on the way (flash_layer.py),
@@ -1830,13 +1836,15 @@ async def _qlc_send_raw(commands):
     global _last_dmx_write_ts
     if MOCK_DMX:
         _mock_dmx.apply_commands(commands)
-        _last_dmx_write_ts = time.time()
+        if not _dmx_probe_writes.get():
+            _last_dmx_write_ts = time.time()
         return
     ws = await _ensure_qlc_ws()
     async with _qlc_ws_lock:
         for command in commands:
             await ws.send(command)
-    _last_dmx_write_ts = time.time()
+    if not _dmx_probe_writes.get():
+        _last_dmx_write_ts = time.time()
 
 
 async def _qlc_request_reply(command, response_marker, timeout=2.0):
@@ -7609,6 +7617,7 @@ def load_workspace(name):
     _show_changed("workspace.qxw", "fixture_groups.json")
 
     _qlc_started_chases.clear()     # the old workspace's chase ids mean nothing now
+    _preshow_walk_reset()           # and nor do its fixture ids
     restart_result = _restart_qlc()
     return jsonify({
         "success": True,
@@ -16016,7 +16025,22 @@ def _power_supply_check() -> dict:
         pi_model.parse_usb_max_current(flag["output"]) if flag["success"] else None)
 
 
-_preshow_walk: dict = {"results": {}, "updated": None}
+# The operator's fixture walk, keyed by fixture id. Fixture ids mean
+# nothing in another workspace, so the walk belongs to the workspace it was
+# recorded in and starts again when that changes.
+_preshow_walk: dict = {"results": {}, "workspace": None}
+
+
+def _preshow_walk_reset() -> None:
+    _preshow_walk["results"] = {}
+    _preshow_walk["workspace"] = None
+
+
+def _preshow_walk_results() -> dict:
+    """The walk for the active workspace (empty after a switch)."""
+    if _preshow_walk["results"] and _preshow_walk["workspace"] != _active_workspace_name():
+        _preshow_walk_reset()
+    return _preshow_walk["results"]
 
 
 def _preshow_system_facts() -> dict:
@@ -16051,9 +16075,21 @@ def _preshow_system_facts() -> dict:
 
 
 def _ai_cues() -> list:
-    """Timeline cues that generate a scene when they fire; *index* counts the
+    """Timeline cues that generate a scene when they fire. Reads the file as
+    it is, never through _load_cue_lists(), which moves an unreadable file
+    aside: the pre-show check only reads, and a broken file is the integrity
+    line's to report."""
+    try:
+        data = json.loads(CUE_LISTS_FILE.read_text())
+    except (OSError, ValueError):
+        return []
+    return _ai_cues_in(data)
+
+
+def _ai_cues_in(data) -> list:
+    """The generate_scene cues in a parsed cue_lists.json; *index* counts the
     cue list's cues in time order from 0."""
-    lists = _load_cue_lists().get("cue_lists")
+    lists = data.get("cue_lists") if isinstance(data, dict) else None
     out = []
     for cl in lists if isinstance(lists, list) else []:   # a wrongly shaped file is the integrity line's to report
         cues = cl.get("cues") if isinstance(cl, dict) else None
@@ -16066,14 +16102,24 @@ def _ai_cues() -> list:
     return out
 
 
+def _workspace_fixtures_readable() -> list | None:
+    """get_workspace_fixtures(), or None when the workspace file can't be
+    parsed (the health line already reports it as unreadable)."""
+    try:
+        return get_workspace_fixtures()
+    except (ET.ParseError, OSError):
+        return None
+
+
 def _preshow_report() -> dict:
     health, _ok = _healthz_status()
     fixtures = [{"id": f["id"], "name": f["name"], "stage_label": f["stage_label"]}
-                for f in stage_names.stage_ordered(get_workspace_fixtures(), _load_stage_layout())]
+                for f in stage_names.stage_ordered(_workspace_fixtures_readable() or [], _load_stage_layout())]
+    walk = _preshow_walk_results()
     facts = {
         "health": health,
         "fixtures": fixtures,
-        "walk": _preshow_walk["results"],
+        "walk": walk,
         "addresses": _local_ipv4_addresses(),
         **_preshow_system_facts(),
     }
@@ -16097,7 +16143,7 @@ def _preshow_report() -> dict:
     return {
         **report,
         "checked_at": time.time(),
-        "fixtures": [{**f, "walk": _preshow_walk["results"].get(str(f["id"]))} for f in fixtures],
+        "fixtures": [{**f, "walk": walk.get(str(f["id"]))} for f in fixtures],
         "addresses": facts["addresses"],
         "power_events": facts.get("power_events"),
     }
@@ -16198,6 +16244,7 @@ async def _dmx_readback_async(channel: int) -> dict:
                 break
         return {"wrote": value, "read": got, "ms": round((time.perf_counter() - t0) * 1000, 1)}
 
+    _dmx_probe_writes.set(True)     # this task only: see _qlc_send_raw
     before = await read()
     if before is None:
         return {"before": None, "steps": [], "restored": None, "error": "QLC+ didn't answer"}
@@ -16212,7 +16259,10 @@ async def _dmx_readback_async(channel: int) -> dict:
 
 
 def _dmx_readback() -> dict:
-    fixtures = get_workspace_fixtures()
+    fixtures = _workspace_fixtures_readable()
+    if fixtures is None:
+        return {"status": "skip", "channel": None,
+                "detail": "Not run: the workspace file can't be read, so there's no telling which channel is free."}
     channel = probes.pick_test_channel(integrity.patched_channels(fixtures))
     if channel is None:
         return {"status": "skip", "detail": "Every channel of universe 1 is patched, so there's none free to test.",
@@ -16434,24 +16484,27 @@ def preshow_walk():
     """
     body = request.get_json(silent=True) or {}
     if body.get("reset"):
-        _preshow_walk["results"] = {}
-        _preshow_walk["updated"] = time.time()
+        _preshow_walk_reset()
         return jsonify({"success": True, "walk": {}})
     try:
         fixture_id = int(body.get("fixture_id"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return jsonify({"success": False, "error": "fixture_id is required"}), 400
-    if not any(int(f["id"]) == fixture_id for f in get_workspace_fixtures()):
+    fixtures = _workspace_fixtures_readable()
+    if fixtures is None:
+        return jsonify({"success": False, "error": "The workspace file can't be read"}), 409
+    if not any(int(f["id"]) == fixture_id for f in fixtures):
         return jsonify({"success": False, "error": f"Fixture {fixture_id} not found"}), 404
     result = body.get("result")
+    walk = _preshow_walk_results()
     if result is None:
-        _preshow_walk["results"].pop(str(fixture_id), None)
-    elif result in preshow.WALK_RESULTS:
-        _preshow_walk["results"][str(fixture_id)] = result
+        walk.pop(str(fixture_id), None)
+    elif isinstance(result, str) and result in preshow.WALK_RESULTS:
+        walk[str(fixture_id)] = result
+        _preshow_walk["workspace"] = _active_workspace_name()
     else:
         return jsonify({"success": False, "error": "result must be \"pass\", \"fail\" or null"}), 400
-    _preshow_walk["updated"] = time.time()
-    return jsonify({"success": True, "walk": _preshow_walk["results"]})
+    return jsonify({"success": True, "walk": walk})
 
 
 def _snapshot_paths() -> dict:
@@ -16517,7 +16570,7 @@ def _snapshot_pack(name: str, note: str = "", auto: bool = False) -> tuple[bytes
         raise FileNotFoundError("There is no workspace to snapshot")
     created = time.time()
     data = show_snapshot.pack(name, files, created=created, workspace_name=_active_workspace_name(),
-                              note=("auto" if auto else note))
+                              note=("auto" if auto else note), auto=auto)
     return data, created
 
 
@@ -16553,7 +16606,7 @@ def _extension_snapshot(name: str, note: str, keep: bool) -> bytes:
 
 
 def _snapshot_prune_auto() -> None:
-    autos = [s for s in _snapshot_list() if s["note"] == "auto"]
+    autos = [s for s in _snapshot_list() if s["auto"]]
     for old in autos[SNAPSHOT_KEEP_AUTO:]:
         (SNAPSHOT_DIR / old["file"]).unlink(missing_ok=True)
 
@@ -16647,7 +16700,7 @@ def _snapshot_restore_files(manifest: dict, files: dict, before: dict, keep_outp
         settings = _load_osc_settings(_osc_config)
         _osc_feedback.configure(settings["mode"], settings["host"], settings["port"])
     _bust_scene_swatch_cache()
-    _preshow_walk["results"] = {}
+    _preshow_walk_reset()
     # Extensions put back files of their own while QLC+ is still down the line.
     extension_results = EXTENSIONS.run_restore_hooks(files, manifest)
     can_restart = HOST.can("qlc_restart") and not MOCK_DMX

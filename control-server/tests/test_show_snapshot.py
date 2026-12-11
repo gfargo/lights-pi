@@ -195,3 +195,24 @@ def test_comparable_ignores_what_a_restore_changes_on_purpose():
     assert ours == theirs
     ours, theirs = ss.comparable({**current, "workspace.qxw": _workspace(_io(ENTTEC), models=())}, saved)
     assert ours["workspace.qxw"] != theirs["workspace.qxw"]
+
+
+def test_auto_flag_in_the_manifest():
+    files = {"workspace.qxw": b'<Workspace xmlns="http://www.qlcplus.org/Workspace"/>'}
+    auto = ss.read_manifest(ss.pack("Before restoring A", files, created=1.0, workspace_name="d",
+                                    note="auto", auto=True))
+    mine = ss.read_manifest(ss.pack("Mine", files, created=1.0, workspace_name="d", note="auto"))
+    assert ss.is_auto(auto) and ss.describe(auto, "f.zip", 1)["auto"] is True
+    assert not ss.is_auto(mine) and ss.describe(mine, "f.zip", 1)["auto"] is False
+
+
+@pytest.mark.parametrize("manifest, auto", [
+    ({"note": "auto", "name": "Before restoring Act 1"}, True),     # written before the flag
+    ({"note": "auto", "name": "Mine"}, False),                      # a user's note, before the flag
+    ({"note": "", "name": "Before restoring Act 1"}, False),
+    ({"note": "auto", "name": "Before restoring x", "auto": False}, False),
+    ({"note": "x", "name": "y", "auto": True}, True),
+    ({"note": "auto", "name": "Before restoring x", "auto": "yes"}, False),
+])
+def test_is_auto(manifest, auto):
+    assert ss.is_auto(manifest) is auto

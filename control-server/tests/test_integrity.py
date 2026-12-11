@@ -247,3 +247,20 @@ def test_a_check_that_raises_becomes_a_failure(monkeypatch):
 def test_shapes_leave_good_stores_alone():
     assert integrity.check_shapes({"cue_lists.json": {"next_id": 1}, "palettes.json": {"palettes": []},
                                    "fixture_groups.json": {"front": {"fixtures": [1]}}}) == []
+
+
+@pytest.mark.parametrize("ms, text", [(1e999, "?"), (float("nan"), "?"), ("x", "?"), (None, "?"), (61500, "1:01.5")])
+def test_fmt_ms_never_raises(ms, text):
+    assert integrity._fmt_ms(ms) == text
+
+
+@pytest.mark.parametrize("data", [
+    {"cue_lists": 5},
+    {"cue_lists": [{"id": 1, "cues": [{"at_ms": 1e999, "action": "audio_react", "groups": 3,
+                                        "parameters": 7}]}]},
+    {"cue_lists": [{"id": 1, "cues": [{"at_ms": 0, "groups": {"a": 1}}]}]},
+])
+def test_misshapen_cue_lists_are_findings_not_crashes(data):
+    report = integrity.scan({"cue_lists.json": json.dumps(data)}, [], [])
+    assert report["status"] == "fail"
+    assert not any("Couldn't be checked" in f["message"] for f in report["findings"])

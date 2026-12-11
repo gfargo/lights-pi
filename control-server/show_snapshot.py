@@ -130,14 +130,17 @@ def safe_file(name: str) -> bool:
     return bool(SAFE_FILE.match(name or ""))
 
 
-def pack(name: str, files: dict, *, created: float, workspace_name: str, note: str = "") -> bytes:
+def pack(name: str, files: dict, *, created: float, workspace_name: str, note: str = "",
+         auto: bool = False) -> bytes:
     """Build a snapshot zip. *files* maps member name → bytes (missing
-    pieces are simply left out and are cleared again on restore)."""
+    pieces are simply left out and are cleared again on restore). *auto*
+    marks one the app took itself (before a restore), which it may prune."""
     manifest = {
         "format": FORMAT,
         "version": VERSION,
         "name": name,
         "note": clean_note(note),
+        "auto": bool(auto),
         "created": created,
         "workspace_name": workspace_name,
         "members": sorted(files),
@@ -217,6 +220,15 @@ def validate(files: dict) -> str | None:
     return None
 
 
+def is_auto(manifest: dict) -> bool:
+    """Did the app take this snapshot itself? Newer manifests say so in
+    "auto". Older ones only had the note "auto", which a user can type too,
+    so for those the name must also be the automatic one."""
+    if "auto" in manifest:
+        return manifest["auto"] is True
+    return manifest.get("note") == "auto" and str(manifest.get("name") or "").startswith("Before restoring")
+
+
 def describe(manifest: dict, file: str, size: int) -> dict:
     """A snapshot as the API lists it."""
     members = manifest.get("members") or []
@@ -224,6 +236,7 @@ def describe(manifest: dict, file: str, size: int) -> dict:
         "file": file,
         "name": manifest.get("name") or file,
         "note": manifest.get("note") or "",
+        "auto": is_auto(manifest),
         "created": manifest.get("created"),
         "workspace_name": manifest.get("workspace_name"),
         "size": size,
