@@ -9,7 +9,9 @@ hardware-gated code lives inside the capture thread and is guarded by the
 hardware dependency.
 """
 import atexit
+import os
 import statistics
+import sys
 import threading
 import time
 
@@ -118,6 +120,84 @@ def input_device_present(device, devices) -> bool:
     return any(needle in str(d.get("name", "")).lower() for _, d in inputs)
 
 
+def sound_cards_fingerprint(cards_path: str = "/proc/asound/cards",
+                            dev_dir: str = "/dev/snd", platform: str | None = None):
+    """A cheap reading of which sound cards Linux has: the text of
+    /proc/asound/cards and the names in /dev/snd. It changes when a USB mic
+    is plugged in or out. None off Linux, or when neither can be read."""
+    if (platform or sys.platform) != "linux":
+        return None
+    try:
+        with open(cards_path, encoding="utf-8", errors="replace") as f:
+            cards = f.read()
+    except OSError:
+        cards = None
+    try:
+        nodes = tuple(sorted(os.listdir(dev_dir)))
+    except OSError:
+        nodes = None
+    if cards is None and nodes is None:
+        return None
+    return cards, nodes
+
+
+class RescanGate:
+    """Whether the missing-mic watcher re-scans PortAudio on this look.
+
+    A re-scan (``sd._terminate()`` + ``sd._initialize()``) re-opens every
+    ALSA device, which is slow on a Pi and fills the journal with ALSA's
+    messages, so the watcher (one look every DEVICE_WATCH_INTERVAL_S) doesn't
+    re-scan on every look:
+
+    - With a *fingerprint* (``sound_cards_fingerprint``, on Linux) it
+      re-scans on the first look, when the fingerprint changes and for
+      *settle* looks after a change (the device node or its permissions
+      can lag the card by a moment), and otherwise once every *max_gap*
+      looks, in case a device came free without a card changing.
+    - Without one (another system, or nothing readable) it backs off: the
+      gaps between re-scans double from one look to *max_gap* looks.
+    """
+
+    _UNSET = object()
+
+    def __init__(self, fingerprint=sound_cards_fingerprint, max_gap: int = 12, settle: int = 2):
+        self._fingerprint = fingerprint
+        self.max_gap = max(1, int(max_gap))
+        self.settle = max(0, int(settle))
+        self._last = self._UNSET   # the fingerprint at the last look
+        self._settle_left = 0
+        self._since = 0            # looks since the last re-scan
+        self._wait = 1             # backoff: looks from one re-scan to the next
+
+    def due(self) -> bool:
+        """Called once per look; True when this look should re-scan."""
+        try:
+            fp = self._fingerprint()
+        except Exception:
+            fp = None
+        self._since += 1
+        last, self._last = self._last, fp
+        if fp is None:
+            # Back off: re-scan on looks 1, 3, 7, 15, then every max_gap.
+            if self._since >= self._wait:
+                self._wait = min(self.max_gap, self._wait * 2)
+                return self._rescan()
+            return False
+        if fp != last:
+            # Re-scan; after a real change (not the first reading) the next
+            # few looks too.
+            self._settle_left = 0 if last is self._UNSET or last is None else self.settle
+            return self._rescan()
+        if self._settle_left > 0:
+            self._settle_left -= 1
+            return self._rescan()
+        return self._rescan() if self._since >= self.max_gap else False
+
+    def _rescan(self) -> bool:
+        self._since = 0
+        return True
+
+
 # ---------------------------------------------------------------------------
 # AudioEngine
 # ---------------------------------------------------------------------------
@@ -190,6 +270,9 @@ class AudioEngine:
         self._run = 0               # counts start() calls; see start()
         self._watch_thread = None   # waits for that device (watch_for_device)
         self._watch_pause = None    # its wait; set() ends it (shutdown)
+        # What the watcher reads to tell whether a card came or went before
+        # it re-scans PortAudio (RescanGate). Tests swap it.
+        self._sound_fingerprint = sound_cards_fingerprint
         # Beat clock (beat_clock.py): a snapshot tuple replaced whole, and
         # how sure the tracker is of the beat (0–1).
         self._beat: tuple | None = None
@@ -347,15 +430,21 @@ class AudioEngine:
             self._device_missing = True
             self._error = message
 
-    # How often watch_for_device looks for the missing mic.
+    # How often watch_for_device looks for the missing mic, and the longest
+    # it goes without re-scanning PortAudio (see RescanGate).
     DEVICE_WATCH_INTERVAL_S = 5.0
+    DEVICE_WATCH_MAX_GAP_S = 60.0
 
-    def device_watch_tick(self) -> str:
+    def device_watch_tick(self, rescan_due=None) -> str:
         """One look for the missing device; starts capture when it's there.
         Returns "started", "wait" (not there yet), or "done" when there's
-        nothing to wait for any more (enabled or disabled meanwhile)."""
+        nothing to wait for any more (enabled or disabled meanwhile).
+        *rescan_due()*, when given, says whether this look re-scans and
+        lists the devices; when it says no, the look is "wait"."""
         if not self._device_missing or self._running:
             return "done"
+        if rescan_due is not None and not rescan_due():
+            return "wait"
         devices = self.list_devices()
         if devices is None or not input_device_present(self._device, devices):
             return "wait"
@@ -365,10 +454,17 @@ class AudioEngine:
         """After mark_device_missing: look for the device every few seconds
         on a real OS thread (PortAudio calls block) and start capture once
         it's plugged in. *on_started()* runs after that, from the watcher
-        thread (app.py hands it to the hub). One watcher at a time."""
+        thread (app.py hands it to the hub). One watcher at a time.
+
+        A look re-scans PortAudio only when RescanGate says so: on Linux
+        when the sound cards changed (so a mic is found on the next look
+        after it's plugged in) and at least once a minute; elsewhere every
+        look at first, backing off to once a minute."""
         if self._watch_thread is not None and self._watch_thread.is_alive():
             return
         interval = self.DEVICE_WATCH_INTERVAL_S if interval is None else interval
+        gate = RescanGate(self._sound_fingerprint,
+                          max_gap=max(1, round(self.DEVICE_WATCH_MAX_GAP_S / max(interval, 1e-3))))
         # A native Event's wait: time.sleep is a green sleep under eventlet.
         pause = self._threading.Event()
         self._watch_pause = pause
@@ -376,7 +472,7 @@ class AudioEngine:
         def loop():
             while not pause.wait(interval):
                 try:
-                    result = self.device_watch_tick()
+                    result = self.device_watch_tick(gate.due)
                 except Exception as exc:
                     print(f"[audio-engine] device watch failed: {exc}")
                     continue
