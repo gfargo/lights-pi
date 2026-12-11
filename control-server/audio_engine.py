@@ -161,6 +161,12 @@ class AudioEngine:
         # stream. Held across a re-scan and the stream open that follows it,
         # so the device watcher can't re-scan under a mic that's starting.
         self._pa_lock = threading.Lock()
+        # Held across a whole start() or stop(). Both wait for the capture
+        # thread, and app.py runs them in the thread pool, so two requests
+        # (a double click, two clients) can overlap: without this, a disable
+        # could finish inside a restart's wait and the mic would stay on, or
+        # two restarts could each start a capture thread.
+        self._life_lock = threading.Lock()
         self._subscribers: list = []
         self._running = False
         self._thread: threading.Thread | None = None
@@ -215,6 +221,7 @@ class AudioEngine:
         self._threading = module
         self._lock = module.Lock()
         self._pa_lock = module.Lock()
+        self._life_lock = module.Lock()
 
     def set_on_capture_lost(self, callback) -> None:
         """*callback()* runs on the capture thread when a running stream
@@ -233,6 +240,10 @@ class AudioEngine:
         """Start audio capture. Returns False if deps unavailable."""
         if not self.available:
             return False
+        with self._life_lock:
+            return self._start(device, sensitivity)
+
+    def _start(self, device, sensitivity) -> bool:
         with self._lock:
             if sensitivity is not None:
                 self._sensitivity = float(sensitivity)
@@ -270,6 +281,10 @@ class AudioEngine:
     def stop(self):
         """Stop audio capture and join the capture thread. Also ends a wait
         for a missing device: the mic was turned off on purpose."""
+        with self._life_lock:
+            self._stop()
+
+    def _stop(self) -> None:
         with self._lock:
             self._running = False
             if self._device_missing:

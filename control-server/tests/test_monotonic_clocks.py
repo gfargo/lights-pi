@@ -47,3 +47,38 @@ def test_mic_start_and_stop_run_off_the_hub(monkeypatch):
     assert app_module._audio_capture_on(device="hw:1,0") is True
     assert app_module.app.test_client().post("/api/audio/disable").status_code == 200
     assert off_hub == ["<lambda>", "<lambda>"]
+
+
+def test_mic_start_and_stop_do_not_overlap(monkeypatch):
+    """start() and stop() run in the thread pool, so two requests can
+    overlap. A disable that arrives while a restart waits for the old
+    capture thread must leave the mic off once both have returned."""
+    import threading
+    import time as _time
+
+    from audio_engine import AudioEngine
+
+    eng = AudioEngine()
+    eng.available = True
+    live = []
+
+    def fake_loop(run):
+        live.append(run)
+        while True:
+            with eng._lock:
+                if not eng._running or eng._run != run:
+                    break
+            _time.sleep(0.01)
+        _time.sleep(0.2)                 # a slow device close
+        live.remove(run)
+
+    monkeypatch.setattr(eng, "_capture_loop", fake_loop)
+    assert eng.start()
+    restart = threading.Thread(target=eng.start, kwargs={"sensitivity": 0.05})
+    restart.start()
+    _time.sleep(0.05)                    # the restart is inside its join
+    eng.stop()                           # the disable, sent after the restart
+    restart.join()
+    _time.sleep(0.5)
+    assert eng.get_state()["enabled"] is False
+    assert live == []
