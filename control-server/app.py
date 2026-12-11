@@ -1011,6 +1011,8 @@ def _atomic_write_tree(tree: ET.ElementTree) -> None:
     try:
         with os.fdopen(fd, "wb") as fh:
             tree.write(fh, encoding="UTF-8", xml_declaration=True)
+            fh.flush()
+            os.fsync(fh.fileno())       # on disk before it replaces the old one
         with contextlib.suppress(OSError):
             shutil.copymode(WORKSPACE_PATH, tmp)  # mkstemp defaults to 0600; keep the original mode
         os.replace(tmp, str(WORKSPACE_PATH))
@@ -2232,9 +2234,9 @@ def _copy_workspace_groups(src_stem: str, new_stem: str) -> None:
         src = GROUPS_FILE
     dest = _workspace_groups_path(new_stem)
     if src.exists():
-        shutil.copy2(src, dest)
+        _atomic_copy(src, dest)
     else:
-        dest.write_text('{"groups": {}}')
+        _atomic_write_text(dest, '{"groups": {}}')
 
 
 def _strip_workspace_to_fixtures(path: Path) -> None:
@@ -6137,6 +6139,8 @@ def save_scene():
     Optional: path (folder path within QLC+, e.g. "AI Generated")
     """
     data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "error": "Send a JSON object"}), 400
     name = _text_field(data, "name")
     if not name:
         return jsonify({"success": False, "error": "Scene name is required"}), 400
@@ -6144,7 +6148,7 @@ def save_scene():
     snapshot = data.get("snapshot", False)
     path = _text_field(data, "path", "AI Generated")
     if scene_xml:
-        err = _scene_xml_error(scene_xml)
+        err = scene_xml_error(scene_xml)
         if err:
             return jsonify({"success": False, "error": err}), 400
 
@@ -6255,6 +6259,67 @@ def _snapshot_current_state_as_xml(name: str, path: str = "AI Generated", values
     return xml
 
 
+_SCENE_XML_CHILDREN = {"Speed", "FixtureVal", "ChannelGroupsVal"}
+
+
+def scene_xml_error(scene_xml: str) -> str | None:
+    """Why *scene_xml* can't go into the workspace as a scene, or None. It
+    is appended to the show file as given, so it has to be one
+    <Function Type="Scene"> holding only what a scene holds: anything else
+    (a script, a chaser, a second copy of a fixture) would be loaded by QLC+
+    as part of the show. Pure."""
+    try:
+        root = _parse_scene_xml(scene_xml)
+    except ET.ParseError as e:
+        return f"scene_xml is not valid XML: {e}"
+    tag = root.tag.rsplit("}", 1)[-1]
+    if tag != "Function":
+        return f"scene_xml must be a QLC+ <Function Type=\"Scene\"> element, not <{tag}>"
+    if root.get("Type") != "Scene":
+        return f"scene_xml must be a scene (Type=\"Scene\"), not Type=\"{root.get('Type') or ''}\""
+    if root.get("Name") is None:
+        return "scene_xml: the scene needs a Name"
+    for child in root:
+        tag = child.tag.rsplit("}", 1)[-1] if isinstance(child.tag, str) else "comment"
+        if tag not in _SCENE_XML_CHILDREN or len(child):
+            return f"scene_xml: <{tag}> does not belong in a scene"
+        if tag != "FixtureVal":
+            continue
+        try:
+            if int(child.get("ID", "")) < 0:
+                raise ValueError
+            pairs = [int(v) for v in (child.text or "").split(",") if v.strip()]
+        except ValueError:
+            return "scene_xml: FixtureVal needs a fixture ID and channel,value numbers"
+        bad_channel = any(not 0 <= ch <= 512 for ch in pairs[0::2])
+        if len(pairs) % 2 or bad_channel or any(not 0 <= v <= 255 for v in pairs[1::2]):
+            return "scene_xml: FixtureVal holds channel,value pairs: channels up to 512, values 0 to 255"
+    return None
+
+
+def channel_request(data) -> tuple[tuple | None, str | None]:
+    """(fixture_id, channel offset, value) from a /api/channel body, or an
+    error. Whole numbers only (True is not 1): fixture id and channel from 0,
+    value 0 to 255. Pure."""
+    if not isinstance(data, dict):
+        return None, "Send a JSON object"
+    if data.get("fixture_id") is None or data.get("value") is None:
+        return None, "Missing fixture_id or value"
+    out = []
+    for key, top in (("fixture_id", None), ("channel", 511), ("value", 255)):
+        raw = data.get(key, 0)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+            return None, f"{key} must be a whole number"
+        try:
+            num = float(raw)
+        except ValueError:
+            return None, f"{key} must be a whole number"
+        if num != num or num != int(num) or num < 0 or (top is not None and num > top):
+            return None, f"{key} must be a whole number from 0" + (f" to {top}" if top is not None else "")
+        out.append(int(num))
+    return tuple(out), None
+
+
 def _patch_scene_name(scene_xml: str, name: str, path: str) -> str:
     """Ensure the scene XML has the correct Name and Path attributes."""
     import re
@@ -6330,23 +6395,6 @@ def _parse_scene_xml(scene_xml: str):
     if "<!DOCTYPE" in text:
         text = text.split("<!DOCTYPE Function>")[-1].strip()
     return ET.fromstring(text)
-
-
-def _scene_xml_error(scene_xml: str) -> str | None:
-    """Why *scene_xml* can't be saved as a scene, or None. It must be one QLC+
-    <Function Type="Scene"> element (with or without the workspace
-    namespace), as the workspace's Engine holds them: anything else would be
-    appended to the Engine as it is."""
-    try:
-        root = _parse_scene_xml(scene_xml)
-    except ET.ParseError as e:
-        return f"scene_xml is not valid XML: {e}"
-    tag = root.tag.rsplit("}", 1)[-1]
-    if tag != "Function":
-        return f"scene_xml must be a QLC+ <Function Type=\"Scene\"> element, not <{tag}>"
-    if root.get("Type") != "Scene":
-        return f"scene_xml must be a scene (Type=\"Scene\"), not Type=\"{root.get('Type') or ''}\""
-    return None
 
 
 def _inject_scene_into_workspace(scene_xml: str, scene_id: int) -> bool:
@@ -6838,21 +6886,13 @@ def release_channel_test():
 def set_channel():
     """Set DMX channel value"""
     try:
-        data = request.get_json(silent=True)
-        if not isinstance(data, dict):
-            return jsonify({"success": False, "error": "Body must be a JSON object"}), 400
-        fixture_id = data.get("fixture_id")
-        channel_offset = data.get("channel", 0)  # 0-based offset within fixture
-        if isinstance(channel_offset, str) and channel_offset.strip().lstrip("-").isdigit():
-            channel_offset = int(channel_offset)
-        value = data.get("value", 0)
+        parsed, err = channel_request(request.get_json(silent=True))
+        if err:
+            return jsonify({"success": False, "error": err}), 400
+        fixture_id, channel_offset, value = parsed   # channel: 0-based offset within fixture
 
-        if fixture_id is None or value is None:
-            return jsonify({"success": False, "error": "Missing fixture_id or value"}), 400
-
-        # Get fixture info from workspace
-        tree = ET.parse(WORKSPACE_PATH)
-        root = tree.getroot()
+        # Get fixture info from workspace (read only: the shared, cached tree)
+        root = _workspace_root()
         ns = {'qlc': 'http://www.qlcplus.org/Workspace'}
 
         fixture = root.find(f".//qlc:Fixture[qlc:ID='{fixture_id}']", ns)
@@ -7465,7 +7505,7 @@ def create_workspace():
         src = WORKSPACE_DIR / safe_copy_from
         if not src.exists():
             return jsonify({"success": False, "error": f"Source workspace '{safe_copy_from}' not found"}), 404
-        shutil.copy2(src, dest)
+        _atomic_copy(src, dest)
         _copy_workspace_groups(src.stem, dest.stem)
         if data.get("fixtures_only"):
             try:
@@ -7475,7 +7515,7 @@ def create_workspace():
                 _workspace_groups_path(dest.stem).unlink(missing_ok=True)
                 return jsonify({"success": False, "error": f"could not strip scenes: {exc}"}), 500
     else:
-        _workspace_groups_path(dest.stem).write_text('{"groups": {}}')
+        _atomic_write_text(_workspace_groups_path(dest.stem), '{"groups": {}}')
         _QXW_SKELETON = (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
             '<!DOCTYPE Workspace>\n'
@@ -7488,7 +7528,7 @@ def create_workspace():
             ' </VirtualConsole>\n'
             '</Workspace>\n'
         )
-        dest.write_text(_QXW_SKELETON)
+        _atomic_write_text(dest, _QXW_SKELETON)
 
     return jsonify({
         "success": True,
@@ -7907,10 +7947,13 @@ def upload_stage_background():
     if kind is None:
         return jsonify({"success": False, "error": "Use a PNG, JPEG or WebP image"}), 415
     STAGE_LAYOUT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    # The new picture first, whole, then the old one: a power cut in between
+    # leaves a picture either way.
     old = _stage_background_file()
-    if old:
+    new = STAGE_LAYOUT_FILE.parent / f"stage_background.{kind}"
+    atomic_file.write_bytes(new, data)
+    if old and old != new:
         old.unlink(missing_ok=True)
-    (STAGE_LAYOUT_FILE.parent / f"stage_background.{kind}").write_bytes(data)
     _show_changed(show_snapshot.STAGE_BACKGROUND)
     return jsonify({"success": True, "background": _stage_background_version()})
 
@@ -9734,9 +9777,7 @@ def _append_bounded_jsonl(path: Path, entry: dict, max_entries: int) -> None:
     lines = path.read_text().splitlines() if path.exists() else []
     lines.append(json.dumps(entry, separators=(",", ":")))
     lines = lines[-max_entries:]
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text("\n".join(lines) + "\n")
-    tmp.replace(path)
+    atomic_file.write_bytes(path, ("\n".join(lines) + "\n").encode())
 
 
 def _read_rf_history(path: Path, limit: int = None) -> list[dict]:
