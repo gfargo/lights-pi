@@ -5761,6 +5761,53 @@ def healthz():
     return jsonify(payload), 200 if all_ok else 503
 
 
+SSE_HEARTBEAT_S = 15.0
+# How often a quiet stream looks whether the server is stopping.
+SSE_STOP_POLL_S = 1.0
+# Whether the server is shutting down; gunicorn.conf.py's post_worker_init
+# points it at the worker (alive goes false on SIGTERM).
+_stream_stop_check = [lambda: False]
+
+
+def set_stream_stop_check(check) -> None:
+    """Tell open event streams how to see that the server is stopping:
+    *check()* is true from then on."""
+    _stream_stop_check[0] = check
+
+
+def _sse_stream(q, allowed, heartbeat, *, stopping=None, heartbeat_s=SSE_HEARTBEAT_S,
+                poll_s=SSE_STOP_POLL_S, clock=time.monotonic):
+    """SSE frames from subscriber queue *q* until the server stops.
+
+    A heartbeat (service_status, from *heartbeat()*) goes out after
+    *heartbeat_s* without an event: it keeps proxies from closing the
+    connection, and it is the write that finds a client that has gone, so the
+    caller's finally unsubscribes. The queue is read in *poll_s* slices, so
+    on shutdown the stream ends within one: gunicorn waits for open requests
+    before the worker exits, and a stream that never ended held every restart
+    up for the whole graceful timeout."""
+    stopping = stopping or (lambda: _stream_stop_check[0]())
+    quiet_since = clock()
+    while not stopping():
+        try:
+            envelope = q.get(timeout=poll_s)
+        except queue.Empty:
+            if clock() - quiet_since >= heartbeat_s:
+                quiet_since = clock()
+                yield format_sse("service_status", heartbeat())
+            continue
+        quiet_since = clock()
+        if allowed is None or envelope["type"] in allowed:
+            yield format_sse(envelope["type"], envelope["data"])
+
+
+def _sse_heartbeat() -> dict:
+    return {
+        "uptime_s": round(time.time() - START_TIME),
+        "qlc_connected": _qlc_ws is not None and not getattr(_qlc_ws, "closed", False),
+    }
+
+
 @app.route("/api/events", methods=["GET"])
 def sse_events():
     """Server-Sent Events stream for real-time rig state changes.
@@ -5793,21 +5840,7 @@ def sse_events():
             yield ": connected\n\n"
             if allowed is not None and "audio_state" in allowed:
                 yield format_sse("audio_state", _audio_engine.get_state())
-            while True:
-                try:
-                    envelope = q.get(timeout=15)
-                    evt_type = envelope["type"]
-                    if allowed is None or evt_type in allowed:
-                        yield format_sse(evt_type, envelope["data"])
-                except queue.Empty:
-                    # Heartbeat keeps the connection alive through idle periods
-                    # and through proxies that close idle TCP connections.
-                    uptime = round(time.time() - START_TIME)
-                    qlc_connected = _qlc_ws is not None and not getattr(_qlc_ws, "closed", False)
-                    yield format_sse("service_status", {
-                        "uptime_s": uptime,
-                        "qlc_connected": qlc_connected,
-                    })
+            yield from _sse_stream(q, allowed, _sse_heartbeat)
         except GeneratorExit:
             pass
         finally:
