@@ -13122,9 +13122,11 @@ def delete_cue_list_waveform(cl_id_or_name):
 # waveform the browser would make (waveform.py), and stores both.
 #
 # The decode runs inside the request, not as a background job: ffmpeg's
-# output is read through eventlet's green pipe and the bucketing yields to
-# the hub between 16 KB chunks (p99 25 ms each on a Pi 3), so other requests keep being served while it
-# runs. One decode at a time; a second attach gets 409 until the first ends.
+# output is read through eventlet's green pipe on the hub, and each 16 KB
+# chunk is bucketed (and a WAV read) in eventlet's thread pool through
+# _run_blocking, so that CPU work never holds the hub (it used to run there,
+# p99 25 ms a chunk on a Pi 3). The bucketing touches no green primitive.
+# One decode at a time; a second attach gets 409 until the first ends.
 CUE_AUDIO_BASE64_MAX_BYTES = int(float(os.environ.get("CUE_AUDIO_BASE64_MAX_MB", "10")) * 1024 * 1024)
 CUE_AUDIO_DECODE_TIMEOUT_S = float(os.environ.get("CUE_AUDIO_DECODE_TIMEOUT_S", "600"))
 CUE_AUDIO_FETCH_TIMEOUT_S = 120
@@ -13273,9 +13275,9 @@ def _decode_waveform(path: Path, ext: str) -> dict:
     ffmpeg = _ffmpeg_path()
     if ffmpeg:
         return waveform.decode_ffmpeg(path, ffmpeg, pause=_cooperative_pause,
-                                      timeout_s=CUE_AUDIO_DECODE_TIMEOUT_S)
+                                      timeout_s=CUE_AUDIO_DECODE_TIMEOUT_S, offload=_run_blocking)
     if ext == "wav":
-        return waveform.decode_wav(path, pause=_cooperative_pause)
+        return waveform.decode_wav(path, pause=_cooperative_pause, offload=_run_blocking)
     raise _AttachError(
         f"The Pi can't decode {ext.upper()} without ffmpeg. Install it (./lightsctl.sh control-install, "
         "or sudo apt install --no-install-recommends ffmpeg on the Pi) or attach a WAV.", 501)
@@ -13313,7 +13315,7 @@ def attach_cue_list_audio(cl_id_or_name):
         except waveform.DecodeError as e:
             raise _AttachError(str(e), 422) from None
         name = str(body.get("name") or "").strip() or _attach_default_name(kind, value) or f"song.{ext}"
-        clean, err = _validate_waveform({"audio_file": name, **wave_data})
+        clean, err = _run_blocking(_validate_waveform, {"audio_file": name, **wave_data})
         if err:
             raise _AttachError(err, 422)
         # The decode can take a while: re-read the store so edits made
