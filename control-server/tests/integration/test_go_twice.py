@@ -113,3 +113,42 @@ class TestListGoTwice:
         entry = app_module._active_cue_lists[cl["id"]]
         _ok(client.post(f"/api/cue_lists/{cl['id']}/go", json={"if_stopped": False}))
         assert app_module._active_cue_lists[cl["id"]] is not entry
+
+
+class TestResumeFromAStalePage:
+    def test_resume_on_a_page_that_is_behind_does_not_jump_back(self, rig):  # noqa: F811
+        """A second screen still shows cue 1 paused; the booth has moved to cue 2."""
+        client, app_module, _ = rig
+        stack, a, b, _c = _show(client, app_module)
+        sid = stack["id"]
+        first = _ok(client.post(f"/api/cue_stacks/{sid}/go"))["state"]["current"]
+        _ok(client.post(f"/api/cue_stacks/{sid}/go"))                       # the booth: cue 2
+        running = app_module._active_cue_lists[b["id"]]
+        for body in ({"cue": first["id"], "resume": True, "from": first["id"]},     # RESUME
+                     {"cue": first["id"], "from": first["id"]}):                    # Restore
+            r = client.post(f"/api/cue_stacks/{sid}/go", json=body)
+            assert r.status_code == 409 and r.get_json()["state"]["current"]["number"] == 2
+        assert app_module._active_cue_lists[b["id"]] is running
+        assert a["id"] not in app_module._active_cue_lists
+
+    def test_resume_of_a_timeline_stopped_while_paused_does_not_restart_it(self, rig):  # noqa: F811
+        client, app_module, _ = rig
+        stack, a, *_ = _show(client, app_module)
+        sid = stack["id"]
+        cue = _ok(client.post(f"/api/cue_stacks/{sid}/go"))["state"]["current"]
+        _ok(client.post("/api/blackout", json={}))
+        _ok(client.post(f"/api/cue_lists/{a['id']}/stop"))                  # stopped from the editor, say
+        r = client.post(f"/api/cue_stacks/{sid}/go", json={"cue": cue["id"], "resume": True, "from": cue["id"]})
+        assert r.status_code == 409 and "stopped" in r.get_json()["error"]
+        assert a["id"] not in app_module._active_cue_lists
+
+    def test_restore_on_the_current_cue_still_carries_on(self, rig):  # noqa: F811
+        client, app_module, _ = rig
+        stack, a, *_ = _show(client, app_module)
+        sid = stack["id"]
+        cue = _ok(client.post(f"/api/cue_stacks/{sid}/go"))["state"]["current"]
+        entry = app_module._active_cue_lists[a["id"]]
+        _ok(client.post("/api/blackout", json={}))
+        state = _ok(client.post(f"/api/cue_stacks/{sid}/go", json={"cue": cue["id"], "from": cue["id"]}))["state"]
+        assert app_module._active_cue_lists[a["id"]] is entry and entry["clock"]["paused"] is False
+        assert state["blackout"] is False
