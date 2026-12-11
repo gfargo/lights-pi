@@ -45,6 +45,7 @@ rsync -avz --delete -e "$RSYNC_RSH" \
   --exclude='*.pyc' \
   --exclude='.git' \
   --exclude='.env' \
+  --exclude='.env.*' \
   --exclude='.pytest_cache' \
   --exclude='.ruff_cache' \
   --exclude='static/logo.*' \
@@ -146,6 +147,7 @@ if "${SSH_CMD[@]}" "${PI_USER}@${PI_HOST}" "systemctl cat lighting-mcp.service >
     --exclude='__pycache__' \
     --exclude='*.pyc' \
     --exclude='.env' \
+    --exclude='.env.*' \
     mcp-server/ "${PI_USER}@${PI_HOST}:${PI_HOME}/mcp-server/"
   "${SSH_CMD[@]}" "${PI_USER}@${PI_HOST}" "
     set -e

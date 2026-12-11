@@ -4291,15 +4291,15 @@
             label.textContent = allOk ? `All systems operational (${modeTag})` : `${okCount}/${keys.length} services up (${modeTag})`;
             pills.innerHTML = keys.map(k => {
                 const s = services[k];
-                return `<span class="health-pill"><span class="dot ${s.ok?'ok':'err'}"></span>${s.name}</span>`;
+                return `<span class="health-pill"><span class="dot ${s.ok?'ok':'err'}"></span>${escHtml(s.name)}</span>`;
             }).join('');
             detailList.innerHTML = keys.map(k => {
                 const s = services[k];
                 let badges = '';
                 if (s.model) badges += `<span class="health-row-badge">${escHtml(s.model)}</span>`;
                 if (s.latency_ms != null) badges += `<span class="health-row-badge">${s.latency_ms}ms</span>`;
-                if (s.url) badges += `<span class="health-row-badge">${s.url}</span>`;
-                return `<div class="health-row"><span class="dot ${s.ok?'ok':'err'}"></span><span class="health-row-name">${s.name}</span><span class="health-row-detail">${s.detail}</span>${badges}</div>`;
+                if (s.url) badges += `<span class="health-row-badge">${escHtml(s.url)}</span>`;
+                return `<div class="health-row"><span class="dot ${s.ok?'ok':'err'}"></span><span class="health-row-name">${escHtml(s.name)}</span><span class="health-row-detail">${escHtml(s.detail)}</span>${badges}</div>`;
             }).join('');
         }
 
@@ -5049,9 +5049,15 @@
         /* ══════════════════════════════════════
            Send command
            ══════════════════════════════════════ */
+        let commandBusy = false;
         async function sendCommand() {
             const command = commandInput.value.trim();
-            if (!command) return;
+            // One at a time: Enter twice (or Enter then a chip) would have the
+            // AI interpret and run the command twice.
+            if (!command || commandBusy) return;
+            commandBusy = true;
+            // Cleared now, not after the reply, so what's typed meanwhile stays.
+            commandInput.value = '';
 
             loading.classList.add('active');
             sendBtn.disabled = true;
@@ -5070,10 +5076,11 @@
                 });
                 const data = await r.json();
                 resolvePendingHistory(pendingId, label, data);
-                commandInput.value = '';
             } catch (error) {
                 resolvePendingHistory(pendingId, label, { success: false, error: error.message });
+                if (!commandInput.value) commandInput.value = command;   // never sent: give it back
             } finally {
+                commandBusy = false;
                 loading.classList.remove('active');
                 sendBtn.disabled = false;
                 commandInput.focus();
@@ -16457,6 +16464,9 @@
         }
 
         async function loadConversation(convId) {
+            // The reply in flight belongs to the open conversation: switching
+            // now would put it, and its history, under the wrong one.
+            if (chatBusy) return;
             try {
                 const r = await fetch(`/api/conversations/${convId}`);
                 if (!r.ok) return;
@@ -16475,6 +16485,7 @@
         }
 
         function startNewChat() {
+            if (chatBusy) return;   // as loadConversation
             chatHistory = [];
             currentConversationId = null;
             _persistConvId();
@@ -16485,12 +16496,21 @@
             document.getElementById('chatInput').focus();
         }
 
-        async function searchConversations(query) {
+        // One search a pause in typing, not one a keystroke, and only the
+        // latest answer is shown: an earlier one can arrive after it.
+        let convSearchTimer = null, convSearchSeq = 0;
+        function searchConversations(query) {
+            clearTimeout(convSearchTimer);
+            const seq = ++convSearchSeq;
             if (!query.trim()) { loadConversations(); return; }
+            convSearchTimer = setTimeout(() => runConversationSearch(query, seq), 250);
+        }
+        async function runConversationSearch(query, seq) {
             try {
                 const r = await fetch(`/api/conversations/search?q=${encodeURIComponent(query)}`);
-                if (!r.ok) return;
+                if (!r.ok || seq !== convSearchSeq) return;
                 const results = await r.json();
+                if (seq !== convSearchSeq) return;
                 const list = document.getElementById('convList');
                 if (!results.length) {
                     list.innerHTML = '<div class="conv-empty">No results</div>';
@@ -16649,6 +16669,13 @@
                     err.textContent = data.error || 'Chat failed (unknown reason)';
                     document.getElementById('chatMessages').appendChild(err);
                     chatHistory.pop();
+                    // The server has started the conversation (it keeps the
+                    // message): a retry belongs in it, not in a second one.
+                    if (data.conversation_id && !currentConversationId) {
+                        currentConversationId = data.conversation_id;
+                        _persistConvId();
+                        loadConversations();
+                    }
                     return;
                 }
 

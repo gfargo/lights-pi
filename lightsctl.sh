@@ -6,24 +6,38 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${SCRIPT_DIR}/.env"
 
 function load_env_file() {
+  # Reads KEY=value lines without running them: a value is text, never shell
+  # code. A "#" starts a comment only at the start of a line or after a
+  # space outside quotes, so a password or Wi-Fi key may contain one; one
+  # layer of surrounding quotes is removed; a leading ~/ is the home folder.
+  # Variables already set in the environment win.
   local line key value
   while IFS= read -r line || [[ -n $line ]]; do
-    line="${line%%#*}"
     line="${line#"${line%%[![:space:]]*}"}"
-    line="${line%"${line##*[![:space:]]}"}"
-    [[ -z $line || $line != *"="* ]] && continue
+    [[ -z $line || $line == \#* || $line != *"="* ]] && continue
+    [[ $line == "export "* ]] && line="${line#export }"
     key="${line%%=*}"
     key="${key#"${key%%[![:space:]]*}"}"
     key="${key%"${key##*[![:space:]]}"}"
-    [[ -z $key ]] && continue
+    [[ $key =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
     value="${line#*=}"
     value="${value#"${value%%[![:space:]]*}"}"
-    value="${value%"${value##*[![:space:]]}"}"
-    line="${key}=${value}"
+    if [[ $value == \"* ]]; then
+      value="${value#\"}"
+      value="${value%%\"*}"
+    elif [[ $value == \'* ]]; then
+      value="${value#\'}"
+      value="${value%%\'*}"
+    else
+      value="${value%%[[:space:]]#*}"
+      value="${value%"${value##*[![:space:]]}"}"
+      [[ $value == "~/"* ]] && value="${HOME}/${value#\~/}"
+    fi
     if [[ -v $key ]]; then
       continue
     fi
-    eval "export $line"
+    printf -v "$key" '%s' "$value"
+    export "${key?}"
   done < "$ENV_FILE"
 }
 

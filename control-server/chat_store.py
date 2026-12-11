@@ -263,6 +263,14 @@ def message_count(db_path, conv_id: str) -> int:
 # Search
 # ---------------------------------------------------------------------------
 
+def fts_query(query: str) -> str:
+    """*query* as an FTS5 MATCH expression: each word a quoted string, all
+    required. Raw text is FTS5 syntax, where "key-light" is a column filter,
+    "don't" an unclosed string and AND/OR/NEAR operators: an error, not a
+    search."""
+    return " ".join('"' + term.replace('"', '""') + '"' for term in query.split())
+
+
 def search_conversations(db_path, query: str) -> list:
     """FTS5 search over message content; falls back to LIKE if FTS5 is absent.
 
@@ -287,7 +295,7 @@ def search_conversations(db_path, query: str) -> list:
                 ORDER BY rank
                 LIMIT 40
                 """,
-                (query,),
+                (fts_query(query),),
             ).fetchall()
         else:
             rows = conn.execute(
