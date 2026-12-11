@@ -1080,6 +1080,7 @@ def _make_host() -> Host:
     if wanted == "desktop":
         # Stopping has to wait in a signal handler, so with the real sleep.
         return DesktopHost(workspace=WORKSPACE_PATH, run_dir=WORKSPACE_DIR / "qlc", preview=OUTPUT_PREVIEW,
+                           fixture_dir=fixture_definitions.USER_FIXTURE_DIR,
                            on_event=lambda kind: _qlc_process_event(kind),
                            stop_sleep=lambda seconds: _native_time_module().sleep(seconds))
     # Late-bound, so swapping IS_LOCAL or execute_command (tests) reaches it.
@@ -1089,9 +1090,20 @@ def _make_host() -> Host:
 
 def _qlc_process_event(kind: str) -> None:
     """Something happened to the QLC+ a host runs itself (qlc_process.py)."""
+    if kind == "port_moved":
+        _follow_qlc_port(HOST.qlc_port)
     info = HOST.qlc_process() or {}
     log.warning("qlc_process", what=kind, **info)
     _emit("qlc_process", {"event": kind, **info})
+
+
+def _follow_qlc_port(port: int) -> None:
+    """The host moved QLC+ to *port* (its first one was taken): connect there
+    from now on. The next WebSocket reconnect reads the new URL."""
+    global QLC_PORT, QLC_WS_URL
+    QLC_PORT = port
+    QLC_WS_URL = f"ws://{QLC_HOST}:{QLC_PORT}/qlcplusWS"
+    log.warning("qlc_port_moved", port=port)
 
 
 HOST = _make_host()

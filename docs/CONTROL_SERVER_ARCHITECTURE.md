@@ -131,12 +131,26 @@ say otherwise, and prints `READY port=<n>` once it is up. It refuses any other
 address unless `LIGHTS_PASSWORD` is set. SIGTERM, SIGINT and SIGHUP stop it
 and QLC+.
 
-`desktop_host.py` starts QLC+ with `--nogui --web --web-auth` on a free port
-(never 9999), with a password file written afresh each start (mode 0600), and
-sends that login on the WebSocket and `/loadProject`. It also passes
+`desktop_host.py` starts QLC+ with `--nogui --nowm --web --web-auth` on a
+free port (never 9999), with a password file written afresh each start (mode
+0600), and sends that login on the WebSocket and `/loadProject`. It also passes
 `--web-bind 127.0.0.1`, which stock QLC+ ignores: it listens on every
 interface, so the password is what keeps others out. The module docstring
 lists the settings (`QLC_BIN`, `QLC_PORT`, log and run directories).
+
+QLC+ runs with `HOME` set to `home/` in its run directory, so it never reads
+or changes the user's own QLC+ folders. Before each start the server's custom
+fixture definitions (`fixture_definitions.USER_FIXTURE_DIR`) are copied to
+where QLC+ looks under that home (`.qlcplus/fixtures` on Linux,
+`Library/Application Support/QLC+/Fixtures` on macOS). On macOS its settings
+still live in the shared `org.qlcplus` preferences domain, which `HOME`
+doesn't move.
+
+QLC+ carries on with no web server when its port is taken, and on macOS a
+QLC+ on `*:<port>` and ours on `127.0.0.1:<port>` can both bind. So before a
+start the host checks that nothing answers on the port, and once QLC+ is up,
+that the listening process is its child (psutil, else `lsof`). Either way it
+moves to a free port and the server follows (`port_moved`).
 
 `qlc_process.py` supervises the child:
 
@@ -145,7 +159,7 @@ lists the settings (`QLC_BIN`, `QLC_PORT`, log and run directories).
 | QLC+ exits | Started again after 1, 2, 5, then 10 s. The last look is restored and the UI says so. |
 | Five restarts in five minutes | No more tries; the UI says QLC+ keeps stopping. |
 | QLC+ stops answering | The same watchdog as on the Pi, which kills and restarts it. |
-| `restart_qlc()` (workspace switch, snapshot restore) | The workspace is loaded through `/loadProject`; a restart only if that fails. |
+| `restart_qlc()` (workspace switch, snapshot restore) | The workspace is loaded through `/loadProject`, one load at a time. A restart instead if the load fails, if QLC+ stops listening after it, or if the custom fixtures changed (QLC+ reads them only on start). |
 | The server stops | SIGTERM, then SIGKILL after 3 s. |
 | A QLC+ left by a crashed server | Stopped on the next start (pid file, and its command line must be ours). |
 

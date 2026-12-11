@@ -9,7 +9,8 @@ from pathlib import Path
 
 import desktop_host
 import pytest
-from desktop_host import DesktopHost, find_qlc_binary, password_file_line, tail_lines
+from desktop_host import (DesktopHost, find_qlc_binary, listens_on, password_file_line, sync_fixtures,
+                          tail_lines)
 from host import CAPABILITIES, choose_host
 
 from tests import fake_qlc
@@ -42,19 +43,21 @@ class Fake:
         self.binary = fake_qlc.install(folder / "bin")
         self.workspace = folder / "workspace.qxw"
         self.workspace.write_bytes(WORKSPACE)
+        self.fixtures = folder / "fixtures"
         self.events = []
         self.hosts = []
         self.preview = False
 
-    def host(self, **env):
+    def host(self, *, listens=listens_on, post=None, **env):
         host = DesktopHost(workspace=self.workspace, run_dir=self.folder / "qlc",
                            env={"QLC_BIN": str(self.binary), **env}, platform="linux", preview=self.preview,
-                           on_event=self.events.append)
+                           on_event=self.events.append, fixture_dir=self.fixtures, listens=listens,
+                           **({"post": post} if post else {}))
         self.hosts.append(host)
         return host
 
-    def started(self, **env):
-        host = self.host(**env)
+    def started(self, *, listens=listens_on, post=None, **env):
+        host = self.host(listens=listens, post=post, **env)
         host.start(spawn)
         self.wait_until_listening(host)
         return host
@@ -97,7 +100,7 @@ def test_it_can_restart_and_read_logs_only(fake):
 def test_qlc_is_started_locked_down(fake):
     host = fake.started()
     passwd = fake.folder / "qlc" / "passwd"
-    assert fake.argv() == ["--nogui", "--web", "--web-bind", "127.0.0.1", "--web-port", str(host.qlc_port),
+    assert fake.argv() == ["--nogui", "--nowm", "--web", "--web-bind", "127.0.0.1", "--web-port", str(host.qlc_port),
                            "--web-auth", "--web-auth-file", str(passwd), "--open", str(fake.workspace)]
     assert stat.S_IMODE(passwd.stat().st_mode) == 0o600
     user, password = host.qlc_auth
@@ -290,3 +293,140 @@ def test_boot_age_counts_from_server_start(tmp_path):
     host = DesktopHost(workspace=tmp_path / "w.qxw", run_dir=tmp_path, env={}, clock=lambda: now[0])
     now[0] = 130.0
     assert host.boot_age_s() == 30.0 and host.uptime_s() is None
+
+
+# ── QLC+'s own home, and the custom fixtures ──
+
+def write_fixture(folder, name, body=b"<FixtureDefinition/>"):
+    path = folder / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(body)
+    return path
+
+
+def test_qlc_gets_its_own_home_with_the_custom_fixtures(fake):
+    write_fixture(fake.fixtures, "Chauvet/SlimPAR.qxf")
+    host = fake.started()
+    home = fake.folder / "qlc" / "home"
+    assert (fake.binary.parent / "home.txt").read_text() == str(home) == str(host.qlc_home)
+    assert (home / ".qlcplus" / "fixtures" / "Chauvet" / "SlimPAR.qxf").read_bytes() == b"<FixtureDefinition/>"
+
+
+def test_qlc_home_on_a_mac(tmp_path):
+    host = DesktopHost(workspace=tmp_path / "w.qxw", run_dir=tmp_path, env={}, platform="darwin",
+                       fixture_dir=tmp_path / "fixtures")
+    assert host.qlc_fixture_dir == tmp_path / "home" / "Library" / "Application Support" / "QLC+" / "Fixtures"
+
+
+def test_sync_fixtures(tmp_path):
+    source, target = tmp_path / "source", tmp_path / "target"
+    write_fixture(source, "a.qxf", b"one")
+    write_fixture(source, "brand/b.qxf", b"two")
+    write_fixture(source, "notes.txt", b"not a fixture")
+    write_fixture(target, "gone.qxf", b"old")
+    assert sync_fixtures(source, target) is True
+    assert sorted(p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file()) == \
+        ["a.qxf", "brand/b.qxf"]
+    assert sync_fixtures(source, target) is False            # nothing to do
+    write_fixture(source, "a.qxf", b"changed")
+    assert sync_fixtures(source, target) is True and (target / "a.qxf").read_bytes() == b"changed"
+    assert sync_fixtures(tmp_path / "missing", target) is True and not list(target.rglob("*.qxf"))
+
+
+def test_restart_with_new_fixtures_starts_qlc_again(fake):
+    host = fake.started()
+    pid = host.supervisor.pid
+    write_fixture(fake.fixtures, "new.qxf")
+    result = host.restart_qlc()
+    assert result["success"] is True and "reloaded" not in result
+    assert host.supervisor.pid != pid
+    assert (host.qlc_fixture_dir / "new.qxf").exists()
+    fake.wait_until_listening(host)
+    assert host.restart_qlc()["reloaded"] is True              # unchanged: a load again
+
+
+# ── The web port ──
+
+def test_a_taken_port_is_moved_before_start(fake):
+    import socket
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        taken = other.getsockname()[1]
+        host = fake.started(QLC_PORT=str(taken))
+        assert host.qlc_port != taken
+        assert fake.argv()[fake.argv().index("--web-port") + 1] == str(host.qlc_port)
+        assert "port_moved" in fake.events
+
+
+def test_another_process_on_the_port_after_start_moves_it(fake):
+    answers = iter([False])     # not ours the first time, ours after that
+    fake.mark("taken")
+    host = fake.started(listens=lambda pid, port: next(answers, True))
+    first_port, first_pid = host.qlc_port, host.supervisor.pid
+    wait_for(lambda: host.qlc_port != first_port and host.supervisor.pid not in (None, first_pid))
+    fake.wait_until_listening(host)
+    assert fake.events.count("port_moved") == 1
+    assert fake.argv()[fake.argv().index("--web-port") + 1] == str(host.qlc_port)
+
+
+def test_listens_on_names_the_listening_process(fake):
+    host = fake.started()
+    if listens_on(host.supervisor.pid, host.qlc_port) is None:
+        pytest.skip("neither psutil nor lsof here")
+    assert listens_on(host.supervisor.pid, host.qlc_port) is True
+    assert listens_on(os.getpid(), host.qlc_port) is False
+
+
+def test_listens_on_without_lsof(monkeypatch):
+    import builtins
+    real_import = builtins.__import__
+
+    def no_psutil(name, *args, **kwargs):
+        if name == "psutil":
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_psutil)
+
+    def missing(*args, **kwargs):
+        raise FileNotFoundError("lsof")
+
+    assert listens_on(1, 2, run=missing) is None
+
+
+# ── Loads, one at a time ──
+
+def test_qlc_that_stops_listening_after_a_load_is_started_again(fake):
+    fake.mark("drop")
+    host = fake.started()
+    pid = host.supervisor.pid
+    result = host.restart_qlc()
+    assert result["success"] is True and "reloaded" not in result
+    assert host.supervisor.pid != pid
+    (fake.binary.parent / "drop").unlink()
+    fake.wait_until_listening(host)
+
+
+def test_loads_run_one_at_a_time(fake):
+    import requests
+    busy, overlaps = [0], []
+
+    def slow_post(*args, **kwargs):
+        busy[0] += 1
+        overlaps.append(busy[0])
+        time.sleep(0.2)
+        try:
+            return requests.post(*args, **kwargs)
+        finally:
+            busy[0] -= 1
+
+    host = fake.started(post=slow_post)
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(host.restart_qlc())) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert max(overlaps) == 1 and len(overlaps) == 3
+    assert all(result.get("reloaded") for result in results)

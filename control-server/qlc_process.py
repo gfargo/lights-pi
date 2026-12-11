@@ -20,7 +20,7 @@ import signal
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 BACKOFF_S = (1.0, 2.0, 5.0, 10.0)   # delay before the 1st, 2nd, … restart
@@ -69,17 +69,18 @@ def rotate_log(path: Path, limit: int = LOG_ROTATE_BYTES) -> None:
 class QlcSupervisor:
     """Owns one QLC+ child.
 
-    *argv* builds the command line afresh for every start. *identity* lists
-    strings that all appear in the command line of a QLC+ we started (the
-    binary and something only this install passes), so stale cleanup never
-    stops someone else's.
+    *argv* builds the command line afresh for every start, and *env*, when
+    given, its environment. *identity* lists strings that all appear in the
+    command line of a QLC+ we started (the binary and something only this
+    install passes), so stale cleanup never stops someone else's.
     """
 
     def __init__(self, argv: Callable[[], list], *, pid_file: Path, log_file: Path,
                  identity: Sequence[str], on_event: Callable[[str], None] = lambda kind: None,
-                 popen=subprocess.Popen, clock=time.monotonic, sleep=time.sleep,
+                 env: Callable[[], Mapping] | None = None, popen=subprocess.Popen, clock=time.monotonic, sleep=time.sleep,
                  stop_sleep=None, kill=os.kill, command_of=process_command):
         self._argv = argv
+        self._env = env
         self._pid_file = Path(pid_file)
         self.log_file = Path(log_file)
         self._identity = tuple(identity)
@@ -179,10 +180,11 @@ class QlcSupervisor:
     def _spawn(self) -> bool:
         try:
             argv = self._argv()
+            extra = {"env": dict(self._env())} if self._env is not None else {}
             self.log_file.parent.mkdir(parents=True, exist_ok=True)
             rotate_log(self.log_file)
             with open(self.log_file, "ab") as out:
-                proc = self._popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+                proc = self._popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, **extra)
         except (OSError, ValueError) as e:
             self._proc = None
             self.state = FAILED
