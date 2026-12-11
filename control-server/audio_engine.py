@@ -181,6 +181,7 @@ class AudioEngine:
         # The mic was on before a restart but its device wasn't there.
         self._device_missing: bool = False
         self._on_capture_lost = None
+        self._run = 0               # counts start() calls; see start()
         self._watch_thread = None   # waits for that device (watch_for_device)
         self._watch_pause = None    # its wait; set() ends it (shutdown)
         # Beat clock (beat_clock.py): a snapshot tuple replaced whole, and
@@ -243,6 +244,10 @@ class AudioEngine:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2)
         with self._lock:
+            # A new run. A thread from the run before that outlived the join
+            # above (a slow device close) sees the number change: it stops
+            # reading and leaves this run's state alone when it ends.
+            self._run += 1
             self._running = True
             self._error = None
             self._device_missing = False
@@ -255,6 +260,7 @@ class AudioEngine:
             self._beat_confidence = 0.0
             self._thread = self._threading.Thread(
                 target=self._capture_loop,
+                args=(self._run,),
                 daemon=True,
                 name="audio-engine",
             )
@@ -488,7 +494,7 @@ class AudioEngine:
             except Exception as exc:
                 print(f"[audio-engine] subscriber error: {exc}")
 
-    def _capture_ended(self, error: str | None, streamed: bool) -> None:
+    def _capture_ended(self, error: str | None, streamed: bool, run: int | None = None) -> None:
         """Capture stopped. The readings go back to silence either way, so an
         effect still drawing from the *_snapshot() methods fades to its quiet
         look instead of holding the last loud frame. A stream that failed
@@ -498,6 +504,8 @@ class AudioEngine:
         stream that never opened is left off, so a bad setting isn't retried
         for ever."""
         with self._lock:
+            if run is not None and run != self._run:
+                return      # an earlier run's thread: a newer one owns the state
             lost = error is not None and streamed and self._running
             self._running = False
             self._level = 0.0
@@ -518,8 +526,11 @@ class AudioEngine:
             except Exception as exc:
                 print(f"[audio-engine] capture-lost callback failed: {exc}")
 
-    def _capture_loop(self) -> None:
-        """Background capture thread: read audio → detect BPM + onset → notify."""
+    def _capture_loop(self, run: int | None = None) -> None:
+        """Background capture thread: read audio → detect BPM + onset → notify.
+        *run* is the start() this thread belongs to (None: the current one)."""
+        if run is None:
+            run = self._run
         error = None
         streamed = False   # audio was arriving before any failure
         try:
@@ -588,7 +599,7 @@ class AudioEngine:
                 raise
 
             with stream:   # starts it; closes it when capture ends
-                while self._running:
+                while self._running and self._run == run:
                     data, _ = stream.read(hop)
                     streamed = True
                     read_at = time.time()
@@ -685,7 +696,7 @@ class AudioEngine:
             print(f"[audio-engine] capture error: {exc}")
             error = str(exc)
         finally:
-            self._capture_ended(error, streamed)
+            self._capture_ended(error, streamed, run)
 
 
 # Module-level singleton — imported and used by app.py

@@ -9300,6 +9300,19 @@
         }
 
         // Returns true while any cue list is playing.
+        // Which timelines run or sit paused, as last polled. When that changes
+        // without a click here (one ended, or MIDI, OSC, an agent or another
+        // device started or stopped it), the list's rows are redrawn: their
+        // Go / Pause / Stop buttons are only right for the state they were
+        // drawn in.
+        let cueActiveKey = null;
+        function cueActiveChanged(active) {
+            const key = active.map(a => `${a.id}:${a.paused ? 'p' : 'r'}`).sort().join(',');
+            const changed = cueActiveKey !== null && key !== cueActiveKey;
+            cueActiveKey = key;
+            return changed;
+        }
+
         async function refreshActiveCueLists() {
             const round = cuePollRound;
             try {
@@ -9307,6 +9320,7 @@
                 const r = await fetch('/api/cue_lists/active');
                 const data = await r.json();
                 if (round === cuePollRound) tlApplyActive(data.active || [], performance.now() - sent);
+                if (cueActiveChanged(data.active || []) && currentTab === 'cuelists') loadCueLists();
                 const banner = document.getElementById('cuelistsActive');
                 if (!data.active || !data.active.length) {
                     banner.style.display = 'none';
@@ -13720,6 +13734,7 @@
 
         // The analysis in a worker so a long section doesn't freeze the page
         // (or the song playing "With music"); on the page if workers fail.
+        let tlSectionJob = 0;
         function tlSectionAnalyse(samples, sampleRate, opts) {
             const here = () => SectionInfo.analyseSection([samples], sampleRate, opts);
             return new Promise((resolve, reject) => {
@@ -13729,21 +13744,28 @@
                         const o = location.origin;
                         const src = `importScripts('${o}/static/js/audio_cues.js', '${o}/static/js/section_info.js');
                             onmessage = (e) => {
-                                try { postMessage({ ok: SectionInfo.analyseSection([e.data.samples], e.data.sampleRate, e.data.opts) }); }
-                                catch (err) { postMessage({ error: String((err && err.message) || err) }); }
+                                try { postMessage({ id: e.data.id, ok: SectionInfo.analyseSection([e.data.samples], e.data.sampleRate, e.data.opts) }); }
+                                catch (err) { postMessage({ id: e.data.id, error: String((err && err.message) || err) }); }
                             };`;
                         w = tlSectionWorker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
                     } catch (e) { w = null; }
                 }
                 if (!w) { try { resolve(here()); } catch (e) { reject(e); } return; }
-                w.onmessage = (e) => (e.data.error ? reject(new Error(e.data.error)) : resolve(e.data.ok));
+                // One worker, answers in order: without the id, the answer to
+                // an earlier section (dragged away from mid-analysis) would
+                // be shown as this one's.
+                const id = ++tlSectionJob;
+                w.onmessage = (e) => {
+                    if (e.data.id !== id) return;
+                    if (e.data.error) reject(new Error(e.data.error)); else resolve(e.data.ok);
+                };
                 w.onerror = (e) => {
                     e.preventDefault();
                     w.terminate();
                     tlSectionWorker = null;
                     try { resolve(here()); } catch (err) { reject(err); }
                 };
-                w.postMessage({ samples, sampleRate, opts });
+                w.postMessage({ id, samples, sampleRate, opts });
             });
         }
 

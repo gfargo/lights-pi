@@ -1525,6 +1525,19 @@ def _forget_loop_work() -> None:
     with _active_audio_chases_lock:
         lost_taps += list(_active_audio_chases)
         _active_audio_chases.clear()
+    # Fades and the flash strobe ran on the old loop too. Their tasks are
+    # gone, so clear the state that says they're running: a look fade left
+    # "fading" kept an effect from restoring those channels, Show mode showed
+    # a cue fade that never ended (and a follow that never fired), and a
+    # strobe kept its channels with nothing flashing them.
+    global _bright_fade
+    _look_cancel()
+    stack_was_busy = _stack_rt["fade"] is not None or _stack_rt["following"]
+    _cue_stack_cancel()
+    _bright_fade = {"overridden": set(), "fading": False}
+    _flash_strobe_stop(restore=False)
+    if stack_was_busy:
+        _emit_cue_stack_state()
     if _fx_running:
         _fx_ensure_task()
     if _audio_react:
@@ -2472,7 +2485,27 @@ async def _fetch_channel_values(max_ch):
         print(f"channel_values fetch error: {type(e).__name__}: {e}")
         return values
 
-    return _parse_channels_values(msg)
+    values = _parse_channels_values(msg)
+    if not _channels_reply_covers(values, max_ch):
+        # Replies are matched to requests by kind only, so the late answer to
+        # an earlier, smaller read (the 15 s probe asks for one channel) can
+        # land here. Treated as a failed read: saved as a look, or used as a
+        # fade's starting levels, it would read as "everything else is 0".
+        print(f"channel_values fetch error: reply covers {len(values)} of {max_ch} channels")
+        return {}
+    return values
+
+
+def _channels_reply_covers(values: dict, max_ch) -> bool:
+    """Whether a getChannelsValues reply plausibly answers a read of channels
+    1..max_ch. Pure. QLC+ answers with every channel asked for, so a reply
+    holding under half of them (of one universe's 512 at most) is the answer
+    to some other read. Half, not all, to stay clear of off-by-one edges."""
+    try:
+        wanted = min(int(max_ch), 512)
+    except (TypeError, ValueError):
+        return True
+    return wanted <= 1 or len(values) * 2 >= wanted
 
 
 def get_current_channel_values(max_ch=None):
@@ -14025,6 +14058,11 @@ def record_cue(stack_ref):
         return jsonify({"success": False, "error": err}), 400
     live = blind if blind is not None else get_current_channel_values(max(channels))
     values = {str(ch): int(live.get(ch, 0)) for ch in channels}
+    # Reading the output waits on QLC+ and lets other requests run. Load the
+    # stacks again so an edit saved meanwhile isn't written over.
+    data, stack = _find_cue_stack(stack_ref)
+    if stack is None:
+        return jsonify({"success": False, "error": f"Cue stack not found: {stack_ref}"}), 404
     cues = stack.get("cues", [])
     number = body.get("number") if body.get("number") not in (None, "") else cue_stack.next_number(cues)
     existing_i = cue_stack.find_cue_index(cues, cue_stack.parse_cue_number(number))
@@ -14284,6 +14322,11 @@ async def _run_effects_async() -> None:
             for gone in [k for k in cycles if k not in _fx_running]:
                 cycles.pop(gone)
                 anchors.pop(gone, None)
+            # Forget channels no effect draws any more: the hub has put them
+            # back to the look, so an effect that starts on one again must
+            # send its first value even if it equals the last one sent here.
+            for ch in [ch for ch in last_sent if ch not in merged]:
+                del last_sent[ch]
             changed = [(ch, v) for ch, v in sorted(merged.items()) if last_sent.get(ch) != v]
             sent = True
             if changed:
@@ -14879,6 +14922,12 @@ def create_palette():
     palette, err = palettes.normalize(raw)
     if err:
         return jsonify({"success": False, "error": err}), 400
+    # Capturing the output waits on QLC+ and lets other requests run: load
+    # the palettes again, or two captures at once take the same id and one
+    # of them (or any palette saved meanwhile) is written over.
+    data = _load_palettes()
+    if name and any(p["name"].lower() == name.lower() for p in data["palettes"]):
+        return jsonify({"success": False, "error": f"A palette called {name} already exists"}), 409
     palette["id"] = data["next_id"]
     data["next_id"] += 1
     data["palettes"].append(palette)
@@ -14992,6 +15041,11 @@ def record_palette(ref):
     captured, err = _palette_capture(palette["scope"], palette["kind"])
     if err:
         return jsonify({"success": False, "error": err}), 400
+    # Reading the output waits on QLC+ and lets other requests run. Load the
+    # palettes again so a save made meanwhile isn't written over.
+    data, palette, missing = _palette_or_404(ref)
+    if missing:
+        return missing
     updated = {**palette, "values": captured}
     data["palettes"] = [updated if p["id"] == palette["id"] else p for p in data["palettes"]]
     _save_palettes(data)
