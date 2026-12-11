@@ -15618,10 +15618,17 @@ def _preshow_system_facts() -> dict:
 def _ai_cues() -> list:
     """Timeline cues that generate a scene when they fire; *index* counts the
     cue list's cues in time order from 0."""
-    return [{"cue_list_id": cl["id"], "cue_list": cl["name"], "index": i}
-            for cl in _load_cue_lists()["cue_lists"]
-            for i, cue in enumerate(sorted(cl.get("cues", []), key=lambda c: c["at_ms"]))
-            if cue.get("action") == "generate_scene"]
+    lists = _load_cue_lists().get("cue_lists")
+    out = []
+    for cl in lists if isinstance(lists, list) else []:   # a wrongly shaped file is the integrity line's to report
+        cues = cl.get("cues") if isinstance(cl, dict) else None
+        if not isinstance(cues, list):
+            continue
+        timed = sorted((c for c in cues if isinstance(c, dict)),
+                       key=lambda c: c["at_ms"] if isinstance(c.get("at_ms"), (int, float)) else 0)
+        out += [{"cue_list_id": cl.get("id"), "cue_list": cl.get("name"), "index": i}
+                for i, cue in enumerate(timed) if cue.get("action") == "generate_scene"]
+    return out
 
 
 def _preshow_report() -> dict:
@@ -15639,7 +15646,12 @@ def _preshow_report() -> dict:
     facts["readback"] = _dmx_readback() if link_ok else None
     if link_ok:
         _qlc_probe_once()  # a fresh QLC+ timing, so the line isn't empty right after a restart
-    facts["integrity"] = _integrity_report()
+    try:
+        facts["integrity"] = _integrity_report()
+    except Exception as e:  # noqa: BLE001 - one broken check mustn't take the whole pre-show check down
+        log.warning("preshow_integrity_failed", error=str(e))
+        facts["integrity"] = {"status": "fail", "findings": [],
+                              "summary": f"Couldn't check the show data ({type(e).__name__}: {e})"}
     facts["response_times"] = _response_times()
     facts["clock"] = _clock_check()
     facts["storage"] = _storage_check()
@@ -15834,7 +15846,7 @@ def _integrity_report() -> dict:
         for cl in json.loads(texts.get("cue_lists.json") or "{}").get("cue_lists", []):
             if isinstance(cl, dict) and cl.get("audio_file") and _is_int_like(cl.get("id")):
                 audio_saved[cl["id"]] = _cue_list_audio_source(cl) is not None
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, TypeError):
         pass
     report = integrity.scan(texts, fixtures, functions, quarantined=sorted(quarantined),
                             audio_saved=audio_saved, workspace_error=ws_error)

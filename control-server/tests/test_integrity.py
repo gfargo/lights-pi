@@ -2,6 +2,7 @@
 import json
 
 import integrity
+import pytest
 
 FIXTURES = [
     {"id": 1, "name": "Dimmer", "universe": 0, "address": 0, "channels": 1},
@@ -181,3 +182,68 @@ def test_timeline_looks_without_timelines_store_fail():
     report = _scan({"cue_stacks.json": {"stacks": [{"id": 1, "name": "Show", "cues": [
         {"number": 1, "look": {"cue_list": "3"}}]}]}})
     assert any("timeline '3' doesn't exist" in m for m in _msgs(report, "fail"))
+
+
+# ---------------------------------------------------------------------------
+# Stores that parse but are shaped wrong: reported, never a crash, never
+# "Everything resolves".
+# ---------------------------------------------------------------------------
+
+WRONG_SHAPES = {
+    "palette scope is a list": {"palettes.json": {"palettes": [
+        {"name": "P", "scope": ["front"], "values": {"1": 5}}]}},
+    "palette scope groups is text": {"palettes.json": {"palettes": [
+        {"name": "P", "scope": {"groups": "front"}, "values": {"1": 5}}]}},
+    "palette values is a list": {"palettes.json": {"palettes": [{"name": "P", "values": [1, 2]}]}},
+    "timeline cues is a number": {"cue_lists.json": {"cue_lists": [{"id": 1, "name": "T", "cues": 5}]}},
+    "cue_lists is a number": {"cue_lists.json": {"cue_lists": 5}},
+    "cue groups is text": {"cue_lists.json": {"cue_lists": [{"id": 1, "name": "T", "cues": [
+        {"at_ms": 0, "action": "blackout", "groups": "front"}]}]}},
+    "stack cues is a number": {"cue_stacks.json": {"stacks": [{"id": 1, "name": "S", "cues": 3}]}},
+    "stacks is a number": {"cue_stacks.json": {"stacks": 3}},
+    "look palettes is a number": {"cue_stacks.json": {"stacks": [{"id": 1, "name": "S", "cues": [
+        {"number": 1, "look": {"palettes": 5}}]}]}},
+    "look values is a list": {"cue_stacks.json": {"stacks": [{"id": 1, "name": "S", "cues": [
+        {"number": 1, "look": {"values": [1, 2]}}]}]}},
+    "palettes is a number": {"palettes.json": {"palettes": 7}},
+    "effects is an object": {"effects.json": {"effects": {"a": 1}}},
+    "effect palettes is a number": {"effects.json": {"effects": [{"name": "E", "palettes": 2}]}},
+    "group fixtures is a number": {"fixture_groups.json": {"groups": {"front": {"fixtures": 3}}}},
+    "groups file is a list": {"fixture_groups.json": ["front"]},
+    "timelines file is a list": {"cue_lists.json": []},
+    "cue stacks file is a number": {"cue_stacks.json": 4},
+}
+
+
+@pytest.mark.parametrize("case", sorted(WRONG_SHAPES))
+def test_wrong_shapes_are_reported_not_raised(case):
+    report = _scan(WRONG_SHAPES[case])
+    assert report["status"] == "fail", report
+    assert not report["summary"].startswith("Everything resolves")
+    assert any("should be" in m or "Holds" in m for m in _msgs(report, "fail")), _msgs(report)
+
+
+def test_audio_react_bands_as_numbers_are_ignored():
+    report = _scan({"cue_stacks.json": {"stacks": [{"id": 1, "name": "S", "cues": [
+        {"number": 1, "look": {"values": {"1": 9}}, "audio_react": {"bands": {"low": 3}, "groups": 4}}]}]}})
+    assert report["fails"] == 0
+
+
+def test_stage_positions_as_a_list_warns():
+    report = _scan({"stage_layout.json": {"positions": [1, 2]}})
+    assert any("positions should be an object" in m for m in _msgs(report, "warn"))
+
+
+def test_a_check_that_raises_becomes_a_failure(monkeypatch):
+    def boom(*_args):
+        raise KeyError("id")
+    monkeypatch.setattr(integrity, "check_effects", boom)
+    report = _scan({"effects.json": {"effects": []}})
+    fails = [f for f in report["findings"] if f["severity"] == "fail"]
+    assert report["status"] == "fail"
+    assert fails[0]["area"] == "Effects" and "Couldn't be checked (KeyError" in fails[0]["message"]
+
+
+def test_shapes_leave_good_stores_alone():
+    assert integrity.check_shapes({"cue_lists.json": {"next_id": 1}, "palettes.json": {"palettes": []},
+                                   "fixture_groups.json": {"front": {"fixtures": [1]}}}) == []
