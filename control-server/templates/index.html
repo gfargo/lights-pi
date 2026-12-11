@@ -12617,6 +12617,20 @@
                 edgeEl.firstElementChild.textContent = tip || '';
             };
             const hideEdge = () => { edgeEl.hidden = true; lane.classList.remove('edge-hover', 'edge-drag'); };
+            // Put back whatever a drag under way has moved, as if it never started: for a
+            // cancelled pointer, and for a long-press that opens the menu after the finger
+            // drifted far enough to start a drag. Otherwise the cue keeps a moved place that
+            // isn't marked as a change (so leaving doesn't warn), and tl.dragging stays set,
+            // which blocks undo and auto-follow.
+            const abandonDrag = () => {
+                if (drag && !drag.pending && tl) {
+                    if (drag.origParams) { const c = tl.cues.find(x => x.key === drag.key); if (c) c.parameters = drag.origParams; }
+                    for (const c of tl.cues) if (drag.orig && drag.orig.has(c.key)) c.at_ms = drag.orig.get(c.key);
+                    tl.dragging = false;
+                    tlRender();
+                }
+                drag = null;
+            };
             lane.addEventListener('click', (e) => {
                 const badge = e.target.closest('.tl-cluster');
                 if (!badge || !tl || !tl.lay) return;
@@ -12666,7 +12680,7 @@
                 if (hit && !moveSelection) {
                     const clickKey = block ? block.dataset.key : null;
                     if (e.pointerType === 'touch' && clickKey) {
-                        longPress = setTimeout(() => { longPress = null; drag = null; hideEdge(); tlOpenMenu(clickKey, e.clientX, e.clientY); }, 550);
+                        longPress = setTimeout(() => { longPress = null; abandonDrag(); hideEdge(); tlOpenMenu(clickKey, e.clientX, e.clientY); }, 550);
                     }
                     const prev = hit.sorted[hit.index - 1], next = hit.sorted[hit.index + 1];
                     // Alt/Option-drag sets the fade of the cue that starts at this boundary.
@@ -12692,7 +12706,7 @@
                 if (!block) return;
                 const key = block.dataset.key;
                 if (e.pointerType === 'touch') {
-                    longPress = setTimeout(() => { longPress = null; drag = null; tlOpenMenu(key, e.clientX, e.clientY); }, 550);
+                    longPress = setTimeout(() => { longPress = null; abandonDrag(); tlOpenMenu(key, e.clientX, e.clientY); }, 550);
                     if (!onGrip) { drag = { key, pending: true, touchTap: true, x0: e.clientX }; return; }
                 }
                 if (e.shiftKey || e.metaKey || e.ctrlKey) { tlSelect(key, true); drag = null; return; }
@@ -12786,8 +12800,7 @@
             };
             lane.addEventListener('pointerup', endDrag);
             lane.addEventListener('pointerleave', () => { if (!drag) hideEdge(); });
-            lane.addEventListener('pointercancel', () => { if (longPress) clearTimeout(longPress); longPress = null; hideEdge(); if (drag && !drag.pending) {
-                if (drag.origParams) { const c = tl.cues.find(x => x.key === drag.key); if (c) c.parameters = drag.origParams; } for (const c of tl.cues) if (drag.orig && drag.orig.has(c.key)) c.at_ms = drag.orig.get(c.key); tl.dragging = false; tlRender(); } drag = null; });
+            lane.addEventListener('pointercancel', () => { if (longPress) clearTimeout(longPress); longPress = null; hideEdge(); abandonDrag(); });
             lane.addEventListener('contextmenu', (e) => {
                 const block = e.target.closest('.tl-cue');
                 if (!block || !tl) return;
