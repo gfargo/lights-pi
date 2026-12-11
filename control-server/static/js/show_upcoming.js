@@ -187,6 +187,33 @@
         return nowMs - lastTouchMs >= holdMs;
     }
 
+    /**
+     * The ?known_version= query for the timed-list poll: the version of the
+     * cues this page holds for list *id* (*held*: {id, version}), so the
+     * server can leave them out while they haven't changed. '' when it holds
+     * none for that list.
+     */
+    function listPollQuery(held, id) {
+        return held && held.version && String(held.id) === String(id)
+            ? `?known_version=${encodeURIComponent(held.version)}` : '';
+    }
+
+    /**
+     * The timed list's cues after a poll, sorted by time: the answer's own
+     * (*cl*.cues) when it sent them, else the ones the page holds (*held*:
+     * {id, version, cues}) when they are that list at that version. null when
+     * the answer left them out and the page doesn't hold them (it dropped
+     * them meanwhile): skip that answer, the next poll asks for them.
+     */
+    function listCues(cl, held) {
+        if (!cl) return null;
+        if (Array.isArray(cl.cues)) return [...cl.cues].sort((a, b) => a.at_ms - b.at_ms);
+        if (held && Array.isArray(held.cues) && held.version && held.version === cl.version
+            && String(held.id) === String(cl.id)) return held.cues;
+        return null;
+    }
+
     return { clock, countdown, seconds, listCueLabel, listCueDetail, listIndexAt, listUpcoming,
-             stackCueTiming, stackUpcoming, timelineStackUpcoming, timelineNote, shouldSnap };
+             stackCueTiming, stackUpcoming, timelineStackUpcoming, timelineNote, shouldSnap,
+             listPollQuery, listCues };
 });
