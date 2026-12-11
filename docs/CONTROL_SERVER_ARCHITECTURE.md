@@ -84,7 +84,9 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:$CONTROL_PORT -c gunicorn.conf.py app:app
   `./lightsctl.sh control-install` followed by `sudo systemctl restart
   lighting-control` (install uses `systemctl start`, a no-op on a running
   unit) to pick up the new `ExecStart`.
-- `scripts/deploy.sh` waits for `/healthz` before reporting success. The Pi
+- `scripts/deploy.sh` waits for `/healthz` before reporting success. It
+  reads `CONTROL_PORT`, `QLC_PORT` and `MCP_PORT` from the environment or
+  `.env` (defaults 5000, 9999, 5001), as the service installers do. The Pi
   runs Raspberry Pi OS trixie with Python 3.13, which CI also tests.
 
 ## Host Layer
