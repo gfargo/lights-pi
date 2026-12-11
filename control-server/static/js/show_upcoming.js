@@ -213,7 +213,29 @@
         return null;
     }
 
+    /**
+     * Whether Show mode keeps asking the Pi for its state. Not while the
+     * page is hidden (another app, another tab, the screen off), since
+     * nobody sees it then; but yes while ♪ Music is ticked on it, because
+     * the page plays the song in step with the lights' clock and has to
+     * start, stop or seek it even when the page is out of sight.
+     */
+    function keepPolling({ hidden, musicOn }) {
+        return !hidden || !!musicOn;
+    }
+
+    /**
+     * How long the Pi has been quiet, in ms, for the lost-connection banner.
+     * *wokeAt* is when the page last came back into view after a pause in
+     * polling: the quiet before it was the page's own doing, so it is not
+     * counted. 0 before the first answer (*lastOk* 0), as before.
+     */
+    function linkQuiet({ now, lastOk, wokeAt }) {
+        if (!lastOk) return 0;
+        return Math.max(0, now - Math.max(lastOk, wokeAt || 0));
+    }
+
     return { clock, countdown, seconds, listCueLabel, listCueDetail, listIndexAt, listUpcoming,
              stackCueTiming, stackUpcoming, timelineStackUpcoming, timelineNote, shouldSnap,
-             listPollQuery, listCues };
+             listPollQuery, listCues, keepPolling, linkQuiet };
 });

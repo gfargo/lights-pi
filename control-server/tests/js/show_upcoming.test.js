@@ -193,3 +193,20 @@ test('every ShowUpcoming function show.html calls exists', () => {
         assert.ok(name in SU, `show.html uses SU.${name}, which show_upcoming.js doesn't export`);
     }
 });
+
+test('keepPolling: stops only when the page is hidden and not playing songs', () => {
+    assert.equal(SU.keepPolling({ hidden: false, musicOn: false }), true);
+    assert.equal(SU.keepPolling({ hidden: false, musicOn: true }), true);
+    assert.equal(SU.keepPolling({ hidden: true, musicOn: true }), true);
+    assert.equal(SU.keepPolling({ hidden: true, musicOn: false }), false);
+    assert.equal(SU.keepPolling({ hidden: true }), false);
+});
+
+test('linkQuiet: counts from the last answer, or from coming back into view if later', () => {
+    assert.equal(SU.linkQuiet({ now: 10000, lastOk: 0, wokeAt: 0 }), 0);           // no answer yet
+    assert.equal(SU.linkQuiet({ now: 10000, lastOk: 7000, wokeAt: 0 }), 3000);
+    assert.equal(SU.linkQuiet({ now: 10000, lastOk: 2000, wokeAt: 9500 }), 500);    // hidden for a while: not the Pi's fault
+    assert.equal(SU.linkQuiet({ now: 10000, lastOk: 9800, wokeAt: 9500 }), 200);
+    assert.equal(SU.linkQuiet({ now: 10000, lastOk: 2000 }), 8000);
+    assert.equal(SU.linkQuiet({ now: 1000, lastOk: 2000, wokeAt: 0 }), 0);           // clock stepped back
+});
