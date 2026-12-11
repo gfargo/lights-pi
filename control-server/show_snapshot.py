@@ -231,9 +231,12 @@ def describe(manifest: dict, file: str, size: int) -> dict:
     }
 
 
-def read_manifest(data: bytes) -> dict | None:
+def read_manifest(data) -> dict | None:
+    """The manifest of a snapshot given as bytes or as a path (a path reads
+    only the zip's directory and the manifest, not the whole file)."""
     try:
-        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        source = io.BytesIO(data) if isinstance(data, (bytes, bytearray)) else data
+        with zipfile.ZipFile(source) as zf:
             manifest = json.loads(zf.read(MANIFEST))
     except (zipfile.BadZipFile, KeyError, ValueError, OSError):
         return None

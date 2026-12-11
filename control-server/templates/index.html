@@ -15104,15 +15104,31 @@
             startMidiPolling();
         }
 
+        // Fast (150 ms) only while something is happening: a control moved in
+        // the last few seconds, or Learn is waiting for one. Otherwise once a
+        // second, and slower still in a hidden tab: every poll is a request to
+        // the Pi's one worker.
+        function midiPollDelay() {
+            if (document.hidden) return 3000;
+            return (midi.learning || Date.now() - (midi.activeAt || 0) < 5000) ? 150 : 1000;
+        }
         function startMidiPolling() {
             stopMidiPolling();
+            // A round number: a tick still waiting on its fetch when the tab
+            // is left and reopened must not carry on beside the new loop.
+            const round = midi.round = (midi.round || 0) + 1;
+            midi.activeAt = Date.now();
             const tick = async () => {
                 await midiPoll();
-                if (currentTab === 'midi') midi.timer = setTimeout(tick, document.hidden ? 1000 : 150);
+                if (round === midi.round && currentTab === 'midi') midi.timer = setTimeout(tick, midiPollDelay());
             };
             tick();
         }
-        function stopMidiPolling() { clearTimeout(midi.timer); midi.timer = null; if (midi.learning) midiLearnToggle(false); }
+        function stopMidiPolling() {
+            midi.round = (midi.round || 0) + 1;
+            clearTimeout(midi.timer); midi.timer = null;
+            if (midi.learning) midiLearnToggle(false);
+        }
 
         async function midiPoll() {
             if (midi.busy) return;
@@ -15132,7 +15148,7 @@
                         midiOpenBinding({ input: { type: midiKind(hit.type), channel: hit.channel, number: hit.number }, port: hit.port });
                     }
                 }
-                if (changed) { midiRenderControls(); midiUpdateMappingMeters(); }
+                if (changed) { midi.activeAt = Date.now(); midiRenderControls(); midiUpdateMappingMeters(); }
             } catch (e) { /* server briefly away; next tick retries */ }
             finally { midi.busy = false; }
         }
@@ -17053,10 +17069,16 @@
            ══════════════════════════════════════════════════════════════ */
         (function boot() {
             // Health widget: initial check + 15s poll for service status.
+            // Not from a hidden tab (a phone in a pocket, a forgotten laptop):
+            // each one would cost the Pi two requests every 15 s for nothing.
+            // Coming back into view checks at once.
             checkStatus();
-            setInterval(checkStatus, 15000);
+            setInterval(() => { if (!document.hidden) checkStatus(); }, 15000);
             checkResume();
-            setInterval(checkResume, 15000);
+            setInterval(() => { if (!document.hidden) checkResume(); }, 15000);
+            document.addEventListener('visibilitychange', () => {
+                if (!document.hidden) { checkStatus(); checkResume(); }
+            });
 
             // First-paint data the user expects regardless of starting tab.
             loadScenes();

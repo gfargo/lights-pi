@@ -13,6 +13,7 @@ import concurrent.futures
 import contextlib
 import functools
 import gzip
+import hashlib
 import hmac
 import inspect
 import ipaddress
@@ -692,6 +693,41 @@ def _should_gzip(status: int, mimetype: str | None, content_encoding: str | None
     )
 
 
+# The control page is ~1 MB: gzipping it takes the Pi 3's one worker a few
+# hundred ms, so the compressed copy is kept and a browser that already has
+# this version gets a 304. The ETag is a hash of the rendered page, so any
+# change (a deploy, the brand settings) makes a new one; "no-cache" has the
+# browser ask each time, which also means a deploy shows up without a hard
+# refresh.
+_page_gz_cache: dict = {}
+
+
+def _page_etag(raw: bytes, gzipped: bool) -> str:
+    digest = hashlib.blake2b(raw, digest_size=8).hexdigest()
+    return f'"{digest}-gz"' if gzipped else f'"{digest}"'
+
+
+def _page_response(html: str):
+    raw = html.encode("utf-8")
+    gzipped = _accepts_gzip(request.headers.get("Accept-Encoding"))
+    etag = _page_etag(raw, gzipped)
+    headers = {"Cache-Control": "no-cache", "ETag": etag, "Vary": "Accept-Encoding"}
+    if request.headers.get("If-None-Match") == etag:
+        return "", 304, headers
+    body = raw
+    if gzipped:
+        body = _page_gz_cache.get(etag)
+        if body is None:
+            body = gzip.compress(raw, compresslevel=6)
+            if len(_page_gz_cache) > 4:          # older versions of the page
+                _page_gz_cache.clear()
+            _page_gz_cache[etag] = body
+        headers["Content-Encoding"] = "gzip"
+    response = app.response_class(body, mimetype="text/html")
+    response.headers.update(headers)
+    return response
+
+
 # Vendored libraries (three.js for the virtual rig, ~2 MB) are sent from disk,
 # which the hook below leaves alone, so they get their own route: gzipped once
 # per process and kept in memory (about 430 KB), since compressing 2 MB on
@@ -1128,6 +1164,24 @@ _qlc_ws_lock: asyncio.Lock = None  # type: ignore
 _qlc_pending_responses = {}  # reply marker -> deque of Futures, oldest first
 _last_dmx_write_ts: float = None  # type: ignore  # set after each successful send
 _ws_reconnect_count: int = 0  # monotonic count of successful (re)connections
+# After a failed connect, callers get an error straight away until the next
+# attempt is due: an effect at 25-33 fps would otherwise redial (and log) on
+# every frame for as long as QLC+ takes to come back. Loop thread only.
+QLC_CONNECT_BACKOFF_S = (0.5, 2.0)      # first wait, longest wait
+QLC_CONNECT_LOG_EVERY_S = 10.0
+_qlc_connect: dict = {"retry_at": 0.0, "wait": 0.0, "logged_at": None}
+
+
+def _qlc_connect_failed(state: dict, now: float) -> bool:
+    """Note a failed connect at *now* (monotonic): doubles the wait up to the
+    longest. Returns whether to log this one (the first, then every 10 s)."""
+    first, longest = QLC_CONNECT_BACKOFF_S
+    state["wait"] = min(longest, state["wait"] * 2) if state["wait"] else first
+    state["retry_at"] = now + state["wait"]
+    log_it = state["logged_at"] is None or now - state["logged_at"] >= QLC_CONNECT_LOG_EVERY_S
+    if log_it:
+        state["logged_at"] = now
+    return log_it
 # Grand master level (0-255) as last set here or pushed by QLC+. A plain int:
 # the loop thread reads and writes it without any (green) lock.
 _grand_master_level: int = grand_master.FULL
@@ -1502,6 +1556,8 @@ async def _ensure_qlc_ws():
             # before opening a new one — otherwise the old TCP socket sits in
             # CLOSE_WAIT until garbage collection runs, eventually exhausting
             # QLC+'s connection slot pool.
+            if time.monotonic() < _qlc_connect["retry_at"]:
+                raise ConnectionError("QLC+ isn't answering; trying again shortly")
             old_ws = _qlc_ws
             _qlc_ws = None
             if old_ws is not None:
@@ -1527,14 +1583,16 @@ async def _ensure_qlc_ws():
                 if _grand_master_level != grand_master.FULL:
                     await _qlc_ws.send(grand_master.command(_grand_master_level))
                 _ws_reconnect_count += 1
+                _qlc_connect.update(retry_at=0.0, wait=0.0, logged_at=None)
                 # Loop thread: structlog's print lock is green, so log via the hub.
                 _call_on_hub(log.info, "qlc_ws_connected", url=QLC_WS_URL,
                              reconnect_count=_ws_reconnect_count)
                 _emit("qlc_reconnect", {"url": QLC_WS_URL})
             except Exception as e:
                 _qlc_ws = None
-                _call_on_hub(log.error, "qlc_ws_connect_failed",
-                             error_type=type(e).__name__, error=str(e))
+                if _qlc_connect_failed(_qlc_connect, time.monotonic()):
+                    _call_on_hub(log.error, "qlc_ws_connect_failed",
+                                 error_type=type(e).__name__, error=str(e))
                 raise
         return _qlc_ws
 
@@ -1827,9 +1885,27 @@ def set_channel_values(channel_values):
         return False
 
 
+_workspace_root_cache: tuple | None = None   # (file identity, parsed root)
+
+
 def _workspace_root():
-    tree = ET.parse(WORKSPACE_PATH)
-    return tree.getroot()
+    """The workspace's parsed root, for READING only: the tree is shared
+    between calls, so code that edits the workspace parses its own copy
+    (ET.parse(WORKSPACE_PATH)) and saves it with _atomic_write_tree.
+
+    Parsed once per version of the file. Faders, MIDI, OSC and the Stage
+    poll all come through here, and a parse per call is ~10 ms of the Pi's
+    one worker each time. A save replaces the file (new inode and mtime), so
+    the next call sees a different identity and parses again."""
+    global _workspace_root_cache
+    st = os.stat(WORKSPACE_PATH)
+    key = (str(WORKSPACE_PATH), st.st_ino, st.st_mtime_ns, st.st_size)
+    cached = _workspace_root_cache
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    root = ET.parse(WORKSPACE_PATH).getroot()
+    _workspace_root_cache = (key, root)
+    return root
 
 
 def _fixture_elements(root):
@@ -4971,7 +5047,7 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
 @app.route("/")
 def index():
     """Serve the control interface"""
-    return render_template("index.html")
+    return _page_response(render_template("index.html"))
 
 
 @app.route("/show")
@@ -5524,7 +5600,10 @@ def sse_events():
 
     @stream_with_context
     def _generate():
-        q = EVENT_BUS.subscribe()
+        # The bus does the filtering: a stream that only wants scene events
+        # isn't woken ten times a second by the mic's levels, and it falls
+        # idle, so the heartbeat below goes out and finds a closed client.
+        q = EVENT_BUS.subscribe(types=allowed)
         try:
             # An SSE comment straight away, so the headers go out and the
             # client knows it's connected before the first event or heartbeat.
@@ -12296,6 +12375,8 @@ def _preview_run(body: dict, cues: list, cue_errors: list, default_end: float, s
         sim.set_stack(stack_cues)
     frames = []
     for _t, out in sim.run(cues, start_ms=start_ms, end_ms=end_ms, step_ms=step_ms):
+        if len(frames) % 50 == 49:
+            _cooperative_pause()   # up to 3000 frames: let cues, MIDI and SSE through
         colours = _live_fixture_colors(fixtures, out, lambda f: info[str(f["id"])])
         hz = [sim.flash.get(str(f["id"]), _strobe_hz(out.get(ch, 0)) if ch else 0.0)
               for f, ch in zip(fixtures, strobe_ch, strict=True)]
@@ -15862,13 +15943,15 @@ def _snapshot_list() -> list:
     for path in SNAPSHOT_DIR.glob("*.zip"):
         if not show_snapshot.safe_file(path.name):
             continue
+        # From the file, not its bytes: only the zip's directory and manifest
+        # are read, not tens of MB of floor plans and songs per snapshot.
         try:
-            data = path.read_bytes()
+            size = path.stat().st_size
         except OSError:
             continue
-        manifest = show_snapshot.read_manifest(data)
+        manifest = show_snapshot.read_manifest(path)
         if manifest is not None:
-            out.append(show_snapshot.describe(manifest, path.name, len(data)))
+            out.append(show_snapshot.describe(manifest, path.name, size))
     out.sort(key=lambda s: (s["created"] or 0, s["file"]), reverse=True)
     return out
 
