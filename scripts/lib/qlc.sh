@@ -178,29 +178,88 @@ function qlc_test_dmx() {
   echo "Hardware test complete. Use web UI to test actual DMX output."
 }
 
-# Deploy workspace to Pi
+# Ask the control server (on the Pi, over localhost) something with curl and
+# print the body, then a last line with the HTTP status. The shared password,
+# when LIGHTS_PASSWORD is set, goes to curl on stdin as a config file so it
+# never shows in a process list. Args: the curl arguments, URL last.
+function _qlc_control_curl() {
+  local pw="${LIGHTS_PASSWORD:-}" cmd arg
+  cmd="curl -sS -K - -w '\\n%{http_code}'"
+  for arg in "$@"; do
+    cmd+=" $(printf '%q' "$arg")"
+  done
+  pw="${pw//\\/\\\\}"
+  pw="${pw//\"/\\\"}"
+  if [[ -n "$pw" ]]; then
+    printf 'header = "Authorization: Bearer %s"\n' "$pw" | run "$cmd"
+  else
+    printf '' | run "$cmd"
+  fi
+}
+
+# Print the error text from a control-server JSON body (stdin).
+function _qlc_json_error() {
+  python3 -c '
+import json, sys
+raw = sys.stdin.read()
+try:
+    d = json.loads(raw)
+    print(d.get("error") or d.get("message") or raw.strip())
+except ValueError:
+    print(raw.strip()[:300])
+'
+}
+
+# Deploy a workspace through the control server: upload it as a named
+# workspace (POST /api/workspaces/import), then switch to it (POST
+# /api/workspaces/<name>/load). The server refuses a workspace that uses a
+# fixture definition QLC+ doesn't have, and does the switch the way the UI
+# does. Nothing here touches the QLC+ systemd unit.
+# Usage: qlc_deploy_workspace <file.qxw> [name]
 function qlc_deploy_workspace() {
-  local workspace="${1:-}"
+  local workspace="${1:-}" name="${2:-}"
   if [[ -z "$workspace" ]]; then
-    echo "Usage: deploy-workspace <path/to/file.qxw>" >&2
+    echo "Usage: deploy-workspace <path/to/file.qxw> [name]" >&2
     return 1
   fi
   if [[ ! -f "$workspace" ]]; then
     echo "Workspace file not found: ${workspace}" >&2
     return 1
   fi
-  local filename remote_path service_file
+  local filename remote_tmp out code body base
   filename="$(basename "$workspace")"
-  remote_path="/home/${PI_USER}/${filename}"
-  service_file="/etc/systemd/system/qlcplus-web.service"
+  [[ -n "$name" ]] || name="${filename%.qxw}"
+  remote_tmp="/tmp/lights-deploy-$$.qxw"
+  base="http://127.0.0.1:${CONTROL_PORT:-5000}/api/workspaces"
 
-  "${SCP_CMD[@]}" "$workspace" "${PI_USER}@${PI_HOST}:${remote_path}"
-  echo "Uploaded ${filename} → ${remote_path}"
+  "${SCP_CMD[@]}" "$workspace" "${PI_USER}@${PI_HOST}:${remote_tmp}"
 
-  run_sudo sed -i "s|ExecStart=.*qlcplus.*|ExecStart=/usr/bin/qlcplus --nogui --web --web-port ${QLC_PORT} --workspace ${remote_path}|" "$service_file"
-  run_sudo systemctl daemon-reload
-  run_sudo systemctl restart "${SERVICE}"
-  echo "Service updated with --workspace ${remote_path} and restarted"
+  out="$(_qlc_control_curl -X POST -F "workspace=@${remote_tmp};filename=${name}.qxw" -F "name=${name}" "${base}/import")" || true
+  run rm -f "$remote_tmp" || true
+  code="${out##*$'\n'}"
+  body="${out%$'\n'*}"
+  if [[ "$code" != 201 ]]; then
+    echo "Workspace not deployed: the control server refused the upload (HTTP ${code:-none})." >&2
+    printf '%s' "$body" | _qlc_json_error >&2
+    case "$code" in
+      401) echo "It wants the shared password: set LIGHTS_PASSWORD (in .env or the environment) and retry." >&2 ;;
+      409) echo "To replace it, delete it in the UI first, or pass another name: deploy-workspace ${filename} <name>" >&2 ;;
+    esac
+    return 1
+  fi
+  name="$(printf '%s' "$body" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))')" || name=""
+  [[ -n "$name" ]] || name="${filename%.qxw}"
+  echo "Uploaded ${filename} as workspace '${name}'"
+
+  out="$(_qlc_control_curl -X POST "${base}/${name}/load")" || true
+  code="${out##*$'\n'}"
+  body="${out%$'\n'*}"
+  if [[ "$code" != 200 ]]; then
+    echo "Workspace '${name}' was uploaded but not switched to (HTTP ${code:-none}); the active workspace is unchanged." >&2
+    printf '%s' "$body" | _qlc_json_error >&2
+    return 1
+  fi
+  echo "Workspace '${name}' is now the active workspace"
 }
 
 # Set default workspace (auto-loads on boot)
