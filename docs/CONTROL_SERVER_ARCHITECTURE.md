@@ -404,11 +404,17 @@ Settings → **Fixture profiles** edits the `.qxf` files in the user folder.
 - `qxf.py` is the model: everything in a definition, read and written in
   QLC+'s own layout, so a file QLC+ wrote comes back byte for byte.
   `validate()` applies QLC+'s schema and rejects what its loader would
-  silently drop (overlapping ranges, unknown groups, missing mode channels).
+  silently drop (overlapping ranges, unknown groups, missing mode channels,
+  a colour that isn't `#RRGGBB`, a head listing a channel twice). It warns
+  about what QLC+ keeps but never uses, such as an alias for a mode the
+  channel isn't in. `qxf.RESOURCES` says what each capability preset keeps
+  in `Res1`/`Res2` (colours, a gobo image, frequencies or prism faces).
 - `fixture_profiles.py` holds the file rules. A replaced or deleted file is
   kept as `<name>.qxf.bak`; a request can only name a file that is listed.
 - `static/js/fixture_model.js` keeps modes, heads and aliases in step as
-  channels are renamed, removed and reordered.
+  channels are renamed, removed and reordered, and holds the editor's other
+  edits: heads as channel lists ("1–4, 9"), `ActsOn`, a mode's own physical
+  data, capability resources and aliases.
 
 Saving re-reads the user folder at once, so channel labels and roles follow.
 QLC+ reads definitions only when it starts: `POST /api/fixture_profiles/apply`
@@ -540,6 +546,7 @@ Extension routes under `/api/ext/` read their own bodies.
 | GET, POST | `/api/fixture_profiles` | List your own definitions (and the values a profile can use); create one from `{"profile": {...}}` (shape in `qxf.py`) |
 | GET, PUT, DELETE | `/api/fixture_profiles/files/<id>` | Read (`?download=1` for the file), save or delete one; deleting a patched profile with no library fallback needs `?force=1` |
 | GET | `/api/fixture_profiles/library?q=` | Search the definitions QLC+ ships |
+| GET | `/api/fixture_profiles/gobos[/<name>]` | The gobo images QLC+ ships, by the name a capability's `Res1` uses; one image for the editor's preview |
 | POST | `/api/fixture_profiles/duplicate` | Copy a definition into your folder, optionally renamed |
 | POST | `/api/fixture_profiles/import` | Add an uploaded `.qxf` (`?replace=1` to overwrite) |
 | POST | `/api/fixture_profiles/apply` | Restart QLC+ so it reads the definitions |

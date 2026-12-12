@@ -2616,10 +2616,24 @@
         .qxf-row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-bottom: 0.4rem; }
         .qxf-row .field-input { width: auto; flex: 1; min-width: 8rem; }
         .qxf-modes button[aria-pressed="true"] { border-color: var(--amber-tungsten); }
-        .qxf-slot { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr) auto; gap: 0.5rem; align-items: center; padding: 0.3rem 0; border-bottom: 1px solid var(--rule); }
+        .qxf-slot { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr) minmax(0, 11rem) auto; gap: 0.5rem; align-items: center; padding: 0.3rem 0; border-bottom: 1px solid var(--rule); }
         .qxf-slot .qxf-num { font-family: var(--font-mono); color: var(--paper-60); }
         .qxf-slot .qxf-acts { display: flex; gap: 0.25rem; }
         .qxf-physical { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0 0.75rem; }
+        .qxf-range-extra { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0.35rem 0.75rem; align-items: center; padding: 0 0 0.35rem 0.5rem; border-left: 2px solid var(--rule-strong); }
+        .qxf-res { display: inline-flex; align-items: center; gap: 0.35rem; color: var(--paper-60); font-size: var(--fs-small); }
+        .qxf-res .field-input { width: 6rem; }
+        .qxf-res-wide { flex: 1 1 16rem; }
+        .qxf-res-wide .field-input { width: auto; flex: 1; min-width: 0; }
+        .qxf-res input[type=color] { width: 2.6rem; height: 2rem; padding: 0; border: 1px solid var(--rule-strong); background: none; cursor: pointer; }
+        .qxf-res input[type=color].qxf-unset { border-style: dashed; }
+        .qxf-gobo { width: 2rem; height: 2rem; border-radius: 50%; background: var(--paper); object-fit: contain; }
+        .qxf-aliases { flex: 1 1 100%; }
+        .qxf-alias { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto minmax(0, 1fr) var(--hit); gap: 0.35rem; align-items: center; margin-bottom: 0.35rem; }
+        .qxf-swatch { display: inline-block; width: 0.75rem; height: 0.75rem; margin-left: 0.2rem; vertical-align: -0.1rem; border: 1px solid var(--swatch-edge); }
+        .qxf-section { margin-top: 1rem; padding-top: 0.75rem; border-top: 1px solid var(--rule); }
+        .qxf-head { display: grid; grid-template-columns: 4rem minmax(0, 9rem) minmax(0, 1fr) var(--hit); gap: 0.5rem; align-items: center; margin-bottom: 0.35rem; }
+        .qxf-head .qxf-sub, .qxf-slot .qxf-sub { color: var(--paper-60); font-size: var(--fs-small); overflow-wrap: anywhere; }
         .qxf-issues { margin: 0.75rem 0 0; padding: 0.6rem 0.75rem; list-style: none; border: 1px solid var(--signal-red-deep); color: var(--signal-red); }
         .qxf-issues.warn { border-color: var(--rule-strong); color: var(--signal-amber); }
         .qxf-test { flex-shrink: 0; border-top: 1px solid var(--rule); padding: 0.6rem 1.25rem; background: var(--ink-2); }
@@ -2637,7 +2651,13 @@
             .qxf-range .qxf-range-name { grid-column: 1 / -1; grid-row: 2; }
             .qxf-range .qxf-range-preset { grid-column: 1 / -1; grid-row: 3; }
             .qxf-slot { grid-template-columns: 2rem minmax(0, 1fr); }
-            .qxf-slot .qxf-acts { grid-column: 2; }
+            .qxf-slot .qxf-acts, .qxf-slot .qxf-acts-on { grid-column: 2; }
+            .qxf-alias { grid-template-columns: minmax(0, 1fr) var(--hit); }
+            .qxf-alias > span { display: none; }
+            .qxf-alias select { grid-column: 1; }
+            .qxf-alias button { grid-column: 2; grid-row: 1; }
+            .qxf-head { grid-template-columns: 4rem minmax(0, 1fr) var(--hit); }
+            .qxf-head .qxf-sub { grid-column: 2 / -1; grid-row: 2; }
             .qxf-test { padding: 0.5rem 1rem; }
             .qxf-modal .modal-footer { flex-direction: row; }
             .qxf-modal .modal-footer .btn-primary, .qxf-modal .modal-footer .btn-ghost { width: auto; }
@@ -4204,6 +4224,7 @@
                     <button type="button" data-qxf-act="pane" data-pane="physical" aria-pressed="false">Physical</button>
                 </div>
                 <div id="qxfPane"></div>
+                <datalist id="qxfGobos"></datalist>
                 <ul class="qxf-issues" id="qxfIssues" role="alert" hidden></ul>
             </div>
             <div class="qxf-test" id="qxfTest">
@@ -17612,6 +17633,7 @@
         let qxfOptions = null;       // types, groups, colours, presets from the server
         let qxfFixtures = [];        // the patch, for the live test
         let qxfSearchTimer = null;
+        let qxfGobos = null;         // Set of the gobo images QLC+ ships, by Res1 name
 
         const qxfEsc = v => escHtml(v == null ? '' : v);
         const qxfOption = (value, label, current) =>
@@ -17733,6 +17755,7 @@
             try { qxfFixtures = (await qxfRequest('/api/fixtures')).data.fixtures || []; }
             catch (e) { qxfFixtures = []; }
             qxfEd = { id, profile, saved: JSON.stringify(profile), pane: 'channels', mode: 0, open: new Set(), patched: extra.patched || [] };
+            qxfLoadGobos();
             document.getElementById('qxfModal').classList.add('open');
             qxfFillMeta();
             qxfRender();
@@ -17783,6 +17806,91 @@
             if (!box.hidden) box.scrollIntoView({ block: 'nearest' });
         }
 
+        /* The gobo images QLC+ ships, for the picture field's suggestions and preview. */
+        async function qxfLoadGobos() {
+            if (qxfGobos) return;
+            qxfGobos = new Set();
+            try {
+                const { ok, data } = await qxfRequest('/api/fixture_profiles/gobos');
+                if (!ok) throw new Error();
+                qxfGobos = new Set(data.gobos);
+                document.getElementById('qxfGobos').innerHTML = data.gobos.map(g => `<option value="${qxfEsc(g)}">`).join('');
+                if (qxfEd && qxfEd.pane === 'channels') qxfRender();
+            } catch (e) {
+                qxfGobos = null;        // try again next time
+            }
+        }
+
+        const qxfGoboSrc = name => `/api/fixture_profiles/gobos/${name.split('/').map(encodeURIComponent).join('/')}`;
+
+        function qxfGoboPreview(input) {
+            const img = input.closest('.qxf-range-extra').querySelector('.qxf-gobo');
+            const name = input.value.trim();
+            const known = !!(qxfGobos && qxfGobos.has(name));
+            if (known) img.src = qxfGoboSrc(name);
+            img.hidden = !known;
+        }
+
+        /* A chip for a colour range: one colour, or two side by side. */
+        function qxfSwatch(a, b) {
+            const M = FixtureModel;
+            if (!M.isColour(a)) return '';
+            const fill = M.isColour(b) ? `linear-gradient(90deg, ${a} 50%, ${b} 50%)` : a;
+            return `<span class="qxf-swatch" style="background:${fill}"></span>`;
+        }
+
+        function qxfChannelSwatches(ch) {
+            const chips = ch.capabilities.filter(c => c.preset === 'ColorMacro' || c.preset === 'ColorDoubleMacro')
+                .map(c => qxfSwatch(c.res1, c.preset === 'ColorDoubleMacro' ? c.res2 : null)).filter(Boolean);
+            return chips.slice(0, 16).join('') + (chips.length > 16 ? ' …' : '');
+        }
+
+        /* Under a range: what its preset keeps (colours, a picture, numbers),
+           and the channels it swaps while set (aliases). */
+        function qxfRangeExtraHtml(ch, cap, i, j) {
+            const M = FixtureModel;
+            const at = `data-c="${i}" data-r="${j}"`;
+            const kind = M.resourceKind(cap.preset, qxfOptions.resources);
+            const units = kind ? qxfOptions.resources[cap.preset].units : null;
+            const field = (key, label) => `<input type="number" class="field-input" min="0" step="any" value="${qxfEsc(cap[key])}" data-qxf="res" data-key="${key}" ${at} aria-label="${label}">`;
+            const picker = (key, label) => {
+                const set = M.isColour(cap[key]);
+                return `<input type="color" value="${set ? cap[key].toLowerCase() : '#ffffff'}"${set ? '' : ' class="qxf-unset"'} data-qxf="res" data-key="${key}" ${at} aria-label="${label}" title="${qxfEsc(set ? cap[key] : 'No colour set')}">`;
+            };
+            let html = '';
+            if (kind === 'color') html = `<label class="qxf-res">Colour ${picker('res1', 'Colour')}</label>`;
+            else if (kind === 'colors') html = `<label class="qxf-res">Colours ${picker('res1', 'First colour')} ${picker('res2', 'Second colour')}</label>`;
+            else if (kind === 'value') html = `<label class="qxf-res">${units === 'Hz' ? 'Frequency' : 'Prism faces'} ${field('res1', units === 'Hz' ? 'Frequency' : 'Prism faces')}${units === 'Hz' ? ' Hz' : ''}</label>`;
+            else if (kind === 'range') html = `<label class="qxf-res">Frequency ${field('res1', 'Lowest frequency')} to ${field('res2', 'Highest frequency')} ${qxfEsc(units)}</label>`;
+            else if (kind === 'picture') {
+                const known = !!(qxfGobos && qxfGobos.has(cap.res1));
+                html = `<label class="qxf-res qxf-res-wide">Image <input type="text" class="field-input" list="qxfGobos" value="${qxfEsc(cap.res1)}" placeholder="Others/open.svg" data-qxf="res" data-key="res1" ${at} autocomplete="off" aria-label="Gobo image"></label>
+                    <img class="qxf-gobo" alt=""${known ? ` src="${qxfEsc(qxfGoboSrc(cap.res1))}"` : ' hidden'}>`;
+            } else if (cap.color || cap.res) {
+                const reads = cap.color ? (cap.color2 ? 'ColorDoubleMacro' : 'ColorMacro') : 'GoboMacro';
+                html = `<span class="qxf-res">${cap.color ? qxfSwatch(cap.color, cap.color2) : qxfEsc(cap.res)}
+                    Old-style ${cap.color ? 'colour' : 'picture'}, which QLC+ reads as ${reads}; choose that preset to edit it.</span>`;
+            }
+            if (cap.preset === 'Alias' || cap.aliases.length) {
+                html += `<div class="qxf-aliases">
+                    ${cap.aliases.length ? '' : '<span class="qxf-res">While this range is set, swap one of a mode\'s channels for one the mode leaves out.</span>'}
+                    ${cap.aliases.map((a, k) => {
+                        const choices = M.aliasChoices(qxfEd.profile, ch.name, a.mode);
+                        const pick = (what, list, label) => `<select class="field-input" data-qxf="alias-${what}" ${at} data-a="${k}" aria-label="${label}">${qxfSelectOptions(list, a[what])}</select>`;
+                        return `<div class="qxf-alias">
+                            ${pick('mode', choices.modes, 'In mode')}
+                            ${pick('channel', choices.swapOut, 'Swap out')}
+                            <span aria-hidden="true">→</span>
+                            ${pick('with', choices.swapIn, 'Swap in')}
+                            <button type="button" class="btn-ghost btn-tiny" data-qxf-act="alias-remove" ${at} data-a="${k}" aria-label="Remove alias" title="Remove alias">✕</button>
+                        </div>`;
+                    }).join('')}
+                    <button type="button" class="btn-secondary btn-tiny" data-qxf-act="alias-add" ${at}>+ Alias</button>
+                </div>`;
+            }
+            return html ? `<div class="qxf-range-extra">${html}</div>` : '';
+        }
+
         function qxfChannelSummary(ch) {
             if (ch.preset) return ch.preset;
             const n = ch.capabilities.length;
@@ -17805,12 +17913,13 @@
                         <input type="text" class="field-input qxf-range-name" value="${qxfEsc(cap.name)}" placeholder="What it does" data-qxf="cap-name" data-c="${i}" data-r="${j}" aria-label="What this range does">
                         <select class="field-input qxf-range-preset" data-qxf="cap-preset" data-c="${i}" data-r="${j}" aria-label="Range preset">${qxfSelectOptions(qxfOptions.capability_presets, cap.preset, 'No preset')}</select>
                         <button type="button" class="btn-ghost btn-tiny" data-qxf-act="range-remove" data-c="${i}" data-r="${j}" aria-label="Remove range" title="Remove range">✕</button>
+                        ${qxfRangeExtraHtml(ch, cap, i, j)}
                     </div>`).join('')}
                     <button type="button" class="btn-secondary btn-tiny" data-qxf-act="range-add" data-c="${i}">+ Range</button>
                 </div>`;
             return `
                 <details class="qxf-channel" data-c="${i}"${open ? ' open' : ''}>
-                    <summary><span class="qxf-name">${qxfEsc(ch.name || '(no name)')}</span><span class="qxf-sub">${qxfEsc(qxfChannelSummary(ch))}</span></summary>
+                    <summary><span class="qxf-name">${qxfEsc(ch.name || '(no name)')}</span><span class="qxf-sub">${qxfEsc(qxfChannelSummary(ch))}${qxfChannelSwatches(ch)}</span></summary>
                     <div class="qxf-channel-body">
                         <div class="qxf-meta">
                             <label class="field-label">Name<input type="text" class="field-input" value="${qxfEsc(ch.name)}" data-qxf="channel-name" data-c="${i}" autocomplete="off"></label>
@@ -17833,20 +17942,32 @@
                 <button type="button" class="btn-ghost btn-tiny" data-qxf-act="mode-add">+ Mode</button>
             </div>`;
             if (!mode) return picker;
+            const M = FixtureModel;
             const unused = p.channels.filter(c => !mode.channels.some(e => e.name === c.name));
+            const actsOn = (e, i) => {
+                const current = e.acts_on == null ? '' : String(e.acts_on);
+                return `<select class="field-input qxf-acts-on" data-qxf="acts-on" data-s="${i}" aria-label="What channel ${i + 1} acts on" title="The channel this one works on, such as the wheel a rotation turns">
+                    ${qxfOption('', 'Acts on: —', current)}
+                    ${mode.channels.map((o, k) => (k === i && current !== String(i) ? '' : qxfOption(String(k), `Acts on ${k + 1} · ${o.name}`, current))).join('')}
+                </select>`;
+            };
             return `${picker}
                 <label class="field-label">Mode name<input type="text" class="field-input" value="${qxfEsc(mode.name)}" data-qxf="mode-name" autocomplete="off"></label>
-                <div>${mode.channels.map((e, i) => `
+                <div>${mode.channels.map((e, i) => {
+                    const heads = M.headsOf(mode, i);
+                    return `
                     <div class="qxf-slot">
                         <span class="qxf-num">${i + 1}</span>
-                        <span>${qxfEsc(e.name)}</span>
+                        <span>${qxfEsc(e.name)}${heads.length ? ` <span class="qxf-sub">· head ${heads.join(', ')}</span>` : ''}</span>
+                        ${actsOn(e, i)}
                         <span class="qxf-acts">
                             <button type="button" class="btn-secondary btn-tiny" data-qxf-act="slot-test" data-s="${i}" title="Drive this channel on the fixture below">Test</button>
                             <button type="button" class="btn-ghost btn-tiny" data-qxf-act="slot-up" data-s="${i}" aria-label="Move up" title="Move up">↑</button>
                             <button type="button" class="btn-ghost btn-tiny" data-qxf-act="slot-down" data-s="${i}" aria-label="Move down" title="Move down">↓</button>
                             <button type="button" class="btn-ghost btn-tiny" data-qxf-act="slot-remove" data-s="${i}" aria-label="Take out of the mode" title="Take out of the mode">✕</button>
                         </span>
-                    </div>`).join('')}
+                    </div>`;
+                }).join('')}
                 </div>
                 <div class="qxf-row" style="margin-top:0.6rem;">
                     <select class="field-input" data-qxf="slot-add" aria-label="Add a channel to the mode">
@@ -17856,8 +17977,27 @@
                     <button type="button" class="btn-ghost btn-tiny" data-qxf-act="mode-copy">Copy mode</button>
                     <button type="button" class="btn-danger btn-tiny" data-qxf-act="mode-remove">Remove mode</button>
                 </div>
-                ${mode.heads.length ? `<p class="hint">${mode.heads.length} heads in this mode. They follow their channels; edit them in QLC+'s fixture editor.</p>` : ''}
-                ${mode.physical ? '<p class="hint">This mode has its own physical data, which is kept.</p>' : ''}`;
+                <div class="qxf-section">
+                    <div class="field-label">Heads</div>
+                    <p class="hint">For a fixture with several lights in one, such as the cells of an LED bar. List each head's channels by number: 1–4, or 1, 5, 9.</p>
+                    ${mode.heads.map((head, h) => `
+                    <div class="qxf-head">
+                        <span class="qxf-num">Head ${h + 1}</span>
+                        <input type="text" class="field-input" value="${qxfEsc(M.formatChannelList(head))}" data-qxf="head" data-h="${h}" placeholder="1–4" autocomplete="off" aria-label="Channels of head ${h + 1}">
+                        <span class="qxf-sub">${qxfEsc(head.map(n => (mode.channels[n] ? mode.channels[n].name : `no channel ${n + 1}`)).join(', '))}</span>
+                        <button type="button" class="btn-ghost btn-tiny" data-qxf-act="head-remove" data-h="${h}" aria-label="Remove head ${h + 1}" title="Remove head">✕</button>
+                    </div>`).join('')}
+                    <button type="button" class="btn-secondary btn-tiny" data-qxf-act="head-add">+ Head</button>
+                </div>
+                <div class="qxf-section">
+                    <div class="field-label">Physical data</div>
+                    ${mode.physical
+                        ? `<p class="hint">This mode has its own, used instead of the fixture's.</p>
+                           ${qxfPhysicalFields(mode.physical, 'mode')}
+                           <button type="button" class="btn-ghost btn-tiny" data-qxf-act="mode-physical-remove">Use the fixture's instead</button>`
+                        : `<p class="hint">Uses the fixture's${p.physical ? '' : ', which has none'}. Some fixtures change beam or power between modes.</p>
+                           <button type="button" class="btn-secondary btn-tiny" data-qxf-act="mode-physical-add">Give this mode its own</button>`}
+                </div>`;
         }
 
         const QXF_PHYSICAL = [
@@ -17868,17 +18008,30 @@
             ['Technical', 'PowerConsumption', 'Power (W)', '0'], ['Technical', 'DmxConnector', 'DMX connector', '3-pin'],
         ];
 
-        function qxfPhysicalHtml() {
-            const physical = qxfEd.profile.physical;
-            if (!physical) return `<p class="hint">No physical data. QLC+ works without it.</p>
-                <button type="button" class="btn-secondary btn-tiny" data-qxf-act="physical-add">Add physical data</button>`;
+        function qxfBlankPhysical() {
+            const physical = {};
+            QXF_PHYSICAL.forEach(([el, key, , blank]) => { (physical[el] = physical[el] || {})[key] = blank; });
+            return physical;
+        }
+
+        /* The physical fields of the fixture (scope "fixture") or of the mode on show ("mode"). */
+        function qxfPhysicalFields(physical, scope) {
             return `<div class="qxf-physical">${QXF_PHYSICAL.map(([el, key, label]) => {
                 const value = (physical[el] || {})[key];
-                const attrs = `class="field-input" data-qxf="physical" data-el="${el}" data-key="${key}"`;
+                const attrs = `class="field-input" data-qxf="physical" data-scope="${scope}" data-el="${el}" data-key="${key}"`;
                 return `<label class="field-label">${label}${key === 'DmxConnector'
                     ? `<select ${attrs}>${qxfSelectOptions(qxfOptions.connectors, value, 'Not set')}</select>`
                     : `<input type="text" ${attrs} value="${qxfEsc(value)}">`}</label>`;
             }).join('')}</div>`;
+        }
+
+        function qxfPhysicalHtml() {
+            const physical = qxfEd.profile.physical;
+            const own = qxfEd.profile.modes.filter(m => m.physical).map(m => m.name);
+            const note = own.length ? `<p class="hint">${own.map(qxfEsc).join(', ')} ${own.length > 1 ? 'have' : 'has'} physical data of ${own.length > 1 ? 'their' : 'its'} own, on the Modes tab.</p>` : '';
+            if (!physical) return `<p class="hint">No physical data. QLC+ works without it.</p>${note}
+                <button type="button" class="btn-secondary btn-tiny" data-qxf-act="physical-add">Add physical data</button>`;
+            return qxfPhysicalFields(physical, 'fixture') + note;
         }
 
         function qxfRender() {
@@ -17924,10 +18077,18 @@
                 case 'slot-down': qxfTestRelease(); M.moveInMode(mode, slot, 1); break;
                 case 'slot-remove': qxfTestRelease(); M.removeFromMode(mode, slot); break;
                 case 'slot-test': document.getElementById('qxfTestChannel').value = String(slot); qxfTestDrive(); return;
-                case 'physical-add':
-                    p.physical = {};
-                    QXF_PHYSICAL.forEach(([el, key, , blank]) => { (p.physical[el] = p.physical[el] || {})[key] = blank; });
+                case 'physical-add': p.physical = qxfBlankPhysical(); break;
+                case 'mode-physical-add': M.overridePhysical(p, qxfEd.mode, qxfBlankPhysical()); break;
+                case 'mode-physical-remove': mode.physical = null; break;
+                case 'head-add': M.addHead(mode); break;
+                case 'head-remove': mode.heads.splice(+d.h, 1); break;
+                case 'alias-add':
+                    if (!M.addAlias(p, +d.c, +d.r)) {
+                        toast('An alias swaps one of a mode\'s channels for one the mode leaves out: put this channel in a mode with others, and add a channel that mode doesn\'t use', 'info');
+                        return;
+                    }
                     break;
+                case 'alias-remove': channel.capabilities[+d.r].aliases.splice(+d.a, 1); break;
             }
             qxfRender();
         }
@@ -17942,16 +18103,25 @@
             const number = value.trim() === '' ? null : Number(value);
             const typing = e.type === 'input';
             // Renames and choices that redraw wait for the field to be left.
-            const onChange = ['channel-name', 'mode-name', 'preset', 'slot-add', 'group', 'colour', 'byte'];
+            const onChange = ['channel-name', 'mode-name', 'preset', 'slot-add', 'group', 'colour', 'byte',
+                'cap-preset', 'alias-mode', 'alias-channel', 'alias-with', 'acts-on', 'head'];
             if (typing === onChange.includes(d.qxf)) return;
             switch (d.qxf) {
                 case 'manufacturer': case 'model': case 'type': p[d.qxf] = value; return;
                 case 'default': channel.default = number; return;
                 case 'min': case 'max': cap[d.qxf] = number; return;
                 case 'cap-name': cap.name = value; return;
-                case 'cap-preset': cap.preset = value || null; cap.res1 = cap.res2 = null; return;
+                case 'res': {
+                    const kind = M.resourceKind(cap.preset, qxfOptions.resources);
+                    const text = value.trim();
+                    cap[d.key] = text === '' ? (kind === 'picture' ? '' : null) : text;
+                    input.classList.remove('qxf-unset');
+                    if (kind === 'picture') qxfGoboPreview(input);
+                    return;
+                }
                 case 'physical': {
-                    const el = (p.physical[d.el] = p.physical[d.el] || {});
+                    const physical = d.scope === 'mode' ? p.modes[qxfEd.mode].physical : p.physical;
+                    const el = (physical[d.el] = physical[d.el] || {});
                     el[d.key] = value;
                     return;
                 }
@@ -17970,6 +18140,18 @@
                 case 'colour': channel.colour = value || null; break;
                 case 'byte': channel.byte = Number(value); break;
                 case 'slot-add': if (value) M.addToMode(p.modes[qxfEd.mode], value); break;
+                case 'cap-preset': M.setCapabilityPreset(cap, value, qxfOptions.resources); break;
+                case 'alias-mode': M.setAliasMode(p, channel.name, cap.aliases[+d.a], value); break;
+                case 'alias-channel': case 'alias-with': cap.aliases[+d.a][d.qxf.slice(6)] = value; break;
+                case 'acts-on': M.setActsOn(p.modes[qxfEd.mode], +d.s, value === '' ? null : Number(value)); break;
+                case 'head': {
+                    const mode = p.modes[qxfEd.mode];
+                    const head = M.parseChannelList(value, mode.channels.length);
+                    if (!head) toast(`Use channel numbers from 1 to ${mode.channels.length}, like 1–4 or 1, 5, 9`, 'err');
+                    else if (!head.length) toast('A head needs at least one channel; remove it with ✕ instead', 'err');
+                    else mode.heads[+d.h] = head;
+                    break;
+                }
             }
             // Redraw after the click that moved focus away has landed.
             setTimeout(qxfRender, 0);
