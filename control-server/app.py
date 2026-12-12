@@ -6647,7 +6647,7 @@ def list_fixture_profiles():
         "profiles": profiles, "unreadable": unreadable, "folder": str(base),
         "options": {"types": qxf.TYPES, "groups": qxf.GROUPS, "colours": qxf.COLOURS,
                     "channel_presets": qxf.CHANNEL_PRESETS, "capability_presets": qxf.CAPABILITY_PRESETS,
-                    "connectors": qxf.CONNECTORS},
+                    "resources": qxf.RESOURCES, "connectors": qxf.CONNECTORS},
     })
 
 
@@ -6658,6 +6658,25 @@ def search_fixture_library():
     if len(query) < 2:
         return jsonify({"fixtures": []})
     return jsonify({"fixtures": fixture_profiles.search(fixture_definitions.library_definitions(), query)})
+
+
+@app.route("/api/fixture_profiles/gobos", methods=["GET"])
+def list_gobos():
+    """The gobo images QLC+ ships, by the name a capability's Res1 uses."""
+    folder = fixture_profiles.gobo_folder(fixture_definitions.SYSTEM_FIXTURE_DIR)
+    return jsonify({"gobos": list(fixture_profiles.gobos(folder))})
+
+
+@app.route("/api/fixture_profiles/gobos/<path:name>", methods=["GET"])
+def get_gobo(name):
+    """One gobo image, for the editor's preview; only names the folder lists."""
+    path = fixture_profiles.gobos(fixture_profiles.gobo_folder(fixture_definitions.SYSTEM_FIXTURE_DIR)).get(name)
+    if path is None:
+        return _profile_error("No such gobo", 404)
+    response = send_file(path, max_age=86400)
+    # An SVG opened on its own is a page; let it draw, never run anything.
+    response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'"
+    return response
 
 
 @app.route("/api/fixture_profiles/files/<path:profile_id>", methods=["GET"])

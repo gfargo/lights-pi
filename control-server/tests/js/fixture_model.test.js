@@ -123,3 +123,128 @@ test('a preset replaces group, colour and ranges', () => {
     M.setPreset(ch, '');
     assert.deepStrictEqual([ch.preset, ch.group], [null, 'Intensity']);
 });
+
+// The server's options.resources (qxf.RESOURCES), in part.
+const RESOURCES = {
+    ColorMacro: { kind: 'color', units: null }, ColorDoubleMacro: { kind: 'colors', units: null },
+    GoboMacro: { kind: 'picture', units: null }, GoboShakeMacro: { kind: 'picture', units: null },
+    StrobeFrequency: { kind: 'value', units: 'Hz' }, StrobeFreqRange: { kind: 'range', units: 'Hz' },
+};
+const resources = cap => [cap.preset, cap.res1, cap.res2];
+
+test('colours are #rrggbb', () => {
+    assert.ok(M.isColour('#ff8800') && M.isColour('#FF8800'));
+    ['#f80', 'ff8800', 'red', '#ff880', null].forEach(c => assert.ok(!M.isColour(c), c));
+});
+
+test('a colour preset starts white, and a second colour starts as the first', () => {
+    const cap = M.newCapability(0, 9);
+    M.setCapabilityPreset(cap, 'ColorMacro', RESOURCES);
+    assert.deepStrictEqual(resources(cap), ['ColorMacro', '#ffffff', null]);
+    cap.res1 = '#ff0000';
+    M.setCapabilityPreset(cap, 'ColorDoubleMacro', RESOURCES);
+    assert.deepStrictEqual(resources(cap), ['ColorDoubleMacro', '#ff0000', '#ff0000']);
+    cap.res2 = '#0000ff';
+    M.setCapabilityPreset(cap, 'ColorMacro', RESOURCES);
+    assert.deepStrictEqual(resources(cap), ['ColorMacro', '#ff0000', null]);
+});
+
+test('resources carry over only where they mean the same', () => {
+    const cap = { ...M.newCapability(0, 9), preset: 'StrobeFrequency', res1: '5' };
+    M.setCapabilityPreset(cap, 'StrobeFreqRange', RESOURCES);
+    assert.deepStrictEqual(resources(cap), ['StrobeFreqRange', '5', null]);
+    M.setCapabilityPreset(cap, 'GoboMacro', RESOURCES);
+    assert.deepStrictEqual(resources(cap), ['GoboMacro', '', null]);     // no picture yet
+    cap.res1 = 'Others/open.svg';
+    M.setCapabilityPreset(cap, 'GoboShakeMacro', RESOURCES);
+    assert.deepStrictEqual(resources(cap), ['GoboShakeMacro', 'Others/open.svg', null]);
+    M.setCapabilityPreset(cap, 'Alias', RESOURCES);
+    assert.deepStrictEqual(resources(cap), ['Alias', null, null]);
+    M.setCapabilityPreset(cap, '', RESOURCES);
+    assert.strictEqual(cap.preset, null);
+});
+
+test('the old Color and Res attributes become Res1/Res2 or go', () => {
+    const colour = { ...M.newCapability(0, 9), color: '#ff0000', color2: '#00ff00' };
+    M.setCapabilityPreset(colour, 'ColorDoubleMacro', RESOURCES);
+    assert.deepStrictEqual([colour.res1, colour.res2, colour.color, colour.color2], ['#ff0000', '#00ff00', null, null]);
+    const picture = { ...M.newCapability(0, 9), res: 'Others/rainbow.png' };
+    M.setCapabilityPreset(picture, 'GoboMacro', RESOURCES);
+    assert.deepStrictEqual([picture.res1, picture.res], ['Others/rainbow.png', null]);
+    const other = { ...M.newCapability(0, 9), res: 'Others/rainbow.png' };
+    M.setCapabilityPreset(other, 'StrobeFrequency', RESOURCES);
+    assert.deepStrictEqual([other.res1, other.res], [null, null]);
+});
+
+test('channel lists read and write as people count', () => {
+    assert.deepStrictEqual(M.parseChannelList('1-3, 7', 8), [0, 1, 2, 6]);
+    assert.deepStrictEqual(M.parseChannelList('1 – 3 7;8', 8), [0, 1, 2, 6, 7]);
+    assert.deepStrictEqual(M.parseChannelList('3-1, 2', 8), [2, 1, 0]);      // a channel once, as QLC+ keeps it
+    assert.deepStrictEqual(M.parseChannelList('', 8), []);
+    ['0', '9', '1-9', 'red', '1.5', '-2'].forEach(t => assert.strictEqual(M.parseChannelList(t, 8), null, t));
+    assert.strictEqual(M.formatChannelList([0, 1, 2, 6]), '1–3, 7');
+    assert.strictEqual(M.formatChannelList([4, 0]), '5, 1');
+    assert.strictEqual(M.formatChannelList([]), '');
+});
+
+test('a new head is the next block of the same size', () => {
+    const mode = { channels: Array.from({ length: 10 }, (_, i) => ({ name: `C${i}`, acts_on: null })), heads: [] };
+    assert.deepStrictEqual(M.addHead(mode), []);
+    mode.heads = [[0, 1, 2]];
+    assert.deepStrictEqual(M.addHead(mode), [3, 4, 5]);
+    assert.deepStrictEqual(M.addHead(mode), [6, 7, 8]);
+    assert.deepStrictEqual(M.addHead(mode), []);                 // no room for another three
+    mode.heads = [[0, 4]];
+    assert.deepStrictEqual(M.addHead(mode), []);                 // not a block
+    assert.deepStrictEqual(M.headsOf({ heads: [[0, 1], [1, 2]] }, 1), [1, 2]);
+});
+
+test('ActsOn points at another channel of the mode', () => {
+    const mode = profile().modes[0];
+    assert.strictEqual(M.setActsOn(mode, 0, 3), true);
+    assert.strictEqual(mode.channels[0].acts_on, 3);
+    assert.strictEqual(M.setActsOn(mode, 0, 0), false);
+    assert.strictEqual(M.setActsOn(mode, 0, 9), false);
+    assert.strictEqual(mode.channels[0].acts_on, 3);
+    assert.strictEqual(M.setActsOn(mode, 0, null), true);
+    assert.strictEqual(mode.channels[0].acts_on, null);
+});
+
+test('a mode overrides physical data with a copy of the fixture\'s', () => {
+    const p = profile();
+    M.overridePhysical(p, 0, { Bulb: { Type: '' } });
+    assert.deepStrictEqual(p.modes[0].physical, { Bulb: { Type: '' } });
+    p.physical = { Bulb: { Type: 'LED' } };
+    M.overridePhysical(p, 0, {});
+    p.modes[0].physical.Bulb.Type = 'Halogen';
+    assert.strictEqual(p.physical.Bulb.Type, 'LED');
+});
+
+test('alias choices: modes with the channel, channels to swap out and in', () => {
+    const p = profile();
+    M.addChannel(p, 'Speed');
+    p.modes.push({ name: 'small', physical: null, heads: [], channels: [{ name: 'Red', acts_on: null }] });
+    const choices = M.aliasChoices(p, 'Mode', '4ch');
+    assert.deepStrictEqual(choices, { modes: ['4ch'], swapOut: ['Red', 'Green', 'Blue'], swapIn: ['Speed'] });
+});
+
+test('adding aliases takes the next free choice, and stops when none is left', () => {
+    const p = profile();
+    const cap = p.channels[3].capabilities[0];
+    cap.aliases = [];
+    assert.strictEqual(M.addAlias(p, 3, 0), null);              // every channel is in the mode
+    M.addChannel(p, 'Speed');
+    assert.deepStrictEqual(M.addAlias(p, 3, 0), { mode: '4ch', channel: 'Red', with: 'Speed' });
+    assert.deepStrictEqual(M.addAlias(p, 3, 0), { mode: '4ch', channel: 'Green', with: 'Speed' });
+    assert.strictEqual(cap.aliases.length, 2);
+});
+
+test('moving an alias to another mode keeps the channels that still fit', () => {
+    const p = profile();
+    M.addChannel(p, 'Speed');
+    p.modes.push({ name: 'big', physical: null, heads: [],
+        channels: ['Mode', 'Green', 'Speed'].map(name => ({ name, acts_on: null })) });
+    const alias = { mode: '4ch', channel: 'Green', with: 'Speed' };
+    M.setAliasMode(p, 'Mode', alias, 'big');
+    assert.deepStrictEqual(alias, { mode: 'big', channel: 'Green', with: 'Red' });
+});

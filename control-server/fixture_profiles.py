@@ -94,6 +94,28 @@ def remove(path: Path) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Gobo images, which capability presets name in Res1
+# ---------------------------------------------------------------------------
+
+GOBO_SUFFIXES = (".svg", ".png", ".jpg", ".jpeg", ".gif", ".bmp")
+
+
+def gobo_folder(fixture_dir: Path) -> Path:
+    """QLC+'s gobo images, beside the fixture library it ships:
+    /usr/share/qlcplus/fixtures → …/gobos, Resources/Fixtures → …/Gobos."""
+    return fixture_dir.parent / ("Gobos" if fixture_dir.name[:1].isupper() else "gobos")
+
+
+def gobos(folder: Path) -> dict:
+    """{name: path} for every image in the gobo folder; the name, such as
+    "Others/rainbow.png", is what a capability's Res1 holds."""
+    if not folder.is_dir():
+        return {}
+    return {path.relative_to(folder).as_posix(): path for path in sorted(folder.rglob("*"))
+            if path.suffix.lower() in GOBO_SUFFIXES and path.is_file()}
+
+
+# ---------------------------------------------------------------------------
 # The patch
 # ---------------------------------------------------------------------------
 

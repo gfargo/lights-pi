@@ -166,9 +166,159 @@
         else if (!channel.group) channel.group = 'Intensity';
     }
 
+    /* ── Capability resources ──
+       `resources` is the server's options.resources (qxf.RESOURCES): for each
+       preset that keeps something in Res1/Res2, its kind and units. */
+
+    const RESOURCE_COUNT = { color: 1, colors: 2, picture: 1, value: 1, range: 2 };
+    const RESOURCE_FAMILY = { color: 'color', colors: 'color', picture: 'picture', value: 'number', range: 'number' };
+    const HEX = /^#[0-9a-f]{6}$/i;
+
+    function isColour(value) {
+        return typeof value === 'string' && HEX.test(value);
+    }
+
+    function resourceKind(preset, resources) {
+        const entry = preset && resources ? resources[preset] : null;
+        return entry ? entry.kind : null;
+    }
+
+    /* Change a range's preset. Resources carry over where they mean the same
+       thing (a colour into a two-colour macro, a frequency into a range). The
+       old Res and Color attributes go: QLC+ reads them as a gobo or colour
+       preset of their own, whatever Preset says. */
+    function setCapabilityPreset(cap, preset, resources) {
+        let from = resourceKind(cap.preset, resources);
+        let res = [cap.res1, cap.res2];
+        if (cap.color) { from = 'colors'; res = [cap.color, cap.color2]; }
+        else if (cap.res) { from = 'picture'; res = [cap.res, null]; }
+        const to = resourceKind(preset, resources);
+        const keep = to && from && RESOURCE_FAMILY[to] === RESOURCE_FAMILY[from];
+        const count = to ? RESOURCE_COUNT[to] : 0;
+        cap.preset = preset || null;
+        cap.res = cap.color = cap.color2 = null;
+        cap.res1 = keep && count >= 1 ? res[0] : null;
+        cap.res2 = keep && count >= 2 ? res[1] : null;
+        if (RESOURCE_FAMILY[to] === 'color') {
+            if (!isColour(cap.res1)) cap.res1 = '#ffffff';
+            if (count === 2 && !isColour(cap.res2)) cap.res2 = cap.res1;
+        }
+        if (to === 'picture' && cap.res1 == null) cap.res1 = '';     // QLC+ writes Res1="" for no picture
+    }
+
+    /* ── Heads and ActsOn: positions in the mode, 0-based; people count from 1 ── */
+
+    /* "1–3, 7" → [0, 1, 2, 6], or null when a part isn't a channel of the
+       mode. A channel named twice counts once, as in QLC+. */
+    function parseChannelList(text, count) {
+        const parts = String(text).replace(/[–—]/g, '-').replace(/\s*-\s*/g, '-').split(/[,;\s]+/).filter(Boolean);
+        const out = [];
+        for (const part of parts) {
+            const m = /^(\d+)(?:-(\d+))?$/.exec(part);
+            if (!m) return null;
+            const a = Number(m[1]), b = m[2] ? Number(m[2]) : a;
+            if (a < 1 || b < 1 || a > count || b > count) return null;
+            const step = a <= b ? 1 : -1;
+            for (let n = a; ; n += step) {
+                if (!out.includes(n - 1)) out.push(n - 1);
+                if (n === b) break;
+            }
+        }
+        return out;
+    }
+
+    /* [0, 1, 2, 6] → "1–3, 7" */
+    function formatChannelList(positions) {
+        const runs = [];
+        positions.forEach(n => {
+            const run = runs[runs.length - 1];
+            if (run && Number.isInteger(n) && n === run[1] + 1) run[1] = n;
+            else runs.push([n, n]);
+        });
+        return runs.map(([a, b]) => (a === b ? `${a + 1}` : `${a + 1}–${b + 1}`)).join(', ');
+    }
+
+    /* A new head: the block after the last one, the same size, while the
+       last is a block and the mode has room; else empty, to fill in. */
+    function addHead(mode) {
+        const last = mode.heads[mode.heads.length - 1];
+        let head = [];
+        if (last && last.length && last.every((n, i) => Number.isInteger(n) && n === last[0] + i)) {
+            const start = last[last.length - 1] + 1;
+            if (start + last.length <= mode.channels.length) head = last.map((_, i) => start + i);
+        }
+        mode.heads.push(head);
+        return head;
+    }
+
+    /* The heads (1-based) a mode's channel is in. */
+    function headsOf(mode, position) {
+        return mode.heads.flatMap((head, h) => (head.includes(position) ? [h + 1] : []));
+    }
+
+    /* Null: no ActsOn. A channel doesn't act on itself. */
+    function setActsOn(mode, position, target) {
+        const entry = mode.channels[position];
+        if (!entry) return false;
+        if (target === position || (target != null && !mode.channels[target])) return false;
+        entry.acts_on = target == null ? null : target;
+        return true;
+    }
+
+    /* A mode's own physical data, starting from the fixture's (or `blank`). */
+    function overridePhysical(profile, index, blank) {
+        profile.modes[index].physical = JSON.parse(JSON.stringify(profile.physical || blank));
+    }
+
+    /* ── Aliases: while the range is set, in `mode`, swap `channel` out for `with` ── */
+
+    /* What an alias on the named channel can name: the modes the channel is
+       in; and in one of them, the other channels it could swap out and the
+       channels outside the mode it could swap in. */
+    function aliasChoices(profile, channelName, modeName) {
+        const modes = profile.modes.filter(m => m.channels.some(e => e.name === channelName)).map(m => m.name);
+        const mode = profile.modes.find(m => m.name === modeName);
+        const inMode = mode ? mode.channels.map(e => e.name) : [];
+        return {
+            modes,
+            swapOut: inMode.filter(n => n !== channelName),
+            swapIn: profile.channels.map(c => c.name).filter(n => !inMode.includes(n)),
+        };
+    }
+
+    /* Adds an alias to a range with the first free choice, or returns null
+       when there's none: the channel is in no mode with another channel, or
+       every channel is in that mode. */
+    function addAlias(profile, channelIndex, capIndex) {
+        const channel = profile.channels[channelIndex];
+        const cap = channel.capabilities[capIndex];
+        for (const mode of aliasChoices(profile, channel.name).modes) {
+            const choices = aliasChoices(profile, channel.name, mode);
+            const taken = new Set(cap.aliases.filter(a => a.mode === mode).map(a => a.channel));
+            const out = choices.swapOut.find(n => !taken.has(n));
+            if (out && choices.swapIn.length) {
+                const alias = { mode, channel: out, with: choices.swapIn[0] };
+                cap.aliases.push(alias);
+                return alias;
+            }
+        }
+        return null;
+    }
+
+    /* Point an alias at another mode, keeping its channels where they still fit. */
+    function setAliasMode(profile, channelName, alias, modeName) {
+        const choices = aliasChoices(profile, channelName, modeName);
+        alias.mode = modeName;
+        if (!choices.swapOut.includes(alias.channel)) alias.channel = choices.swapOut[0] || '';
+        if (!choices.swapIn.includes(alias.with)) alias.with = choices.swapIn[0] || '';
+    }
+
     return {
         uniqueName, newCapability, blankProfile, addChannel, renameChannel, removeChannel,
         addToMode, removeFromMode, moveInMode, addMode, renameMode, removeMode,
         nextRange, capabilityAt, setPreset,
+        isColour, resourceKind, setCapabilityPreset,
+        parseChannelList, formatChannelList, addHead, headsOf, setActsOn, overridePhysical,
+        aliasChoices, addAlias, setAliasMode,
     };
 });

@@ -68,6 +68,19 @@ CAPABILITY_PRESETS = tuple(
     ResetEffects ResetPrism ResetBlades ResetIris ResetFrost ResetZoom SilentModeOn SilentModeOff
     SilentModeAutomatic Alias""".split()
 )
+# What a capability preset keeps in Res1 and Res2 (QLCCapability::presetType
+# and presetUnits in QLC+ 4.14): one or two colours, a picture in QLC+'s gobo
+# folder, or one or two numbers. Other presets keep nothing.
+RESOURCES = {
+    **{preset: {"kind": "value", "units": "Hz"}
+       for preset in ("StrobeFrequency", "PulseFrequency", "RampUpFrequency", "RampDownFrequency")},
+    "PrismEffectOn": {"kind": "value", "units": "Faces"},
+    **{preset: {"kind": "range", "units": "Hz"}
+       for preset in ("StrobeFreqRange", "PulseFreqRange", "RampUpFreqRange", "RampDownFreqRange")},
+    "ColorMacro": {"kind": "color", "units": None},
+    "ColorDoubleMacro": {"kind": "colors", "units": None},
+    **{preset: {"kind": "picture", "units": None} for preset in ("GoboMacro", "GoboShakeMacro", "GenericPicture")},
+}
 CONNECTORS = (
     "3-pin", "5-pin", "3-pin and 5-pin", "3-pin IP65", "5-pin IP65", "3.5 mm stereo jack", "Wireless", "Other",
 )
@@ -92,6 +105,15 @@ DEFAULT_CREATOR = {"name": "lights-pi", "version": "1", "author": ""}
 # What XML 1.0 can't hold at all, escaped or not.
 _XML_ILLEGAL = re.compile("[^\t\n\r -퟿-�\U00010000-\U0010ffff]")
 _ALIAS_INDENT = "\n   "
+
+
+def is_colour(value) -> bool:
+    """A colour as QLC+ writes one: #rrggbb (either case)."""
+    return isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value) is not None
+
+
+def _is_number(value: str) -> bool:
+    return re.fullmatch(r"\s*\+?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?\s*", value) is not None
 
 
 class ProfileError(ValueError):
@@ -375,6 +397,7 @@ def _check_capabilities(channel: dict, where: str, label: str, found: list) -> N
             found.append(_issue("warning", cwhere, f"{label}: range {low}–{high} has no description"))
         if cap["preset"] and cap["preset"] not in CAPABILITY_PRESETS:
             found.append(_issue("error", cwhere, f"{label}: unknown capability preset \"{cap['preset']}\""))
+        _check_resources(cap, cwhere, f"{label}: range {low}–{high}", found)
     reach = None
     for low, high, j, cap in sorted(good, key=lambda item: (item[0], item[1])):
         if reach and low <= reach[1]:
@@ -383,6 +406,104 @@ def _check_capabilities(channel: dict, where: str, label: str, found: list) -> N
                 f"{label}: range {low}–{high} (\"{cap['name']}\") overlaps {reach[0]}–{reach[1]} (\"{reach[2]}\")"))
         if reach is None or high > reach[1]:
             reach = (low, high, cap["name"])
+
+
+def _check_resources(cap: dict, where: str, label: str, found: list) -> None:
+    """Res1 and Res2 against what the preset keeps (see RESOURCES). QLC+
+    reads a colour it can't parse, or text where a number goes, as nothing."""
+    kind = RESOURCES.get(cap["preset"], {}).get("kind")
+    given = [key for key in ("res1", "res2") if cap[key]]
+    if kind in ("color", "colors"):
+        wanted = (("res1", "colour"), ("res2", "second colour"))[:2 if kind == "colors" else 1]
+        for key, what in wanted:
+            if not cap[key]:
+                found.append(_issue("warning", where, f"{label} has no {what}"))
+            elif not is_colour(cap[key]):
+                found.append(_issue("error", where, f"{label}: {what} \"{cap[key]}\" must be #RRGGBB"))
+    elif kind in ("value", "range"):
+        what = "frequency" if RESOURCES[cap["preset"]]["units"] == "Hz" else "number of faces"
+        wanted = (("res1", f"lowest {what}"), ("res2", f"highest {what}")) if kind == "range" else (("res1", what),)
+        for key, what in wanted:
+            if not cap[key]:
+                found.append(_issue("warning", where, f"{label} has no {what}"))
+            elif not _is_number(cap[key]):
+                found.append(_issue("error", where, f"{label}: {what} \"{cap[key]}\" must be a number from 0"))
+    elif kind == "picture":
+        if cap["res1"] and re.match(r"([A-Za-z]:)?[\\/]", cap["res1"]):
+            found.append(_issue("warning", where,
+                                f"{label}: an image outside QLC+'s gobo folder only shows on this computer"))
+    keeps = {"colors": 2, "range": 2, None: 0}.get(kind, 1)
+    ignored = [key for key in given if int(key[-1]) > keeps]
+    if ignored:
+        found.append(_issue("warning", where,
+                            f"{label}: QLC+ ignores {' and '.join(k.title() for k in ignored)} "
+                            f"with {'no preset' if not cap['preset'] else 'the ' + cap['preset'] + ' preset'}"))
+    for key in ("color", "color2"):    # the old way of giving colours, still read
+        if cap[key] and not is_colour(cap[key]):
+            found.append(_issue("warning", where, f"{label}: colour \"{cap[key]}\" isn't #RRGGBB"))
+
+
+def _plain_intensity(channel: dict) -> bool:
+    """A master dimmer: the one kind of channel QLC+ lets heads share."""
+    if channel["preset"]:
+        return channel["preset"] in ("IntensityMasterDimmer", "IntensityDimmer")
+    return channel["group"] in (None, "Intensity") and not channel["colour"] and channel["byte"] == 0
+
+
+def _check_heads(mode: dict, defined: dict, where: str, label: str, found: list) -> None:
+    count = len(mode["channels"])
+    sharing: dict = {}
+    for h, head in enumerate(mode["heads"]):
+        hwhere = f"{where}.heads[{h}]"
+        if not head or any(not (isinstance(n, int) and 0 <= n < count) for n in head):
+            found.append(_issue("error", hwhere, f"{label}: head {h + 1} must list channels of the mode"))
+            continue
+        if len(set(head)) != len(head):
+            found.append(_issue("error", hwhere, f"{label}: head {h + 1} lists a channel twice"))
+        for n in set(head):
+            sharing.setdefault(n, []).append(h + 1)
+    for n, heads in sorted(sharing.items()):
+        channel = defined.get(mode["channels"][n]["name"])
+        if len(heads) > 1 and channel is not None and not _plain_intensity(channel):
+            found.append(_issue(
+                "warning", f"{where}.heads",
+                f"{label}: channel {n + 1} (\"{channel['name']}\") is in heads "
+                f"{', '.join(map(str, heads))}; only a master dimmer can be shared"))
+    if len(mode["heads"]) == 1:
+        found.append(_issue("warning", f"{where}.heads",
+                            f"{label} has a single head; QLC+ treats a mode without heads as one head"))
+
+
+def _check_aliases(profile: dict, found: list) -> None:
+    """An alias swaps one of a mode's channels for another while the range is
+    set. QLC+ does it only for a channel with an Alias range, in that mode."""
+    names = {channel["name"] for channel in profile["channels"]}
+    modes = {mode["name"]: {entry["name"] for entry in mode["channels"]} for mode in profile["modes"]}
+    for i, channel in enumerate(profile["channels"]):
+        label = f"Channel \"{channel['name']}\""
+        any_alias = False
+        for j, cap in enumerate(channel["capabilities"]):
+            where = f"channels[{i}].capabilities[{j}]"
+            rlabel = f"{label}: range {cap['min']}–{cap['max']}"
+            for alias in cap["aliases"]:
+                any_alias = True
+                in_mode = modes.get(alias["mode"])
+                problem = None
+                if in_mode is None:
+                    problem = f"names mode \"{alias['mode']}\", which doesn't exist"
+                elif channel["name"] not in in_mode:
+                    problem = f"never applies: the channel isn't in mode \"{alias['mode']}\""
+                elif alias["channel"] not in in_mode:
+                    problem = f"swaps out \"{alias['channel']}\", which isn't in mode \"{alias['mode']}\""
+                elif alias["with"] not in names:
+                    problem = f"swaps in \"{alias['with']}\", which isn't defined"
+                elif alias["with"] in in_mode:
+                    problem = f"swaps in \"{alias['with']}\", which mode \"{alias['mode']}\" already has"
+                if problem:
+                    found.append(_issue("warning", where, f"{rlabel}: an alias {problem}"))
+        if any_alias and not any(cap["preset"] == "Alias" for cap in channel["capabilities"]):
+            found.append(_issue("warning", f"channels[{i}]",
+                                f"{label}: QLC+ swaps channels only when a range has the Alias preset"))
 
 
 def _check_physical(physical: dict, where: str, label: str, found: list) -> None:
@@ -444,6 +565,7 @@ def validate(profile: dict) -> list:
             found.append(_issue("error", where, f"{label}: unknown colour \"{channel['colour']}\""))
         _check_capabilities(channel, where, label, found)
 
+    defined = {channel["name"]: channel for channel in reversed(profile["channels"])}   # the first of a name
     mode_names: set = set()
     if not profile["modes"]:
         found.append(_issue("error", "modes", "Add at least one mode"))
@@ -473,20 +595,13 @@ def validate(profile: dict) -> list:
             acts_on = entry["acts_on"]
             if acts_on is not None and not (isinstance(acts_on, int) and 0 <= acts_on < count):
                 found.append(_issue("error", ewhere, f"{label}: channel {j + 1} acts on a channel not in the mode"))
-        for h, head in enumerate(mode["heads"]):
-            if not head or any(not (isinstance(n, int) and 0 <= n < count) for n in head):
-                found.append(_issue("error", f"{where}.heads[{h}]",
-                                    f"{label}: head {h + 1} must list channels of the mode"))
+            elif acts_on == j:
+                found.append(_issue("warning", ewhere, f"{label}: channel {j + 1} acts on itself; leave it blank"))
+        _check_heads(mode, defined, where, label, found)
         if mode["physical"] is not None:
             _check_physical(mode["physical"], f"{where}.physical", label, found)
 
-    for i, channel in enumerate(profile["channels"]):
-        for j, cap in enumerate(channel["capabilities"]):
-            for alias in cap["aliases"]:
-                if alias["mode"] not in mode_names or alias["channel"] not in names or alias["with"] not in names:
-                    found.append(_issue(
-                        "warning", f"channels[{i}].capabilities[{j}]",
-                        f"Channel \"{channel['name']}\": an alias names a mode or channel that doesn't exist"))
+    _check_aliases(profile, found)
 
     if profile["physical"] is not None:
         _check_physical(profile["physical"], "physical", "Physical", found)

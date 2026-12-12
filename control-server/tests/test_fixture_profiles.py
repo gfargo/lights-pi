@@ -125,3 +125,21 @@ def test_user_fixture_dir(env, platform, expected):
 ])
 def test_system_fixture_dir(env, platform, expected):
     assert fixture_definitions.system_fixture_dir(env, platform) == Path(expected)
+
+
+@pytest.mark.parametrize("fixtures,gobos", [
+    ("/usr/share/qlcplus/fixtures", "/usr/share/qlcplus/gobos"),
+    ("/Applications/QLC+.app/Contents/Resources/Fixtures", "/Applications/QLC+.app/Contents/Resources/Gobos"),
+])
+def test_gobo_folder_is_beside_the_fixture_library(fixtures, gobos):
+    assert fixture_profiles.gobo_folder(Path(fixtures)) == Path(gobos)
+
+
+def test_gobos_are_named_as_res1_names_them(tmp_path):
+    for name in ("Others/open.svg", "Others/rainbow.png", "Robe/gobo00045.SVG", "Others/readme.txt"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text("x")
+    gobos = fixture_profiles.gobos(tmp_path)
+    assert list(gobos) == ["Others/open.svg", "Others/rainbow.png", "Robe/gobo00045.SVG"]
+    assert gobos["Others/open.svg"] == tmp_path / "Others" / "open.svg"
+    assert fixture_profiles.gobos(tmp_path / "missing") == {}
