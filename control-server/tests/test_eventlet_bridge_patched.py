@@ -38,7 +38,7 @@ def _result_line(proc: subprocess.CompletedProcess) -> str:
 
 
 @pytest.mark.parametrize("scenario", ["log", "emit", "calls", "stack", "fx", "strobe", "osc", "decode",
-                                      "desktop", "events", "preview", "preshow"])
+                                      "desktop", "events", "preview", "preshow", "slowqlc"])
 def test_loop_thread_never_wedges(scenario):
     proc = _run(scenario)
     assert proc.returncode == 0, _result_line(proc)

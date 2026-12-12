@@ -10,6 +10,7 @@ reference to them) and cannot be undone within a process, so calling it
 would leak into every other test file in this suite.
 """
 import asyncio
+import collections
 import concurrent.futures
 import sys
 import threading
@@ -327,3 +328,81 @@ class TestCallOnHub:
         assert app._drain_hub_pending() == 2
         assert out == ["after"]
         assert "nope" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# _call_on_hub_in_order — per-source lanes off the drainer (#412)
+# ---------------------------------------------------------------------------
+
+class TestHubLanes:
+    @pytest.fixture(autouse=True)
+    def _clean_lanes(self):
+        app._hub_lanes.clear()
+        yield
+        app._hub_lanes.clear()
+
+    def test_runs_inline_off_the_loop_thread(self):
+        out = []
+        app._call_on_hub_in_order("midi", out.append, 1)
+        assert out == [1]
+        assert app._hub_lanes == {}          # an idle lane is retired
+        assert len(app._hub_pending) == 0
+
+    def test_defers_from_the_loop_thread_through_the_drainer(self, _running_qlc_loop):
+        out = []
+        done = threading.Event()
+
+        def record(x):
+            out.append(x)
+            if len(out) == 3:
+                done.set()
+
+        async def _from_loop():
+            for x in range(3):
+                app._call_on_hub_in_order(("cue_list", 1), record, x)
+
+        app._qlc_run(_from_loop(), timeout=2)
+        app._drain_hub_pending()
+        assert done.wait(2)
+        assert out == [0, 1, 2]
+
+    def test_a_slow_call_holds_up_only_its_own_lane(self):
+        release = threading.Event()
+        order = []
+
+        def slow():
+            release.wait(2)
+            order.append("slow")
+
+        # The drainer hands each call to its lane and moves on at once.
+        app._hub_lane_put(("cue_list", 1), slow, (), {}, False)
+        app._hub_lane_put(("cue_list", 1), order.append, ("after slow",), {}, False)
+        app._hub_lane_put("midi", order.append, ("midi",), {}, False)
+        deadline = time.monotonic() + 2
+        while "midi" not in order and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert order == ["midi"]
+        release.set()
+        while len(order) < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert order == ["midi", "slow", "after slow"]
+
+    def test_a_failing_call_does_not_stop_the_lane(self, capsys):
+        out = []
+
+        def bad():
+            raise RuntimeError("boom")
+
+        app._hub_lane_put("midi", bad, (), {}, True)
+        app._call_on_hub_in_order("midi", out.append, "next")
+        assert out == ["next"]
+        assert "boom" in capsys.readouterr().out
+
+    def test_a_full_lane_drops_its_oldest_calls(self, monkeypatch):
+        monkeypatch.setattr(app, "HUB_LANE_MAX", 3)
+        state = {"queue": collections.deque(), "dropped": 0}
+        app._hub_lanes["midi"] = state         # a busy lane: its worker is elsewhere
+        for x in range(5):
+            app._hub_lane_put("midi", print, (x,), {}, False)
+        assert [args[0] for _fn, args, _kw in state["queue"]] == [2, 3, 4]
+        assert state["dropped"] == 2

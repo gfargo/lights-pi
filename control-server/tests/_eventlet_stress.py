@@ -41,6 +41,13 @@ scenarios:
            get nothing after unload.
   preshow - DMX read-backs alone must never count as DMX output; then
            read-backs beside hand-set channel writes from hub greenlets.
+  slowqlc - QLC+ answers every write 300 ms late while two timed cue lists
+           fire, MIDI notes arrive on a native thread, OSC packets arrive and
+           the loop thread defers calls to the hub (#412). A cue waiting on
+           QLC+ must not hold up the rest: the loop's deferred calls run
+           within 150 ms, MIDI is handled within 250 ms and in order, every
+           list's cues fire in order, and a ticker greenlet's longest gap
+           stays under 120 ms.
   preview - LIGHTS_OUTPUT=preview against a WebSocket server that keeps
            dropping the connection, as a restarting QLC+ does: every new
            connection must get the unpatch commands first, while an Art-Net
@@ -610,9 +617,145 @@ def _preshow():
     return [eventlet.spawn(prober)]
 
 
+SLOW_QLC_S = 0.3
+SLOWQLC_MAX_HUB_LAG_MS = 150
+SLOWQLC_MAX_MIDI_LAG_MS = 250
+SLOWQLC_MAX_GAP_MS = 120
+
+
+def _slowqlc():
+    """QLC+ answering slowly must only slow the work that waits on it (#412)."""
+    import socket
+
+    import osc_backend
+    from pythonosc.udp_client import SimpleUDPClient
+
+    native_threading = eventlet.patcher.original("threading")
+    real_send = app._qlc_send_raw
+
+    async def slow_send(commands):
+        await asyncio.sleep(SLOW_QLC_S)        # QLC+ answering late; the loop stays free
+        await real_send(commands)
+
+    app._qlc_send_raw = slow_send
+    # The fixture library index is built once, on first use (a scan of every
+    # .qxf, ~0.5 s): a cold start cost, not the per-cue wait measured here.
+    app.fixture_definitions.get_definition("", "")
+
+    stats.update(hub_lag_ms=0, midi_lag_ms=0, max_gap_ms=0, probes=0, midi=0, osc=0,
+                 fires={}, cues_in_order=True, midi_in_order=True, osc_in_order=True)
+    colors = ["red", "blue", "green", "amber", "white", "purple"]
+    lists = {}
+    for cl_id in (901, 902):
+        cues = [{"at_ms": i * 100, "action": "adjust_color",
+                 "parameters": {"color": colors[i % len(colors)], "intensity": "200"}}
+                for i in range(int(seconds * 10))]
+        lists[cl_id] = {"id": cl_id, "name": f"Slow {cl_id}", "cues": cues}
+
+    fired = {cl_id: [] for cl_id in lists}
+    real_fire_now = app._fire_cue_now
+
+    def fire_now(cue_list_id, idx, *a, **k):
+        fired.setdefault(cue_list_id, []).append(idx)
+        return real_fire_now(cue_list_id, idx, *a, **k)
+
+    app._fire_cue_now = fire_now
+
+    midi_seen = []
+    real_midi = app._handle_midi_message
+
+    def handle_midi(port_name, parsed):
+        sent_at = sent_midi.get(parsed["number"])
+        if sent_at is not None:
+            stats["midi_lag_ms"] = max(stats["midi_lag_ms"], round((native_time.monotonic() - sent_at) * 1000))
+        midi_seen.append(parsed["number"])
+        # A mapping that writes channels: waits on the slow QLC+ like a cue.
+        app.set_channel_values([(1, parsed["number"])])
+        return real_midi(port_name, parsed)
+
+    app._handle_midi_message = handle_midi
+    sent_midi = {}
+    midi_done = native_threading.Event()
+
+    def midi_port():                            # rtmidi's own (native) thread
+        for n in range(int(seconds / 0.4)):
+            sent_midi[n] = native_time.monotonic()
+            app._on_midi_message("Stress port", [0x90, n, 100])
+            native_time.sleep(0.4)
+        midi_done.set()
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    osc_seen = []
+
+    class Actions:
+        def __getattr__(self, name):
+            def noop(*a, **k):
+                return None
+            return noop
+
+        def activate_scene(self, name):
+            osc_seen.append(int(name.removeprefix("Slow")))
+
+    server = osc_backend.start_listener(osc_backend.OscConfig(enabled=True, listen_host="127.0.0.1",
+                                                              listen_port=port), Actions())
+    assert server is not None, "OSC listener failed to bind"
+    client = SimpleUDPClient("127.0.0.1", port)
+
+    def hub_probe(sent_at):
+        stats["probes"] += 1
+        stats["hub_lag_ms"] = max(stats["hub_lag_ms"], round((native_time.monotonic() - sent_at) * 1000))
+
+    async def loop_chatter():                   # the loop thread deferring calls, as _emit does
+        while time.monotonic() < deadline:
+            app._call_on_hub(hub_probe, native_time.monotonic())
+            await asyncio.sleep(0.02)
+
+    def driver():
+        for cl in lists.values():
+            app._go_cue_list(cl)
+        app._qlc_submit(loop_chatter())
+        native_threading.Thread(target=midi_port, daemon=True).start()
+        for i in range(20):
+            client.send_message(f"/scene/Slow{i}", 1)
+            eventlet.sleep(0.05)
+        while time.monotonic() < deadline:
+            eventlet.sleep(0.05)
+        # Let every queued cue, MIDI message and probe finish against the slow QLC+.
+        wait_until = time.monotonic() + 30
+        while time.monotonic() < wait_until and (
+                not midi_done.is_set() or len(midi_seen) < len(sent_midi)
+                or any(len(fired[c]) < len(lists[c]["cues"]) for c in lists)):
+            eventlet.sleep(0.05)
+        eventlet.sleep(0.2)
+        stats["fires"] = {c: len(v) for c, v in fired.items()}
+        stats["cues_in_order"] = all(v == sorted(v) and len(v) == len(lists[c]["cues"]) for c, v in fired.items())
+        stats["midi"] = len(midi_seen)
+        stats["midi_in_order"] = midi_seen == list(range(len(sent_midi))) and len(sent_midi) > 0
+        stats["osc"] = len(osc_seen)
+        stats["osc_in_order"] = osc_seen == list(range(20))
+        stats["ok"] = 1
+        done[0] = True
+
+    done = [False]
+
+    def ticker():
+        last = native_time.monotonic()
+        while not done[0]:
+            eventlet.sleep(0.01)
+            now = native_time.monotonic()
+            stats["max_gap_ms"] = max(stats["max_gap_ms"], round((now - last) * 1000))
+            last = now
+
+    return [eventlet.spawn(driver), eventlet.spawn(ticker)]
+
+
 SCENARIOS = {"log": _log_from_loop, "emit": _emit_from_loop, "calls": _calls, "wedge": _wedge, "stack": _stack,
              "fx": _fx, "strobe": _strobe, "osc": _osc, "decode": _decode, "desktop": _desktop,
-             "events": _events, "preview": _preview, "preshow": _preshow}
+             "events": _events, "preview": _preview, "preshow": _preshow,
+             "slowqlc": _slowqlc}
 workers = SCENARIOS[scenario]()
 
 watch_end = deadline + 20
@@ -640,6 +783,12 @@ if scenario == "preview":
 if scenario == "preshow":
     passed = (passed and stats["ok"] == 1 and stats["readbacks"] > 0 and not stats["readback_fails"]
               and not stats["probe_counted"] and stats["writes_counted"])
+if scenario == "slowqlc":
+    passed = (passed and stats["ok"] == 1 and stats["cues_in_order"] and stats["midi_in_order"]
+              and stats["osc_in_order"] and stats["probes"] > 0
+              and stats["hub_lag_ms"] < SLOWQLC_MAX_HUB_LAG_MS
+              and stats["midi_lag_ms"] < SLOWQLC_MAX_MIDI_LAG_MS
+              and stats["max_gap_ms"] < SLOWQLC_MAX_GAP_MS)
 if scenario == "decode":
     passed = (passed and stats["ok"] == 1 and (stats.get("max_gap_ms") or 1e9) < DECODE_MAX_GAP_S * 1000
               and stats["fed_on_hub"] == 0)
