@@ -2230,7 +2230,7 @@ def _list_workspace_files() -> list[dict]:
         })
     # default.qxw / autostart.qxw are aliases that switching copies INTO, so they are normally
     # hidden. But when no named workspace backs the active one (the rig was set up straight into
-    # default.qxw, e.g. `lightsctl set-default-workspace`), the live workspace IS default.qxw and
+    # default.qxw, e.g. by an older `lightsctl set-default-workspace`), the live workspace IS default.qxw and
     # hiding it left the list empty ("No workspaces found") with the real workspace invisible.
     live = WORKSPACE_DIR / "default.qxw"
     if live.exists() and not any(w["active"] for w in results):

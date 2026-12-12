@@ -101,7 +101,7 @@ QLC+:
   qlc-version                   run qlcplus --version on the Pi
   qlc-headless                  push Qt platform fix (sets QT_QPA_PLATFORM=minimal)
   deploy-workspace <file.qxw> [name]  upload via the control server and make it the active workspace
-  set-default-workspace <file.qxw>  set workspace to auto-load on boot (all users see same board)
+  set-default-workspace <file.qxw> [name]  upload and switch to it, the workspace QLC+ opens at boot
   pull-workspace [output.qxw]   download current workspace from Pi
   list-fixtures                 show installed fixture definitions
   install-fixture <file.qxf>    upload and install custom fixture definition

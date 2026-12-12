@@ -256,7 +256,7 @@ function qlc_deploy_workspace() {
     printf '%s' "$body" | _qlc_json_error >&2
     case "$code" in
       401) echo "It wants the shared password: set LIGHTS_PASSWORD (in .env or the environment) and retry." >&2 ;;
-      409) echo "To replace it, delete it in the UI first, or pass another name: deploy-workspace ${filename} <name>" >&2 ;;
+      409) echo "The server never overwrites a workspace. Pass another name: ${QLC_DEPLOY_COMMAND:-deploy-workspace} ${filename} <name>, or delete '${name}' in the UI first." >&2 ;;
     esac
     return 1
   fi
@@ -280,6 +280,9 @@ function qlc_deploy_workspace() {
     return 1
   fi
   echo "Workspace '${name}' is now the active workspace"
+  if printf '%s' "$body" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("needs_manual_restart") else 1)' 2>/dev/null; then
+    echo "QLC+ didn't restart, so it still runs the previous workspace until it does: ./lightsctl.sh restart" >&2
+  fi
 }
 
 # Save a generated scene into the Pi's active workspace through the control
@@ -312,64 +315,29 @@ print(json.dumps({"name": name, "scene_xml": xml}))
   printf '%s' "$resp" | _qlc_json_error
 }
 
-# Set default workspace (auto-loads on boot)
+# Set the workspace QLC+ opens at boot: the same import and switch as
+# deploy-workspace. The control server's switch copies it over default.qxw
+# and autostart.qxw, which the qlcplus-web unit opens, so this never edits
+# the unit (it only checks it). Usage: qlc_set_default_workspace <file.qxw> [name]
 function qlc_set_default_workspace() {
-  local workspace="${1:-}"
+  local workspace="${1:-}" name="${2:-}" exec_line
   if [[ -z "$workspace" ]]; then
-    echo "Usage: set-default-workspace <path/to/file.qxw>" >&2
+    echo "Usage: set-default-workspace <path/to/file.qxw> [name]" >&2
     return 1
   fi
-  if [[ ! -f "$workspace" ]]; then
-    echo "Workspace file not found: ${workspace}" >&2
-    return 1
+  QLC_DEPLOY_COMMAND=set-default-workspace qlc_deploy_workspace "$workspace" "$name" || return 1
+
+  # Read-only: does QLC+ open the file the server just switched?
+  exec_line="$("${REMOTE_CMD[@]}" "systemctl cat ${SERVICE:-qlcplus-web} 2>/dev/null | grep '^ExecStart=' | tail -1" 2>/dev/null)" || exec_line=""
+  if [[ -z "$exec_line" ]]; then
+    echo "Couldn't read the ${SERVICE:-qlcplus-web} unit to check what QLC+ opens at boot." >&2
+  elif [[ "$exec_line" != *"--open /home/${PI_USER}/.qlcplus/default.qxw"* ]]; then
+    echo "Note: the ${SERVICE:-qlcplus-web} unit doesn't open ~/.qlcplus/default.qxw at boot:" >&2
+    echo "  ${exec_line}" >&2
+    echo "  Run scripts/debug/fix_qlc_service.sh to rewrite it the way provisioning does." >&2
+  else
+    echo "QLC+ opens it at boot (~/.qlcplus/default.qxw)."
   fi
-  
-  local filename remote_path service_file
-  filename="$(basename "$workspace")"
-  remote_path="/home/${PI_USER}/.qlcplus/default.qxw"
-  service_file="/etc/systemd/system/qlcplus-web.service"
-  
-  echo "Setting default workspace: ${filename}"
-  
-  # Create .qlcplus directory if it doesn't exist
-  run mkdir -p "/home/${PI_USER}/.qlcplus"
-  
-  # Upload workspace to default location
-  "${SCP_CMD[@]}" "$workspace" "${PI_USER}@${PI_HOST}:${remote_path}"
-  echo "Uploaded ${filename} → ${remote_path}"
-  "${SCP_CMD[@]}" "$workspace" "${PI_USER}@${PI_HOST}:/home/${PI_USER}/.qlcplus/autostart.qxw"
-  echo "Uploaded ${filename} → /home/${PI_USER}/.qlcplus/autostart.qxw"
-  
-  # Fix ownership
-  run chown "${PI_USER}:${PI_USER}" "$remote_path"
-  run chmod 644 "$remote_path"
-  run chown "${PI_USER}:${PI_USER}" "/home/${PI_USER}/.qlcplus/autostart.qxw"
-  run chmod 644 "/home/${PI_USER}/.qlcplus/autostart.qxw"
-  
-  # Update service to auto-load workspace on startup. Use one quoted remote
-  # command because raw sed expressions with spaces/pipes are fragile over SSH.
-  "${REMOTE_CMD[@]}" "sudo python3 - <<'PY'
-from pathlib import Path
-service_file = Path('${service_file}')
-exec_start = 'ExecStart=/usr/bin/qlcplus --nogui --web --web-port ${QLC_PORT} --open ${remote_path}'
-lines = service_file.read_text().splitlines()
-for i, line in enumerate(lines):
-    if line.startswith('ExecStart=') and 'qlcplus' in line:
-        lines[i] = exec_start
-        break
-else:
-    raise SystemExit('ExecStart for qlcplus not found')
-service_file.write_text('\n'.join(lines) + '\n')
-PY"
-  run_sudo systemctl daemon-reload
-  run_sudo systemctl restart "${SERVICE}"
-  
-  echo ""
-  echo "✓ Default workspace configured"
-  echo "  Location: ${remote_path}"
-  echo "  Auto-loads: Yes (default.qxw + autostart.qxw)"
-  echo ""
-  echo "All users accessing http://${PI_HOST}:${QLC_PORT} will see this workspace"
 }
 
 # Pull workspace from Pi
