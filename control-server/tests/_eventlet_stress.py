@@ -709,7 +709,10 @@ def _slowqlc():
         stats["hub_lag_ms"] = max(stats["hub_lag_ms"], round((native_time.monotonic() - sent_at) * 1000))
 
     async def loop_chatter():                   # the loop thread deferring calls, as _emit does
-        while time.monotonic() < deadline:
+        # At least a second from its own start: on a loaded machine the
+        # setup above can use up the whole scenario time.
+        stop_at = max(deadline, time.monotonic() + 1.0)
+        while time.monotonic() < stop_at:
             app._call_on_hub(hub_probe, native_time.monotonic())
             await asyncio.sleep(0.02)
 
