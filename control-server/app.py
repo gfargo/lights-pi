@@ -19231,12 +19231,12 @@ def init_runtime() -> None:
         return
     _runtime_initialized = True
 
+    # Mark the workspace so the grand master dims every fixture evenly.
+    _mark_even_master_at_startup()
+
     # Index the fixture library in the background (the scan runs in the
     # thread pool): lookups that come first wait for it there, off the hub.
     threading.Thread(target=_warm_fixture_index, daemon=True, name="fixture-index").start()
-
-    # Mark the workspace so the grand master dims every fixture evenly.
-    _mark_even_master_at_startup()
 
     # Ready the pages now rather than on the first visitor's request.
     try:
