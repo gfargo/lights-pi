@@ -1031,7 +1031,7 @@ def _atomic_write_tree(tree: ET.ElementTree) -> None:
     try:
         with os.fdopen(fd, "wb") as fh:
             # With the DOCTYPE: without it QLC+ loads nothing from the file (#434).
-            fh.write(workspace_file.serialize(tree.getroot()))
+            fh.write(_saved_workspace_bytes(tree.getroot()))
             fh.flush()
             os.fsync(fh.fileno())       # on disk before it replaces the old one
         with contextlib.suppress(OSError):
@@ -2287,7 +2287,7 @@ def _strip_workspace_to_fixtures(path: Path) -> None:
         for child in list(vc):
             vc.remove(child)
         ET.SubElement(vc, f"{{{ns}}}Frame")
-    path.write_bytes(workspace_file.serialize(root))
+    path.write_bytes(_saved_workspace_bytes(root))
 
 
 def _backup_unnamed_live_workspace() -> str | None:
@@ -2373,7 +2373,7 @@ def _validate_qxw(path: Path) -> bool:
         return False
 
 
-def _workspace_missing_fixtures(workspace: bytes, also_present=()) -> list[dict]:
+def _workspace_missing_fixtures(workspace: bytes, also_present=(), reload: bool = True) -> list[dict]:
     """Fixtures in *workspace* that QLC+ has no definition (or mode) for.
 
     Headless QLC+ that hits one waits on a load-error dialog and never opens
@@ -2385,7 +2385,7 @@ def _workspace_missing_fixtures(workspace: bytes, also_present=()) -> list[dict]
     if not fixture_definitions.SYSTEM_FIXTURE_DIR.is_dir():
         return []
     missing = fixture_definitions.missing_definitions(workspace, also_present=also_present)
-    if missing:
+    if missing and reload:
         # A definition added since the index was built (fixture editor, a copy).
         fixture_definitions.reload_definitions()
         missing = fixture_definitions.missing_definitions(workspace, also_present=also_present)
@@ -2395,6 +2395,36 @@ def _workspace_missing_fixtures(workspace: bytes, also_present=()) -> list[dict]
         return m["problem"] == "definition" and (WORKSPACE_DIR / name).is_file()
 
     return [m for m in missing if not beside_workspace(m)]
+
+
+_doctype_held_back_for = None
+
+
+def _saved_workspace_bytes(root) -> bytes:
+    """A workspace tree as a routine save writes it: with the DOCTYPE QLC+
+    needs to load it (#434), unless QLC+ has no definition for one of its
+    fixtures. Stock headless QLC+ then stops at a load-error dialog and never
+    opens its web port (#352), so the file is written as it has always been,
+    without the DOCTYPE, and QLC+ starts with nothing rather than stuck. The
+    startup fix leaves such files alone for the same reason. A missing
+    definition that's added later gets the DOCTYPE on the next save."""
+    global _doctype_held_back_for
+    data = workspace_file.serialize(root, doctype=False)
+    try:
+        # No reindex here: a save mustn't rescan the library. A definition
+        # added since the last index makes this hold back, the safe side.
+        missing = _workspace_missing_fixtures(data, reload=False)
+    except Exception:       # noqa: BLE001 - can't tell: the safe side
+        missing = [{}]
+    if missing:
+        names = ", ".join(sorted(f"{m.get('manufacturer', '?')} {m.get('model', '?')}" for m in missing))
+        if names != _doctype_held_back_for:
+            _doctype_held_back_for = names
+            print(f"workspace DOCTYPE: held back, so QLC+ won't stop at start-up; "
+                  f"fixture definitions missing: {names}")
+        return data
+    _doctype_held_back_for = None
+    return workspace_file.with_doctype(data)
 
 
 def _missing_fixtures_response(missing: list[dict], action: str):

@@ -44,9 +44,11 @@ def with_doctype(data: bytes) -> bytes:
     return bom + DECLARATION.encode() + b"\n" + DOCTYPE.encode() + b"\n" + body
 
 
-def serialize(root) -> bytes:
-    """A workspace element tree as QLC+ wants it: declaration, DOCTYPE,
-    the default namespace without a prefix, and a final newline."""
+def serialize(root, doctype: bool = True) -> bytes:
+    """A workspace element tree as QLC+ wants it: declaration, DOCTYPE
+    (unless *doctype* is False), the default namespace without a prefix,
+    and a final newline."""
     ET.register_namespace("", WORKSPACE_NS)
     body = ET.tostring(root, encoding="unicode")
-    return f"{DECLARATION}\n{DOCTYPE}\n{body}\n".encode()
+    head = f"{DECLARATION}\n{DOCTYPE}\n" if doctype else f"{DECLARATION}\n"
+    return f"{head}{body}\n".encode()

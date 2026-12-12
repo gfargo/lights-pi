@@ -319,3 +319,30 @@ def test_the_cli_workspace_writers_keep_the_doctype(script, tmp_path):
     data = out.read_bytes()
     assert wf.has_doctype(data) and b"ns0:" not in data
     ET.fromstring(data)
+
+
+def test_a_routine_save_holds_the_doctype_back_while_a_definition_is_missing(ws, monkeypatch):
+    """The startup fix skips such a file (#352); a scene or tempo save mustn't
+    then add the DOCTYPE behind its back, or QLC+'s next start stops at the
+    load-error dialog."""
+    app_module, path = ws
+    missing = [{"manufacturer": "Gone", "model": "Par", "mode": "", "problem": "definition", "fixtures": ["A"]}]
+    monkeypatch.setattr(app_module, "_workspace_missing_fixtures", lambda data, **k: missing)
+    tree = ET.ElementTree(ET.fromstring(path.read_bytes()))
+    app_module._atomic_write_tree(tree)
+    assert not wf.has_doctype(path.read_bytes())
+    app_module._strip_workspace_to_fixtures(path)
+    assert not wf.has_doctype(path.read_bytes())
+
+    monkeypatch.setattr(app_module, "_workspace_missing_fixtures", lambda data, **k: [])
+    app_module._atomic_write_tree(tree)        # the definition is there now
+    assert wf.has_doctype(path.read_bytes())
+
+
+def test_a_save_doesnt_reindex_the_fixture_library(ws, monkeypatch):
+    app_module, path = ws
+    seen = []
+    monkeypatch.setattr(app_module, "_workspace_missing_fixtures",
+                        lambda data, **k: seen.append(k.get("reload")) or [])
+    app_module._atomic_write_tree(ET.ElementTree(ET.fromstring(path.read_bytes())))
+    assert seen == [False]
