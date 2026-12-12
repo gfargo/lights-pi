@@ -952,6 +952,18 @@
         .name-modal-check { display: flex; align-items: center; gap: 0.5rem; min-height: var(--hit); margin-top: 0.5rem; color: var(--paper-80); cursor: pointer; }
         .modal-name .hint { margin: 0.25rem 0 0; }
         .modal-name .tl-ask-error { margin: 0.5rem 0 0; }
+        /* uiConfirm / uiAlert / uiPrompt: above drawers and toasts, like the
+           browser dialogs they replace. */
+        .ui-dialog { z-index: 1300; }
+        .ui-dialog .modal-panel { max-width: 460px; }
+        .ui-dialog .modal-body { padding: 1rem 1.25rem 1.25rem; }
+        .ui-dialog-message { margin: 0; color: var(--paper-80); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+        .ui-dialog-message:empty { display: none; }
+        .ui-dialog-message.mono { font-family: var(--font-mono); font-size: var(--fs-meta); overflow-x: auto; overflow-wrap: normal; }
+        .ui-dialog .modal-body { overflow-y: auto; }
+        .ui-dialog .field-input { margin-top: 0.85rem; font-size: var(--fs-base); }   /* 16px: iOS doesn't zoom on focus */
+        .ui-dialog .field-input[aria-invalid="true"] { border-color: var(--signal-red); }
+        .ui-dialog .tl-ask-error { margin: 0.5rem 0 0; }
 
         /* ── Cue builder rows ── */
         .cue-builder { display: flex; flex-direction: column; gap: 0.4rem; margin: 0.5rem 0; }
@@ -1850,6 +1862,8 @@
             .modal-confirm .modal-panel { width: calc(100vw - 32px); height: auto; max-height: 88dvh; border: 1px solid var(--rule-strong); padding: 0; }
             .modal-confirm .modal-footer .btn-danger { width: 100%; }
             .modal-name .modal-panel { width: calc(100vw - 32px); height: auto; max-height: 88dvh; border: 1px solid var(--rule-strong); padding: 0; }
+            .ui-dialog .modal-panel { width: calc(100vw - 32px); height: auto; max-height: 88dvh; border: 1px solid var(--rule-strong); padding: 0; }
+            .ui-dialog .modal-footer .btn-danger { width: 100%; }
 
             .tl-head { grid-template-columns: 1fr; }
             .tl-head > .btn-ghost { justify-self: start; }
@@ -2661,6 +2675,25 @@
             <div class="modal-footer">
                 <button class="btn-ghost" onclick="nameModalClose(null)">Cancel</button>
                 <button class="btn-primary" id="nameModalOk" onclick="nameModalSubmit()">Save</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- uiConfirm, uiAlert, uiPrompt: in-page stand-ins for the browser's native dialogs -->
+    <div id="uiDialog" class="modal ui-dialog" role="alertdialog" aria-modal="true" aria-labelledby="uiDialogTitle" aria-describedby="uiDialogMessage">
+        <div class="modal-overlay" onclick="uiDialogBackdrop()"></div>
+        <div class="modal-panel">
+            <div class="modal-header">
+                <span id="uiDialogTitle" class="modal-title"></span>
+            </div>
+            <form class="modal-body" id="uiDialogForm" novalidate onsubmit="event.preventDefault(); uiDialogClose(true)">
+                <p class="ui-dialog-message" id="uiDialogMessage"></p>
+                <input type="text" id="uiDialogInput" class="field-input" autocomplete="off" aria-labelledby="uiDialogMessage" aria-describedby="uiDialogError" hidden>
+                <p class="tl-ask-error" id="uiDialogError" role="alert" hidden></p>
+            </form>
+            <div class="modal-footer">
+                <button type="button" class="btn-ghost" id="uiDialogCancel" onclick="uiDialogClose(false)">Cancel</button>
+                <button type="button" class="btn-primary" id="uiDialogOk" onclick="uiDialogClose(true)">OK</button>
             </div>
         </div>
     </div>
@@ -4641,7 +4674,7 @@
                 const step = ViewUrl.transition(viewOpenSub(), want.sub);
                 if (step.close) {
                     const open = viewOpenSub();
-                    const closed = open.kind === 'timeline' ? closeTimeline({ url: 'none' }) : closeCueStack({ url: 'none' });
+                    const closed = await (open.kind === 'timeline' ? closeTimeline({ url: 'none' }) : closeCueStack({ url: 'none' }));
                     if (!closed) {
                         // Kept open (unsaved changes): put its entry back.
                         history.pushState({ lpPush: 'sub' }, '', viewUrlFor({ tab: 'cuelists', sub: open, look: viewOpenLook() }));
@@ -4652,7 +4685,7 @@
                 const lookStep = ViewUrl.lookTransition(viewOpenLook(), want.look);
                 if (lookStep.close) {
                     const open = viewOpenLook();
-                    if (!lookEdClose({ url: 'none' })) {
+                    if (!await lookEdClose({ url: 'none' })) {
                         history.pushState({ lpPush: 'look' }, '', viewUrlFor({ tab: currentTab, sub: viewOpenSub(), look: open }));
                         return;
                     }
@@ -5212,7 +5245,7 @@
         async function promptSaveScene(btn) {
             const command = btn.getAttribute('data-command') || 'Saved Scene';
             const defaultName = command.length > 40 ? command.substring(0, 40) + '…' : command;
-            const name = prompt('Save scene as:', defaultName);
+            const name = await uiPrompt({ title: 'Save scene', message: 'Save scene as:', value: defaultName, confirmLabel: 'Save' });
             if (!name || !name.trim()) return;
 
             const sceneXmlB64 = btn.getAttribute('data-scene-xml');
@@ -5244,18 +5277,18 @@
                     btn.textContent = '❌';
                     btn.title = data.error || 'Save failed';
                     btn.disabled = false;
-                    alert('Save failed: ' + (data.error || 'Unknown error'));
+                    uiAlert({ title: 'Save failed', message: data.error || 'Unknown error' });
                 }
             } catch (e) {
                 btn.textContent = '❌';
                 btn.title = e.message;
                 btn.disabled = false;
-                alert('Save failed: ' + e.message);
+                uiAlert({ title: 'Save failed', message: e.message });
             }
         }
 
-        function clearHistory() {
-            if (!confirm('Clear all command history?')) return;
+        async function clearHistory() {
+            if (!await uiConfirm({ title: 'Clear history?', message: 'Clear all command history?', confirmLabel: 'Clear', danger: true })) return;
             historyList.innerHTML = '';
             try { localStorage.removeItem(HISTORY_KEY); } catch(e) {}
         }
@@ -5464,7 +5497,7 @@
             const name = btn.dataset.name;
             const takePatch = document.getElementById('snapshotRestorePatch').checked;
             const patchLine = takePatch ? 'The DMX output setup is replaced with the snapshot’s.' : 'This device’s DMX output setup is kept.';
-            if (!confirm(`Restore “${name}”?\n\nThis replaces the whole show (workspace, cue lists, cue stacks, groups, MIDI, OSC, stage plan) and restarts QLC+. ${patchLine} The current show is saved first as an automatic snapshot.`)) return;
+            if (!await uiConfirm({ title: `Restore “${name}”?`, message: `This replaces the whole show (workspace, cue lists, cue stacks, groups, MIDI, OSC, stage plan) and restarts QLC+. ${patchLine} The current show is saved first as an automatic snapshot.`, confirmLabel: 'Restore', danger: true })) return;
             btn.disabled = true;
             snapResult('Restoring…');
             try {
@@ -5482,7 +5515,7 @@
         }
 
         async function deleteSnapshot(file, btn) {
-            if (!confirm(`Delete the snapshot “${btn.dataset.name}”? This can’t be undone.`)) return;
+            if (!await uiConfirm({ title: 'Delete snapshot?', message: `Delete the snapshot “${btn.dataset.name}”? This can’t be undone.`, confirmLabel: 'Delete', danger: true })) return;
             const r = await fetch(`/api/snapshots/${encodeURIComponent(file)}`, { method: 'DELETE' });
             if (!r.ok) snapResult('Couldn’t delete it', false);
             loadSnapshots();
@@ -5832,7 +5865,7 @@
         async function fxAct(id, op) {
             const r = await fetch(`/api/effects/${id}/${op}`, { method: 'POST' });
             const d = await r.json().catch(() => ({}));
-            if (!r.ok) alert(d.error || 'That didn’t work');
+            if (!r.ok) uiAlert({ title: 'Effect', message: d.error || 'That didn’t work' });
             loadEffects();
             const e = fxData.find(x => x.id === id);
             if (op === 'stop' && e) fxReloadAfter(e.fade_out_ms);
@@ -5858,14 +5891,14 @@
         }
 
         async function fxDelete(id, name) {
-            if (!confirm(`Delete the effect “${name}”?`)) return;
+            if (!await uiConfirm({ title: 'Delete effect?', message: `Delete the effect “${name}”?`, confirmLabel: 'Delete', danger: true })) return;
             try {
                 const r = await fetch(`/api/effects/${id}`, { method: 'DELETE' });
                 if (!r.ok) {
                     const d = await r.json().catch(() => ({}));
-                    alert(d.error || 'Couldn’t delete the effect');
+                    await uiAlert({ title: 'Not deleted', message: d.error || 'Couldn’t delete the effect' });
                 }
-            } catch (e) { alert('No answer — look in the Check tab. The effect was not deleted.'); }
+            } catch (e) { await uiAlert({ title: 'No answer', message: 'No answer — look in the Check tab. The effect was not deleted.' }); }
             loadEffects();
         }
 
@@ -6010,14 +6043,14 @@
         })();
 
         async function saveLookAsScene() {
-            const name = prompt('Name the scene (what the rig shows now)');
+            const name = await uiPrompt({ title: 'Save as a scene', message: 'Name the scene (what the rig shows now)', confirmLabel: 'Save' });
             if (!name || !name.trim()) return;
             const body = { name: name.trim(), path: 'Saved looks' };
             if (consoleBlind) body.values = consoleBlind;
             const r = await fetch('/api/scenes/snapshot', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(body) });
             const d = await r.json().catch(() => ({}));
-            if (!r.ok || !d.success) { alert(d.error || 'Couldn’t save the scene'); return; }
+            if (!r.ok || !d.success) { uiAlert({ title: 'Not saved', message: d.error || 'Couldn’t save the scene' }); return; }
             await loadScenes();
             const label = `Saved scene → ${d.scene.name}`;
             resolvePendingHistory(addPendingToHistory(label), label, { success: true, output: d.message });
@@ -6025,7 +6058,7 @@
 
         async function recordScene(sceneId) {
             const scene = allScenesData.find(s => s.id === sceneId);
-            if (!confirm(`Replace “${scene ? scene.name : sceneId}” with what the rig shows now?`)) return;
+            if (!await uiConfirm({ title: 'Update scene?', message: `Replace “${scene ? scene.name : sceneId}” with what the rig shows now?`, confirmLabel: 'Replace', danger: true })) return;
             const r = await fetch(`/api/scenes/${encodeURIComponent(sceneId)}/record`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
             const d = await r.json().catch(() => ({}));
             if (!r.ok || !d.success) { toast(d.error || 'Couldn’t update the scene', 'err'); return; }
@@ -6036,13 +6069,17 @@
         async function setSceneFade(sceneId) {
             const scene = allScenesData.find(s => s.id === sceneId);
             const now = scene && scene.fade_ms ? String(scene.fade_ms / 1000) : '0';
-            const answer = prompt(`Fade-in for “${scene ? scene.name : sceneId}” in seconds (0 snaps). Used when the Fade picker says Scene's own, and by cues that don't set a fade.`, now);
+            const answer = await uiPrompt({
+                title: 'Fade-in time',
+                message: `Fade-in for “${scene ? scene.name : sceneId}” in seconds (0 snaps). Used when the Fade picker says Scene's own, and by cues that don't set a fade.`,
+                value: now, inputType: 'number', confirmLabel: 'Set',
+                validate: v => { const n = parseFloat(v); return !(n >= 0) || n > 3600 ? 'Enter a number of seconds, 0 to 3600' : ''; },
+            });
             if (answer === null) return;
             const secs = parseFloat(answer);
-            if (!(secs >= 0) || secs > 3600) { alert('Enter a number of seconds, 0 to 3600'); return; }
             const r = await fetch(`/api/scenes/${encodeURIComponent(sceneId)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fade_ms: Math.round(secs * 1000) }) });
             const d = await r.json().catch(() => ({}));
-            if (!r.ok || !d.success) { alert(d.error || 'Couldn’t set the fade'); return; }
+            if (!r.ok || !d.success) { uiAlert({ title: 'Fade not set', message: d.error || 'Couldn’t set the fade' }); return; }
             loadScenes();
         }
 
@@ -6272,9 +6309,9 @@
             try {
                 const r = await fetch('/api/grand_master/apply', { method: 'POST' });
                 const d = await r.json().catch(() => ({}));
-                if (!r.ok || !d.success) alert('QLC+ didn’t restart: ' + (d.error || r.status));
+                if (!r.ok || !d.success) uiAlert({ title: 'QLC+ didn’t restart', message: String(d.error || r.status) });
                 else document.getElementById('gmRestart').hidden = true;
-            } catch (e) { alert('QLC+ didn’t restart: ' + e.message); }
+            } catch (e) { uiAlert({ title: 'QLC+ didn’t restart', message: e.message }); }
             finally { btn.disabled = false; btn.textContent = 'Restart QLC+'; }
         }
         async function setGrandMaster(value, moveSlider) {
@@ -6406,7 +6443,7 @@
             if (!consoleBlind) return;
             const r = await fetch('/api/channel_values', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ values: consoleBlind }) });
-            if (!r.ok) alert('Couldn’t send the levels to the rig');
+            if (!r.ok) uiAlert({ title: 'Not sent', message: 'Couldn’t send the levels to the rig' });
         }
 
         async function updateChannel(fixtureId, channel, value) {
@@ -6729,19 +6766,19 @@
             saveStageLayout('label:' + fid);
         }
 
-        function numberStageLeftToRight() {
+        async function numberStageLeftToRight() {
             const next = StageNames.numberLeftToRight(stage.fixtures, stage.positions, stage.labels);
             const overwritten = Object.keys(next).filter(id => stage.labels[id] && stage.labels[id] !== next[id]);
-            if (overwritten.length && !confirm(`Replace ${overwritten.length} stage name${overwritten.length === 1 ? '' : 's'} with L1, L2, … from left to right?`)) return;
+            if (overwritten.length && !await uiConfirm({ title: 'Replace stage names?', message: `Replace ${overwritten.length} stage name${overwritten.length === 1 ? '' : 's'} with L1, L2, … from left to right?`, confirmLabel: 'Replace', danger: true })) return;
             stage.labels = next;
             refreshStageFxNames();
             renderStageNames(true);
             saveStageLayout();
         }
 
-        function clearStageNames() {
+        async function clearStageNames() {
             if (!Object.keys(stage.labels).length) return;
-            if (!confirm('Clear every stage name? Fixtures go back to their QLC+ names.')) return;
+            if (!await uiConfirm({ title: 'Clear stage names?', message: 'Clear every stage name? Fixtures go back to their QLC+ names.', confirmLabel: 'Clear', danger: true })) return;
             stage.labels = {};
             refreshStageFxNames();
             renderStageNames(true);
@@ -7632,7 +7669,7 @@
         }
 
         async function removeStagePlan() {
-            if (!confirm('Remove the floor plan image? The fixtures stay where they are.')) return;
+            if (!await uiConfirm({ title: 'Remove floor plan?', message: 'Remove the floor plan image? The fixtures stay where they are.', confirmLabel: 'Remove', danger: true })) return;
             try {
                 const r = await fetch('/api/stage/background', { method: 'DELETE' });
                 if (!r.ok) {
@@ -7818,7 +7855,7 @@
         async function deleteScene(sceneId) {
             const scene = allScenesData.find(s => s.id === sceneId);
             if (!scene) return;
-            if (!confirm(`Delete scene "${scene.name}"?`)) return;
+            if (!await uiConfirm({ title: 'Delete scene?', message: `Delete scene "${scene.name}"?`, confirmLabel: 'Delete', danger: true })) return;
             try {
                 const r = await fetch(`/api/scenes/${encodeURIComponent(sceneId)}`, { method: 'DELETE' });
                 const data = await r.json();
@@ -7834,7 +7871,7 @@
         async function renameScene(sceneId) {
             const scene = allScenesData.find(s => s.id === sceneId);
             if (!scene) return;
-            const newName = prompt(`Rename "${scene.name}" to:`, scene.name);
+            const newName = await uiPrompt({ title: 'Rename scene', message: `Rename "${scene.name}" to:`, value: scene.name, confirmLabel: 'Rename' });
             if (!newName || newName.trim() === '' || newName === scene.name) return;
             try {
                 const r = await fetch(`/api/scenes/${encodeURIComponent(sceneId)}`, {
@@ -7857,7 +7894,7 @@
         async function duplicateScene(sceneId) {
             const scene = allScenesData.find(s => s.id === sceneId);
             if (!scene) return;
-            const newName = prompt(`Duplicate "${scene.name}" as:`, `${scene.name} (copy)`);
+            const newName = await uiPrompt({ title: 'Duplicate scene', message: `Duplicate "${scene.name}" as:`, value: `${scene.name} (copy)`, confirmLabel: 'Duplicate' });
             if (!newName || newName.trim() === '') return;
             try {
                 const r = await fetch(`/api/scenes/${encodeURIComponent(sceneId)}/duplicate`, {
@@ -7933,8 +7970,8 @@
         async function submitCreateGroup() {
             const name = document.getElementById('newGroupName').value.trim();
             const description = document.getElementById('newGroupDescription').value.trim();
-            if (!name) { alert('Group name is required'); return; }
-            if (!newGroupSelectedFixtures.size) { alert('Pick at least one fixture'); return; }
+            if (!name) { uiAlert({ title: 'Name needed', message: 'Group name is required' }); return; }
+            if (!newGroupSelectedFixtures.size) { uiAlert({ title: 'No fixtures', message: 'Pick at least one fixture' }); return; }
             try {
                 const r = await fetch('/api/groups', {
                     method: 'POST',
@@ -7948,10 +7985,157 @@
                     cancelCreateGroup();
                     await loadGroups();
                 } else {
-                    alert('Create failed: ' + (data.error || 'unknown'));
+                    uiAlert({ title: 'Create failed', message: data.error || 'unknown' });
                 }
-            } catch (e) { alert('Create failed: ' + e.message); }
+            } catch (e) { uiAlert({ title: 'Create failed', message: e.message }); }
         }
+
+        /* ── In-page dialogs: uiConfirm / uiAlert / uiPrompt ──
+           Our own stand-ins for the browser's native confirm, alert and prompt,
+           which look foreign, can't be styled and are blocked in some embeds.
+           Each returns a Promise; one shows at a time and later calls wait
+           their turn. Esc cancels, Enter confirms (a focused button still does
+           its own thing), the backdrop cancels unless the confirm is
+           destructive, Tab stays inside, and focus goes back where it was. */
+        const uiDlg = { queue: Promise.resolve(), cur: null };
+
+        // Resolves true for the confirm button, false for Cancel / Esc / backdrop.
+        function uiConfirm({ title = 'Are you sure?', message = '', confirmLabel = 'OK', cancelLabel = 'Cancel', danger = false } = {}) {
+            return uiDialogQueue({ kind: 'confirm', title, message, confirmLabel, cancelLabel, danger });
+        }
+
+        // Resolves (with nothing) once it's dismissed.
+        // mono: set the message in the monospace face (lined-up columns).
+        function uiAlert({ title = 'Heads up', message = '', mono = false } = {}) {
+            return uiDialogQueue({ kind: 'alert', title, message, mono, confirmLabel: 'OK' });
+        }
+
+        // Resolves the text as typed (untrimmed, as the native prompt did), or null for
+        // Cancel / Esc / backdrop. validate(text) returns an error to show
+        // under the field ('' when fine); OK stays put until it passes.
+        // inputType 'number' gets a decimal keypad on phones.
+        function uiPrompt({ title = 'Enter a value', message = '', value = '', placeholder = '', inputType = 'text', validate = null, confirmLabel = 'OK', cancelLabel = 'Cancel' } = {}) {
+            return uiDialogQueue({ kind: 'prompt', title, message, value, placeholder, inputType, validate, confirmLabel, cancelLabel });
+        }
+
+        function uiDialogQueue(opts) {
+            const show = () => new Promise(resolve => uiDialogShow(opts, resolve));
+            const p = uiDlg.queue.then(show, show);
+            uiDlg.queue = p.catch(() => {});
+            return p;
+        }
+
+        function uiDialogShow(o, resolve) {
+            const root = document.getElementById('uiDialog');
+            const input = document.getElementById('uiDialogInput');
+            const ok = document.getElementById('uiDialogOk');
+            const cancel = document.getElementById('uiDialogCancel');
+            uiDlg.cur = { kind: o.kind, danger: !!o.danger, validate: o.validate, resolve, back: uiDialogReturnTarget(document.activeElement) };
+            root.setAttribute('role', o.kind === 'prompt' ? 'dialog' : 'alertdialog');
+            document.getElementById('uiDialogTitle').textContent = o.title;
+            const msgEl = document.getElementById('uiDialogMessage');
+            msgEl.textContent = o.message || '';
+            msgEl.classList.toggle('mono', !!o.mono);
+            const err = document.getElementById('uiDialogError');
+            err.hidden = true; err.textContent = '';
+            input.hidden = o.kind !== 'prompt';
+            input.removeAttribute('aria-invalid');
+            if (o.kind === 'prompt') {
+                const numeric = o.inputType === 'number';
+                input.type = numeric ? 'text' : (o.inputType || 'text');
+                if (numeric) input.setAttribute('inputmode', 'decimal'); else input.removeAttribute('inputmode');
+                input.value = o.value == null ? '' : String(o.value);
+                input.placeholder = o.placeholder || '';
+                input.setAttribute('aria-labelledby', o.message ? 'uiDialogMessage' : 'uiDialogTitle');
+            }
+            ok.textContent = o.confirmLabel || 'OK';
+            ok.className = o.danger ? 'btn-danger btn-danger-solid' : 'btn-primary';
+            cancel.textContent = o.cancelLabel || 'Cancel';
+            cancel.hidden = o.kind === 'alert';
+            root.classList.add('open');
+            if (o.kind === 'prompt') { input.focus(); input.select(); }
+            else ok.focus();
+        }
+
+        function uiDialogClose(confirmed) {
+            const st = uiDlg.cur;
+            if (!st) return;
+            const input = document.getElementById('uiDialogInput');
+            let result;
+            if (st.kind === 'prompt') {
+                result = confirmed ? input.value : null;
+                const msg = confirmed && st.validate ? st.validate(input.value) : '';
+                if (msg) {
+                    const err = document.getElementById('uiDialogError');
+                    err.textContent = msg; err.hidden = false;
+                    input.setAttribute('aria-invalid', 'true');
+                    input.focus(); input.select();
+                    return;
+                }
+            } else if (st.kind === 'confirm') result = !!confirmed;
+            document.getElementById('uiDialog').classList.remove('open');
+            uiDlg.cur = null;
+            if (st.back && st.back.isConnected && typeof st.back.focus === 'function') {
+                try { st.back.focus({ preventScroll: true }); } catch (e) { /* gone or hidden */ }
+            }
+            st.resolve(result);
+        }
+
+        // A destructive confirm needs a real answer; anything else cancels.
+        function uiDialogBackdrop() {
+            const st = uiDlg.cur;
+            if (!st) return;
+            if (st.kind === 'confirm' && st.danger) { document.getElementById('uiDialogCancel').focus(); return; }
+            uiDialogClose(false);
+        }
+
+        // Where focus goes back to: the control that opened it or, when that
+        // has gone out of sight (a menu item whose menu closed), the nearest
+        // visible control before it, such as the menu's own button.
+        function uiDialogReturnTarget(el) {
+            const seen = n => n.offsetParent !== null || n.getClientRects().length > 0;
+            const focusable = n => n.matches && n.matches('button, a[href], input, select, textarea, [tabindex]') && !n.disabled && seen(n);
+            for (let n = el; n && n !== document.body; n = n.parentElement) {
+                if (n.closest('#uiDialog')) return null;
+                if (focusable(n)) return n;
+                for (let p = n.previousElementSibling; p; p = p.previousElementSibling) {
+                    if (focusable(p)) return p;
+                }
+            }
+            return null;
+        }
+
+        function uiDialogFocusables() {
+            return [...document.querySelectorAll('#uiDialog input:not([hidden]), #uiDialog button:not([hidden])')]
+                .filter(el => !el.disabled && el.offsetParent !== null);
+        }
+
+        document.getElementById('uiDialog').addEventListener('keydown', e => {
+            if (!uiDlg.cur) return;
+            e.stopPropagation();                   // no page or timeline shortcuts behind it
+            if (e.key === 'Escape') { e.preventDefault(); uiDialogClose(false); }
+            else if (e.key === 'Enter' && !e.isComposing && e.target.tagName !== 'BUTTON') { e.preventDefault(); uiDialogClose(true); }
+            else if (e.key === 'Tab') {
+                const f = uiDialogFocusables();
+                if (!f.length) return;
+                const i = f.indexOf(document.activeElement);
+                const next = e.shiftKey ? (i <= 0 ? f.length - 1 : i - 1) : (i === f.length - 1 ? 0 : i + 1);
+                e.preventDefault();
+                f[next].focus();
+            }
+        });
+        document.getElementById('uiDialog').addEventListener('input', () => {
+            document.getElementById('uiDialogError').hidden = true;
+            document.getElementById('uiDialogInput').removeAttribute('aria-invalid');
+        });
+        // Focus that wanders out (a click on the backdrop, a script) comes back.
+        document.addEventListener('focusin', e => {
+            if (uiDlg.cur && !document.getElementById('uiDialog').contains(e.target)) {
+                const st = uiDlg.cur;
+                document.getElementById(st.kind === 'prompt' ? 'uiDialogInput'
+                    : st.kind === 'confirm' && st.danger ? 'uiDialogCancel' : 'uiDialogOk').focus();
+            }
+        });
 
         // Ask before something can't be undone. Resolves true for the
         // confirm button, false for Cancel, ✕, Escape or the backdrop.
@@ -8004,7 +8188,7 @@
                 const r = await fetch(`/api/groups/${enc}${users.length ? '?force=1' : ''}`, { method: 'DELETE' });
                 const data = await r.json();
                 if (!data.success) {
-                    alert('Delete failed: ' + (data.error || 'unknown'));
+                    uiAlert({ title: 'Delete failed', message: data.error || 'unknown' });
                     return false;
                 }
                 selectedGroups.delete(name);
@@ -8012,13 +8196,13 @@
                 renderStageGroupChips();
                 return true;
             } catch (e) {
-                alert('Delete failed: ' + e.message);
+                uiAlert({ title: 'Delete failed', message: e.message });
                 return false;
             }
         }
 
         async function renameGroup(currentName) {
-            const newName = prompt(`Rename "${currentName}" to:`, currentName);
+            const newName = await uiPrompt({ title: 'Rename group', message: `Rename "${currentName}" to:`, value: currentName, confirmLabel: 'Rename' });
             if (!newName || newName.trim() === '' || newName === currentName) return;
             try {
                 const r = await fetch(`/api/groups/${encodeURIComponent(currentName)}`, {
@@ -8034,9 +8218,9 @@
                     }
                     await loadGroups();
                 } else {
-                    alert('Rename failed: ' + (data.error || 'unknown'));
+                    uiAlert({ title: 'Rename failed', message: data.error || 'unknown' });
                 }
-            } catch (e) { alert('Rename failed: ' + e.message); }
+            } catch (e) { uiAlert({ title: 'Rename failed', message: e.message }); }
         }
 
         /* ══════════════════════════════════════
@@ -8540,7 +8724,7 @@
         }
 
         async function palRename(id, current) {
-            const name = prompt('Rename the palette', current);
+            const name = await uiPrompt({ title: 'Rename palette', message: 'Rename the palette', value: current, confirmLabel: 'Rename' });
             if (!name || !name.trim() || name.trim() === current) return;
             const r = await fetch(`/api/palettes/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.trim() }) });
             const d = await r.json().catch(() => ({}));
@@ -8553,7 +8737,7 @@
 
         async function palDelete(id, name, users) {
             const warn = users ? `\n\n${users} cue${users !== 1 ? 's use' : ' uses'} it and will show it as missing.` : '';
-            if (!confirm(`Delete the palette “${name}”?${warn}`)) return;
+            if (!await uiConfirm({ title: 'Delete palette?', message: `Delete the palette “${name}”?${warn}`, confirmLabel: 'Delete', danger: true })) return;
             const r = await fetch(`/api/palettes/${id}${users ? '?force=1' : ''}`, { method: 'DELETE' });
             if (!r.ok) toast(`Couldn’t delete “${name}”`, 'err');
             else toast(`Deleted “${name}”`);
@@ -8795,14 +8979,14 @@
         });
 
         async function deleteCueStack(id, name) {
-            if (!confirm(`Delete the cue stack "${name}" and all its cues?`)) return;
+            if (!await uiConfirm({ title: 'Delete cue stack?', message: `Delete the cue stack "${name}" and all its cues?`, confirmLabel: 'Delete', danger: true })) return;
             try {
                 const r = await fetch(`/api/cue_stacks/${id}`, { method: 'DELETE' });
                 if (!r.ok) {
                     const d = await r.json().catch(() => ({}));
-                    alert(d.error || 'Couldn’t delete the cue stack');
+                    await uiAlert({ title: 'Not deleted', message: d.error || 'Couldn’t delete the cue stack' });
                 }
-            } catch (e) { alert('No answer — look in the Check tab. The cue stack was not deleted.'); }
+            } catch (e) { await uiAlert({ title: 'No answer', message: 'No answer — look in the Check tab. The cue stack was not deleted.' }); }
             loadCueStacks();
         }
 
@@ -8822,7 +9006,7 @@
                 try { stkEffects = ((await fetch('/api/effects?colors=1').then(x => x.json())).effects) || []; } catch (e) { stkEffects = []; }
                 try { stkTimelines = ((await fetch('/api/cue_lists?colors=1&summary=1').then(x => x.json())).cue_lists) || []; } catch (e) { stkTimelines = []; }
                 const d = await fetch(`/api/cue_stacks/${id}`).then(r => r.json());
-                if (!d.success) { if (!quiet) alert(d.error || 'Could not open the cue stack'); return false; }
+                if (!d.success) { if (!quiet) uiAlert({ title: 'Not opened', message: d.error || 'Could not open the cue stack' }); return false; }
                 stk = { id: d.cue_stack.id, name: d.cue_stack.name, cues: d.cue_stack.cues.map(c => ({ ...c })), dirty: false, state: d.state };
                 stkShowList(false);
                 document.getElementById('stkName').textContent = stk.name;
@@ -8833,12 +9017,12 @@
                 stkPoll = makePoller(stkPollState, stkPollMs);
                 viewUrlSync(url);
                 return true;
-            } catch (e) { if (!quiet) alert('Could not open the cue stack: ' + e.message); return false; }
+            } catch (e) { if (!quiet) uiAlert({ title: 'Not opened', message: 'Could not open the cue stack: ' + e.message }); return false; }
         }
 
-        // Returns false when the user keeps it open (unsaved changes).
-        function closeCueStack({ url = 'back' } = {}) {
-            if (stk && stk.dirty && !confirm('Discard unsaved changes to this cue stack?')) return false;
+        // Resolves false when the user keeps it open (unsaved changes).
+        async function closeCueStack({ url = 'back' } = {}) {
+            if (stk && stk.dirty && !await uiConfirm({ title: 'Discard changes?', message: 'Discard unsaved changes to this cue stack?', confirmLabel: 'Discard', danger: true })) return false;
             rigPreviewClose();
             if (stkPoll) stkPoll.stop();
             stkPoll = null;
@@ -9165,7 +9349,7 @@
             const nextNums = stk.cues.map(c => parseFloat(c.number)).filter(n => n > here).sort((a, b) => a - b);
             let num = nextNums.length ? (here + nextNums[0]) / 2 : Math.floor(here) + 1;
             num = Math.round(num * 1000) / 1000;
-            if (stk.cues.some(c => parseFloat(c.number) === num) || num === here) { alert('No room for a cue number between these two. Renumber first.'); return; }
+            if (stk.cues.some(c => parseFloat(c.number) === num) || num === here) { uiAlert({ title: 'No room', message: 'No room for a cue number between these two. Renumber first.' }); return; }
             const copy = JSON.parse(JSON.stringify(src));
             delete copy.id; delete copy.number_text; delete copy.look_label;
             copy.number = num;
@@ -9177,10 +9361,12 @@
             if (row) { row.scrollIntoView({ block: 'nearest' }); row.querySelector('[data-k="label"]').focus(); }
         }
 
-        function stkDeleteCue(i) {
+        async function stkDeleteCue(i) {
             const c = stk.cues[i];
-            if (!confirm(`Delete cue ${c.number}${c.label ? ' (' + c.label + ')' : ''}?`)) return;
-            stk.cues.splice(i, 1);
+            if (!await uiConfirm({ title: 'Delete cue?', message: `Delete cue ${c.number}${c.label ? ' (' + c.label + ')' : ''}?`, confirmLabel: 'Delete', danger: true })) return;
+            const at = stk ? stk.cues.indexOf(c) : -1;      // the stack may have changed while asking
+            if (at < 0) return;
+            stk.cues.splice(at, 1);
             stkSetDirty(true);
             stkRender();
         }
@@ -9225,14 +9411,24 @@
             return true;
         }
 
-        function stkRevert() { if (stk && stk.dirty && confirm('Throw away the changes since the last save?')) { const id = stk.id; stk.dirty = false; openCueStack(id, { url: 'none' }); } }
+        async function stkRevert() {
+            if (!stk || !stk.dirty) return;
+            const asked = stk;
+            if (!await uiConfirm({ title: 'Revert?', message: 'Throw away the changes since the last save?', confirmLabel: 'Revert', danger: true })) return;
+            if (stk !== asked || !stk.dirty) return;
+            const id = stk.id; stk.dirty = false; openCueStack(id, { url: 'none' });
+        }
 
         async function stkRecord() {
             if (!stk) return;
             if (stk.dirty && !(await stkSave())) return;
-            const label = prompt(consoleBlind
-                ? 'Record the look from the blind Console as a new cue. Label (optional):'
-                : 'Record the current look as a new cue. Label (optional):', '');
+            const label = await uiPrompt({
+                title: 'Record cue',
+                message: consoleBlind
+                    ? 'Record the look from the blind Console as a new cue. Label (optional):'
+                    : 'Record the current look as a new cue. Label (optional):',
+                value: '', confirmLabel: 'Record',
+            });
             if (label === null) return;
             const r = await fetch(`/api/cue_stacks/${stk.id}/record`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(consoleBlind ? { label, values: consoleBlind } : { label }) });
@@ -9449,16 +9645,16 @@
                 if (data.success) {
                     await loadCueLists();
                 } else {
-                    alert('GO failed: ' + (data.error || 'unknown'));
+                    uiAlert({ title: 'GO failed', message: data.error || 'unknown' });
                 }
-            } catch (e) { alert('GO failed: ' + e.message); }
+            } catch (e) { uiAlert({ title: 'GO failed', message: e.message }); }
         }
 
         async function transportCueList(cueListId, op) {
             try {
                 const r = await fetch(`/api/cue_lists/${cueListId}/${op}`, { method: 'POST' });
                 const data = await r.json();
-                if (!data.success) alert(`${op === 'pause' ? 'Pause' : 'Resume'} failed: ` + (data.error || 'unknown'));
+                if (!data.success) uiAlert({ title: `${op === 'pause' ? 'Pause' : 'Resume'} failed`, message: data.error || 'unknown' });
                 await loadCueLists();
             } catch (e) { console.error(e); }
         }
@@ -9472,20 +9668,20 @@
         }
 
         async function deleteCueListConfirm(cueListId, name) {
-            if (!confirm(`Delete the timeline "${name}"?`)) return;
+            if (!await uiConfirm({ title: 'Delete timeline?', message: `Delete the timeline "${name}"?`, confirmLabel: 'Delete', danger: true })) return;
             try {
                 const r = await fetch(`/api/cue_lists/${cueListId}`, { method: 'DELETE' });
                 const data = await r.json();
                 if (data.success) await loadCueLists();
-                else alert('Delete failed: ' + (data.error || 'unknown'));
-            } catch (e) { alert('Delete failed: ' + e.message); }
+                else uiAlert({ title: 'Delete failed', message: data.error || 'unknown' });
+            } catch (e) { uiAlert({ title: 'Delete failed', message: e.message }); }
         }
 
         async function describeCueList(cueListId) {
             try {
                 const r = await fetch(`/api/cue_lists/${cueListId}`);
                 const data = await r.json();
-                if (!data.success) return alert(data.error);
+                if (!data.success) return uiAlert({ title: 'Timeline', message: data.error });
                 const cl = data.cue_list;
                 const cueLines = cl.cues.map(c => {
                     const action = c.action === 'activate_scene' ? `scene: ${c.parameters.scene}`
@@ -9493,7 +9689,7 @@
                                   : `${c.action}${c.parameters && Object.keys(c.parameters).length ? `(${JSON.stringify(c.parameters)})` : ''}`;
                     return `  ${c.at.padStart(11)} → ${action}`;
                 }).join('\n');
-                alert(`${cl.name}\n${'─'.repeat(40)}\n${cl.description || '(no description)'}\nDuration: ${cl.duration}  ·  ${cl.cue_count} cues\n${'─'.repeat(40)}\n${cueLines}`);
+                uiAlert({ title: cl.name, mono: true, message: `${cl.description || '(no description)'}\nDuration: ${cl.duration}  ·  ${cl.cue_count} cues\n${'─'.repeat(40)}\n${cueLines}` });
             } catch (e) { console.error(e); }
         }
 
@@ -9580,13 +9776,13 @@
         async function submitCueList() {
             const name = document.getElementById('clbName').value.trim();
             const description = document.getElementById('clbDescription').value.trim();
-            if (!name) { alert('Name is required'); return; }
-            if (!cueListBuilderCues.length) { alert('Add at least one cue'); return; }
+            if (!name) { uiAlert({ title: 'Name needed', message: 'Name is required' }); return; }
+            if (!cueListBuilderCues.length) { uiAlert({ title: 'No cues', message: 'Add at least one cue' }); return; }
 
             // Convert builder rows → API cue shape
             const cues = [];
             for (const [i, c] of cueListBuilderCues.entries()) {
-                if (!c.value) { alert(`Cue #${i+1} has no scene/chase/action`); return; }
+                if (!c.value) { uiAlert({ title: 'Cue incomplete', message: `Cue #${i+1} has no scene/chase/action` }); return; }
                 if (c.kind === 'scene')  cues.push({ at: c.at, scene: c.value });
                 else if (c.kind === 'chase') cues.push({ at: c.at, chase: c.value });
                 else {
@@ -9617,9 +9813,9 @@
                     if (data.cue_list && data.cue_list.id != null) openTimeline(data.cue_list.id);
                 } else {
                     const detail = data.cue_errors ? '\n\n' + data.cue_errors.map(e => `Cue ${e.index}: ${e.error}`).join('\n') : '';
-                    alert((data.error || 'Create failed') + detail);
+                    uiAlert({ title: 'Create failed', message: (data.error || 'Create failed') + detail });
                 }
-            } catch (e) { alert('Create failed: ' + e.message); }
+            } catch (e) { uiAlert({ title: 'Create failed', message: e.message }); }
         }
 
         /* ══════════════════════════════════════
@@ -9803,7 +9999,7 @@
             try {
                 const r = await fetch(`/api/cue_lists/${cueListId}`);
                 const data = await r.json();
-                if (!data.success) { if (!quiet) alert(data.error || 'Could not open the timeline'); return false; }
+                if (!data.success) { if (!quiet) uiAlert({ title: 'Not opened', message: data.error || 'Could not open the timeline' }); return false; }
                 if (!allScenesData.length) { try { await loadScenes(); } catch (e) { /* names still show */ } }
                 if (!allPalettes.length) { try { await loadPalettes(); } catch (e) { /* palettes optional */ } }
                 try { tlEffects = ((await fetch('/api/effects?colors=1').then(x => x.json())).effects) || []; } catch (e) { tlEffects = []; }
@@ -9846,18 +10042,20 @@
                 document.getElementById('tlScroller').focus({ preventScroll: true });
                 viewUrlSync(url);
                 return true;
-            } catch (e) { if (!quiet) alert('Could not open the timeline: ' + e.message); return false; }
+            } catch (e) { if (!quiet) uiAlert({ title: 'Not opened', message: 'Could not open the timeline: ' + e.message }); return false; }
         }
 
         async function timelineToStack() {
             if (!tl) return;
-            if (tl.dirty && !confirm('This timeline has unsaved changes. The cue stack is made from the saved version. Carry on?')) return;
+            const asked = tl;
+            if (tl.dirty && !await uiConfirm({ title: 'Unsaved changes', message: 'This timeline has unsaved changes. The cue stack is made from the saved version. Carry on?', confirmLabel: 'Carry on' })) return;
+            if (tl !== asked) return;
             try {
                 const r = await fetch(`/api/cue_lists/${tl.id}/to_cue_stack`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
                 const d = await r.json().catch(() => ({}));
                 if (!d.success) {
                     const why = (d.left_out || []).length ? `\n\n${d.left_out.join('\n')}` : '';
-                    alert((d.error || 'Could not make a cue stack from this timeline') + why);
+                    uiAlert({ title: 'No cue stack made', message: (d.error || 'Could not make a cue stack from this timeline') + why });
                     return;
                 }
                 const s = d.cue_stack;
@@ -9865,16 +10063,17 @@
                 let msg = `Made the cue stack “${s.name}” with ${s.cues.length} cue${s.cues.length === 1 ? '' : 's'}, in the timeline’s order. The timeline is unchanged.`;
                 if (left.length) msg += `\n\nLeft out:\n${left.join('\n')}`;
                 msg += '\n\nOpen it now?';
-                if (!confirm(msg)) { loadCueStacks(); return; }
+                if (!await uiConfirm({ title: 'Cue stack made', message: msg, confirmLabel: 'Open it', cancelLabel: 'Not now' })) { loadCueStacks(); return; }
+                if (tl !== asked) { loadCueStacks(); return; }   // moved on while asking
                 tl.dirty = false;
-                closeTimeline({ url: 'none' });
+                await closeTimeline({ url: 'none' });
                 openCueStack(s.id, { url: 'replace' });
-            } catch (e) { alert('No answer from the server. No cue stack was made.'); }
+            } catch (e) { uiAlert({ title: 'No answer', message: 'No answer from the server. No cue stack was made.' }); }
         }
 
-        // Returns false when the user keeps it open (unsaved changes).
-        function closeTimeline({ url = 'back' } = {}) {
-            if (tl && tl.dirty && !confirm('Discard unsaved changes to this timeline?')) return false;
+        // Resolves false when the user keeps it open (unsaved changes).
+        async function closeTimeline({ url = 'back' } = {}) {
+            if (tl && tl.dirty && !await uiConfirm({ title: 'Discard changes?', message: 'Discard unsaved changes to this timeline?', confirmLabel: 'Discard', danger: true })) return false;
             tlCloseMenu();
             tlCloseCluster();
             rigPreviewClose();
@@ -10694,9 +10893,15 @@
             const swap = cue && tlAskSwap(tl.ask);
             if (!swap) return;
             const { from, to, before } = swap;
-            if (!confirm(`Give the ${from.kind} “${from.name}” the levels of “${to.name}”?\n\n` +
-                `Every cue that uses ${from.name}, in every timeline and cue stack, plays the new levels. ` +
-                `This cue stays on ${from.name}. ⌘/Ctrl Z won't bring the old levels back; a show snapshot can.`)) return;
+            const asked = tl;
+            if (!await uiConfirm({
+                title: 'Replace levels?',
+                message: `Give the ${from.kind} “${from.name}” the levels of “${to.name}”?\n\n` +
+                    `Every cue that uses ${from.name}, in every timeline and cue stack, plays the new levels. ` +
+                    `This cue stays on ${from.name}. ⌘/Ctrl Z won't bring the old levels back; a show snapshot can.`,
+                confirmLabel: 'Replace', danger: true,
+            })) return;
+            if (tl !== asked) return;              // another timeline opened while asking
             const ed = tl;
             let d;
             try {
@@ -10744,7 +10949,7 @@
         }
 
         async function fxEdOpen(name, cueKey = null) {
-            if (lookEdTarget && !lookEdClose()) return false;
+            if (lookEdTarget && !await lookEdClose()) return false;
             await loadEffects();
             const e = fxData.find(x => x.name.toLowerCase() === String(name || '').toLowerCase());
             if (!e) { if (tl) tlSetStatus(`There's no effect called ${name}.`, true); return false; }
@@ -10825,7 +11030,7 @@
         // opts.cueKey: the timeline cue it was opened from (Save as new can
         // point that cue at the copy).
         async function lookEdOpen(kind, name, { url, quiet = false, cueKey = null } = {}) {
-            if (lookEd && lookEd.dirty() && !confirm(`Discard your changes to ${lookEd.name}?`)) return false;
+            if (lookEd && lookEd.dirty() && !await lookEdAskDiscard()) return false;
             if (fxEdState) fxEdClose();
             if (url === undefined) url = lookEdTarget ? 'replace' : 'push';
             lookEdTarget = { kind, name };
@@ -10870,9 +11075,9 @@
         }
 
         // opts.url: 'back' (default: undo the entry opening pushed) or 'none'.
-        // Returns false when the user keeps it open (unsaved changes).
-        function lookEdClose({ url = 'back' } = {}) {
-            if (lookEd && lookEd.dirty() && !confirm(`Discard your changes to ${lookEd.name}?`)) return false;
+        // Resolves false when the user keeps it open (unsaved changes).
+        async function lookEdClose({ url = 'back' } = {}) {
+            if (lookEd && lookEd.dirty() && !await lookEdAskDiscard()) return false;
             const drawer = document.getElementById('lookEd');
             drawer.classList.remove('open');
             setTimeout(() => { if (!drawer.classList.contains('open')) drawer.hidden = true; }, 300);
@@ -10881,6 +11086,10 @@
             lookEdTarget = null;
             if (wasOpen) viewUrlClosed(url, 'look');
             return true;
+        }
+
+        function lookEdAskDiscard() {
+            return uiConfirm({ title: 'Discard changes?', message: `Discard your changes to ${lookEd.name}?`, confirmLabel: 'Discard', danger: true });
         }
 
         // A palette or scene renamed while the drawer is open on it: the drawer
@@ -11702,7 +11911,9 @@
         async function timelineMarkDelete(id) {
             const m = tlMarkById(id);
             if (!m) return;
-            if (m.note && !confirm(`Delete the note at ${RehearsalMarks.clock(m.at_ms)}, “${m.note}”?`)) return;
+            const asked = tl;
+            if (m.note && !await uiConfirm({ title: 'Delete note?', message: `Delete the note at ${RehearsalMarks.clock(m.at_ms)}, “${m.note}”?`, confirmLabel: 'Delete', danger: true })) return;
+            if (!tl || tl !== asked) return;
             const clId = tl.id;
             try {
                 const r = await fetch(`/api/cue_lists/${clId}/marks/${id}`, { method: 'DELETE' });
@@ -11719,7 +11930,9 @@
         async function timelineClearResolvedMarks() {
             if (!tl) return;
             const n = RehearsalMarks.counts(tl.marks).resolved;
-            if (!n || !confirm(`Delete ${n} done note${n === 1 ? '' : 's'}?`)) return;
+            const asked = tl;
+            if (!n || !await uiConfirm({ title: 'Delete done notes?', message: `Delete ${n} done note${n === 1 ? '' : 's'}?`, confirmLabel: 'Delete', danger: true })) return;
+            if (tl !== asked) return;
             const clId = tl.id;
             try {
                 const r = await fetch(`/api/cue_lists/${clId}/marks/resolved`, { method: 'DELETE' });
@@ -12029,9 +12242,9 @@
             // The cues were placed against the song: offer to move them with it
             // (static/js/song_shift.js). Asked before anything is saved.
             const wasDirty = ed.dirty;
-            const move = ed.cues.length > 0 && confirm(SongShift.question({
+            const move = ed.cues.length > 0 && await uiConfirm({ title: 'Move the cues too?', message: SongShift.question({
                 deltaMs: ms - before, startsAt: tlFormat(ms), count: ed.cues.length,
-                clamped: SongShift.shift(ed.cues, ms - before).clamped, unsaved: wasDirty }));
+                clamped: SongShift.shift(ed.cues, ms - before).clamped, unsaved: wasDirty }) });
             try {
                 const r = await fetch(`/api/cue_lists/${ed.id}`, { method: 'PATCH',
                     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ audio_offset_ms: ms }) });
@@ -12068,7 +12281,10 @@
         }
 
         async function timelineDetachAudio() {
-            if (!tl || !confirm('Remove the audio waveform from this timeline? The cues stay.')) return;
+            if (!tl) return;
+            const asked = tl;
+            if (!await uiConfirm({ title: 'Remove waveform?', message: 'Remove the audio waveform from this timeline? The cues stay.', confirmLabel: 'Remove', danger: true })) return;
+            if (tl !== asked) return;
             try {
                 const r = await fetch(`/api/cue_lists/${tl.id}/waveform`, { method: 'DELETE' });
                 const data = await r.json();
@@ -13904,7 +14120,7 @@
         }
 
         // Cues on the beats: copies of the one selected cue, else new scene cues. One undo step.
-        function timelineSectionCues() {
+        async function timelineSectionCues() {
             if (!tl || !tl.sect || !tl.sect.info) return;
             const every = parseInt(document.getElementById('tlSectionEvery').value, 10) || 4;
             const off = tlOffset();
@@ -13914,7 +14130,11 @@
             // Not on top of the cue being copied.
             const at = times.filter(t => !tpl || Math.abs(t - tpl.at_ms) > 20);
             if (!at.length) { tlSetStatus('No beats to add cues on.', true); return; }
-            if (at.length > 64 && !confirm(`Add ${at.length} cues?`)) return;
+            if (at.length > 64) {
+                const asked = tl;
+                if (!await uiConfirm({ title: 'Add cues?', message: `Add ${at.length} cues?`, confirmLabel: 'Add' })) return;
+                if (tl !== asked) return;
+            }
             const scene = (allScenesData[0] || {}).name || '';
             const made = at.map(t => (tpl
                 ? { ...tpl, key: tlNewKey(), at_ms: Math.round(t), parameters: { ...tpl.parameters }, groups: tpl.groups ? [...tpl.groups] : null }
@@ -14735,20 +14955,20 @@
 
         async function startChaseRow(name) {
             try { await fetch(`/api/chases/${encodeURIComponent(name)}/start`, { method: 'POST' }); }
-            catch (e) { alert('Start failed: ' + e.message); }
+            catch (e) { uiAlert({ title: 'Start failed', message: e.message }); }
         }
         async function stopChaseRow(name) {
             try { await fetch(`/api/chases/${encodeURIComponent(name)}/stop`, { method: 'POST' }); }
-            catch (e) { alert('Stop failed: ' + e.message); }
+            catch (e) { uiAlert({ title: 'Stop failed', message: e.message }); }
         }
         async function deleteChaseConfirm(name) {
-            if (!confirm(`Delete chase "${name}"?`)) return;
+            if (!await uiConfirm({ title: 'Delete chase?', message: `Delete chase "${name}"?`, confirmLabel: 'Delete', danger: true })) return;
             try {
                 const r = await fetch(`/api/chases/${encodeURIComponent(name)}`, { method: 'DELETE' });
                 const data = await r.json();
                 if (data.success) await loadChases();
-                else alert('Delete failed: ' + (data.error || 'unknown'));
-            } catch (e) { alert('Delete failed: ' + e.message); }
+                else uiAlert({ title: 'Delete failed', message: data.error || 'unknown' });
+            } catch (e) { uiAlert({ title: 'Delete failed', message: e.message }); }
         }
 
         function openChaseBuilder() {
@@ -14908,8 +15128,8 @@
 
         async function submitChase() {
             const name = document.getElementById('chbName').value.trim();
-            if (!name) return alert('Name is required');
-            if (!chaseBuilderSteps.length) return alert('Add at least one step');
+            if (!name) return uiAlert({ title: 'Name needed', message: 'Name is required' });
+            if (!chaseBuilderSteps.length) return uiAlert({ title: 'No steps', message: 'Add at least one step' });
             try {
                 const r = await fetch('/api/chases', {
                     method: 'POST',
@@ -14930,9 +15150,9 @@
                     closeChaseBuilder();
                     await loadChases();
                 } else {
-                    alert('Create failed: ' + (data.error || 'unknown'));
+                    uiAlert({ title: 'Create failed', message: data.error || 'unknown' });
                 }
-            } catch (e) { alert('Create failed: ' + e.message); }
+            } catch (e) { uiAlert({ title: 'Create failed', message: e.message }); }
         }
 
         /* ══════════════════════════════════════
@@ -15012,7 +15232,7 @@
                 const v = (document.getElementById(`palette-${g.name}`)?.value || '').trim();
                 if (v) assignments[g.name] = v;
             }
-            if (!Object.keys(assignments).length) { alert('Set at least one group value'); return; }
+            if (!Object.keys(assignments).length) { uiAlert({ title: 'Nothing to apply', message: 'Set at least one group value' }); return; }
             try {
                 const r = await fetch('/api/action', {
                     method: 'POST',
@@ -15474,7 +15694,7 @@
 
         async function midiDeleteMapping(id) {
             const m = midi.mappings.find(x => x.id === id);
-            if (!m || !confirm(`Delete the binding for ${midiShortInput(m.input)} (${m.name || midiDescribeAction(m.action)})?`)) return;
+            if (!m || !await uiConfirm({ title: 'Delete binding?', message: `Delete the binding for ${midiShortInput(m.input)} (${m.name || midiDescribeAction(m.action)})?`, confirmLabel: 'Delete', danger: true })) return;
             try {
                 const r = await fetch(`/api/midi/mappings/${encodeURIComponent(id)}`, { method: 'DELETE' });
                 if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -15482,7 +15702,7 @@
                 if (midi.editing && midi.editing.id === id) midiCancelBinding();
                 midiRenderMappings();
                 midiRenderControls();
-            } catch (e) { alert('Could not delete: ' + e.message); }
+            } catch (e) { uiAlert({ title: 'Not deleted', message: 'Could not delete: ' + e.message }); }
         }
 
         async function loadOscStatus() {
@@ -15613,7 +15833,7 @@
                 result.textContent = `"${name.replace('.qxw', '')}" is already the active workspace.`;
                 return;
             }
-            if (!confirm(`Switch to workspace "${name.replace('.qxw', '')}"?\n\nThis will restart QLC+. Any unsaved changes will be lost.`)) return;
+            if (!await uiConfirm({ title: 'Switch workspace?', message: `Switch to workspace "${name.replace('.qxw', '')}"?\n\nThis will restart QLC+. Any unsaved changes will be lost.`, confirmLabel: 'Switch', danger: true })) return;
             result.className = 'result-bar';
             result.textContent = 'Switching…';
             try {
@@ -17215,7 +17435,7 @@
                     body: JSON.stringify({ dismiss }) });
                 const b = await r.json();
                 const errs = (b.result && b.result.errors) || [];
-                if (errs.length) alert(errs.join('\n'));
+                if (errs.length) await uiAlert({ title: 'Resume', message: errs.join('\n') });
             } catch (e) { /* the next check shows where it stands */ }
             checkResume();
         }
