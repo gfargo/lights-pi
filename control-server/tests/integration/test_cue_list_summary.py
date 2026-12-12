@@ -29,7 +29,9 @@ def test_summary_leaves_out_the_cues_only(flask_client):
     summary = _ok(client.get("/api/cue_lists?colors=1&summary=1"))["cue_lists"]
     assert [len(cl["cues"]) for cl in full] == [2, 3]
     assert all("cues" not in cl for cl in summary)
-    assert summary == [{k: v for k, v in cl.items() if k != "cues"} for cl in full]
+    # The cues and their version (#416), which only means something with them.
+    assert all("cues_version" not in cl for cl in summary)
+    assert summary == [{k: v for k, v in cl.items() if k not in ("cues", "cues_version")} for cl in full]
     assert [cl["cue_count"] for cl in summary] == [2, 3]
     assert [cl["colors"] for cl in summary] == [["#ff0000", "#0000ff"], ["#0000ff", "#ff0000", "#ff0000"]]
     assert "colors" not in _ok(client.get("/api/cue_lists?summary=1"))["cue_lists"][0]

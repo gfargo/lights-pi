@@ -9031,7 +9031,8 @@
                 try { stkTimelines = ((await fetch('/api/cue_lists?colors=1&summary=1').then(x => x.json())).cue_lists) || []; } catch (e) { stkTimelines = []; }
                 const d = await fetch(`/api/cue_stacks/${id}`).then(r => r.json());
                 if (!d.success) { if (!quiet) uiAlert({ title: 'Not opened', message: d.error || 'Could not open the cue stack' }); return false; }
-                stk = { id: d.cue_stack.id, name: d.cue_stack.name, cues: d.cue_stack.cues.map(c => ({ ...c })), dirty: false, state: d.state };
+                stk = { id: d.cue_stack.id, name: d.cue_stack.name, cues: d.cue_stack.cues.map(c => ({ ...c })), dirty: false, state: d.state,
+                        cuesVersion: d.cue_stack.cues_version || null };   // sent back with a save (#416)
                 stkShowList(false);
                 document.getElementById('stkName').textContent = stk.name;
                 stkSetDirty(false);
@@ -9404,15 +9405,34 @@
             // dropped connection says so instead of failing without a word
             // (GO and Back on an unsaved stack wait on this).
             const ed = stk, rev = ed.rev || 0;
-            let d;
+            let d, status409 = false;
             try {
-                const r = await fetch(`/api/cue_stacks/${ed.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cues: ed.cues }) });
+                const r = await fetch(`/api/cue_stacks/${ed.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ cues: ed.cues, base_cues_version: ed.cuesVersion || undefined }) });
                 d = await r.json();
+                status409 = r.status === 409;
             } catch (e) {
                 if (stk === ed) { status.textContent = 'Not saved: no answer from the Pi. Your changes are still here; try again.'; status.classList.add('err'); }
                 return false;
             }
             if (stk !== ed) return false;
+            if (status409 && d.stale) {
+                // Saved somewhere else since this editor loaded it: ask (see tlSaveOverStale).
+                const over = await uiConfirm({
+                    title: 'Changed somewhere else',
+                    message: `Someone saved “${ed.name}” from another device, chat or the MCP server since you opened it. Save your version over theirs?\n\nNot now keeps your edits here, unsaved. Revert loads theirs.`,
+                    confirmLabel: 'Save mine over theirs', cancelLabel: 'Not now', danger: true,
+                });
+                if (stk !== ed) return false;
+                if (!over) {
+                    status.textContent = 'Not saved: it was changed somewhere else. Save again to put yours over it, or Revert to load theirs.';
+                    status.classList.add('err');
+                    return false;
+                }
+                ed.cuesVersion = (d.cue_stack && d.cue_stack.cues_version) || null;
+                return stkSave();
+            }
+            if (d.success) ed.cuesVersion = d.cue_stack.cues_version || null;
             if (d.success && (ed.rev || 0) !== rev) {
                 ed.state = d.state;
                 status.textContent = 'Saved, but you changed it since; save again to keep the newest edits.';
@@ -9460,6 +9480,7 @@
             const status = document.getElementById('stkStatus');
             if (!d.success) { status.textContent = d.error || 'Could not record'; status.classList.add('err'); return; }
             stk.cues = d.cue_stack.cues.map(c => ({ ...c }));
+            stk.cuesVersion = d.cue_stack.cues_version || null;
             status.textContent = ''; status.classList.remove('err');
             toast(`Recorded cue ${d.cue.number_text} in ${stk.name}.`);
             stkRender();
@@ -10043,6 +10064,7 @@
                     errorKeys: new Set(),
                     marks: data.cue_list.marks || [],
                     markActive: null,
+                    cuesVersion: data.cue_list.cues_version || null,   // sent back with a save (#416)
                 };
                 tl.cues = tl.saved.map(c => ({ ...c, parameters: { ...c.parameters } }));
                 tl.hist = UndoHistory.createHistory({ limit: 100 });
@@ -10095,6 +10117,25 @@
             } catch (e) { uiAlert({ title: 'No answer', message: 'No answer from the server. No cue stack was made.' }); }
         }
 
+        // The timeline was saved somewhere else (another device, chat, the MCP
+        // server) since this editor loaded it: saving would silently replace
+        // those cues. Ask; only an explicit yes saves over them. "Not now"
+        // keeps the edits here, unsaved.
+        async function tlSaveOverStale(ed, data) {
+            const over = await uiConfirm({
+                title: 'Changed somewhere else',
+                message: `Someone saved “${ed.name}” from another device, chat or the MCP server since you opened it. Save your version over theirs?\n\nNot now keeps your edits here, unsaved. To see theirs instead, close the timeline without saving and open it again.`,
+                confirmLabel: 'Save mine over theirs', cancelLabel: 'Not now', danger: true,
+            });
+            if (tl !== ed) return false;
+            if (!over) {
+                tlSetStatus('Not saved: it was changed somewhere else. Save again to put yours over it.', true);
+                return false;
+            }
+            ed.cuesVersion = (data.cue_list && data.cue_list.cues_version) || null;
+            return saveTimeline();
+        }
+
         // Resolves false when the user keeps it open (unsaved changes).
         async function closeTimeline({ url = 'back' } = {}) {
             if (tl && tl.dirty && !await uiConfirm({ title: 'Discard changes?', message: 'Discard unsaved changes to this timeline?', confirmLabel: 'Discard', danger: true })) return false;
@@ -10143,10 +10184,11 @@
                 const r = await fetch(`/api/cue_lists/${ed.id}`, {
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ cues: sorted.map(tlToApi) }),
+                    body: JSON.stringify({ cues: sorted.map(tlToApi), base_cues_version: ed.cuesVersion || undefined }),
                 });
                 const data = await r.json();
                 if (tl !== ed) return !!data.success;
+                if (r.status === 409 && data.stale) return tlSaveOverStale(ed, data);
                 if (!data.success) {
                     ed.errorKeys = new Set((data.cue_errors || []).map(e => sorted[e.index] && sorted[e.index].key).filter(Boolean));
                     const first = (data.cue_errors || [])[0];
@@ -10159,6 +10201,7 @@
                     return false;
                 }
                 ed.saved = data.cue_list.cues.map(tlFromServer);
+                ed.cuesVersion = data.cue_list.cues_version || null;
                 ed.errorKeys.clear();
                 ed.saveError = null;
                 tlClearGoError();
