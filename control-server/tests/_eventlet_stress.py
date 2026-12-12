@@ -41,10 +41,6 @@ scenarios:
            get nothing after unload.
   preshow - DMX read-backs alone must never count as DMX output; then
            read-backs beside hand-set channel writes from hub greenlets.
-  saves  - scene renames through the real route while every fsync takes
-           200 ms, as on a slow SD card (#413): the workspace write and its
-           fsync must run in the thread pool, never on the hub's thread, and a
-           ticker greenlet's longest gap must stay under 120 ms.
   preview - LIGHTS_OUTPUT=preview against a WebSocket server that keeps
            dropping the connection, as a restarting QLC+ does: every new
            connection must get the unpatch commands first, while an Art-Net
@@ -93,6 +89,12 @@ app._start_qlc_loop()
 native_time = eventlet.patcher.original("time")
 deadline = time.monotonic() + seconds
 stats = {"ok": 0, "timeout": 0, "other": 0}
+
+
+# A scenario added after the table at the bottom registers itself here, right
+# after its own function, and describes itself in a comment above it. Two
+# branches that each add one then never edit the same lines.
+EXTRA_SCENARIOS = {}
 
 
 def _loop_alive(timeout=3.0):
@@ -395,6 +397,10 @@ def _decode():
     return [eventlet.spawn(attacher), eventlet.spawn(ticker)]
 
 
+# saves: scene renames through the real route while every fsync takes
+# 200 ms, as on a slow SD card (#413): the workspace write and its
+# fsync must run in the thread pool, never on the hub's thread, and a
+# ticker greenlet's longest gap must stay under 120 ms.
 SAVES = 5
 SAVES_MAX_GAP_S = 0.12
 
@@ -448,6 +454,9 @@ def _saves():
         stats["ticks"] = len(gaps)
 
     return [eventlet.spawn(saver), eventlet.spawn(ticker)]
+
+
+EXTRA_SCENARIOS["saves"] = _saves
 
 
 def _desktop():
@@ -671,8 +680,8 @@ def _preshow():
 
 SCENARIOS = {"log": _log_from_loop, "emit": _emit_from_loop, "calls": _calls, "wedge": _wedge, "stack": _stack,
              "fx": _fx, "strobe": _strobe, "osc": _osc, "decode": _decode, "desktop": _desktop,
-             "events": _events, "preview": _preview, "preshow": _preshow, "saves": _saves}
-workers = SCENARIOS[scenario]()
+             "events": _events, "preview": _preview, "preshow": _preshow}
+workers = {**SCENARIOS, **EXTRA_SCENARIOS}[scenario]()
 
 watch_end = deadline + 20
 while any(not w.dead for w in workers) and time.monotonic() < watch_end:

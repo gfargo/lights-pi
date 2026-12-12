@@ -38,7 +38,7 @@ def _result_line(proc: subprocess.CompletedProcess) -> str:
 
 
 @pytest.mark.parametrize("scenario", ["log", "emit", "calls", "stack", "fx", "strobe", "osc", "decode",
-                                      "desktop", "events", "preview", "preshow", "saves"])
+                                      "desktop", "events", "preview", "preshow"])
 def test_loop_thread_never_wedges(scenario):
     proc = _run(scenario)
     assert proc.returncode == 0, _result_line(proc)
@@ -46,4 +46,10 @@ def test_loop_thread_never_wedges(scenario):
 
 def test_watchdog_replaces_a_wedged_loop():
     proc = _run("wedge", seconds=1.0)
+    assert proc.returncode == 0, _result_line(proc)
+
+
+def test_saves_never_starve_the_hub():
+    """Workspace saves fsync in the thread pool, never on the hub (#413)."""
+    proc = _run("saves")
     assert proc.returncode == 0, _result_line(proc)
