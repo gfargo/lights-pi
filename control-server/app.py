@@ -10374,11 +10374,16 @@ async def _set_function_status_async(function_id: int, running: bool) -> tuple[b
     want = "Running" if running else "Stopped"
     deadline = time.monotonic() + FUNCTION_STATUS_SETTLE_S
     while True:
-        reply = await _qlc_request_reply(
-            f"QLC+API|getFunctionStatus|{function_id}",
-            response_marker="getFunctionStatus",
-            timeout=1.0,
-        )
+        try:
+            reply = await _qlc_request_reply(
+                f"QLC+API|getFunctionStatus|{function_id}",
+                response_marker="getFunctionStatus",
+                timeout=1.0,
+            )
+        except Exception as e:
+            # The command went out; only the read-back failed. Not settled:
+            # a start still counts as taken (QLC+ applies it), a stop stays listed.
+            return False, f"QLC+ didn't confirm the status ({type(e).__name__})"
         status = reply.rsplit("|", 1)[-1].strip()
         if status == want:
             return True, reply

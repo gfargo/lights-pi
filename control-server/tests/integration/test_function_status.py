@@ -128,15 +128,17 @@ def test_a_stop_that_never_lands_is_not_settled(qlc, monkeypatch):
     assert not settled and reply.endswith("|Running")
 
 
-def test_no_status_reply_times_out(qlc):
+class Silent(FakeQLC):
+    async def send(self, cmd):
+        self.sent.append(cmd)
+
+
+def test_no_status_reply_is_not_settled(qlc):
     app_module, run = qlc
-
-    class Silent(FakeQLC):
-        async def send(self, cmd):
-            self.sent.append(cmd)
-
-    with pytest.raises(asyncio.TimeoutError):
-        run(Silent({7: "Stopped"}), lambda: app_module._set_function_status_async(7, True))
+    fake = Silent({7: "Stopped"})
+    settled, reply = run(fake, lambda: app_module._set_function_status_async(7, True))
+    assert not settled and "didn't confirm" in reply
+    assert fake.sent[0] == "QLC+API|setFunctionStatus|7|1"
 
 
 # ── _send_function_status: what the chase routes and blackout see ──
@@ -197,3 +199,20 @@ def test_a_chase_qlc_lacks_is_not_tracked(send, monkeypatch):
     call(FakeQLC({}), 7, True)
     ok, raw = app_module.set_function_status(7, True)
     assert not ok and app_module._qlc_started_chases == set()
+
+
+def test_a_start_qlc_did_not_confirm_is_still_tracked(send, monkeypatch):
+    """The start went out, so QLC+ runs it: a blackout must still stop it."""
+    app_module, call = send
+    monkeypatch.setattr(app_module, "_qlc_started_chases", set())
+    call(Silent({7: "Stopped"}), 7, True)
+    ok, raw = app_module.set_function_status(7, True)
+    assert ok and app_module._qlc_started_chases == {7}
+
+
+def test_a_stop_qlc_did_not_confirm_stays_listed(send, monkeypatch):
+    app_module, call = send
+    monkeypatch.setattr(app_module, "_qlc_started_chases", {7})
+    call(Silent({7: "Running"}), 7, False)
+    ok, raw = app_module.set_function_status(7, False)
+    assert not ok and app_module._qlc_started_chases == {7}
