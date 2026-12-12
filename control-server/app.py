@@ -14177,8 +14177,13 @@ def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None, *, expect_fr
             return _cue_stack_state(), msg, 409
     cue = cues[index]
     if cue_stack.timeline_ref(cue) is not None:
-        return _cue_stack_go_timeline(stack, index, cue, resume=current == index and cue_ref is not None,
-                                      resume_only=resume_only)
+        on_current = current == index and cue_ref is not None
+        # Only show mode says which cue it shows (from). Its jump to that same
+        # cue is Restore or RESUME: carry the timeline on, never start it (and
+        # its song) again from the top, even from a page loaded before Restore
+        # said so itself (#423).
+        return _cue_stack_go_timeline(stack, index, cue, resume=on_current,
+                                      resume_only=resume_only or (on_current and expect_from is not STACK_FROM_ANY))
     target = _cue_look_values(cue)
     if not target:
         number = cue_stack.format_cue_number(cue["number"])
@@ -14337,7 +14342,9 @@ def _cue_stack_go_timeline(stack: dict, index: int, cue: dict, *, resume: bool =
     if not cl.get("cues"):
         return _cue_stack_state(), f"Cue {number}: the timeline {cl['name']} has no cues", 400
     tl = rt.get("timeline")
-    live = tl and tl["cue_id"] == cue["id"] and _active_cue_lists.get(cl["id"]) is tl["entry"]
+    mine = bool(tl) and tl["cue_id"] == cue["id"]
+    ended = mine and _timeline_played_out(tl)
+    live = mine and not ended and _active_cue_lists.get(cl["id"]) is tl["entry"]
     if resume and live and tl["entry"]["clock"]["paused"]:
         _cue_stack_cancel()
         _cue_list_transport(cl["id"], "resume")
@@ -14350,9 +14357,11 @@ def _cue_stack_go_timeline(stack: dict, index: int, cue: dict, *, resume: bool =
         # Already carried on (this is the press's second arrival): leave it running.
         return _cue_stack_state(), None, 200
     if resume and resume_only:
-        # Stopped while it was paused: carrying on is no longer possible, and
-        # starting its song again from the top is not what was pressed.
-        return _cue_stack_state(), f"Cue {number}: its timeline has stopped. GO starts the next cue", 409
+        # Played to its end, or stopped while it was paused: carrying on is no
+        # longer possible, and starting its song again from the top is not
+        # what was pressed.
+        how = "has played to its end" if ended else "has stopped"
+        return _cue_stack_state(), f"Cue {number}: its timeline {how}. GO starts the next cue", 409
 
     _cue_stack_cancel()
     _look_cancel()
@@ -14364,6 +14373,15 @@ def _cue_stack_go_timeline(stack: dict, index: int, cue: dict, *, resume: bool =
     _cue_stack_attach_timeline(cue, cl, _active_cue_lists.get(cl["id"]))
     _emit_cue_stack_state()
     return _cue_stack_state(), None, 200
+
+
+def _timeline_played_out(tl: dict) -> bool:
+    """Whether the stack's timeline has reached its end (it may still be in
+    _active_cue_lists for a tick, or waiting out the cue's follow)."""
+    entry = tl["entry"]
+    clock = entry.get("clock")
+    length = entry.get("end_ms") or tl["length_ms"]
+    return bool(clock) and bool(length) and cue_transport.position(clock, time.time()) >= length
 
 
 def _cue_stack_attach_timeline(cue: dict, cl: dict, entry: dict | None) -> None:

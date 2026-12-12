@@ -1,7 +1,10 @@
 """A GO whose answer is lost gets pressed again. The second press must not
 move a second cue or start a running timeline (and its song) again from the
 top; and a timeline or stack is found by its id before anyone's name."""
+import time
+
 import app as app_module
+import cue_transport
 import pytest
 
 from .test_cue_stack_timelines import _ok, _show, _timeline, rig  # noqa: F401  (rig is a fixture)
@@ -152,3 +155,69 @@ class TestResumeFromAStalePage:
         state = _ok(client.post(f"/api/cue_stacks/{sid}/go", json={"cue": cue["id"], "from": cue["id"]}))["state"]
         assert app_module._active_cue_lists[a["id"]] is entry and entry["clock"]["paused"] is False
         assert state["blackout"] is False
+
+
+def _played_out(app_module, cl_id, *, still_listed=False):
+    """Cue 1's timeline (3 s long) has reached its end: its clock is past
+    it, and the engine has dropped it, unless *still_listed* (its last tick)."""
+    entry = app_module._active_cue_lists[cl_id]
+    entry["clock"] = cue_transport.new_clock(60_000, time.time())
+    if not still_listed:
+        app_module._active_cue_lists.pop(cl_id)
+    return entry
+
+
+class TestRestoreAfterTheSongEnded:
+    """#423: Blackout after a song has ended, then Restore, started the song
+    again from 0:00. Restore now never restarts a timeline; GO goes on."""
+
+    @pytest.mark.parametrize("body", [{"resume": True}, {}], ids=["restore", "restore-from-an-old-page"])
+    def test_restore_does_not_start_the_song_again(self, rig, body):  # noqa: F811
+        client, app_module, _ = rig
+        stack, a, *_ = _show(client, app_module)
+        sid = stack["id"]
+        cue = _ok(client.post(f"/api/cue_stacks/{sid}/go"))["state"]["current"]
+        _played_out(app_module, a["id"])
+        _ok(client.post("/api/blackout", json={}))
+        fired = _ok(client.get("/api/cue_stacks/active"))["fired"]
+        r = client.post(f"/api/cue_stacks/{sid}/go", json={"cue": cue["id"], "from": cue["id"], **body})
+        assert r.status_code == 409 and "played to its end" in r.get_json()["error"]
+        state = r.get_json()["state"]
+        assert state["fired"] == fired and state["blackout"] is True
+        assert a["id"] not in app_module._active_cue_lists
+        # GO goes on to the next cue.
+        state = _ok(client.post(f"/api/cue_stacks/{sid}/go", json={"from": cue["id"]}))["state"]
+        assert state["current"]["number"] == 2 and state["blackout"] is False
+
+    def test_restore_in_the_last_tick_does_not_carry_on_past_the_end(self, rig):  # noqa: F811
+        """The engine hasn't dropped it yet: carrying on would fire the cue's follow at once."""
+        client, app_module, _ = rig
+        stack, a, *_ = _show(client, app_module, follow="0")
+        sid = stack["id"]
+        cue = _ok(client.post(f"/api/cue_stacks/{sid}/go"))["state"]["current"]
+        entry = _played_out(app_module, a["id"], still_listed=True)
+        _ok(client.post("/api/blackout", json={}))                  # pauses it, past its end
+        r = client.post(f"/api/cue_stacks/{sid}/go", json={"cue": cue["id"], "resume": True, "from": cue["id"]})
+        assert r.status_code == 409 and "played to its end" in r.get_json()["error"]
+        assert app_module._active_cue_lists[a["id"]] is entry and entry["clock"]["paused"] is True
+
+    def test_the_editors_go_to_still_starts_it_again(self, rig):  # noqa: F811
+        """No "from": the editor or an agent going to the cue on purpose."""
+        client, app_module, _ = rig
+        stack, a, *_ = _show(client, app_module)
+        cue = _ok(client.post(f"/api/cue_stacks/{stack['id']}/go"))["state"]["current"]
+        entry = _played_out(app_module, a["id"])
+        state = _ok(client.post(f"/api/cue_stacks/{stack['id']}/go", json={"cue": cue["id"]}))["state"]
+        assert app_module._active_cue_lists[a["id"]] is not entry and state["timeline"]["running"] is True
+
+    def test_restore_mid_song_still_carries_on(self, rig):  # noqa: F811
+        client, app_module, _ = rig
+        stack, a, *_ = _show(client, app_module)
+        sid = stack["id"]
+        cue = _ok(client.post(f"/api/cue_stacks/{sid}/go"))["state"]["current"]
+        entry = app_module._active_cue_lists[a["id"]]
+        _ok(client.post("/api/blackout", json={}))
+        state = _ok(client.post(f"/api/cue_stacks/{sid}/go",
+                                json={"cue": cue["id"], "resume": True, "from": cue["id"]}))["state"]
+        assert app_module._active_cue_lists[a["id"]] is entry and entry["clock"]["paused"] is False
+        assert state["blackout"] is False and state["timeline"]["running"] is True

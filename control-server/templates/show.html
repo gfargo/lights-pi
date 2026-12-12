@@ -488,8 +488,16 @@
         }
         if (state && state.blackout && connected !== false) {
             const cur = activeHere() && state.current;
+            // A timeline cue comes back only by carrying its timeline on: one
+            // that has played to its end (or stopped) would start its song
+            // again from the top, so GO is the way on (#423).
+            const tlCue = cur && isTimelineCue(cur);
+            const t = tlCue && curTimeline();
+            const ended = tlCue && !(t && t.running);
+            const note = isList() ? 'The cue list is paused. GO carries on from here.'
+                : ended ? `Cue ${esc(cur.number_text)} has finished. GO starts the next cue` : 'GO brings the lights back';
             out.push('<div class="banner dark" role="alert"><span>BLACKOUT</span>' +
-                (cur ? `<button class="hold hold-btn" id="restoreBtn">Hold to restore cue ${esc(cur.number_text)}</button>` : `<span class="banner-note">${isList() ? 'The cue list is paused. GO carries on from here.' : 'GO brings the lights back'}</span>`) +
+                (cur && !ended ? `<button class="hold hold-btn" id="restoreBtn">Hold to restore cue ${esc(cur.number_text)}</button>` : `<span class="banner-note">${note}</span>`) +
                 '</div>');
         }
         if (resume && connected !== false) out.push(resumeBanner());
@@ -500,7 +508,10 @@
         $('banners').innerHTML = html;
         const restore = $('restoreBtn');
         // from: on a page that is behind, Restore must not jump the show back to the cue it still shows.
-        if (restore) holdable(restore, 1000, () => send('go', { cue: state.current.id, from: shownCueId() }));
+        // resume: a timeline carries on, and never starts again from the top.
+        if (restore) holdable(restore, 1000, () => send('go', isTimelineCue(state.current)
+            ? { cue: state.current.id, resume: true, from: shownCueId() }
+            : { cue: state.current.id, from: shownCueId() }));
         const resumeBtn = $('resumeBtn');
         if (resumeBtn) holdable(resumeBtn, 800, () => answerResume(false));
         const dismissBtn = $('dismissResumeBtn');
@@ -763,6 +774,12 @@
     let tlRun = null;                // {id, cues (sorted) | null}
     let tlAt = 0;                    // performance.now() of the last state
     let tlLastIdx = null;
+
+    // A stack cue that runs a timeline (look.cue_list), as cue_stack.timeline_ref.
+    function isTimelineCue(c) {
+        const ref = c && c.look && typeof c.look === 'object' ? c.look.cue_list : null;
+        return ref !== null && ref !== undefined && ref !== '';
+    }
 
     function curTimeline() {
         const t = activeHere() && state.timeline;
