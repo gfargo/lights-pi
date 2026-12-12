@@ -11811,10 +11811,11 @@ def _cues_version(cues) -> str:
     return hashlib.blake2b(raw.encode(), digest_size=8).hexdigest()
 
 
-def _stale_cues_response(body: dict, stored_cues, kind: str, current: dict):
+def _stale_cues_response(body: dict, stored_cues, kind: str, current):
     """A 409 with the current copy when *body* replaces the cues from a stale
     base, a 400 when the base isn't a string, else None. No base: no check
-    (MCP, chat and scripts overwrite, as before)."""
+    (MCP, chat and scripts overwrite, as before). *current* builds the copy
+    to send back, and is only called for a stale save."""
     if "cues" not in body or body.get("base_cues_version") is None:
         return None
     base = body["base_cues_version"]
@@ -11826,7 +11827,7 @@ def _stale_cues_response(body: dict, stored_cues, kind: str, current: dict):
     return jsonify({
         "success": False, "stale": True,
         "error": f"This {what} was changed somewhere else since you opened it",
-        kind: current,
+        kind: current(),
     }), 409
 
 
@@ -11949,7 +11950,7 @@ def update_cue_list(cl_id_or_name):
     data, cl = _find_cue_list(cl_id_or_name)
     if cl is None:
         return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
-    stale = _stale_cues_response(body, cl.get("cues", []), "cue_list", _serialize_cue_list(cl))
+    stale = _stale_cues_response(body, cl.get("cues", []), "cue_list", lambda: _serialize_cue_list(cl))
     if stale:
         return stale
 
@@ -14634,7 +14635,7 @@ def update_cue_stack(stack_ref):
     data, stack = _find_cue_stack(stack_ref)
     if stack is None:
         return jsonify({"success": False, "error": f"Cue stack not found: {stack_ref}"}), 404
-    stale = _stale_cues_response(body, stack.get("cues", []), "cue_stack", _serialize_cue_stack(stack))
+    stale = _stale_cues_response(body, stack.get("cues", []), "cue_stack", lambda: _serialize_cue_stack(stack))
     if stale:
         return stale
     err = cue_stack.text_error(body)

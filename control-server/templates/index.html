@@ -9396,7 +9396,23 @@
             stkRender();
         }
 
+        // One save at a time per stack. A second one sent before the first
+        // is answered (Save, then GO on the unsaved stack) would carry the
+        // same base_cues_version and be refused as "changed somewhere else"
+        // by this editor's own first save. It waits instead, and saves only
+        // what is still unsaved after that.
         async function stkSave() {
+            const ed = stk;
+            if (!ed) return false;
+            while (ed.saving) {
+                try { await ed.saving; } catch (e) { /* its own caller reports it */ }
+                if (stk !== ed) return false;
+                if (!ed.dirty) return true;
+            }
+            const run = ed.saving = stkSaveNow();
+            try { return await run; } finally { if (ed.saving === run) ed.saving = null; }
+        }
+        async function stkSaveNow() {
             if (!stk) return false;
             const status = document.getElementById('stkStatus');
             // As saveTimeline: the answer belongs to the stack and the edits
@@ -9430,7 +9446,7 @@
                     return false;
                 }
                 ed.cuesVersion = (d.cue_stack && d.cue_stack.cues_version) || null;
-                return stkSave();
+                return stkSaveNow();
             }
             if (d.success) ed.cuesVersion = d.cue_stack.cues_version || null;
             if (d.success && (ed.rev || 0) !== rev) {
@@ -10133,7 +10149,7 @@
                 return false;
             }
             ed.cuesVersion = (data.cue_list && data.cue_list.cues_version) || null;
-            return saveTimeline();
+            return saveTimelineNow();
         }
 
         // Resolves false when the user keeps it open (unsaved changes).
@@ -10168,7 +10184,20 @@
             tlSetStatus('Reverted to the last save. ⌘/Ctrl Z brings the changes back.');
         }
 
+        // One save at a time per timeline, as stkSave: a second press of Save
+        // (or ⌘S) before the first is answered waits for it.
         async function saveTimeline() {
+            const ed = tl;
+            if (!ed) return false;
+            while (ed.saving) {
+                try { await ed.saving; } catch (e) { /* its own caller reports it */ }
+                if (tl !== ed) return false;
+                if (!ed.dirty) return true;
+            }
+            const run = ed.saving = saveTimelineNow();
+            try { return await run; } finally { if (ed.saving === run) ed.saving = null; }
+        }
+        async function saveTimelineNow() {
             if (!tl) return false;
             // The editor can change (or close, or open another list) while
             // the PATCH is in flight; only touch the one this save came from.
