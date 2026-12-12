@@ -1,0 +1,52 @@
+Description: Use futex_time64 when time_t is 64-bit on a 32-bit target
+ On a 32-bit target built with a 64-bit time_t (glibc _TIME_BITS=64, Debian's
+ t64 ABI on armhf), struct timespec no longer has the layout __NR_futex
+ expects. Timed waits shorter than a second return ETIMEDOUT at once, so
+ QSemaphore::tryAcquire(n, ms) and QMutex::tryLock(ms) spin a CPU core until
+ their deadline. Call futex_time64 (Linux 5.1 and later) in that case.
+ .
+ Same approach as Thiago Macieira's upstream change
+ https://codereview.qt-project.org/c/qt/qtbase/+/455491, which stalled in 2023
+ on a CI failure in an old QEMU (see the "32-bit and the year 2038" thread on
+ the Qt development list, February 2023). This version was written for
+ lights-pi against Debian's 5.15.15+dfsg-6+deb13u1; the upstream diff itself
+ was not available to compare against.
+Bug: https://bugreports.qt.io/browse/QTBUG-110429
+Forwarded: not-needed
+Author: lights-pi
+Last-Update: 2026-12-12
+
+--- a/src/corelib/thread/qfutex_p.h
++++ b/src/corelib/thread/qfutex_p.h
+@@ -76,8 +76,22 @@
+ #  include <unistd.h>
+ #  include <asm/unistd.h>
+ #  include <linux/futex.h>
++#  include <time.h>
+ #  define QT_ALWAYS_USE_FUTEX
+ 
++// QTBUG-110429: a 32-bit target built with a 64-bit time_t (glibc
++// _TIME_BITS=64, Debian's "t64" ABI on armhf, armel and i386) has a
++// struct timespec that __NR_futex does not understand. The kernel reads
++// the low word of tv_sec as the seconds and the high word as tv_nsec, so
++// every timed wait shorter than a second returns ETIMEDOUT at once and
++// the callers (QSemaphore::tryAcquire, QMutex::tryLock) spin until their
++// deadline. futex_time64 (Linux 5.1) takes the 64-bit layout.
++#  if defined(__NR_futex_time64) && __NR_futex_time64 != __NR_futex
++#    define QT_FUTEX_SYSCALL (sizeof(time_t) > sizeof(long) ? __NR_futex_time64 : __NR_futex)
++#  else
++#    define QT_FUTEX_SYSCALL __NR_futex
++#  endif
++
+ // if not defined in linux/futex.h
+ #  define FUTEX_PRIVATE_FLAG        128         // added in v2.6.22
+ 
+@@ -113,7 +127,7 @@
+ 
+         // we use __NR_futex because some libcs (like Android's bionic) don't
+         // provide SYS_futex etc.
+-        int result = syscall(__NR_futex, addr, op | FUTEX_PRIVATE_FLAG, val, val2, addr2, val3);
++        int result = syscall(QT_FUTEX_SYSCALL, addr, op | FUTEX_PRIVATE_FLAG, val, val2, addr2, val3);
+ 
+         _q_tsan_acquire(addr, addr2);
+ 
