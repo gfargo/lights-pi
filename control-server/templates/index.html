@@ -960,6 +960,7 @@
            browser dialogs they replace. */
         .ui-dialog { z-index: 1300; }
         .ui-dialog .modal-panel { max-width: 460px; }
+        .ui-dialog .modal-panel:focus { outline: none; }   /* takes focus only so a click on the text keeps it inside */
         .ui-dialog .modal-body { padding: 1rem 1.25rem 1.25rem; }
         .ui-dialog-message { margin: 0; color: var(--paper-80); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
         .ui-dialog-message:empty { display: none; }
@@ -2687,7 +2688,7 @@
     <!-- uiConfirm, uiAlert, uiPrompt: in-page stand-ins for the browser's native dialogs -->
     <div id="uiDialog" class="modal ui-dialog" role="alertdialog" aria-modal="true" aria-labelledby="uiDialogTitle" aria-describedby="uiDialogMessage">
         <div class="modal-overlay" onclick="uiDialogBackdrop()"></div>
-        <div class="modal-panel">
+        <div class="modal-panel" tabindex="-1">
             <div class="modal-header">
                 <span id="uiDialogTitle" class="modal-title"></span>
             </div>
@@ -8115,11 +8116,24 @@
                 .filter(el => !el.disabled && el.offsetParent !== null);
         }
 
-        document.getElementById('uiDialog').addEventListener('keydown', e => {
+        // On the document, in the capture phase and registered before the
+        // editors' own Escape handlers, so while a dialog is open every key is
+        // the dialog's: Esc cancels it (instead of reaching the look or effect
+        // editor, which would ask again), and no page shortcut (Space = tap on
+        // Chases, timeline keys) runs behind it, wherever focus happens to be.
+        document.addEventListener('keydown', e => {
             if (!uiDlg.cur) return;
-            e.stopPropagation();                   // no page or timeline shortcuts behind it
+            const root = document.getElementById('uiDialog');
+            const inside = root.contains(e.target);
+            e.stopImmediatePropagation();
             if (e.key === 'Escape') { e.preventDefault(); uiDialogClose(false); }
-            else if (e.key === 'Enter' && !e.isComposing && e.target.tagName !== 'BUTTON') { e.preventDefault(); uiDialogClose(true); }
+            else if (e.key === 'Enter' && !e.isComposing) {
+                // A focused button does its own thing; Enter in the field confirms.
+                if (inside && e.target.tagName === 'BUTTON') return;
+                e.preventDefault();
+                if (inside) uiDialogClose(true);
+                else uiDialogRefocus();
+            }
             else if (e.key === 'Tab') {
                 const f = uiDialogFocusables();
                 if (!f.length) return;
@@ -8128,18 +8142,21 @@
                 e.preventDefault();
                 f[next].focus();
             }
-        });
+            else if (!inside) e.preventDefault();      // Space, arrows, letters: nothing behind the dialog
+        }, true);
         document.getElementById('uiDialog').addEventListener('input', () => {
             document.getElementById('uiDialogError').hidden = true;
             document.getElementById('uiDialogInput').removeAttribute('aria-invalid');
         });
         // Focus that wanders out (a click on the backdrop, a script) comes back.
+        function uiDialogRefocus() {
+            const st = uiDlg.cur;
+            if (!st) return;
+            document.getElementById(st.kind === 'prompt' ? 'uiDialogInput'
+                : st.kind === 'confirm' && st.danger ? 'uiDialogCancel' : 'uiDialogOk').focus();
+        }
         document.addEventListener('focusin', e => {
-            if (uiDlg.cur && !document.getElementById('uiDialog').contains(e.target)) {
-                const st = uiDlg.cur;
-                document.getElementById(st.kind === 'prompt' ? 'uiDialogInput'
-                    : st.kind === 'confirm' && st.danger ? 'uiDialogCancel' : 'uiDialogOk').focus();
-            }
+            if (uiDlg.cur && !document.getElementById('uiDialog').contains(e.target)) uiDialogRefocus();
         });
 
         // Ask before something can't be undone. Resolves true for the
@@ -11413,11 +11430,11 @@
         }
 
         document.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape' && lookEd && !document.getElementById('lookEd').hidden) { e.stopPropagation(); lookEdClose(); }
+            if (e.key === 'Escape' && !uiDlg.cur && lookEd && !document.getElementById('lookEd').hidden) { e.stopPropagation(); lookEdClose(); }
         }, true);
         document.getElementById('lookEd').addEventListener('keydown', (e) => { if (e.key !== 'Escape') e.stopPropagation(); });
         document.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape' && fxEdState && !document.getElementById('fxEd').hidden) { e.stopPropagation(); fxEdClose(); }
+            if (e.key === 'Escape' && !uiDlg.cur && fxEdState && !document.getElementById('fxEd').hidden) { e.stopPropagation(); fxEdClose(); }
         }, true);
         // Typing in the effect form isn't a timeline shortcut.
         document.getElementById('fxEd').addEventListener('keydown', (e) => { if (e.key !== 'Escape') e.stopPropagation(); });
