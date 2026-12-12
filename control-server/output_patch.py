@@ -265,6 +265,32 @@ def _universe_count(engine) -> int:
     return count
 
 
+def qlc_universe_count(workspace: bytes | None) -> int:
+    """How many universes QLC+ 4.14 has with *workspace* opened at its start.
+    Pure. It starts with four; a workspace it loads (only one with
+    <!DOCTYPE Workspace>) replaces them with the ones its InputOutputMap
+    lists, gaps filled, and adds any its fixtures sit in.
+
+    Reads past these hang QLC+ for good (#344): its getChannelsValues
+    answers every channel asked for, across universes, and
+    SimpleDesk::getAbsoluteChannelValue returns without releasing the
+    universes lock for a universe it doesn't have."""
+    if not workspace or b"<!DOCTYPE Workspace" not in workspace[:4096]:
+        return DEFAULT_UNIVERSES
+    _, engine = _parse(workspace)
+    if engine is None:
+        return DEFAULT_UNIVERSES
+    iomap = engine.find(_tag("InputOutputMap"))
+    count = DEFAULT_UNIVERSES
+    if iomap is not None:
+        ids = [_universe_id(u, i) for i, u in enumerate(iomap.findall(_tag("Universe")))]
+        count = max(ids) + 1 if ids else 0
+    for element in engine.findall(f"{_tag('Fixture')}/{_tag('Universe')}"):
+        if (element.text or "").strip().isdigit():
+            count = max(count, int(element.text) + 1)
+    return count
+
+
 def _universe_id(universe, index: int) -> int:
     value = universe.get("ID", "")
     return int(value) if value.isdigit() else index

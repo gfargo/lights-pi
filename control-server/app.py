@@ -2456,6 +2456,8 @@ def _restart_qlc(recover: bool = False, fresh: bool = False) -> dict:
         result = HOST.recover_qlc()
     else:
         result = HOST.respawn_qlc() if fresh else HOST.restart_qlc()
+    if result.get("success"):
+        _refresh_qlc_universe_limit()       # it opened the workspace again
     # A status poll during the restart may have kept "activating"; drop it
     # so the next poll sees the service as it is now.
     _qlc_service_status_cache = None
@@ -2678,9 +2680,49 @@ def _parse_channels_values(msg: str) -> dict[int, int]:
     return values
 
 
+# Universes QLC+ has, so a read never asks past them (output_patch.
+# qlc_universe_count: a read past them hangs QLC+). Worked out on the hub
+# from the workspace at startup and after each QLC+ (re)start, and only
+# read here on the QLC+ loop thread. 1 until then: universe 1 is safe.
+_qlc_universe_limit = 1
+
+
+def _refresh_qlc_universe_limit() -> int:
+    """Work out _qlc_universe_limit from the workspace QLC+ opened. Call it
+    when QLC+ (re)starts, not when the file is saved: QLC+ only reads it then."""
+    global _qlc_universe_limit
+    try:
+        data = WORKSPACE_PATH.read_bytes()
+    except OSError:
+        data = None
+    try:
+        if data is not None and getattr(HOST, "opens_preview_copy", False):
+            data = output_patch.preview_copy(data)      # what a desktop host loads
+        _qlc_universe_limit = output_patch.qlc_universe_count(data)
+    except Exception as e:      # noqa: BLE001 - keep the last count rather than fail a restart
+        print(f"QLC+ universe count not updated: {type(e).__name__}: {e}")
+    return _qlc_universe_limit
+
+
+def qlc_readable_channel(channel: int) -> bool:
+    """Whether absolute *channel* (1-based) is in a universe QLC+ has."""
+    return 1 <= channel <= _qlc_universe_limit * 512
+
+
 async def _fetch_channel_values(max_ch):
-    """Fetch live channel values via the persistent QLC+ WebSocket."""
+    """Fetch live channel values via the persistent QLC+ WebSocket. Never
+    past the universes QLC+ has: that read would hang it."""
     values = {}
+    limit = _qlc_universe_limit * 512
+    try:
+        max_ch = int(max_ch)
+    except (TypeError, ValueError):
+        return values
+    if max_ch > limit:
+        print(f"channel_values: read cut to {limit} channels; QLC+ has {_qlc_universe_limit} universe(s)")
+        max_ch = limit
+    if max_ch < 1:
+        return values
     try:
         msg = await _qlc_request_reply(
             f"QLC+API|getChannelsValues|1|1|{max_ch}",
@@ -3018,6 +3060,7 @@ def _last_look_saver_loop():
             stamp = _qlc_service_started_at()
             if stamp and qlc_started_at and stamp != qlc_started_at:
                 print("last-look saver: qlcplus-web restart detected — checking for blackout")
+                _refresh_qlc_universe_limit()
                 _restore_after_qlc_restart()
             if stamp:
                 qlc_started_at = stamp
@@ -6885,6 +6928,9 @@ def start_channel_test():
         get_workspace_fixtures(), body.get("fixture_id"), body.get("channel"))
     if error:
         return _profile_error(error)
+    if not qlc_readable_channel(channel):
+        return _profile_error(f"QLC+ has no universe {(channel - 1) // 512 + 1} yet: it loads the "
+                              "workspace's universes when it starts, so restart QLC+ first", 409)
     with _channel_test_lock:
         if _channel_test is not None and _channel_test["channel"] != channel:
             if not _channel_test_release():
@@ -19205,6 +19251,7 @@ def init_runtime() -> None:
 
     # Mark the workspace so the grand master dims every fixture evenly.
     _mark_even_master_at_startup()
+    _refresh_qlc_universe_limit()
 
     # Ready the pages now rather than on the first visitor's request.
     try:
