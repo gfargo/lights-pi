@@ -125,3 +125,39 @@ def test_user_fixture_dir(env, platform, expected):
 ])
 def test_system_fixture_dir(env, platform, expected):
     assert fixture_definitions.system_fixture_dir(env, platform) == Path(expected)
+
+
+@pytest.mark.parametrize("fixtures,gobos", [
+    ("/usr/share/qlcplus/fixtures", "/usr/share/qlcplus/gobos"),
+    ("/Applications/QLC+.app/Contents/Resources/Fixtures", "/Applications/QLC+.app/Contents/Resources/Gobos"),
+])
+def test_gobo_folder_is_beside_the_fixture_library(fixtures, gobos):
+    assert fixture_profiles.gobo_folder(Path(fixtures)) == Path(gobos)
+
+
+def test_gobos_are_named_as_res1_names_them(tmp_path):
+    for name in ("Others/open.svg", "Others/rainbow.png", "Robe/gobo00045.SVG", "Others/readme.txt"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text("x")
+    assert fixture_profiles.gobos(tmp_path) == ["Others/open.svg", "Others/rainbow.png", "Robe/gobo00045.SVG"]
+    assert fixture_profiles.gobos(tmp_path / "missing") == []
+
+
+def test_gobos_are_read_once_per_folder(tmp_path):
+    (tmp_path / "a.svg").write_text("x")
+    assert fixture_profiles.gobos(tmp_path) == ["a.svg"]
+    (tmp_path / "b.svg").write_text("x")
+    assert fixture_profiles.gobos(tmp_path) == ["a.svg"]
+
+
+def test_gobo_path_finds_images_in_the_folder_only(tmp_path):
+    folder = tmp_path / "gobos"
+    (folder / "Others").mkdir(parents=True)
+    (folder / "Others" / "open.svg").write_text("x")
+    (folder / "Others" / "readme.txt").write_text("x")
+    (tmp_path / "secret.svg").write_text("x")
+    (folder / "Others" / "link.svg").symlink_to(tmp_path / "secret.svg")
+    assert fixture_profiles.gobo_path(folder, "Others/open.svg") == (folder / "Others" / "open.svg").resolve()
+    for name in ("Others/missing.svg", "Others/readme.txt", "../secret.svg", "Others/../../secret.svg",
+                 str(tmp_path / "secret.svg"), "Others/link.svg", "Others", "a\x00.svg"):
+        assert fixture_profiles.gobo_path(folder, name) is None, name
