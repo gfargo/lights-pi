@@ -291,6 +291,19 @@ def qlc_universe_count(workspace: bytes | None) -> int:
     return count
 
 
+def choose_universe_limit(live: int | None, file_count: int, last_live: int | None) -> int:
+    """How many universes it is safe to read from QLC+. Pure. *live* is
+    what QLC+'s own /config page lists now (None when it couldn't be asked),
+    *file_count* is qlc_universe_count of the workspace, *last_live* what
+    QLC+ said before. QLC+'s own answer wins. Without it, the workspace file
+    can say more than QLC+ loaded (it changes without a QLC+ restart), and a
+    read past QLC+'s universes hangs it, so never more than QLC+ last said,
+    and only universe 1 if it never said."""
+    if live is not None:
+        return max(0, live)
+    return min(file_count, last_live if last_live is not None else 1)
+
+
 def _universe_id(universe, index: int) -> int:
     value = universe.get("ID", "")
     return int(value) if value.isdigit() else index
