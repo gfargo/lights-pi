@@ -265,6 +265,45 @@ def _universe_count(engine) -> int:
     return count
 
 
+def qlc_universe_count(workspace: bytes | None) -> int:
+    """How many universes QLC+ 4.14 has with *workspace* opened at its start.
+    Pure. It starts with four; a workspace it loads (only one with
+    <!DOCTYPE Workspace>) replaces them with the ones its InputOutputMap
+    lists, gaps filled, and adds any its fixtures sit in.
+
+    Reads past these hang QLC+ for good (#344): its getChannelsValues
+    answers every channel asked for, across universes, and
+    SimpleDesk::getAbsoluteChannelValue returns without releasing the
+    universes lock for a universe it doesn't have."""
+    if not workspace or b"<!DOCTYPE Workspace" not in workspace[:4096]:
+        return DEFAULT_UNIVERSES
+    _, engine = _parse(workspace)
+    if engine is None:
+        return DEFAULT_UNIVERSES
+    iomap = engine.find(_tag("InputOutputMap"))
+    count = DEFAULT_UNIVERSES
+    if iomap is not None:
+        ids = [_universe_id(u, i) for i, u in enumerate(iomap.findall(_tag("Universe")))]
+        count = max(ids) + 1 if ids else 0
+    for element in engine.findall(f"{_tag('Fixture')}/{_tag('Universe')}"):
+        if (element.text or "").strip().isdigit():
+            count = max(count, int(element.text) + 1)
+    return count
+
+
+def choose_universe_limit(live: int | None, file_count: int, last_live: int | None) -> int:
+    """How many universes it is safe to read from QLC+. Pure. *live* is
+    what QLC+'s own /config page lists now (None when it couldn't be asked),
+    *file_count* is qlc_universe_count of the workspace, *last_live* what
+    QLC+ said before. QLC+'s own answer wins. Without it, the workspace file
+    can say more than QLC+ loaded (it changes without a QLC+ restart), and a
+    read past QLC+'s universes hangs it, so never more than QLC+ last said,
+    and only universe 1 if it never said."""
+    if live is not None:
+        return max(0, live)
+    return min(file_count, last_live if last_live is not None else 1)
+
+
 def _universe_id(universe, index: int) -> int:
     value = universe.get("ID", "")
     return int(value) if value.isdigit() else index

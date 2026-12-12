@@ -2452,10 +2452,13 @@ def _restart_qlc(recover: bool = False, fresh: bool = False) -> dict:
     if _preview_unpatch:
         _preview_refresh_unpatch()      # the next workspace may have more universes
     level = _grand_master_level
+    _before_qlc_load()
     if recover:
         result = HOST.recover_qlc()
     else:
         result = HOST.respawn_qlc() if fresh else HOST.restart_qlc()
+    if result.get("success"):
+        _refresh_qlc_universe_limit()       # it opened the workspace again
     # A status poll during the restart may have kept "activating"; drop it
     # so the next poll sees the service as it is now.
     _qlc_service_status_cache = None
@@ -2678,9 +2681,96 @@ def _parse_channels_values(msg: str) -> dict[int, int]:
     return values
 
 
+# Universes QLC+ has, so a read never asks past them: a read past them
+# hangs QLC+ (output_patch.qlc_universe_count). Set on the hub from QLC+'s
+# own /config page at startup, after each QLC+ (re)start and until QLC+ has
+# answered once (output_patch.choose_universe_limit); only read on the QLC+
+# loop thread. Until then, universe 1.
+_qlc_universe_limit = 1
+_qlc_universe_live = None       # what QLC+ itself last said, or None
+_qlc_universe_stamp = None      # the QLC+ start stamp it was said for
+_qlc_universe_cut_logged = None
+
+
+def _qlc_universes_live() -> int | None:
+    """How many universes the running QLC+ lists on its /config page, or None."""
+    if MOCK_DMX:
+        return None
+    try:
+        return len(_qlc_output_lines()["universes"])
+    except Exception as e:      # noqa: BLE001 - not answering yet: fall back
+        print(f"QLC+ universe count: couldn't ask QLC+ ({type(e).__name__})")
+        return None
+
+
+def _workspace_universe_count() -> int:
+    try:
+        data = WORKSPACE_PATH.read_bytes()
+    except OSError:
+        data = None
+    if data is not None and getattr(HOST, "opens_preview_copy", False):
+        data = output_patch.preview_copy(data)      # what a desktop host loads
+    return output_patch.qlc_universe_count(data)
+
+
+def _refresh_qlc_universe_limit(stamp: str | None = None) -> int:
+    """Set _qlc_universe_limit from QLC+ itself, or safely without it."""
+    global _qlc_universe_limit, _qlc_universe_live, _qlc_universe_stamp
+    try:
+        live = _qlc_universes_live()
+        if MOCK_DMX:
+            _qlc_universe_limit = _workspace_universe_count()    # nothing to hang
+        else:
+            _qlc_universe_limit = output_patch.choose_universe_limit(
+                live, _workspace_universe_count(), _qlc_universe_live)
+        if live is not None:
+            _qlc_universe_live = live
+            _qlc_universe_stamp = stamp if stamp is not None else _qlc_service_started_at()
+    except Exception as e:      # noqa: BLE001 - keep the last count rather than fail a restart
+        print(f"QLC+ universe count not updated: {type(e).__name__}: {e}")
+    return _qlc_universe_limit
+
+
+def _before_qlc_load() -> None:
+    """Before QLC+ loads a workspace that may have fewer universes: reads
+    in flight during the load must fit both."""
+    global _qlc_universe_limit
+    try:
+        _qlc_universe_limit = min(_qlc_universe_limit, _workspace_universe_count())
+    except Exception as e:      # noqa: BLE001
+        print(f"QLC+ universe count not lowered: {type(e).__name__}: {e}")
+
+
+def _check_qlc_universes() -> None:
+    """From the probe loop: ask again after a QLC+ restart the server didn't
+    make, and until QLC+ has answered for this run of it."""
+    stamp = _qlc_service_started_at()
+    if _qlc_universe_live is None or (stamp and stamp != _qlc_universe_stamp):
+        _refresh_qlc_universe_limit(stamp)
+
+
+def qlc_readable_channel(channel: int) -> bool:
+    """Whether absolute *channel* (1-based) is in a universe QLC+ has."""
+    return 1 <= channel <= _qlc_universe_limit * 512
+
+
 async def _fetch_channel_values(max_ch):
-    """Fetch live channel values via the persistent QLC+ WebSocket."""
+    """Fetch live channel values via the persistent QLC+ WebSocket. Never
+    past the universes QLC+ has: that read would hang it."""
     values = {}
+    limit = _qlc_universe_limit * 512
+    try:
+        max_ch = int(max_ch)
+    except (TypeError, ValueError):
+        return values
+    if max_ch > limit:
+        global _qlc_universe_cut_logged
+        if _qlc_universe_cut_logged != _qlc_universe_limit:
+            _qlc_universe_cut_logged = _qlc_universe_limit
+            print(f"channel_values: reads cut to {limit} channels; QLC+ has {_qlc_universe_limit} universe(s)")
+        max_ch = limit
+    if max_ch < 1:
+        return values
     try:
         msg = await _qlc_request_reply(
             f"QLC+API|getChannelsValues|1|1|{max_ch}",
@@ -3018,6 +3108,7 @@ def _last_look_saver_loop():
             stamp = _qlc_service_started_at()
             if stamp and qlc_started_at and stamp != qlc_started_at:
                 print("last-look saver: qlcplus-web restart detected — checking for blackout")
+                _check_qlc_universes()
                 _restore_after_qlc_restart()
             if stamp:
                 qlc_started_at = stamp
@@ -6885,6 +6976,9 @@ def start_channel_test():
         get_workspace_fixtures(), body.get("fixture_id"), body.get("channel"))
     if error:
         return _profile_error(error)
+    if not qlc_readable_channel(channel):
+        return _profile_error(f"QLC+ has no universe {(channel - 1) // 512 + 1} yet: it loads the "
+                              "workspace's universes when it starts, so restart QLC+ first", 409)
     with _channel_test_lock:
         if _channel_test is not None and _channel_test["channel"] != channel:
             if not _channel_test_release():
@@ -16249,6 +16343,8 @@ def _qlc_probe_once() -> float | None:
     """Time one QLC+ round trip and record it. None when it failed."""
     if not MOCK_DMX and not _qlc_link_ok():
         return None
+    if _qlc_universe_limit < 1:
+        return None     # reading universe 1 would hang a QLC+ that has none
     try:
         ms = _qlc_run(_qlc_probe_async(), timeout=4)
     except Exception:
@@ -16270,6 +16366,7 @@ def _response_time_loop() -> None:
         tick += 1
         if tick % QLC_PROBE_EVERY_S == 0:
             try:
+                _check_qlc_universes()
                 _qlc_probe_once()
             except Exception as e:
                 print(f"response-time probe error: {e}")
@@ -16344,6 +16441,9 @@ def _dmx_readback() -> dict:
     if channel is None:
         return {"status": "skip", "detail": "Every channel of universe 1 is patched, so there's none free to test.",
                 "channel": None}
+    if not qlc_readable_channel(channel):
+        return {"status": "skip", "channel": None,
+                "detail": "Not run: QLC+ has no universe 1 to test on."}
     try:
         result = _qlc_run(_dmx_readback_async(channel), timeout=12)
     except Exception as e:
@@ -19205,6 +19305,7 @@ def init_runtime() -> None:
 
     # Mark the workspace so the grand master dims every fixture evenly.
     _mark_even_master_at_startup()
+    _refresh_qlc_universe_limit()
 
     # Ready the pages now rather than on the first visitor's request.
     try:
