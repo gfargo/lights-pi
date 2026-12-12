@@ -18,12 +18,14 @@ OpenLightingProject/open-fixture-library, and the live site, Dec 2026):
 """
 import json
 import re
+import time
 
 BASE_URL = "https://open-fixture-library.org"
 SEARCH_URL = f"{BASE_URL}/api/v1/get-search-results"
 QLC_EXPORT_PLUGIN = "qlcplus_4.12.2"
 USER_AGENT = "lights-pi"
 TIMEOUT = (5, 10)            # (connect, read) seconds
+TOTAL_S = 30                 # the whole reply, however slowly it trickles in
 MAX_RESULTS = 50
 MAX_QUERY = 100
 MAX_SEARCH_BYTES = 2 * 1024 * 1024
@@ -105,12 +107,21 @@ def failure_message(exc: Exception) -> OflError:
 # Requests
 # ---------------------------------------------------------------------------
 
-def _read(resp, limit: int) -> bytes:
+def _read(resp, limit: int, clock=time.monotonic) -> bytes:
+    import requests
+
+    deadline = clock() + TOTAL_S
     data = b""
-    for chunk in resp.iter_content(64 * 1024):
-        data += chunk
-        if len(data) > limit:
-            raise OflError("The Open Fixture Library sent more than expected", 502)
+    try:
+        for chunk in resp.iter_content(64 * 1024):
+            data += chunk
+            if len(data) > limit:
+                raise OflError("The Open Fixture Library sent more than expected", 502)
+            if clock() > deadline:
+                raise OflError("The Open Fixture Library didn't finish its answer in time. Try again.", 504)
+    except requests.RequestException as e:
+        # A read timeout part-way through comes back as a ConnectionError.
+        raise OflError("The Open Fixture Library stopped answering part-way through. Try again.", 504) from e
     return data
 
 

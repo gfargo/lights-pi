@@ -176,3 +176,20 @@ def test_ofl_import_of_a_missing_fixture(editor, monkeypatch):
     monkeypatch.setattr(ofl, "_send", lambda method, url, limit, **kwargs: (404, b"<html/>"))
     missing = editor.post("/api/fixture_profiles/ofl/import", json={"key": "a/b"})
     assert missing.status_code == 404 and "no fixture a/b" in missing.json["error"]
+
+
+def test_restore_wont_take_a_definition_from_patched_fixtures(editor, monkeypatch):
+    """As delete does: the previous version is for another fixture (renamed
+    since), and patched fixtures have only this one."""
+    import app as app_module
+
+    profile_id = editor.post("/api/fixture_profiles", json=_body(model="Old")).json["id"]
+    # Saved over under a new name: the .bak is "Old", the file is "New"
+    assert editor.put(f"/api/fixture_profiles/files/{profile_id}", json=_body(model="New")).status_code == 200
+    monkeypatch.setattr(app_module, "get_workspace_fixtures", lambda: [
+        {"id": 1, "name": "Front", "manufacturer": "Acme", "model": "New", "mode": "m", "channels": 2}])
+
+    refused = _restore(editor, profile_id)
+    assert refused.status_code == 409 and refused.json["patched"] == ["Front"]
+    forced = editor.post("/api/fixture_profiles/restore", json={"id": profile_id, "force": True})
+    assert forced.status_code == 200 and forced.json["profile"]["model"] == "Old"

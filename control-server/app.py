@@ -6793,8 +6793,29 @@ def restore_fixture_profile():
         if fixture_profiles.find(base, profile["manufacturer"], profile["model"], exclude=profile_id):
             return _profile_error(
                 f"You already have another profile for {profile['manufacturer']} {profile['model']}", 409)
+        # As delete does: the version in use may be the only definition
+        # patched fixtures have, and the previous one may be for another
+        # fixture (renamed since), so QLC+ would be left without one.
+        current_path = fixture_profiles.files(base).get(profile_id)
+        force = (request.get_json(silent=True) or {}).get("force") is True
+        if current_path is not None and not force:
+            try:
+                current = fixture_profiles.read(current_path)
+            except (qxf.ProfileError, OSError):
+                current = None
+            if (current is not None
+                    and fixture_profiles._key(current["manufacturer"], current["model"])
+                    != fixture_profiles._key(profile["manufacturer"], profile["model"])):
+                names = _profile_patched(current)
+                if names and fixture_definitions.library_definition(
+                        current["manufacturer"], current["model"]) is None:
+                    return _profile_error(
+                        f"The previous version is for {profile['manufacturer']} {profile['model']}, "
+                        f"and patched fixtures use this one: " + ", ".join(names), 409, patched=names)
         try:
             kept = fixture_profiles.restore(base, profile_id)
+        except FileExistsError as e:
+            return _profile_error(str(e), 409)
         except OSError as e:
             return _profile_error(f"Couldn't restore the profile: {e.strerror or e}", 500)
     _fixture_definitions_changed()

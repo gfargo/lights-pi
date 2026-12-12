@@ -94,3 +94,60 @@ def test_a_failed_swap_leaves_both_files(tmp_path, monkeypatch):
     monkeypatch.undo()
     assert _channels(path) == 3 and _channels(f"{path}.bak") == 2
     assert sorted(p.name for p in tmp_path.iterdir()) == [profile_id, f"{profile_id}.bak"]
+
+
+# ── Review follow-ups: crash safety, leftovers, a failing last step ──
+
+def _pair(tmp_path, now=b"<now/>", before=b"<before/>"):
+    path = tmp_path / "Acme-Par.qxf"
+    path.write_bytes(now)
+    (tmp_path / "Acme-Par.qxf.bak").write_bytes(before)
+    return path
+
+
+def test_the_profile_file_exists_at_every_step(tmp_path, monkeypatch):
+    import os as _os
+    path = _pair(tmp_path)
+    seen = []
+    real = _os.replace
+
+    def watch(src, dst):
+        seen.append(path.exists())
+        real(src, dst)
+        seen.append(path.exists())
+
+    monkeypatch.setattr(fixture_profiles.os, "replace", watch)
+    assert fixture_profiles.restore(tmp_path, "Acme-Par.qxf") is True
+    assert all(seen)
+    assert path.read_bytes() == b"<before/>"
+    assert (tmp_path / "Acme-Par.qxf.bak").read_bytes() == b"<now/>"
+    assert not (tmp_path / "Acme-Par.qxf.restoring").exists()
+
+
+def test_a_leftover_restoring_file_stops_a_restore(tmp_path):
+    path = _pair(tmp_path)
+    (tmp_path / "Acme-Par.qxf.restoring").write_bytes(b"<older/>")
+    with pytest.raises(FileExistsError):
+        fixture_profiles.restore(tmp_path, "Acme-Par.qxf")
+    assert path.read_bytes() == b"<now/>"
+    assert (tmp_path / "Acme-Par.qxf.restoring").read_bytes() == b"<older/>"
+    assert "Acme-Par.qxf.restoring" not in fixture_profiles.files(tmp_path)
+
+
+def test_a_failing_last_step_puts_both_back(tmp_path, monkeypatch):
+    path = _pair(tmp_path)
+    real = fixture_profiles.os.replace
+    calls = []
+
+    def flaky(src, dst):
+        calls.append((str(src), str(dst)))
+        if str(src).endswith(".restoring") and str(dst).endswith(".bak") and len(calls) == 2:
+            raise OSError("disk full")
+        real(src, dst)
+
+    monkeypatch.setattr(fixture_profiles.os, "replace", flaky)
+    with pytest.raises(OSError):
+        fixture_profiles.restore(tmp_path, "Acme-Par.qxf")
+    assert path.read_bytes() == b"<now/>"
+    assert (tmp_path / "Acme-Par.qxf.bak").read_bytes() == b"<before/>"
+    assert not (tmp_path / "Acme-Par.qxf.restoring").exists()

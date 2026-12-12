@@ -150,3 +150,36 @@ def test_send_stops_reading_an_oversized_reply(monkeypatch):
     with pytest.raises(ofl.OflError) as caught:
         ofl.download("a/b")
     assert "more than expected" in str(caught.value)
+
+
+def test_a_reply_that_trickles_in_is_cut_off():
+    """The read timeout covers one read; a byte every few seconds could keep
+    a request going for hours. The whole reply gets TOTAL_S."""
+    def endless():
+        while True:
+            yield b"x"
+
+    now = iter(range(0, 10_000, 5))      # five seconds pass per chunk
+    with pytest.raises(ofl.OflError) as e:
+        ofl._read(FakeResponse(200, endless()), ofl.MAX_EXPORT_BYTES, clock=lambda: next(now))
+    assert e.value.status == 504
+
+
+def test_an_endless_reply_stops_at_the_size_cap():
+    def endless():
+        while True:
+            yield b"x" * 65536
+
+    with pytest.raises(ofl.OflError) as e:
+        ofl._read(FakeResponse(200, endless()), ofl.MAX_EXPORT_BYTES)
+    assert e.value.status == 502 and "more than expected" in str(e.value)
+
+
+def test_a_timeout_part_way_through_says_so():
+    def broken():
+        yield b"<Fixture"
+        raise requests.ConnectionError("Read timed out.")
+
+    with pytest.raises(ofl.OflError) as e:
+        ofl._read(FakeResponse(200, broken()), ofl.MAX_EXPORT_BYTES)
+    assert e.value.status == 504 and "part-way" in str(e.value)

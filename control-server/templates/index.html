@@ -17683,13 +17683,19 @@
                 title: deleted ? 'Restore this profile?' : 'Restore the previous version?', ok: 'Restore',
                 html: deleted
                     ? `<p>${qxfEsc(id)} comes back from its .bak file.</p>`
-                    : `<p>The previous version of ${qxfEsc(id)} replaces the one you have now. The one you have now is kept as the .bak, so restoring again swaps them back.</p>`,
+                    : `<p>The previous version of ${qxfEsc(id)} replaces the one you have now. The one you have now is kept as the .bak, so restoring again swaps them back, until the next save or delete.</p>`,
             });
             if (!yes) return;
             const { ok, data, error } = await qxfRequest('/api/fixture_profiles/restore', { method: 'POST', json: { id } });
             if (!ok) { toast(`Restore failed: ${error}`, 'err'); return; }
             loadFixtureProfiles();
             const name = `${data.profile.manufacturer} ${data.profile.model}`;
+            if ((data.patch_warnings || []).length) {
+                // A patched fixture uses a mode this version lacks: say so, and
+                // don't offer the restart that would load it.
+                toast(`Restored ${name}, but ${data.patch_warnings.join('; ')}. Patch it again in QLC+, or restore again to undo.`, 'err', { ms: 15000 });
+                return;
+            }
             if (data.patched.length) {
                 toast(`Restored ${name}`);
                 qxfApply(data.patched);

@@ -5,6 +5,7 @@ Everything takes the folder or the fixture list it works on, so app.py owns
 the state and this stays testable.
 """
 import os
+import shutil
 from pathlib import Path
 
 import atomic_file
@@ -97,6 +98,7 @@ def remove(path: Path) -> str:
 # Previous versions (<name>.qxf.bak)
 # ---------------------------------------------------------------------------
 
+RESTORING_SUFFIX = ".restoring"   # a restore in progress (see restore)
 BACKUP_SUFFIX = ".bak"
 
 
@@ -140,18 +142,27 @@ def restore(base: Path, profile_id: str) -> bool:
     if not path.exists():
         os.replace(backup, path)
         return False
-    swap = path.with_name(f"{path.name}.restoring")
-    os.replace(backup, swap)
+    swap = path.with_name(f"{path.name}{RESTORING_SUFFIX}")
+    if swap.exists():
+        raise FileExistsError(f"{swap.name} is left over from a restore that didn't finish. "
+                              "Check it, then move or delete it, and try again.")
+    # The profile file exists at every step, so a crash (the Pi loses power)
+    # can't leave patched fixtures without a definition: at worst a
+    # .restoring copy of the current version is left, and the .bak is gone.
     try:
-        os.replace(path, backup)
+        os.link(path, swap)
     except OSError:
-        os.replace(swap, backup)
+        shutil.copy2(path, swap)
+    try:
+        os.replace(backup, path)
+    except OSError:
+        swap.unlink(missing_ok=True)
         raise
     try:
-        os.replace(swap, path)
-    except OSError:
-        os.replace(backup, path)
         os.replace(swap, backup)
+    except OSError:
+        os.replace(path, backup)        # put the two back as they were
+        os.replace(swap, path)
         raise
     return True
 
