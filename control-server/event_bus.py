@@ -47,6 +47,9 @@ _FILTER_MAP: dict[str, set[str]] = {
     "audio":    {"audio_state", "audio_level", "audio_bpm", "audio_onset"},
     "effects":  {"effects", "effects_speed"},
     "flash":    {"flash_state"},
+    "master":   {"grand_master"},
+    "chases":   {"chase_started", "chase_stopped"},
+    "cues":     {"cue_stack", "cue_stack_modified"},
 }
 
 

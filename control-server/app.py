@@ -5911,8 +5911,9 @@ def sse_events():
     """Server-Sent Events stream for real-time rig state changes.
 
     Optional query param:
-        ?filter=scenes,channels,groups,qlc,status
-    Omit *filter* (or leave empty) to receive all event types.
+        ?filter=scenes,channels,groups,qlc,status,audio,effects,flash,master,chases,cues
+    Omit *filter* (or leave empty) to receive all event types; event_bus.py
+    says which types each word selects.
 
     Event types:
         channel_change  — {channels: [{channel, value}, ...]}
@@ -5923,6 +5924,11 @@ def sse_events():
         service_status  — {uptime_s, qlc_connected}  (heartbeat, ≤15 s)
         audio_state / audio_level / audio_bpm / audio_onset — the mic, with
             ?filter=audio (audio_state is sent once on connect)
+        effects / effects_speed — ?filter=effects
+        flash_state     — ?filter=flash
+        grand_master    — {value, percent}, ?filter=master
+        chase_started / chase_stopped — {chase_id, chase_name}, ?filter=chases
+        cue_stack / cue_stack_modified — ?filter=cues
     """
     allowed = parse_filter(request.args.get("filter"))
 
@@ -8541,6 +8547,7 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
     """
     global _fade_gen
     fixtures = _target_fixtures(target_groups)
+    stopped_taps: list[str] = []
     if target_groups is None:
         # A full blackout stops everything that could bring the rig back up a
         # moment later (#161): a cue stack fade or follow, effects, look and
@@ -8557,8 +8564,7 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
         _flash_strobe_stop(restore=False)
         _flash_drop_all()
         _stop_audio_react(restore=False)
-        for chase_id in list(_tap_runners):
-            _stop_tap_runner(chase_id, teardown=False)
+        stopped_taps = [c for c in list(_tap_runners) if _stop_tap_runner(c, teardown=False)]
         with _active_audio_chases_lock:
             audio_chases = list(_active_audio_chases)
         for chase_key in audio_chases:
@@ -8589,6 +8595,12 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
             success = False
             error = "Blackout didn't stop every chase: QLC+ didn't take the stop for " + \
                 ", ".join(str(fid) for fid in stuck)
+    # Other screens show a tap chase as running until told. Said after the
+    # write, so nothing here can hold up the lights going dark.
+    for chase_id in stopped_taps:
+        chase = _find_function_element(chase_id, function_type="Chaser")
+        _emit("chase_stopped", {"chase_id": int(chase_id),
+                                "chase_name": chase.get("Name") if chase is not None else None})
     if target_groups is None and success:
         # Show mode shows BLACKOUT until a GO, a restore or any light comes
         # back; only once the blackout has reached QLC+.
