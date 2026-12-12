@@ -1863,6 +1863,11 @@ async def _qlc_send_raw(commands):
 # lapses after QLC_LATE_REPLY_S, and entries from an earlier connection are
 # skipped: QLC+ answers only on the socket a request came in on.
 QLC_LATE_REPLY_S = 10.0
+# Only these get placeholders: QLC+ 4.14.4 answers every well-formed one
+# (webaccess.cpp). A placeholder for a request that never gets an answer
+# would eat the next caller's reply, and that caller's placeholder the one
+# after, until requests pause for QLC_LATE_REPLY_S.
+_QLC_ALWAYS_ANSWERS = frozenset({"getChannelsValues", "getFunctionStatus"})
 
 
 class _PendingReply:
@@ -1923,11 +1928,14 @@ async def _qlc_request_reply(command, response_marker, timeout=2.0):
     sent = False
     try:
         async with _qlc_ws_lock:
+            # Counts as sent from here: websockets writes the frame before it
+            # waits on drain, so a caller cancelled inside send() still gets
+            # a reply (#425). A dead socket's entries are pruned anyway.
+            sent = True
             await ws.send(command)
-        sent = True
         return await asyncio.wait_for(fut, timeout=timeout)
     finally:
-        if sent and not (fut.done() and not fut.cancelled()):
+        if sent and response_marker in _QLC_ALWAYS_ANSWERS and not (fut.done() and not fut.cancelled()):
             # Gave up (timed out or cancelled) after sending: QLC+'s reply is
             # still on its way, so this entry stays as a placeholder that
             # drops it rather than handing it to the next caller (#425).
@@ -16424,6 +16432,14 @@ def _dmx_readback_run(finished=None) -> dict:
     test channel: at once if the test doesn't run, else by the task."""
     if finished is None:
         finished = _native_threading_module().Event()
+    try:
+        return _dmx_readback_checked(finished)
+    except BaseException:
+        finished.set()      # nothing of ours is left to write the channel (or wait for)
+        raise
+
+
+def _dmx_readback_checked(finished) -> dict:
     fixtures = _workspace_fixtures_readable()
     if fixtures is None:
         finished.set()

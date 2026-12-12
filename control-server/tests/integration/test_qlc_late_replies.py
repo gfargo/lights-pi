@@ -230,3 +230,96 @@ def test_a_skipped_readback_does_not_wait(monkeypatch):
     t0 = time.monotonic()
     assert app_module._dmx_readback()["status"] == "skip"
     assert time.monotonic() - t0 < 0.2
+
+
+def test_markers_qlc_may_not_answer_get_no_placeholder(qlc):
+    """A reply that may never come mustn't eat the next caller's (no chain
+    of timeouts behind one unanswered request)."""
+    app_module, run = qlc
+
+    async def body(connect):
+        ws = connect()
+        with pytest.raises(asyncio.TimeoutError):
+            await app_module._qlc_request_reply("QLC+API|isProjectLoaded", "isProjectLoaded", timeout=0.02)
+        b = asyncio.create_task(app_module._qlc_request_reply(
+            "QLC+API|isProjectLoaded", "isProjectLoaded", timeout=1.0))
+        await asyncio.sleep(0.01)
+        ws.reply("QLC+API|isProjectLoaded|false")
+        return await b
+
+    assert run(body).endswith("false")
+    assert app_module._qlc_pending_responses == {}
+
+
+def test_a_caller_cancelled_inside_send_leaves_a_placeholder(qlc):
+    """websockets writes the frame, then waits on drain: a cancel there still
+    gets a reply from QLC+."""
+    app_module, run = qlc
+
+    async def body(connect):
+        ws = connect()
+        stuck = asyncio.Event()
+
+        async def send(cmd):
+            ws.sent.append(cmd)
+            if cmd.endswith("|A"):
+                stuck.set()
+                await asyncio.sleep(30)             # drain() on a full buffer
+
+        ws.send = send
+        a = asyncio.create_task(_ask(app_module, "A", 5.0))
+        await stuck.wait()
+        a.cancel()
+        await asyncio.gather(a, return_exceptions=True)
+        b = asyncio.create_task(_ask(app_module, "B", 1.0))
+        await asyncio.sleep(0.01)
+        ws.reply("QLC+API|getChannelsValues|late-for-A")
+        ws.reply("QLC+API|getChannelsValues|for-B")
+        return await b
+
+    assert run(body).endswith("for-B")
+
+
+def test_finished_is_set_only_after_the_cut_short_runs_restore(monkeypatch):
+    """The real read-back, cancelled mid-test: its restore goes out first,
+    then it says it has finished."""
+    import app as app_module
+    import mock_dmx
+    mock_dmx.reset()
+    monkeypatch.setattr(app_module, "MOCK_DMX", True)
+    monkeypatch.setattr(app_module, "_mock_dmx", mock_dmx, raising=False)
+    mock_dmx.apply_commands(["CH|512|7"])
+    finished = threading.Event()
+    order = []
+
+    async def send(commands):
+        if any(c.endswith(f"|{0xA5}") for c in commands):
+            await asyncio.sleep(30)                  # QLC+ stops answering mid-test
+        if commands == ["CH|512|7"]:
+            order.append(("restore", finished.is_set()))
+        mock_dmx.apply_commands(commands)
+
+    monkeypatch.setattr(app_module, "_qlc_send_commands", send)
+
+    async def main():
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(app_module._dmx_readback_async(512, finished), 0.6)
+
+    asyncio.run(main())
+    assert order == [("restore", False)] and finished.is_set()
+    assert mock_dmx.snapshot()["0/511"] == 7
+    mock_dmx.reset()
+
+
+def test_a_readback_whose_setup_raises_does_not_wait(monkeypatch):
+    import app as app_module
+    monkeypatch.setattr(app_module, "_readback_current", [None])
+
+    def boom():
+        raise OSError("disk")
+
+    monkeypatch.setattr(app_module, "_workspace_fixtures_readable", boom)
+    t0 = time.monotonic()
+    with pytest.raises(OSError):
+        app_module._dmx_readback()
+    assert time.monotonic() - t0 < 0.5 and app_module._readback_current == [None]
