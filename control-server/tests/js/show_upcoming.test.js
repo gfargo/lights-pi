@@ -210,3 +210,30 @@ test('linkQuiet: counts from the last answer, or from coming back into view if l
     assert.equal(SU.linkQuiet({ now: 10000, lastOk: 2000 }), 8000);
     assert.equal(SU.linkQuiet({ now: 1000, lastOk: 2000, wokeAt: 0 }), 0);           // clock stepped back
 });
+
+test('answerOrder: a poll answered after a later press is not shown', () => {
+    const order = SU.answerOrder();
+    const poll = order.ticket();        // poll sent
+    const press = order.ticket();       // GO sent, answered first
+    assert.equal(order.fresh(press), true);
+    assert.equal(order.fresh(poll), false);   // the late poll would show the cue the GO left
+    const next = order.ticket();
+    assert.equal(order.fresh(next), true);
+});
+
+test('answerOrder: answers in order are all shown; a ticket is shown once', () => {
+    const order = SU.answerOrder();
+    const a = order.ticket(), b = order.ticket(), c = order.ticket();
+    assert.equal(order.fresh(a), true);
+    assert.equal(order.fresh(b), true);
+    assert.equal(order.fresh(b), false);
+    assert.equal(order.fresh(c), true);
+});
+
+test('answerOrder: an unanswered request does not block later ones', () => {
+    const order = SU.answerOrder();
+    order.ticket();                     // timed out, never answered
+    const later = order.ticket();
+    assert.equal(order.fresh(later), true);
+    assert.equal(order.fresh(undefined), false);
+});

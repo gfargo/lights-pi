@@ -579,9 +579,15 @@
         pollResume();
     }
 
+    // Stack state answers (polls and presses) and list answers, each shown
+    // in the order they were asked for: a late poll can't undo a GO.
+    const stackOrder = SU.answerOrder();
+    const listOrder = SU.answerOrder();
+
     async function poll() {
         try {
             const sent = performance.now();
+            const ticket = stackOrder.ticket();
             const r = await api('/api/cue_stacks/active');
             const rtt = performance.now() - sent;
             if (r.ok) {
@@ -589,7 +595,7 @@
                 setConnected(true);
                 if (resumePolls++ % 20 === 0) pollResume();
                 if (isList()) await pollList();
-                apply(r.body, rtt);
+                if (stackOrder.fresh(ticket)) apply(r.body, rtt);
                 // The running timeline's cues and song, if that fetch has not been answered yet.
                 const tl = curTimeline();
                 if (tl && !tlRun) loadTimelineCues(tl.cue_list_id);
@@ -615,11 +621,13 @@
     async function pollList() {
         const id = chosen.id;
         const sent = performance.now();
+        const ticket = listOrder.ticket();
         const r = await api(`/api/cue_lists/${encodeURIComponent(id)}` + SU.listPollQuery(listState, id));
         const rtt = performance.now() - sent;
         if (!isList() || chosen.id !== id) return;
         if (r.status === 404) { chosen = null; store.set(null); listState = null; render(); return; }
         if (!r.ok) return;
+        if (!listOrder.fresh(ticket)) return;    // a later answer (after a press) is already shown
         const cl = r.body.cue_list;
         const cues = SU.listCues(cl, listState);
         if (!cues) return;           // left out for cues this page no longer holds: the next poll asks for them
@@ -1625,8 +1633,9 @@
         try {
             const path = isList() ? `/api/cue_lists/${encodeURIComponent(chosen.id)}/${action}`
                 : `/api/cue_stacks/${encodeURIComponent(chosen.id)}/${action}`;
+            const ticket = stackOrder.ticket();
             const r = await api(path, { method: 'POST', body: JSON.stringify(body || {}) }, 3000);
-            if (r.body && r.body.state) apply(r.body.state);
+            if (r.body && r.body.state && stackOrder.fresh(ticket)) apply(r.body.state);
             // 409 with already_running: this GO was a second press on a list
             // the Pi had already started (the first answer got lost). Nothing
             // was restarted; the poll below shows it running.

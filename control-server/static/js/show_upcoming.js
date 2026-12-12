@@ -235,7 +235,30 @@
         return Math.max(0, now - Math.max(lastOk, wokeAt || 0));
     }
 
+    /**
+     * Keeps state answers in the order their requests were sent. A poll sent
+     * just before a GO can be answered just after it; applied, it would show
+     * the cue the GO has just left for up to a poll (and a press in that
+     * window is refused as stale). Each request takes a ticket when it is
+     * sent; an answer is fresh unless a later ticket's answer is already shown.
+     *
+     *   const order = answerOrder();
+     *   const t = order.ticket();          // when sending
+     *   if (order.fresh(t)) apply(answer); // when it comes back
+     */
+    function answerOrder() {
+        let sent = 0, shown = 0;
+        return {
+            ticket() { return ++sent; },
+            fresh(t) {
+                if (!(t > shown)) return false;
+                shown = t;
+                return true;
+            },
+        };
+    }
+
     return { clock, countdown, seconds, listCueLabel, listCueDetail, listIndexAt, listUpcoming,
              stackCueTiming, stackUpcoming, timelineStackUpcoming, timelineNote, shouldSnap,
-             listPollQuery, listCues, keepPolling, linkQuiet };
+             listPollQuery, listCues, keepPolling, linkQuiet, answerOrder };
 });
