@@ -206,6 +206,31 @@ _qlc_cache: dict[str, FixtureDefinition] = {}
 _extra_search_paths: list[Path] = []
 _index_built = False
 _cache_lock = threading.Lock()
+# Runs the slow work below (every scan, and whatever waits for the lock a
+# scan holds) as ``runner(fn, *args)``. app.py points it at the thread pool
+# when the caller is the eventlet hub, so a scan of QLC+'s whole library
+# never holds the hub up (#438). Unset, it runs in the caller.
+_build_runner = None
+
+
+def use_threading(module) -> None:
+    """Take the cache lock from *module*. app.py passes eventlet's original
+    threading: the scans run in the thread pool, and a green lock shared with
+    a pool thread is what wedged production in Nov 2026."""
+    global _cache_lock
+    _cache_lock = module.Lock()
+
+
+def set_build_runner(runner) -> None:
+    """Run index builds and reloads through ``runner(fn, *args)``, which
+    returns fn's result (see _build_runner)."""
+    global _build_runner
+    _build_runner = runner
+
+
+def _off_caller(fn, *args):
+    runner = _build_runner
+    return runner(fn, *args) if runner is not None else fn(*args)
 
 
 class FixtureChannel:
@@ -428,8 +453,13 @@ def _with_extras(definitions: dict) -> dict:
 
 
 def _build_index(force: bool = False) -> None:
-    """Walk fixture dirs and parse every .qxf into the cache. The cache is
-    replaced whole, so a lookup never sees it half built."""
+    """Walk fixture dirs and parse every .qxf into the cache, through the
+    build runner. The cache is replaced whole, so a lookup never sees it
+    half built."""
+    _off_caller(_build_index_now, force)
+
+
+def _build_index_now(force: bool = False) -> None:
     global _index_built, _definition_cache, _system_cache, _qlc_cache
     with _cache_lock:
         if _index_built and not force:
@@ -444,10 +474,14 @@ def _build_index(force: bool = False) -> None:
 def reload_user_definitions() -> None:
     """Re-read only the user's definitions: parsing QLC+'s whole library again
     takes seconds on a Pi."""
-    global _definition_cache, _qlc_cache
     if not _index_built:
         _build_index()
         return
+    _off_caller(_reload_user_now)
+
+
+def _reload_user_now() -> None:
+    global _definition_cache, _qlc_cache
     with _cache_lock:
         _qlc_cache = {**_system_cache, **_scan(USER_FIXTURE_DIR)}
         _definition_cache = _with_extras(_qlc_cache)
@@ -503,16 +537,21 @@ def index_size() -> int:
 
 def add_search_path(path: Path) -> None:
     """Register a custom .qxf root; the next lookup rebuilds the index."""
-    global _index_built
     if not path.exists():
         return
     # Insert as user-priority directory, ahead of system defaults
     if path != USER_FIXTURE_DIR and path != SYSTEM_FIXTURE_DIR:
-        with _cache_lock:
-            # Keep roots, not just their current contents, so reloads rescan them.
-            if path not in _extra_search_paths:
-                _extra_search_paths.insert(0, path)
-            _index_built = False
+        # Through the runner: the lock may be held by a scan in progress.
+        _off_caller(_add_search_path_now, path)
+
+
+def _add_search_path_now(path: Path) -> None:
+    global _index_built
+    with _cache_lock:
+        # Keep roots, not just their current contents, so reloads rescan them.
+        if path not in _extra_search_paths:
+            _extra_search_paths.insert(0, path)
+        _index_built = False
 
 
 # ---------------------------------------------------------------------------
