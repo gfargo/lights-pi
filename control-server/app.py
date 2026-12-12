@@ -10371,6 +10371,12 @@ async def _set_function_status_async(function_id: int, running: bool) -> tuple[b
     ws = await _ensure_qlc_ws()
     async with _qlc_ws_lock:
         await ws.send(f"QLC+API|setFunctionStatus|{function_id}|{flag}")
+    return await _confirm_function_status_async(ws, function_id, running)
+
+
+async def _confirm_function_status_async(ws, function_id: int, running: bool) -> tuple[bool, str]:
+    """Read a function's status back after a start or stop was sent, as
+    _set_function_status_async describes."""
     want = "Running" if running else "Stopped"
     deadline = time.monotonic() + FUNCTION_STATUS_SETTLE_S
     while True:
@@ -10418,11 +10424,39 @@ def set_function_status(function_id: int, running: bool) -> tuple[bool, str]:
     return ok, raw
 
 
+async def _stop_functions_async(function_ids: list[int]) -> dict[int, bool]:
+    """Send every stop first, then read each status back. One at a time,
+    each confirmed before the next, put the last stop of a blackout seconds
+    late when QLC+ was slow to answer reads. Returns {id: settled}."""
+    ws = await _ensure_qlc_ws()
+    async with _qlc_ws_lock:
+        for fid in function_ids:
+            await ws.send(f"QLC+API|setFunctionStatus|{fid}|0")
+    settled = {}
+    for fid in function_ids:
+        try:
+            settled[fid], _raw = await _confirm_function_status_async(ws, fid, False)
+        except Exception:       # noqa: BLE001 - not confirmed: stays listed
+            settled[fid] = False
+    return settled
+
+
+def _send_function_stops(function_ids: list[int]) -> dict[int, bool]:
+    """Stop several functions at once: {id: QLC+ took the stop}."""
+    if MOCK_DMX:
+        return {fid: _send_function_status(fid, False)[0] for fid in function_ids}
+    try:
+        return _qlc_run(_stop_functions_async(function_ids), timeout=4 + 1.5 * len(function_ids))
+    except Exception as e:      # noqa: BLE001 - nothing confirmed: all stay listed
+        print(f"blackout: QLC+ chase stops not confirmed: {type(e).__name__}: {e}")
+        return {}
+
+
 def _stop_qlc_chases() -> list[int]:
     """Stop every chase the server started in QLC+. Returns the ids QLC+
     didn't take the stop for (they stay listed, so the next blackout tries
     again)."""
-    failed = []
+    chases = {}
     for fid in sorted(_qlc_started_chases):
         chase = _find_function_element(str(fid), function_type="Chaser")
         if chase is None:
@@ -10431,10 +10465,16 @@ def _stop_qlc_chases() -> list[int]:
             # gets no answer must not fail every blackout from now on.
             _qlc_started_chases.discard(fid)
             continue
-        ok, _raw = set_function_status(fid, running=False)
-        if not ok:
+        chases[fid] = chase
+    if not chases:
+        return []
+    settled = _send_function_stops(list(chases))
+    failed = []
+    for fid, chase in chases.items():
+        if not settled.get(fid):
             failed.append(fid)
             continue
+        _qlc_started_chases.discard(fid)
         _emit("chase_stopped", {"chase_id": fid, "chase_name": chase.get("Name")})
     return failed
 

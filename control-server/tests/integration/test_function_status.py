@@ -216,3 +216,44 @@ def test_a_stop_qlc_did_not_confirm_stays_listed(send, monkeypatch):
     call(Silent({7: "Running"}), 7, False)
     ok, raw = app_module.set_function_status(7, False)
     assert not ok and app_module._qlc_started_chases == {7}
+
+
+def test_a_blackout_sends_every_stop_before_reading_any_back(send, monkeypatch):
+    """Confirming each stop before sending the next put the last chase's
+    stop seconds late when QLC+ was slow to answer reads."""
+    app_module, call = send
+    monkeypatch.setattr(app_module, "_qlc_started_chases", {3, 5, 7})
+    monkeypatch.setattr(app_module, "_find_function_element",
+                        lambda fid, function_type=None: {"Name": f"Chase {fid}"})
+    stopped = []
+    monkeypatch.setattr(app_module, "_emit", lambda event, data: stopped.append(data["chase_id"]))
+    fake = FakeQLC({3: "Running", 5: "Running", 7: "Running"})
+    call(fake, 3, False)                        # point the fake _qlc_run at it
+    fake.sent.clear()
+    monkeypatch.setattr(app_module, "_qlc_started_chases", {3, 5, 7})
+    assert app_module._stop_qlc_chases() == []
+    first_read = next(i for i, c in enumerate(fake.sent) if "getFunctionStatus" in c)
+    assert [c for c in fake.sent[:first_read]] == [
+        "QLC+API|setFunctionStatus|3|0", "QLC+API|setFunctionStatus|5|0", "QLC+API|setFunctionStatus|7|0"]
+    assert sorted(stopped) == [3, 5, 7] and app_module._qlc_started_chases == set()
+
+
+def test_a_blackout_keeps_listed_the_chases_qlc_did_not_confirm(send, monkeypatch):
+    app_module, call = send
+    monkeypatch.setattr(app_module, "FUNCTION_STATUS_SETTLE_S", 0.1)
+    monkeypatch.setattr(app_module, "_find_function_element",
+                        lambda fid, function_type=None: {"Name": "Chase"})
+    monkeypatch.setattr(app_module, "_emit", lambda *a: None)
+
+    class StuckOn7(FakeQLC):
+        async def send(self, cmd):
+            if cmd == "QLC+API|setFunctionStatus|7|0":
+                self.sent.append(cmd)
+                return
+            await super().send(cmd)
+
+    fake = StuckOn7({3: "Running", 7: "Running"})
+    call(fake, 3, False)
+    monkeypatch.setattr(app_module, "_qlc_started_chases", {3, 7})
+    assert app_module._stop_qlc_chases() == [7]
+    assert app_module._qlc_started_chases == {7}

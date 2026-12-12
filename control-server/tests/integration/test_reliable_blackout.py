@@ -57,6 +57,8 @@ def rig(flask_client, monkeypatch):
     monkeypatch.setattr(app_module, "_qlc_submit", submit)
     monkeypatch.setattr(app_module, "_start_qlc_loop", lambda: None)
     monkeypatch.setattr(app_module, "_send_function_status", send_status)
+    monkeypatch.setattr(app_module, "_send_function_stops",
+                        lambda ids: {fid: send_status(fid, False)[0] for fid in ids})
     monkeypatch.setattr(app_module, "_emit", lambda event, data: events.append((event, data)))
     monkeypatch.setattr(app_module, "_qlc_started_chases", set())
     monkeypatch.setattr(app_module, "_tap_runners", {})
