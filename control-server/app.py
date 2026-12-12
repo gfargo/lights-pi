@@ -102,6 +102,7 @@ import show_state
 import stage_names
 import system_checks
 import waveform
+import workspace_file
 from audio_engine import _engine as _audio_engine
 from audio_engine import bpm_to_interval_ms, device_label, input_device_present, parse_audio_settings
 from data_paths import data_dir, data_path
@@ -1029,7 +1030,8 @@ def _atomic_write_tree(tree: ET.ElementTree) -> None:
     fd, tmp = tempfile.mkstemp(prefix=".qlc-ws-", suffix=".qxw", dir=str(d))
     try:
         with os.fdopen(fd, "wb") as fh:
-            tree.write(fh, encoding="UTF-8", xml_declaration=True)
+            # With the DOCTYPE: without it QLC+ loads nothing from the file (#434).
+            fh.write(workspace_file.serialize(tree.getroot()))
             fh.flush()
             os.fsync(fh.fileno())       # on disk before it replaces the old one
         with contextlib.suppress(OSError):
@@ -2285,7 +2287,7 @@ def _strip_workspace_to_fixtures(path: Path) -> None:
         for child in list(vc):
             vc.remove(child)
         ET.SubElement(vc, f"{{{ns}}}Frame")
-    tree.write(path, encoding="UTF-8", xml_declaration=True)
+    path.write_bytes(workspace_file.serialize(root))
 
 
 def _backup_unnamed_live_workspace() -> str | None:
@@ -2338,10 +2340,19 @@ def _atomic_copy(src, dest) -> None:
     whole new one, never a truncated file: temp copy in the same directory,
     fsync, then rename over the original (as _atomic_write_text does)."""
     src, dest = Path(src), Path(dest)
+    fixed = None
+    if dest.suffix.lower() == ".qxw":
+        raw = src.read_bytes()
+        fixed = workspace_file.with_doctype(raw)    # QLC+ loads nothing without it (#434)
+        if fixed == raw:
+            fixed = None
     fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as out, open(src, "rb") as inp:
-            shutil.copyfileobj(inp, out)
+            if fixed is not None:
+                out.write(fixed)
+            else:
+                shutil.copyfileobj(inp, out)
             out.flush()
             os.fsync(out.fileno())
         shutil.copystat(src, tmp)
@@ -2461,9 +2472,42 @@ def _restart_qlc(recover: bool = False, fresh: bool = False) -> dict:
     _qlc_service_status_cache = None
     if result.get("success"):
         _gm_file_update(even_pending_qlc_start=None)
+        if result.get("reloaded"):
+            _reset_simple_desk_after_load()
         if result.get("reloaded") and level != grand_master.FULL:
             _restore_grand_master(level)
     return result
+
+
+def _simple_desk_universes() -> list:
+    """QLC+ universe numbers (1-based) the loaded workspace has: the ones
+    in its InputOutputMap, which the load rebuilt. Never more: QLC+ 4.14.4
+    stops answering (web server and output) on an sdResetUniverse for a
+    universe it doesn't have."""
+    try:
+        saved = output_patch.read_universes(WORKSPACE_PATH.read_bytes())
+    except OSError:
+        saved = []
+    return sorted({int(u["universe"]) + 1 for u in saved})
+
+
+def _reset_simple_desk_after_load() -> None:
+    """After a project load in a running QLC+ (/loadProject), its simple desk
+    still writes through faders of the universes the load deleted, so
+    channel writes stop reaching the output (#420; QLC+ 4.14.4's
+    SimpleDeskEngine keeps m_fadersMap across clearContents). Resetting
+    each universe drops those faders. QLC+ answers each reset with a
+    getChannelsValues message, so each goes out as a request for it. With
+    no universes in the file nothing is reset (see _simple_desk_universes)."""
+    async def reset_all():
+        for n in _simple_desk_universes():
+            await _qlc_request_reply(f"QLC+API|sdResetUniverse|{n}", "getChannelsValues", timeout=2.0)
+    if MOCK_DMX:
+        return
+    try:
+        _qlc_run(reset_all(), timeout=12)
+    except Exception as e:
+        print(f"simple desk reset after a workspace load failed: {type(e).__name__}: {e}")
 
 
 def _restore_grand_master(level: int) -> None:
@@ -7710,6 +7754,10 @@ def import_workspace():
         tmp_path.unlink(missing_ok=True)
         return jsonify({"success": False, "error": "file is not a valid QLC+ workspace XML"}), 422
 
+    raw = tmp_path.read_bytes()
+    fixed = workspace_file.with_doctype(raw)        # QLC+ loads nothing without it (#434)
+    if fixed != raw:
+        tmp_path.write_bytes(fixed)
     shutil.move(str(tmp_path), dest)
     return jsonify({
         "success": True,
@@ -8680,6 +8728,35 @@ def _even_master_pending() -> bool:
         _gm_file_update(even_pending_qlc_start=None)   # QLC+ restarted since
     _even_pending_cache.update(at=now, value=pending)
     return pending
+
+
+def _add_missing_workspace_doctypes() -> list:
+    """Put the DOCTYPE back in workspace files that lost it (#434): the
+    active one, autostart.qxw and the named ones. Older versions of the
+    server wrote them without it, so QLC+ loaded nothing from them; it
+    loads the fixed file the next time it starts. Returns the names fixed."""
+    paths = {WORKSPACE_PATH, WORKSPACE_DIR / "autostart.qxw"}
+    with contextlib.suppress(OSError):
+        paths.update(WORKSPACE_DIR.glob("*.qxw"))
+    fixed = []
+    with _WORKSPACE_LOCK:
+        for path in sorted(paths):
+            try:
+                raw = path.read_bytes()
+            except OSError:
+                continue
+            data = workspace_file.with_doctype(raw)
+            if data == raw:
+                continue
+            try:
+                atomic_file.write_bytes(path, data)
+            except OSError as e:
+                print(f"workspace DOCTYPE: couldn't fix {path.name}: {e}")
+                continue
+            fixed.append(path.name)
+    if fixed:
+        print(f"workspace DOCTYPE: added to {', '.join(fixed)}; QLC+ loads them from its next start")
+    return fixed
 
 
 def _mark_even_master_at_startup() -> None:
@@ -16713,6 +16790,8 @@ def _write_file_atomic(path: Path, data: bytes) -> None:
     """Replace *path* with *data* so a power cut leaves the old file or the
     whole new one (atomic_file.write_bytes: temp file, fsync, rename)."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.suffix.lower() == ".qxw":
+        data = workspace_file.with_doctype(data)     # #434
     atomic_file.write_bytes(path, data)
     _note_show_write(path)
 
@@ -19204,6 +19283,10 @@ def init_runtime() -> None:
     _runtime_initialized = True
 
     # Mark the workspace so the grand master dims every fixture evenly.
+    try:
+        _add_missing_workspace_doctypes()      # before a desktop host starts QLC+
+    except Exception as e:      # noqa: BLE001 - never stop startup for it
+        print(f"workspace DOCTYPE check skipped: {type(e).__name__}: {e}")
     _mark_even_master_at_startup()
 
     # Ready the pages now rather than on the first visitor's request.

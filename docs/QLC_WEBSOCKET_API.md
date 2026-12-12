@@ -216,9 +216,14 @@ The `-o` / `--open` flag is documented and valid for QLC+ 4.x:
 qlcplus --nogui --web --web-port 9999 --open ~/.qlcplus/default.qxw
 ```
 
-However, in practice on Raspberry Pi with `--nogui`, this flag is sometimes
-silently ignored (likely a Qt platform initialization ordering issue). The
-`autostart.qxw` symlink approach is more reliable and should be used instead.
+QLC+ loads the file only if it starts with `<!DOCTYPE Workspace>` (after the
+XML declaration). `App::loadXML` reads up to the DTD and drops any file whose
+DTD isn't named Workspace, without an error on the console. This is what
+used to look like `--open` being "silently ignored" on the Pi: the control
+server wrote its workspace without the line (Python's ElementTree drops it),
+so QLC+ started with no fixtures or functions (#434). The server now writes
+the line on every save. At startup it also adds it to any `.qxw` in its data
+folder that lost it, and QLC+ loads the fixed file from its next start.
 
 ---
 
@@ -239,6 +244,27 @@ Then verify:
 journalctl -u qlcplus-web.service -n 30
 # Look for lines mentioning your workspace file being loaded
 ```
+
+### QLC+ has no functions or fixtures (`getFunctionsNumber` answers 0)
+
+The workspace file has no `<!DOCTYPE Workspace>` line, so QLC+ ignored it
+(see `--open` above). Check with `head -3 ~/.qlcplus/default.qxw`. Restarting
+the control server adds the line; then restart `qlcplus-web`.
+
+### Channel writes stop reaching the output after a project load
+
+After QLC+ loads a project into a running instance (`/loadProject`, or
+loading a project from QLC+'s own web page), its simple desk keeps writing
+through the faders of the universes the load deleted. The `CH|` writes stop
+reaching the output, while `getChannelsValues` still reads them back, since
+it reads the simple desk's own cache (#420). This is QLC+ 4.14.4's
+`SimpleDeskEngine`, which keeps `m_fadersMap` across `clearContents()`.
+
+It only happens if something was written before the load. Fix it with
+`QLC+API|sdResetUniverse|<n>` for each universe, or by restarting QLC+. The
+control server sends the resets itself after each load it makes (the desktop
+host's `restart_qlc()`). Each reset is answered with a
+`QLC+API|getChannelsValues|...` message.
 
 ### Virtual Console shows all zeros despite active scene
 
