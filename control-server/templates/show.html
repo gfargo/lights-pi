@@ -640,8 +640,10 @@
         renderWave();
     }
 
+    // The version changes with any edit to the list, so an edited cue (a new
+    // time or look, same count) redraws the rows while the list runs.
     const listSig = () => listState ? JSON.stringify([listState.runtime.running, listState.runtime.paused,
-        listState.cues.length, listIndex(listElapsed())]) : '';
+        listState.cues.length, listIndex(listElapsed()), listState.version]) : '';
 
     function listElapsed() {
         if (!listState || !listState.runtime.running) return 0;
@@ -739,7 +741,7 @@
             setProgress(dur ? Math.min(100, ms / dur * 100) : 0);
             const nxt = ls.runtime.running ? ls.cues[listIndex(ms) + 1] : null;
             const status = !ls.runtime.running ? 'Stopped' : ls.runtime.paused ? 'Paused' : (nxt ? `next in ${clock(nxt.at_ms - ms)}` : 'Last cue');
-            $('fadeLabel').textContent = `${clock(ms)} / ${clock(dur)} · ${status}${ls.runtime.external ? ' · following OSC time' : ''}`;
+            setText($('fadeLabel'), `${clock(ms)} / ${clock(dur)} · ${status}${ls.runtime.external ? ' · following OSC time' : ''}`);
             setCountdown(nxt ? SU.countdown(nxt.at_ms - ms) : '');
             setWaveNext(nxt ? nxt.at_ms : null, dur, nxt ? `next ${SU.countdown(nxt.at_ms - ms)}` : '');
             renderMarkHere(ms);
@@ -1505,11 +1507,22 @@
 
     // The bar's fill, and the waveform's lit part with it (percent).
     let progressPct = 0;
+    // The per-frame loops below run 60 times a second while a song plays.
+    // Writing the same text or width again still costs a style pass on a
+    // phone, so these only touch the page when the value changes.
+    function setText(el, text) {
+        if (el && el.textContent !== text) el.textContent = text;
+    }
+    function setWidth(el, w) {
+        if (el && el.style.width !== w) el.style.width = w;
+    }
+
     function setProgress(pct) {
         progressPct = pct;
-        const w = pct + '%';
-        $('fadeFill').style.width = w;
-        if (!$('wave').hidden) $('waveLitClip').style.width = w;
+        // A tenth of a percent is under a pixel on any screen this runs on.
+        const w = (Math.round(pct * 10) / 10) + '%';
+        setWidth($('fadeFill'), w);
+        if (!$('wave').hidden) setWidth($('waveLitClip'), w);
     }
 
     // The next cue's flag on the waveform: where it falls in the song, and its
@@ -1553,7 +1566,7 @@
                 const status = t.ended ? (state.following ? 'Ended · following on by itself…' : 'Ended · GO for the next cue')
                     : t.stopped ? 'Stopped' : t.paused ? 'Paused · GO carries on'
                     : nxt ? `next ${SU.countdown(nxt.at_ms - ms)}` : 'Last cue';
-                label.textContent = `${clock(ms)} / ${clock(dur)} · ${status}`;
+                setText(label, `${clock(ms)} / ${clock(dur)} · ${status}`);
                 const now = $('tlNow');
                 const cur = cues && idx >= 0 ? cues[idx] : null;
                 const nowText = cur ? ` · now ${SU.listCueLabel(cur)}` : '';
@@ -1573,9 +1586,9 @@
             const t0 = performance.now() - fade.elapsed_ms;
             const tick = () => {
                 const done = Math.min(1, (performance.now() - t0) / fade.duration_ms);
-                fill.style.width = (done * 100) + '%';
+                setWidth(fill, (Math.round(done * 1000) / 10) + '%');
                 const left = Math.max(0, fade.duration_ms - (performance.now() - t0));
-                label.textContent = `Fading · ${sec(Math.ceil(left / 100) * 100)} s left`;
+                setText(label, `Fading · ${sec(Math.ceil(left / 100) * 100)} s left`);
                 if (done < 1) raf = requestAnimationFrame(tick);
             };
             tick();

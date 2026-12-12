@@ -11920,7 +11920,7 @@ def update_cue_list(cl_id_or_name):
     if cl is None:
         return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
 
-    new_name = (body.get("name") or "").strip()
+    new_name = _text_field(body, "name")          # a non-string answers 400, not 500
     if new_name and new_name.lower() != cl["name"].lower():
         if "/" in new_name:
             return _name_slash_response()
@@ -11929,7 +11929,7 @@ def update_cue_list(cl_id_or_name):
         cl["name"] = new_name
 
     if "description" in body:
-        cl["description"] = (body.get("description") or "").strip()
+        cl["description"] = _text_field(body, "description")
 
     if "audio_offset_ms" in body:
         offset, offset_err = _parse_audio_offset_ms(body.get("audio_offset_ms"))
@@ -11941,7 +11941,7 @@ def update_cue_list(cl_id_or_name):
             cl.pop("audio_offset_ms", None)
 
     if "audio_file" in body:
-        new_audio = (body.get("audio_file") or "").strip() or None
+        new_audio = _text_field(body, "audio_file") or None
         if new_audio != cl.get("audio_file"):
             # A waveform drawn from the old file would now be wrong, and so would its song.
             _waveform_sidecar_path(cl["id"]).unlink(missing_ok=True)
