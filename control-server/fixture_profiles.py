@@ -106,13 +106,30 @@ def gobo_folder(fixture_dir: Path) -> Path:
     return fixture_dir.parent / ("Gobos" if fixture_dir.name[:1].isupper() else "gobos")
 
 
-def gobos(folder: Path) -> dict:
-    """{name: path} for every image in the gobo folder; the name, such as
-    "Others/rainbow.png", is what a capability's Res1 holds."""
-    if not folder.is_dir():
-        return {}
-    return {path.relative_to(folder).as_posix(): path for path in sorted(folder.rglob("*"))
-            if path.suffix.lower() in GOBO_SUFFIXES and path.is_file()}
+_gobo_cache: dict = {}    # folder -> names; QLC+'s own images change only with QLC+
+
+
+def gobos(folder: Path) -> list:
+    """The name of every image in the gobo folder, such as "Others/rainbow.png",
+    which is what a capability's Res1 holds. Read once per folder: the Pi has
+    about a thousand."""
+    if folder not in _gobo_cache:
+        _gobo_cache[folder] = [path.relative_to(folder).as_posix() for path in sorted(folder.rglob("*"))
+                               if path.suffix.lower() in GOBO_SUFFIXES and path.is_file()] if folder.is_dir() else []
+    return _gobo_cache[folder]
+
+
+def gobo_path(folder: Path, name: str) -> Path | None:
+    """The image file a gobo name stands for, if it is an image inside the
+    folder; None for anything else, such as a way out with "..". """
+    if Path(name).suffix.lower() not in GOBO_SUFFIXES:
+        return None
+    try:
+        root = folder.resolve()
+        path = (folder / name).resolve()
+    except (OSError, ValueError):
+        return None
+    return path if path.is_relative_to(root) and path.is_file() else None
 
 
 # ---------------------------------------------------------------------------

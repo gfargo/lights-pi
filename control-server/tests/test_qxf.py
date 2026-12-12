@@ -188,8 +188,8 @@ def test_heads_and_acts_on_that_qlc_takes():
 @pytest.mark.parametrize("heads,level,expected", [
     ([[1, 2, 3], [4, 5, 9]], "error", "head 2 must list channels of the mode"),
     ([[1, 2, 3], []], "error", "head 2 must list channels of the mode"),
-    ([[1, 2, 2, 3], [4, 5, 6]], "error", "head 1 lists a channel twice"),
-    ([[1, 2, 3], [3, 4, 5, 6]], "warning", "channel 4 (\"Blue 1\") is in heads 1, 2; only a master dimmer"),
+    ([[1, 2, 2, 3], [4, 5, 6]], "warning", "head 1 lists a channel twice; QLC+ ignores the repeat"),
+    ([[1, 2, 3], [3, 4, 5, 6]], "warning", "channel 4 (\"Blue 1\") is in heads 1, 2; QLC+'s own editor shares only"),
     ([[1, 2, 3]], "warning", "has a single head"),
 ])
 def test_heads_qlc_would_change_or_refuse(heads, level, expected):
@@ -242,26 +242,48 @@ def test_resources_qlc_takes(cap):
 
 
 @pytest.mark.parametrize("cap,level,expected", [
-    ({"preset": "ColorMacro", "res1": "red"}, "error", 'colour "red" must be #RRGGBB'),
-    ({"preset": "ColorMacro", "res1": "#f80"}, "error", "must be #RRGGBB"),
+    ({"preset": "ColorMacro", "res1": "bogus"}, "error", 'QLC+ can\'t read colour "bogus"; use #RRGGBB'),
+    ({"preset": "ColorMacro", "res1": "#12345"}, "error", "QLC+ can't read colour"),
     ({"preset": "ColorDoubleMacro", "res1": "#ffffff", "res2": "#12345g"}, "error",
-     'second colour "#12345g" must be #RRGGBB'),
+     'QLC+ can\'t read second colour "#12345g"'),
+    ({"preset": "ColorMacro", "res1": "red"}, "warning", 'colour "red" isn\'t #RRGGBB; QLC+ reads it as #ff0000'),
+    ({"preset": "ColorMacro", "res1": "#f80"}, "warning", "QLC+ reads it as #ff8800"),
     ({"preset": "ColorMacro"}, "warning", "range 0–255 has no colour"),
     ({"preset": "ColorDoubleMacro", "res1": "#ffffff"}, "warning", "has no second colour"),
     ({"preset": "ColorMacro", "res1": "#ffffff", "res2": "#000000"}, "warning",
      "QLC+ ignores Res2 with the ColorMacro preset"),
     ({"preset": "StrobeFrequency", "res1": "fast"}, "error", 'frequency "fast" must be a number'),
-    ({"preset": "StrobeFreqRange", "res1": "1", "res2": "-5"}, "error", 'highest frequency "-5" must be a number'),
+    ({"preset": "StrobeFreqRange", "res1": "1", "res2": "-5"}, "warning", 'highest frequency "-5" is below 0'),
+    ({"preset": "PrismEffectOn", "res1": "three"}, "error", 'number of faces "three" must be a number'),
     ({"preset": "StrobeFreqRange", "res1": "1"}, "warning", "has no highest frequency"),
     ({"preset": "PrismEffectOn"}, "warning", "has no number of faces"),
     ({"preset": "GoboMacro", "res1": "/home/me/gobo.png"}, "warning", "only shows on this computer"),
     ({"res1": "#ff0000"}, "warning", "QLC+ ignores Res1 with no preset"),
     ({"preset": "ShutterOpen", "res1": "1", "res2": "2"}, "warning", "ignores Res1 and Res2 with the ShutterOpen"),
-    ({"color": "blue"}, "warning", "colour \"blue\" isn't #RRGGBB"),
+    ({"color": "bleu"}, "warning", "QLC+ can't read colour \"bleu\", so ignores it"),
 ])
 def test_resources_qlc_would_lose_or_ignore(cap, level, expected):
     found = _issues(_cap(**cap))
     assert any(lv == level and expected in m for lv, m in found), found
+    if level == "warning":
+        assert qxf.errors(qxf.validate(_cap(**cap))) == []      # still saves
+
+
+@pytest.mark.parametrize("value,saved", [
+    ("#ff8800", "#ff8800"), ("#FF8800", "#ff8800"), ("#f80", "#ff8800"), ("#80ff8800", "#ff8800"),
+    ("#fff000fff", "#ff00ff"), ("#ffff00008000", "#ff0080"), ("#123456789", "#124578"),
+    ("red", "#ff0000"), ("Light Blue", "#add8e6"), ("transparent", "#000000"),
+    ("", None), ("bogus", None), ("#12345", None), ("#ggg", None), ("ff8800", None), (None, None),
+])
+def test_qt_colour_reads_what_qcolor_reads(value, saved):
+    assert qxf.qt_colour(value) == saved
+
+
+def test_qt_colour_names_are_qts():
+    assert len(qxf.QT_COLOUR_NAMES) == 148
+    assert (qxf.QT_COLOUR_NAMES["teal"], qxf.QT_COLOUR_NAMES["grey"], qxf.QT_COLOUR_NAMES["gray"]) == (
+        "#008080", "#808080", "#808080")
+    assert all(qxf.is_colour(v) for v in qxf.QT_COLOUR_NAMES.values())
 
 
 def _aliased(*aliases, preset="Alias") -> dict:
@@ -277,6 +299,8 @@ def _aliased(*aliases, preset="Alias") -> dict:
 
 def test_an_alias_qlc_applies():
     assert qxf.validate(_aliased(("a", "Red", "Speed"), ("a", "Green", "Speed"))) == []
+    # Swapping a channel for itself puts it back after another range swapped it out
+    assert qxf.validate(_aliased(("a", "Red", "Red"))) == []
 
 
 @pytest.mark.parametrize("alias,expected", [

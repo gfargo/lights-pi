@@ -17815,7 +17815,8 @@
                 if (!ok) throw new Error();
                 qxfGobos = new Set(data.gobos);
                 document.getElementById('qxfGobos').innerHTML = data.gobos.map(g => `<option value="${qxfEsc(g)}">`).join('');
-                if (qxfEd && qxfEd.pane === 'channels') qxfRender();
+                // Previews only: a redraw would take the focus from a field being typed in.
+                document.querySelectorAll('#qxfPane input[list="qxfGobos"]').forEach(qxfGoboPreview);
             } catch (e) {
                 qxfGobos = null;        // try again next time
             }
@@ -17832,10 +17833,12 @@
         }
 
         /* A chip for a colour range: one colour, or two side by side. */
+        const qxfColour = value => FixtureModel.canonicalColour(value, qxfOptions.colour_names);
         function qxfSwatch(a, b) {
-            const M = FixtureModel;
-            if (!M.isColour(a)) return '';
-            const fill = M.isColour(b) ? `linear-gradient(90deg, ${a} 50%, ${b} 50%)` : a;
+            a = qxfColour(a);
+            b = qxfColour(b);
+            if (!a) return '';
+            const fill = b ? `linear-gradient(90deg, ${a} 50%, ${b} 50%)` : a;
             return `<span class="qxf-swatch" style="background:${fill}"></span>`;
         }
 
@@ -17854,8 +17857,10 @@
             const units = kind ? qxfOptions.resources[cap.preset].units : null;
             const field = (key, label) => `<input type="number" class="field-input" min="0" step="any" value="${qxfEsc(cap[key])}" data-qxf="res" data-key="${key}" ${at} aria-label="${label}">`;
             const picker = (key, label) => {
-                const set = M.isColour(cap[key]);
-                return `<input type="color" value="${set ? cap[key].toLowerCase() : '#ffffff'}"${set ? '' : ' class="qxf-unset"'} data-qxf="res" data-key="${key}" ${at} aria-label="${label}" title="${qxfEsc(set ? cap[key] : 'No colour set')}">`;
+                // A colour QLC+ reads written another way ("red", "#f80") shows as the #rrggbb it saves.
+                const shown = qxfColour(cap[key]);
+                const title = shown ? cap[key] : (cap[key] ? `QLC+ can't read "${cap[key]}"` : 'No colour set');
+                return `<input type="color" value="${shown || '#ffffff'}"${shown ? '' : ' class="qxf-unset"'} data-qxf="res" data-key="${key}" ${at} aria-label="${label}" title="${qxfEsc(title)}">`;
             };
             let html = '';
             if (kind === 'color') html = `<label class="qxf-res">Colour ${picker('res1', 'Colour')}</label>`;
@@ -17867,7 +17872,9 @@
                 html = `<label class="qxf-res qxf-res-wide">Image <input type="text" class="field-input" list="qxfGobos" value="${qxfEsc(cap.res1)}" placeholder="Others/open.svg" data-qxf="res" data-key="res1" ${at} autocomplete="off" aria-label="Gobo image"></label>
                     <img class="qxf-gobo" alt=""${known ? ` src="${qxfEsc(qxfGoboSrc(cap.res1))}"` : ' hidden'}>`;
             } else if (cap.color || cap.res) {
-                const reads = cap.color ? (cap.color2 ? 'ColorDoubleMacro' : 'ColorMacro') : 'GoboMacro';
+                // As QLC+'s loader does: an absolute picture path is a GenericPicture.
+                const reads = cap.color ? (cap.color2 ? 'ColorDoubleMacro' : 'ColorMacro')
+                    : (/^([A-Za-z]:)?[\\/]/.test(cap.res) ? 'GenericPicture' : 'GoboMacro');
                 html = `<span class="qxf-res">${cap.color ? qxfSwatch(cap.color, cap.color2) : qxfEsc(cap.res)}
                     Old-style ${cap.color ? 'colour' : 'picture'}, which QLC+ reads as ${reads}; choose that preset to edit it.</span>`;
             }
@@ -18140,7 +18147,7 @@
                 case 'colour': channel.colour = value || null; break;
                 case 'byte': channel.byte = Number(value); break;
                 case 'slot-add': if (value) M.addToMode(p.modes[qxfEd.mode], value); break;
-                case 'cap-preset': M.setCapabilityPreset(cap, value, qxfOptions.resources); break;
+                case 'cap-preset': M.setCapabilityPreset(cap, value, qxfOptions.resources, qxfOptions.colour_names); break;
                 case 'alias-mode': M.setAliasMode(p, channel.name, cap.aliases[+d.a], value); break;
                 case 'alias-channel': case 'alias-with': cap.aliases[+d.a][d.qxf.slice(6)] = value; break;
                 case 'acts-on': M.setActsOn(p.modes[qxfEd.mode], +d.s, value === '' ? null : Number(value)); break;

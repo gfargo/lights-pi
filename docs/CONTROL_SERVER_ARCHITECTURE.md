@@ -405,10 +405,12 @@ Settings → **Fixture profiles** edits the `.qxf` files in the user folder.
   QLC+'s own layout, so a file QLC+ wrote comes back byte for byte.
   `validate()` applies QLC+'s schema and rejects what its loader would
   silently drop (overlapping ranges, unknown groups, missing mode channels,
-  a colour that isn't `#RRGGBB`, a head listing a channel twice). It warns
-  about what QLC+ keeps but never uses, such as an alias for a mode the
-  channel isn't in. `qxf.RESOURCES` says what each capability preset keeps
-  in `Res1`/`Res2` (colours, a gobo image, frequencies or prism faces).
+  a colour Qt's `QColor` can't read, text where a frequency goes). It warns
+  about what QLC+ reads differently or never uses: a colour written other
+  than `#rrggbb` (QLC+ saves it as that), a head listing a channel twice, an
+  alias for a mode the channel isn't in. `qxf.RESOURCES` says what each
+  capability preset keeps in `Res1`/`Res2` (colours, a gobo image,
+  frequencies or prism faces).
 - `fixture_profiles.py` holds the file rules. A replaced or deleted file is
   kept as `<name>.qxf.bak`; a request can only name a file that is listed.
 - `static/js/fixture_model.js` keeps modes, heads and aliases in step as

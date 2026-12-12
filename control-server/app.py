@@ -6647,7 +6647,8 @@ def list_fixture_profiles():
         "profiles": profiles, "unreadable": unreadable, "folder": str(base),
         "options": {"types": qxf.TYPES, "groups": qxf.GROUPS, "colours": qxf.COLOURS,
                     "channel_presets": qxf.CHANNEL_PRESETS, "capability_presets": qxf.CAPABILITY_PRESETS,
-                    "resources": qxf.RESOURCES, "connectors": qxf.CONNECTORS},
+                    "resources": qxf.RESOURCES, "colour_names": qxf.QT_COLOUR_NAMES,
+                    "connectors": qxf.CONNECTORS},
     })
 
 
@@ -6664,13 +6665,13 @@ def search_fixture_library():
 def list_gobos():
     """The gobo images QLC+ ships, by the name a capability's Res1 uses."""
     folder = fixture_profiles.gobo_folder(fixture_definitions.SYSTEM_FIXTURE_DIR)
-    return jsonify({"gobos": list(fixture_profiles.gobos(folder))})
+    return jsonify({"gobos": fixture_profiles.gobos(folder)})
 
 
 @app.route("/api/fixture_profiles/gobos/<path:name>", methods=["GET"])
 def get_gobo(name):
-    """One gobo image, for the editor's preview; only names the folder lists."""
-    path = fixture_profiles.gobos(fixture_profiles.gobo_folder(fixture_definitions.SYSTEM_FIXTURE_DIR)).get(name)
+    """One gobo image, for the editor's preview; only images inside the folder."""
+    path = fixture_profiles.gobo_path(fixture_profiles.gobo_folder(fixture_definitions.SYSTEM_FIXTURE_DIR), name)
     if path is None:
         return _profile_error("No such gobo", 404)
     response = send_file(path, max_age=86400)

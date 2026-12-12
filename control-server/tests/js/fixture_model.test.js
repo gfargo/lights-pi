@@ -129,12 +129,43 @@ const RESOURCES = {
     ColorMacro: { kind: 'color', units: null }, ColorDoubleMacro: { kind: 'colors', units: null },
     GoboMacro: { kind: 'picture', units: null }, GoboShakeMacro: { kind: 'picture', units: null },
     StrobeFrequency: { kind: 'value', units: 'Hz' }, StrobeFreqRange: { kind: 'range', units: 'Hz' },
+    PrismEffectOn: { kind: 'value', units: 'Faces' },
 };
+// The server's options.colour_names (qxf.QT_COLOUR_NAMES), in part.
+const NAMES = { red: '#ff0000', lightblue: '#add8e6', transparent: '#000000' };
 const resources = cap => [cap.preset, cap.res1, cap.res2];
 
 test('colours are #rrggbb', () => {
     assert.ok(M.isColour('#ff8800') && M.isColour('#FF8800'));
     ['#f80', 'ff8800', 'red', '#ff880', null].forEach(c => assert.ok(!M.isColour(c), c));
+});
+
+test('colours read as Qt reads them, and come out as QLC+ saves them', () => {
+    const cases = [
+        ['#ff8800', '#ff8800'], ['#FF8800', '#ff8800'], ['#f80', '#ff8800'], ['#80ff8800', '#ff8800'],
+        ['#fff000fff', '#ff00ff'], ['#ffff00008000', '#ff0080'], ['#123456789', '#124578'],
+        ['red', '#ff0000'], ['Light Blue', '#add8e6'], ['transparent', '#000000'],
+        ['', null], ['bogus', null], ['#12345', null], ['#ggg', null], ['ff8800', null], [null, null],
+    ];
+    cases.forEach(([value, saved]) => assert.strictEqual(M.canonicalColour(value, NAMES), saved, value));
+});
+
+test('a colour written another way keeps its colour through a preset change', () => {
+    const cap = { ...M.newCapability(0, 9), preset: 'ColorMacro', res1: 'red' };
+    M.setCapabilityPreset(cap, 'ColorDoubleMacro', RESOURCES, NAMES);
+    assert.deepStrictEqual(resources(cap), ['ColorDoubleMacro', '#ff0000', '#ff0000']);
+    const legacy = { ...M.newCapability(0, 9), color: '#f80' };
+    M.setCapabilityPreset(legacy, 'ColorMacro', RESOURCES, NAMES);
+    assert.deepStrictEqual([legacy.res1, legacy.color], ['#ff8800', null]);
+});
+
+test('a value doesn\'t carry across units', () => {
+    const cap = { ...M.newCapability(0, 9), preset: 'StrobeFrequency', res1: '5' };
+    M.setCapabilityPreset(cap, 'PrismEffectOn', RESOURCES);
+    assert.deepStrictEqual(resources(cap), ['PrismEffectOn', null, null]);
+    cap.res1 = '3';
+    M.setCapabilityPreset(cap, 'StrobeFreqRange', RESOURCES);
+    assert.deepStrictEqual(resources(cap), ['StrobeFreqRange', null, null]);
 });
 
 test('a colour preset starts white, and a second colour starts as the first', () => {

@@ -178,30 +178,50 @@
         return typeof value === 'string' && HEX.test(value);
     }
 
+    /* The #rrggbb QLC+ saves for a colour it reads with Qt's QColor(value)
+       (#rgb, #rrggbb, #aarrggbb, #rrrgggbbb, #rrrrggggbbbb, or a name in
+       `names`: the server's options.colour_names), or null when Qt rejects it.
+       Mirrors qxf.qt_colour. */
+    function canonicalColour(value, names) {
+        if (typeof value !== 'string' || !value) return null;
+        if (value[0] !== '#') return (names && names[value.replace(/[ \t]/g, '').toLowerCase()]) || null;
+        const digits = value.slice(1);
+        const size = { 3: 1, 6: 2, 8: 2, 9: 3, 12: 4 }[digits.length];
+        if (!size || !/^[0-9a-f]+$/i.test(digits)) return null;
+        const fields = [];
+        for (let i = 0; i < digits.length; i += size) fields.push(parseInt(digits.slice(i, i + size), 16));
+        const wide = { 1: v => v * 0x1111, 2: v => v * 0x101, 3: v => (v << 4) | (v >> 8), 4: v => v }[size];
+        return '#' + fields.slice(-3).map(wide)                                   // #aarrggbb: no alpha
+            .map(w => ((w - (w >> 8) + 0x80) >> 8).toString(16).padStart(2, '0')).join('');   // Qt's qt_div_257
+    }
+
     function resourceKind(preset, resources) {
         const entry = preset && resources ? resources[preset] : null;
         return entry ? entry.kind : null;
     }
 
     /* Change a range's preset. Resources carry over where they mean the same
-       thing (a colour into a two-colour macro, a frequency into a range). The
-       old Res and Color attributes go: QLC+ reads them as a gobo or colour
-       preset of their own, whatever Preset says. */
-    function setCapabilityPreset(cap, preset, resources) {
-        let from = resourceKind(cap.preset, resources);
+       thing in the same units (a colour into a two-colour macro, a frequency
+       into a frequency range; not Hz into prism faces). The old Res and Color
+       attributes go: QLC+ reads them as a gobo or colour preset of their own,
+       whatever Preset says. A colour QLC+ reads, written another way, comes
+       over as the #rrggbb QLC+ would save; `names` is options.colour_names. */
+    function setCapabilityPreset(cap, preset, resources, names) {
+        const units = p => (p && resources && resources[p] ? resources[p].units : null);
+        let from = resourceKind(cap.preset, resources), fromUnits = units(cap.preset);
         let res = [cap.res1, cap.res2];
-        if (cap.color) { from = 'colors'; res = [cap.color, cap.color2]; }
-        else if (cap.res) { from = 'picture'; res = [cap.res, null]; }
+        if (cap.color) { from = 'colors'; fromUnits = null; res = [cap.color, cap.color2]; }
+        else if (cap.res) { from = 'picture'; fromUnits = null; res = [cap.res, null]; }
         const to = resourceKind(preset, resources);
-        const keep = to && from && RESOURCE_FAMILY[to] === RESOURCE_FAMILY[from];
+        const keep = to && from && RESOURCE_FAMILY[to] === RESOURCE_FAMILY[from] && units(preset) === fromUnits;
         const count = to ? RESOURCE_COUNT[to] : 0;
         cap.preset = preset || null;
         cap.res = cap.color = cap.color2 = null;
         cap.res1 = keep && count >= 1 ? res[0] : null;
         cap.res2 = keep && count >= 2 ? res[1] : null;
         if (RESOURCE_FAMILY[to] === 'color') {
-            if (!isColour(cap.res1)) cap.res1 = '#ffffff';
-            if (count === 2 && !isColour(cap.res2)) cap.res2 = cap.res1;
+            cap.res1 = canonicalColour(cap.res1, names) || '#ffffff';
+            if (count === 2) cap.res2 = canonicalColour(cap.res2, names) || cap.res1;
         }
         if (to === 'picture' && cap.res1 == null) cap.res1 = '';     // QLC+ writes Res1="" for no picture
     }
@@ -317,7 +337,7 @@
         uniqueName, newCapability, blankProfile, addChannel, renameChannel, removeChannel,
         addToMode, removeFromMode, moveInMode, addMode, renameMode, removeMode,
         nextRange, capabilityAt, setPreset,
-        isColour, resourceKind, setCapabilityPreset,
+        isColour, canonicalColour, resourceKind, setCapabilityPreset,
         parseChannelList, formatChannelList, addHead, headsOf, setActsOn, overridePhysical,
         aliasChoices, addAlias, setAliasMode,
     };
