@@ -128,7 +128,7 @@ benchmark                     # Test system performance (web UI latency, network
 ```bash
 qlc-version                   # Run qlcplus --version on the Pi
 qlc-headless                  # Push Qt platform fix (sets QT_QPA_PLATFORM=minimal)
-deploy-workspace <file.qxw>   # Upload workspace to Pi and restart service
+deploy-workspace <file.qxw> [name]   # Upload via the control server and switch to it
 pull-workspace [output.qxw]   # Download current workspace from Pi
 list-fixtures                 # Show installed fixture definitions
 install-fixture <file.qxf>    # Upload and install custom fixture definition
@@ -635,8 +635,11 @@ After `harden` is run, the device gets a stable symlink at `/dev/dmx0` via udev,
 Access the QLC+ designer at `http://lights.local:9999` to configure fixtures, DMX addresses, and workspace layout.
 
 ```bash
-# Deploy workspace to Pi
+# Upload a workspace and make it the active one (same as switching in the UI)
 ./lightsctl.sh deploy-workspace workspaces/studio.qxw
+
+# Keep it under another name on the Pi
+./lightsctl.sh deploy-workspace workspaces/studio.qxw friday
 
 # Pull current workspace from Pi (after making changes in web UI)
 ./lightsctl.sh pull-workspace workspaces/studio-updated.qxw
@@ -647,8 +650,13 @@ is missing, QLC+ 4.14.4 opens a load-error dialog even when headless, and
 its web server never starts: QLC+ runs, but nothing can connect, and the
 watchdog's restarts hit the same dialog. The control server checks for this
 before it switches workspaces or restores a snapshot, and refuses (409) with
-the missing definitions named. `deploy-workspace` doesn't check, so install
-custom fixtures first. QLC+ `4.14.4-0+lightspi2` and later log the errors
+the missing definitions named. `deploy-workspace` goes through the same
+server (`POST /api/workspaces/import`, then `/api/workspaces/<name>/load`), so
+it gets the same refusal and prints the server's message; the file stays on
+the Pi as a named workspace and the active one is unchanged. It never edits
+the QLC+ systemd unit. A name already on the Pi is refused (delete it in the UI
+or pass another name). If the control server has a password, set
+`LIGHTS_PASSWORD` in `.env` or the environment. QLC+ `4.14.4-0+lightspi2` and later log the errors
 instead of opening the dialog. To recover, switch to another workspace in
 the UI, or install the definition and `./lightsctl.sh restart`.
 
@@ -907,7 +915,8 @@ Organize fixtures into named groups for easier control and management.
 # Import groups from QLC+ workspace
 ./lightsctl.sh group-import
 
-# Export groups back to QLC+ workspace
+# Export groups back to a QLC+ workspace; --deploy uploads it as a NEW
+# workspace ("groups-export" or "<file>-groups") and leaves the active one alone
 ./lightsctl.sh group-export --deploy
 ```
 

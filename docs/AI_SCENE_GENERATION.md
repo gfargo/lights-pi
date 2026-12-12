@@ -47,7 +47,7 @@ falls back to the mock generator. `--mock` forces it.
 |---|---|
 | `--style <complete\|modular\|timeline\|reactive>` | Scene style (default `complete`) |
 | `--preview` | Print the XML, deploy nothing |
-| `--add-to-workspace` | Pull the Pi's workspace, inject the scene, deploy it |
+| `--add-to-workspace` | Save the scene into the Pi's active workspace through the control server (`POST /api/scenes/save`); it adds a scene each time and leaves the workspace and QLC+ unit alone |
 | `--output <file>` | Write the XML to a file |
 | `--variations <n>` | Generate n candidates and choose one |
 | `--mock` | Use the offline mock generator |
@@ -90,8 +90,9 @@ fixture group. See the fixture groups section of the [README](../README.md).
    Ollama when there is no server.
 3. The response is cleaned and checked: it must be XML with at least one
    `FixtureVal`.
-4. `scripts/lib/workspace.sh` injects it into the `.qxw`; with
-   `--add-to-workspace` the workspace is deployed to the Pi.
+4. With `--add-to-workspace` the scene is saved on the Pi through the control
+   server. `scripts/lib/workspace.sh` still injects scenes into a local `.qxw`
+   (`--workspace`).
 
 Templates (`generate-from-template`, `group-template`) and the mock need no AI;
 both are in `control-server/scene_templates.py`.
