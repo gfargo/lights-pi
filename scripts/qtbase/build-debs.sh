@@ -84,17 +84,23 @@ docker run --rm --platform linux/arm/v7 \
       echo
       cat debian/changelog
     } > debian/changelog.new && mv debian/changelog.new debian/changelog
+    # Apply the series now and check the patch landed. This has to happen
+    # before the build: dpkg-source --after-build reverts the patches that
+    # --before-build applied, so the source no longer shows it afterwards.
+    dpkg-source --before-build .
+    grep -q "QT_FUTEX_SYSCALL" src/corelib/thread/qfutex_p.h \
+      || { echo "Patch not applied" >&2; exit 1; }
     mk-build-deps -i -r -t "apt-get -y -qq --no-install-recommends" \
       debian/control >/dev/null
     # -B: architecture-dependent packages only (skips the docs). nocheck: the
     # test suite needs a display and takes hours more under emulation.
-    DEB_BUILD_OPTIONS="nocheck nodoc parallel=$(nproc)" \
-      dpkg-buildpackage -B -uc -us >/build/build.log 2>&1 \
+    # -j (not -J) also exports MAKEFLAGS, so the bootstrap "make sub-corelib"
+    # in debian/rules runs in parallel too; it is serial otherwise.
+    DEB_BUILD_OPTIONS="nocheck nodoc" \
+      dpkg-buildpackage -B -uc -us -j"$(nproc)" >/build/build.log 2>&1 \
       || { cp /build/build.log "/out/build-${ARCH}.log"; tail -60 /build/build.log; exit 1; }
-    grep -q "QT_FUTEX_SYSCALL" /build/src/src/corelib/thread/qfutex_p.h \
-      || { echo "Patch not applied" >&2; exit 1; }
-    cp "/build/libqt5core5t64_${PKG_VERSION}_${ARCH}.deb" /out/
     cp /build/build.log "/out/build-${ARCH}.log"
+    cp "/build/libqt5core5t64_${PKG_VERSION}_${ARCH}.deb" /out/
   '
 
 cd "$OUT"
