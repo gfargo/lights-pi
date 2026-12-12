@@ -161,7 +161,7 @@ def _played_out(app_module, cl_id, *, still_listed=False):
     """Cue 1's timeline (3 s long) has reached its end: its clock is past
     it, and the engine has dropped it, unless *still_listed* (its last tick)."""
     entry = app_module._active_cue_lists[cl_id]
-    entry["clock"] = cue_transport.new_clock(60_000, time.time())
+    entry["clock"] = cue_transport.new_clock(60_000, time.monotonic())
     if not still_listed:
         app_module._active_cue_lists.pop(cl_id)
     return entry

@@ -11439,11 +11439,21 @@ CUE_LIST_EXTERNAL_HOLD_S = 0.5    # an external clock that goes quiet this long 
 CUE_LIST_EXTERNAL_JUMP_MS = 250   # external time this far from ours is a jump, not drift
 
 
+def _transport_now() -> float:
+    """The clock cue list runs are timed on (the cue_transport anchors, the
+    external-time hold, a stack fade's progress): seconds that only go
+    forward, like _fx_clock. Not the wall clock: the Pi has no RTC, and an
+    NTP step mid-run would fire every remaining cue at once or freeze the
+    list (#411). Wall time is kept only for display ("started_at") and in the
+    saved show state, which outlives a reboot."""
+    return time.monotonic()
+
+
 async def _run_cue_list_async(
     cue_list_id: int,
     cues: list[dict],
     *,
-    now=time.time,
+    now=_transport_now,
     sleep=asyncio.sleep,
     entry: dict | None = None,
 ):
@@ -11470,7 +11480,7 @@ async def _run_cue_list_async(
         entry = _active_cue_lists.setdefault(cue_list_id, {})
     if "clock" not in entry:
         entry["clock"] = cue_transport.new_clock(0, started_at)
-    entry.setdefault("started_at", started_at)
+    entry.setdefault("started_at", time.time())     # wall time, for display only
     entry["cues_fired"] = fired_indexes
 
     # Stable order in case caller passed cues out of timestamp order
@@ -11610,12 +11620,12 @@ def _go_cue_list(cue_list: dict, at_ms: float = 0, *, external: bool = False, pa
         existing["stopped"] = True         # a cue stack waiting on the old run lets go
 
     # A fresh registry entry per run, so the old run's cleanup can't remove it.
-    now = time.time()
+    now = _transport_now()
     entry = {
         "clock": cue_transport.new_clock(at_ms, now, paused=paused),
         "external": external,
         "last_ext": now if external else None,
-        "started_at": now,
+        "started_at": time.time(),         # wall time, for display only
         "cues_fired": [],
         "next": 0,
         "end_ms": _cue_list_end_ms(cue_list),
@@ -11637,7 +11647,7 @@ def _cue_list_transport(cl_id: int, op: str, at_ms: float | None = None) -> dict
     entry = _active_cue_lists.get(cl_id)
     if entry is None or "clock" not in entry:
         return None
-    now = time.time()
+    now = _transport_now()
     clock = entry["clock"]
     if op == "pause":
         entry["clock"] = cue_transport.pause(clock, now)
@@ -11657,7 +11667,7 @@ def _cue_list_external_time(cue_list: dict, seconds: float) -> str:
     """Follow another app's playhead (OSC /cue_list/<id>/time). Starts the
     list if needed; jumps when the time moves more than a small drift."""
     pos = seconds * 1000
-    now = time.time()
+    now = _transport_now()
     entry = _active_cue_lists.get(cue_list["id"])
     if entry is None or "clock" not in entry:
         _go_cue_list(cue_list, pos, external=True)
@@ -11675,7 +11685,7 @@ def _cue_list_external_time(cue_list: dict, seconds: float) -> str:
 def _cue_list_runtime(entry: dict | None, now: float | None = None) -> dict:
     if not entry or "clock" not in entry:
         return {"running": False}
-    now = time.time() if now is None else now
+    now = _transport_now() if now is None else now
     pos = int(cue_transport.position(entry["clock"], now))
     return {
         "running": True,
@@ -13970,7 +13980,7 @@ def _cue_stack_state() -> dict:
     fade = rt["fade"]
     fade_out = None
     if fade:
-        elapsed = max(0, int((time.time() - fade["started_at"]) * 1000))
+        elapsed = max(0, int((_transport_now() - fade["started_at"]) * 1000))
         fade_out = {**{k: v for k, v in fade.items() if k != "started_at"}, "elapsed_ms": elapsed}
     # The stack is the shared read-only view and this state goes out as an
     # event (extensions get the object), so the cues in it are copies.
@@ -13997,7 +14007,7 @@ def _cue_stack_timeline_state() -> dict | None:
         return None
     entry = tl["entry"]
     clock = entry.get("clock")
-    pos = cue_transport.position(clock, time.time()) if clock else 0
+    pos = cue_transport.position(clock, _transport_now()) if clock else 0
     prog = cue_stack.timeline_progress(pos, tl["length_ms"], paused=bool(clock and clock["paused"]),
                                        stopped=bool(entry.get("stopped")))
     return {"cue_id": tl["cue_id"], "cue_list_id": tl["cue_list_id"], "name": tl["name"],
@@ -14048,7 +14058,7 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
     loop = asyncio.get_running_loop()
     try:
         if cue["delay_ms"]:
-            rt["fade"] = {"cue_id": cue["id"], "started_at": time.time(), "duration_ms": 0,
+            rt["fade"] = {"cue_id": cue["id"], "started_at": _transport_now(), "duration_ms": 0,
                           "delay_ms": cue["delay_ms"], "waiting": True}
             _call_on_hub(_emit_cue_stack_state)  # reads the stack file: hub side
             await asyncio.sleep(cue["delay_ms"] / 1000)
@@ -14057,7 +14067,7 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
         start = {ch: live.get(ch, rt["levels"].get(ch, 0)) for ch in target}
         length = cue_stack.fade_length_ms(start, target, cue["fade_ms"], cue["fade_out_ms"])
         t0 = loop.time()
-        rt["fade"] = {"cue_id": cue["id"], "started_at": time.time(), "duration_ms": length,
+        rt["fade"] = {"cue_id": cue["id"], "started_at": _transport_now(), "duration_ms": length,
                       "delay_ms": cue["delay_ms"], "waiting": False}
         _call_on_hub(_emit_cue_stack_state)  # reads the stack file: hub side
         sent: dict = {}
@@ -14381,7 +14391,7 @@ def _timeline_played_out(tl: dict) -> bool:
     entry = tl["entry"]
     clock = entry.get("clock")
     length = entry.get("end_ms") or tl["length_ms"]
-    return bool(clock) and bool(length) and cue_transport.position(clock, time.time()) >= length
+    return bool(clock) and bool(length) and cue_transport.position(clock, _transport_now()) >= length
 
 
 def _cue_stack_attach_timeline(cue: dict, cl: dict, entry: dict | None) -> None:
@@ -14435,7 +14445,7 @@ async def _run_cue_stack_timeline_async(run: int, cue: dict, entry: dict, length
             if rt["run"] != run or entry.get("stopped"):
                 return
             clock = entry.get("clock")
-            pos = cue_transport.position(clock, time.time()) if clock else 0
+            pos = cue_transport.position(clock, _transport_now()) if clock else 0
             length_ms = entry.get("end_ms") or length_ms     # a save can move the end
             if pos >= length_ms:
                 break
@@ -15853,12 +15863,15 @@ _qlc_watch: dict = qlc_watchdog.new_state()
 
 
 def _show_state_now(now: float | None = None) -> dict:
+    """*now*: the wall time the state is stamped with (it outlives a reboot).
+    Positions are read on the transport's own clock."""
     now = time.time() if now is None else now
+    here = _transport_now()
     lists = []
     for cl_id, entry in list(_active_cue_lists.items()):
         clock = entry.get("clock")
         if clock is not None:
-            lists.append({"id": cl_id, "pos_ms": cue_transport.position(clock, now), "paused": clock["paused"]})
+            lists.append({"id": cl_id, "pos_ms": cue_transport.position(clock, here), "paused": clock["paused"]})
     rt = _stack_rt
     return show_state.capture(stack_id=rt["stack_id"], cue_id=rt["cue_id"], blackout=rt.get("blackout", False),
                               effect_ids=list(_fx_running), cue_lists=lists, now=now)
