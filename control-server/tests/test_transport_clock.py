@@ -51,7 +51,7 @@ def test_the_saved_show_state_keeps_wall_time_but_positions_ignore_it(wall_step,
     assert 12_000 <= pos < 13_000
 
 
-def test_the_runner_does_not_fire_later_cues_when_the_wall_clock_jumps(wall_step):
+def test_the_runner_does_not_fire_later_cues_when_the_wall_clock_jumps(wall_step, monkeypatch):
     """The real runner with its default clock: a one-hour step on the wall
     clock after the first tick must not fire the cues at 60 s and 120 s."""
     fired = []
@@ -67,11 +67,9 @@ def test_the_runner_does_not_fire_later_cues_when_the_wall_clock_jumps(wall_step
             raise asyncio.CancelledError
         await asyncio.sleep(0)
 
-    real_call = app_module._call_on_hub
-    app_module._call_on_hub = lambda fn, *a, **k: fired.append(a[1]) if fn is app_module._fire_cue else None
-    try:
-        with pytest.raises(asyncio.CancelledError):
-            asyncio.run(app_module._run_cue_list_async(993, cues, sleep=sleep, entry=entry))
-    finally:
-        app_module._call_on_hub = real_call
+    # The cue itself, not the call that carries it to the hub: how a cue gets
+    # there is not this test's business (#412 changes it).
+    monkeypatch.setattr(app_module, "_fire_cue", lambda _cl_id, idx, *_a, **_k: fired.append(idx))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(app_module._run_cue_list_async(993, cues, sleep=sleep, entry=entry))
     assert fired == [0]
