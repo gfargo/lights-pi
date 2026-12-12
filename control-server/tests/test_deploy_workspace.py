@@ -169,7 +169,7 @@ def test_set_default_imports_then_switches_and_only_reads_the_unit(tmp_path):
 def test_set_default_warns_when_the_unit_opens_something_else(tmp_path):
     unit = "ExecStart=/usr/bin/qlcplus --nogui --web --web-port 9999 --open /home/pi/old.qxw"
     result, remote = _deploy(tmp_path, command="set-default-workspace", unit=unit)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 3       # it won't be what QLC+ loads at boot
     assert "doesn't open ~/.qlcplus/default.qxw" in result.stderr and "fix_qlc_service.sh" in result.stderr
     _no_unit_edits(remote)
 
@@ -191,11 +191,76 @@ def test_set_default_again_on_the_same_name_says_how(tmp_path):
     assert "api/workspaces/show/load" not in remote
 
 
-@pytest.mark.parametrize("load, warned", [
-    ('200|{"success": true, "name": "show", "restarted": false, "needs_manual_restart": true}', True),
-    (OK_LOAD, False),
+@pytest.mark.parametrize("load, code", [
+    ('200|{"success": true, "name": "show", "restarted": false, "needs_manual_restart": true}', 2),
+    (OK_LOAD, 0),
 ])
-def test_a_switch_without_a_qlc_restart_says_so(tmp_path, load, warned):
+def test_a_switch_without_a_qlc_restart_says_so(tmp_path, load, code):
     result, _ = _deploy(tmp_path, load_reply=load)
+    assert result.returncode == code, result.stderr
+    assert ("QLC+ didn't restart" in result.stderr) is bool(code)
+
+
+def test_set_default_without_a_qlc_restart_still_checks_the_unit_then_fails(tmp_path):
+    result, remote = _deploy(tmp_path, command="set-default-workspace",
+                             load_reply='200|{"success": true, "needs_manual_restart": true}')
+    assert result.returncode == 2
+    assert "systemctl cat" in remote and "QLC+ opens it at boot" in result.stdout
+
+def test_a_load_that_couldnt_restart_qlc_fails_and_says_so(tmp_path):
+    """The server switched, but QLC+ still runs the old workspace: not a success."""
+    result, _ = _deploy(tmp_path, load_reply='200|{"success": true, "needs_manual_restart": true}')
+    assert result.returncode == 2
+    assert "is now the active workspace" not in result.stdout
+    assert "didn't restart" in result.stderr
+
+
+def test_the_curl_has_a_time_limit_and_the_name_is_sent_as_a_plain_string(tmp_path):
+    result, remote = _deploy(tmp_path, extra_args=("@etc",),
+                             import_reply='201|{"success": true, "name": "@etc"}',
+                             load_reply='200|{"success": true}')
     assert result.returncode == 0, result.stderr
-    assert ("QLC+ didn't restart" in result.stderr) is warned
+    assert "--max-time" in remote
+    assert "--form-string name=@etc" in remote or "--form-string 'name=@etc'" in remote
+
+
+def test_scene_name_from_the_xml_is_unescaped_before_the_server_escapes_it(tmp_path):
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    (stubs / "ssh").write_text(SSH_STUB.replace("*api/workspaces/import*", "*api/scenes/save*"))
+    (stubs / "ssh").chmod(0o755)
+    log = tmp_path / "remote.log"
+    env = {"PATH": f"{stubs}:/usr/bin:/bin", "HOME": str(tmp_path), "STUB_LOG": str(log),
+           "STUB_IMPORT": '200|{"success": true}', "STUB_LOAD": "500|{}",
+           "PI_HOST": "pi.test", "PI_USER": "pi"}
+    script = f'source "{REPO}/scripts/lib/qlc.sh"; run() {{ ssh pi@pi.test "$@"; }}; qlc_save_scene "$1"'
+    xml = '<Function ID="0" Type="Scene" Name="Sunset &amp; Fire" Path="AI"><Speed/></Function>'
+    result = subprocess.run([BASH, "-c", script, "x", xml], env=env, capture_output=True, text=True,
+                            stdin=subprocess.DEVNULL, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert '\\"name\\": \\"Sunset & Fire\\"' in log.read_text()
+
+
+def test_pull_workspace_prefers_the_file_qlc_opens_over_an_old_workspace_flag(tmp_path):
+    """--open is the file the control server writes; a --workspace path is
+    left over from the old deploy-workspace."""
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    (stubs / "ssh").write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$STUB_LOG\"\n"
+                               "case \"$*\" in *grep*ExecStart*) echo 'ExecStart=/usr/bin/qlcplus "
+                               "--workspace /old/stale.qxw --open /home/pi/.qlcplus/default.qxw';; esac\nexit 0\n")
+    (stubs / "ssh").chmod(0o755)
+    (stubs / "scp").write_text(SCP_STUB)
+    (stubs / "scp").chmod(0o755)
+    log = tmp_path / "remote.log"
+    env = {"PATH": f"{stubs}:/usr/bin:/bin", "HOME": str(tmp_path), "STUB_LOG": str(log),
+           "PI_HOST": "pi.test", "PI_USER": "pi"}
+    out = tmp_path / "pulled.qxw"
+    script = (f'SCRIPT_DIR="{tmp_path}"; source "{REPO}/scripts/lib/qlc.sh"; '
+              'run() { ssh pi@pi.test "$@"; }; run_sudo() { ssh pi@pi.test "$@"; }; '
+              f'SCP_CMD=(scp); qlc_pull_workspace "{out}"')
+    subprocess.run([BASH, "-c", script], env=env, capture_output=True, text=True,
+                   stdin=subprocess.DEVNULL, timeout=60)
+    remote = log.read_text()
+    assert "scp pi@pi.test:/home/pi/.qlcplus/default.qxw" in remote
+    assert "/old/stale.qxw" not in remote

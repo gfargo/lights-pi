@@ -190,7 +190,9 @@ function _qlc_control_curl() {
     json="$2"
     shift 2
   fi
-  cmd="curl -sS -K - -w '\\n%{http_code}'"
+  # --max-time: a load restarts QLC+ (up to about a minute on the Pi); a
+  # wedged server mustn't hang the CLI for ever.
+  cmd="curl -sS --connect-timeout 5 --max-time ${LIGHTS_CURL_MAX_TIME:-120} -K - -w '\\n%{http_code}'"
   for arg in "$@"; do
     cmd+=" $(printf '%q' "$arg")"
   done
@@ -247,7 +249,7 @@ function qlc_deploy_workspace() {
 
   "${SCP_CMD[@]}" "$workspace" "${PI_USER}@${PI_HOST}:${remote_tmp}"
 
-  out="$(_qlc_control_curl -X POST -F "workspace=@${remote_tmp};filename=${name}.qxw" -F "name=${name}" "${base}/import")" || true
+  out="$(_qlc_control_curl -X POST -F "workspace=@${remote_tmp};filename=${name}.qxw" --form-string "name=${name}" "${base}/import")" || true
   run rm -f "$remote_tmp" || true
   code="${out##*$'\n'}"
   body="${out%$'\n'*}"
@@ -279,10 +281,14 @@ function qlc_deploy_workspace() {
     printf '%s' "$body" | _qlc_json_error >&2
     return 1
   fi
-  echo "Workspace '${name}' is now the active workspace"
   if printf '%s' "$body" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("needs_manual_restart") else 1)' 2>/dev/null; then
-    echo "QLC+ didn't restart, so it still runs the previous workspace until it does: ./lightsctl.sh restart" >&2
+    # The server switched to it, but QLC+ didn't restart: QLC+ still runs the
+    # old workspace while the server already describes the new one.
+    echo "Workspace '${name}' is the active workspace, but QLC+ didn't restart, so it's still running the old one." >&2
+    echo "Restart QLC+ (Settings, or: ./lightsctl.sh restart) before using it." >&2
+    return 2
   fi
+  echo "Workspace '${name}' is now the active workspace"
 }
 
 # Save a generated scene into the Pi's active workspace through the control
@@ -299,8 +305,10 @@ function qlc_save_scene() {
 import json, re, sys
 xml, name = sys.stdin.read(), sys.argv[1]
 if not name:
+    import html
     m = re.search(r"<Function\b[^>]*\bName=\"([^\"]*)\"", xml)
-    name = m.group(1) if m else "AI Generated Scene"
+    # The attribute is XML-escaped; the server escapes the name again.
+    name = html.unescape(m.group(1)) if m else "AI Generated Scene"
 print(json.dumps({"name": name, "scene_xml": xml}))
 ' "$name")" || { echo "Could not build the scene request" >&2; return 1; }
   out="$(_qlc_control_curl --json "$body" -X POST "http://127.0.0.1:${CONTROL_PORT:-5000}/api/scenes/save")" || true
@@ -320,24 +328,29 @@ print(json.dumps({"name": name, "scene_xml": xml}))
 # and autostart.qxw, which the qlcplus-web unit opens, so this never edits
 # the unit (it only checks it). Usage: qlc_set_default_workspace <file.qxw> [name]
 function qlc_set_default_workspace() {
-  local workspace="${1:-}" name="${2:-}" exec_line
+  local workspace="${1:-}" name="${2:-}" exec_line status=0
   if [[ -z "$workspace" ]]; then
     echo "Usage: set-default-workspace <path/to/file.qxw> [name]" >&2
     return 1
   fi
-  QLC_DEPLOY_COMMAND=set-default-workspace qlc_deploy_workspace "$workspace" "$name" || return 1
+  # 2: switched, but QLC+ didn't restart. Still check the unit, then fail.
+  QLC_DEPLOY_COMMAND=set-default-workspace qlc_deploy_workspace "$workspace" "$name" || status=$?
+  [[ "$status" == 0 || "$status" == 2 ]] || return "$status"
 
   # Read-only: does QLC+ open the file the server just switched?
   exec_line="$("${REMOTE_CMD[@]}" "systemctl cat ${SERVICE:-qlcplus-web} 2>/dev/null | grep '^ExecStart=' | tail -1" 2>/dev/null)" || exec_line=""
   if [[ -z "$exec_line" ]]; then
     echo "Couldn't read the ${SERVICE:-qlcplus-web} unit to check what QLC+ opens at boot." >&2
+    [[ "$status" == 0 ]] && status=3
   elif [[ "$exec_line" != *"--open /home/${PI_USER}/.qlcplus/default.qxw"* ]]; then
     echo "Note: the ${SERVICE:-qlcplus-web} unit doesn't open ~/.qlcplus/default.qxw at boot:" >&2
     echo "  ${exec_line}" >&2
     echo "  Run scripts/debug/fix_qlc_service.sh to rewrite it the way provisioning does." >&2
+    [[ "$status" == 0 ]] && status=3
   else
     echo "QLC+ opens it at boot (~/.qlcplus/default.qxw)."
   fi
+  return "$status"
 }
 
 # Pull workspace from Pi
@@ -345,11 +358,13 @@ function qlc_pull_workspace() {
   local output="${1:-}"
   local service_file="/etc/systemd/system/qlcplus-web.service"
   
-  # Get the current workspace path from the service file
+  # The file QLC+ opens (--open) is the one the control server writes. A
+  # --workspace path is left over from the old deploy-workspace, which
+  # edited the unit; it's stale once the server has saved anything.
   local remote_workspace
-  remote_workspace=$(run_sudo grep "ExecStart=" "$service_file" | sed -n 's/.*--workspace \([^ ]*\).*/\1/p')
+  remote_workspace=$(run_sudo grep "ExecStart=" "$service_file" | tail -1 | sed -n 's/.*--open \([^ ]*\).*/\1/p')
   if [[ -z "$remote_workspace" ]]; then
-    remote_workspace=$(run_sudo grep "ExecStart=" "$service_file" | sed -n 's/.*--open \([^ ]*\).*/\1/p')
+    remote_workspace=$(run_sudo grep "ExecStart=" "$service_file" | tail -1 | sed -n 's/.*--workspace \([^ ]*\).*/\1/p')
   fi
   if [[ -z "$remote_workspace" ]]; then
     remote_workspace="/home/${PI_USER}/.qlcplus/default.qxw"
