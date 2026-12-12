@@ -123,7 +123,12 @@ def inject_scene(workspace_file, scene_xml, output_file, next_id):
     engine.append(ns_scene)
     
     # Write output
-    tree.write(output_file, encoding='UTF-8', xml_declaration=True)
+    # With <!DOCTYPE Workspace>: QLC+ loads nothing from a workspace
+    # without it, and ElementTree leaves it out (#434).
+    ET.register_namespace('', 'http://www.qlcplus.org/Workspace')
+    body = ET.tostring(tree.getroot(), encoding='unicode')
+    with open(output_file, 'w', encoding='UTF-8') as fh:
+        fh.write('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE Workspace>\n' + body + '\n')
     
     return True
 

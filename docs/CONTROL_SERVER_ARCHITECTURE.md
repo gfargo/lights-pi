@@ -178,7 +178,7 @@ moves to a free port and the server follows (`port_moved`).
 | QLC+ exits | Started again after 1, 2, 5, then 10 s. The last look is restored and the UI says so. |
 | Five restarts in five minutes | No more tries; the UI says QLC+ keeps stopping. |
 | QLC+ stops answering | The same watchdog as on the Pi, which kills and restarts it. |
-| `restart_qlc()` (workspace switch, snapshot restore) | The workspace is loaded through `/loadProject`, one load at a time. A restart instead if the load fails, if QLC+ stops listening after it, or if the custom fixtures changed (QLC+ reads them only on start). |
+| `restart_qlc()` (workspace switch, snapshot restore) | The workspace is loaded through `/loadProject`, one load at a time. A restart instead if the load fails, if QLC+ stops listening after it, or if the custom fixtures changed (QLC+ reads them only on start). After a load the server resets each simple-desk universe (`sdResetUniverse`), or later channel writes wouldn't reach the output (#420). |
 | The server stops | SIGTERM, then SIGKILL after 3 s. |
 | A QLC+ left by a crashed server | Stopped on the next start (pid file, and its command line must be ours). |
 
