@@ -41,11 +41,6 @@ scenarios:
            get nothing after unload.
   preshow - DMX read-backs alone must never count as DMX output; then
            read-backs beside hand-set channel writes from hub greenlets.
-  fixtures - a cold fixture library of 2,000 definitions (#438): the startup
-           warm-up builds the index while hub greenlets look modes up and
-           a fixture-profile edit rebuilds it. The scans must run in the
-           thread pool, never on the hub's thread: a ticker greenlet's
-           longest gap stays under 250 ms and every lookup finds its mode.
   preview - LIGHTS_OUTPUT=preview against a WebSocket server that keeps
            dropping the connection, as a restarting QLC+ does: every new
            connection must get the unpatch commands first, while an Art-Net
@@ -94,6 +89,12 @@ app._start_qlc_loop()
 native_time = eventlet.patcher.original("time")
 deadline = time.monotonic() + seconds
 stats = {"ok": 0, "timeout": 0, "other": 0}
+
+
+# A scenario added after the table at the bottom registers itself here, right
+# after its own function, and describes itself in a comment above it. Two
+# branches that each add one then never edit the same lines.
+EXTRA_SCENARIOS = {}
 
 
 def _loop_alive(timeout=3.0):
@@ -538,6 +539,87 @@ asyncio.run(main())
 PREVIEW_DROPS = 2
 
 
+# fixtures: a cold fixture library of 2,000 definitions (#438): the startup
+# warm-up builds the index while hub greenlets look modes up and
+# a fixture-profile edit rebuilds it. The scans must run in the
+# thread pool, never on the hub's thread: a ticker greenlet's
+# longest gap stays under 250 ms and every lookup finds its mode.
+FIXTURE_COPIES = 500
+# Parsing 2,000 files in a pool thread still shares the interpreter lock
+# with the hub: the same allowance as decode's CPU-bound pool work.
+FIXTURES_MAX_GAP_MS = 250
+
+
+def _fixtures():
+    """Building the fixture index must never hold up the hub (#438)."""
+    import tempfile
+    from pathlib import Path
+
+    fd = app.fixture_definitions
+    tmp = Path(tempfile.mkdtemp(prefix="fixture-index-"))
+    library, user = tmp / "system", tmp / "user"
+    library.mkdir()
+    user.mkdir()
+    sources = sorted((Path(src) / "tests" / "fixtures" / "qxf").glob("*.qxf"))
+    for path in sources:
+        text = path.read_text()
+        model = text.split("<Model>", 1)[1].split("</Model>", 1)[0]
+        for i in range(FIXTURE_COPIES):
+            (library / f"{path.stem}-{i}.qxf").write_text(
+                text.replace(f"<Model>{model}</Model>", f"<Model>{model} {i}</Model>"))
+    expected = len(sources) * FIXTURE_COPIES
+    fd.SYSTEM_FIXTURE_DIR, fd.USER_FIXTURE_DIR = library, user
+    fd._index_built = False
+
+    hub_thread = eventlet.patcher.original("threading").get_ident()
+    real_scan = fd._scan
+    stats.update(scanned_on_hub=0, lookups=0, misses=0, max_gap_ms=0, indexed=0)
+
+    def scan(base):
+        if eventlet.patcher.original("threading").get_ident() == hub_thread:
+            stats["scanned_on_hub"] += 1
+        return real_scan(base)
+
+    fd._scan = scan
+    done = [False]
+    warm = getattr(app, "_warm_fixture_index", fd.index_size)
+
+    def looker():
+        while time.monotonic() < deadline:
+            i = random.randrange(FIXTURE_COPIES)
+            mode = fd.get_mode("Chauvet", f"SlimPAR 56 {i}", "3-Ch")
+            stats["lookups"] += 1
+            stats["misses"] += mode is None
+            eventlet.sleep(random.uniform(0, 0.02))
+
+    def editor():                               # a fixture profile saved, then a full reload
+        eventlet.sleep(0.2)
+        fd.reload_user_definitions()
+        fd.reload_definitions()
+        stats["indexed"] = fd.index_size()
+
+    def ticker():
+        last = native_time.monotonic()
+        while not done[0]:
+            eventlet.sleep(0.01)
+            now = native_time.monotonic()
+            stats["max_gap_ms"] = max(stats["max_gap_ms"], round((now - last) * 1000))
+            last = now
+
+    workers = [eventlet.spawn(warm), eventlet.spawn(editor)] + [eventlet.spawn(looker) for _ in range(3)]
+
+    def finisher():
+        for w in workers:
+            w.wait()
+        done[0] = True
+        stats["ok"] = 1
+    stats["expected"] = expected
+    return workers + [eventlet.spawn(ticker), eventlet.spawn(finisher)]
+
+
+EXTRA_SCENARIOS["fixtures"] = _fixtures
+
+
 def _preview():
     import json
     import subprocess
@@ -615,85 +697,10 @@ def _preshow():
     return [eventlet.spawn(prober)]
 
 
-FIXTURE_COPIES = 500
-# Parsing 2,000 files in a pool thread still shares the interpreter lock
-# with the hub: the same allowance as decode's CPU-bound pool work.
-FIXTURES_MAX_GAP_MS = 250
-
-
-def _fixtures():
-    """Building the fixture index must never hold up the hub (#438)."""
-    import tempfile
-    from pathlib import Path
-
-    fd = app.fixture_definitions
-    tmp = Path(tempfile.mkdtemp(prefix="fixture-index-"))
-    library, user = tmp / "system", tmp / "user"
-    library.mkdir()
-    user.mkdir()
-    sources = sorted((Path(src) / "tests" / "fixtures" / "qxf").glob("*.qxf"))
-    for path in sources:
-        text = path.read_text()
-        model = text.split("<Model>", 1)[1].split("</Model>", 1)[0]
-        for i in range(FIXTURE_COPIES):
-            (library / f"{path.stem}-{i}.qxf").write_text(
-                text.replace(f"<Model>{model}</Model>", f"<Model>{model} {i}</Model>"))
-    expected = len(sources) * FIXTURE_COPIES
-    fd.SYSTEM_FIXTURE_DIR, fd.USER_FIXTURE_DIR = library, user
-    fd._index_built = False
-
-    hub_thread = eventlet.patcher.original("threading").get_ident()
-    real_scan = fd._scan
-    stats.update(scanned_on_hub=0, lookups=0, misses=0, max_gap_ms=0, indexed=0)
-
-    def scan(base):
-        if eventlet.patcher.original("threading").get_ident() == hub_thread:
-            stats["scanned_on_hub"] += 1
-        return real_scan(base)
-
-    fd._scan = scan
-    done = [False]
-    warm = getattr(app, "_warm_fixture_index", fd.index_size)
-
-    def looker():
-        while time.monotonic() < deadline:
-            i = random.randrange(FIXTURE_COPIES)
-            mode = fd.get_mode("Chauvet", f"SlimPAR 56 {i}", "3-Ch")
-            stats["lookups"] += 1
-            stats["misses"] += mode is None
-            eventlet.sleep(random.uniform(0, 0.02))
-
-    def editor():                               # a fixture profile saved, then a full reload
-        eventlet.sleep(0.2)
-        fd.reload_user_definitions()
-        fd.reload_definitions()
-        stats["indexed"] = fd.index_size()
-
-    def ticker():
-        last = native_time.monotonic()
-        while not done[0]:
-            eventlet.sleep(0.01)
-            now = native_time.monotonic()
-            stats["max_gap_ms"] = max(stats["max_gap_ms"], round((now - last) * 1000))
-            last = now
-
-    workers = [eventlet.spawn(warm), eventlet.spawn(editor)] + [eventlet.spawn(looker) for _ in range(3)]
-
-    def finisher():
-        for w in workers:
-            w.wait()
-        done[0] = True
-        stats["ok"] = 1
-    return workers + [eventlet.spawn(ticker), eventlet.spawn(finisher)], expected
-
-
 SCENARIOS = {"log": _log_from_loop, "emit": _emit_from_loop, "calls": _calls, "wedge": _wedge, "stack": _stack,
              "fx": _fx, "strobe": _strobe, "osc": _osc, "decode": _decode, "desktop": _desktop,
-             "events": _events, "preview": _preview, "preshow": _preshow,
-             "fixtures": _fixtures}
-workers = SCENARIOS[scenario]()
-if scenario == "fixtures":
-    workers, fixtures_expected = workers
+             "events": _events, "preview": _preview, "preshow": _preshow}
+workers = {**SCENARIOS, **EXTRA_SCENARIOS}[scenario]()
 
 watch_end = deadline + 20
 while any(not w.dead for w in workers) and time.monotonic() < watch_end:
@@ -711,6 +718,10 @@ if scenario == "events":
               and stats["fires_seen"] == stats["fires"] and stats["slow"] > 0 and stats["broken"] > 0
               and not stats["off_hub"] and not stats["late"] and not stats["listeners_left"]
               and stats["max_gap_ms"] < 1000)
+if scenario == "fixtures":
+    passed = (passed and stats["ok"] == 1 and not stats["scanned_on_hub"] and stats["lookups"] > 0
+              and not stats["misses"] and stats["indexed"] == stats["expected"]
+              and stats["max_gap_ms"] < FIXTURES_MAX_GAP_MS)
 if scenario == "desktop":
     passed = (passed and stats["ok"] == 1 and stats["reloads"] > 0 and not stats["child_left"]
               and stats["max_gap_ms"] < 1000)
@@ -720,10 +731,6 @@ if scenario == "preview":
 if scenario == "preshow":
     passed = (passed and stats["ok"] == 1 and stats["readbacks"] > 0 and not stats["readback_fails"]
               and not stats["probe_counted"] and stats["writes_counted"])
-if scenario == "fixtures":
-    passed = (passed and stats["ok"] == 1 and not stats["scanned_on_hub"] and stats["lookups"] > 0
-              and not stats["misses"] and stats["indexed"] == fixtures_expected
-              and stats["max_gap_ms"] < FIXTURES_MAX_GAP_MS)
 if scenario == "decode":
     passed = (passed and stats["ok"] == 1 and (stats.get("max_gap_ms") or 1e9) < DECODE_MAX_GAP_S * 1000
               and stats["fed_on_hub"] == 0)
