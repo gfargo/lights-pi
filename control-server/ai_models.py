@@ -154,6 +154,15 @@ def refuses_forced_tool_use(model: str) -> bool:
     return bool(_NO_FORCED_TOOLS_RE.search(model or ""))
 
 
+# A PDF is read as text and page images, so it needs a model that takes images.
+# These don't, by OpenAI's model pages (checked 2026-12-12).
+_OPENAI_TEXT_ONLY_RE = re.compile(r"^(?:gpt-3\.5|o1-mini|o3-mini|gpt-4(?:-0613)?$)", re.IGNORECASE)
+
+
+def openai_takes_files(model: str) -> bool:
+    return not _OPENAI_TEXT_ONLY_RE.match((model or "").strip())
+
+
 def anthropic_tool_choice(tool_choice: str | None, model: str) -> dict | None:
     """The Messages API's tool_choice for what the caller wants."""
     if not tool_choice:

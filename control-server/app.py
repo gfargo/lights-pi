@@ -4715,6 +4715,24 @@ def _ai_model(provider, purpose: str, override: str | None = None) -> str:
     return _provider_config(base, purpose)[0]
 
 
+def _ai_takes_files(provider, purpose: str) -> bool:
+    """Whether *provider* can take a PDF with a request for *purpose*. For the
+    built-in OpenAI that also depends on the model set for it."""
+    if not provider.files:
+        return False
+    if provider.builtin and provider.wire == ai_providers.OPENAI_WIRE:
+        return ai_models.openai_takes_files(_ai_model(provider, purpose))
+    return True
+
+
+def _ai_file_input() -> bool:
+    """ctx.ai_file_input: whether the provider an extension's request would go
+    to now can take a PDF."""
+    purpose = "extension"  # no saved per-feature model, as for any extension's purpose
+    active = next((p for p in _ai_chain(purpose) if p.is_available()), None)
+    return active is not None and _ai_takes_files(active, purpose)
+
+
 def _ai_error_parts(exc) -> tuple:
     """(HTTP status, JSON body) of a failed request; None where there is none."""
     response = getattr(exc, "response", None)
@@ -4830,7 +4848,8 @@ def _ai_request(purpose: str, *, messages: list, system: str | None = None, tool
     *cap_openai* False leaves max_tokens off OpenAI requests, whose reasoning
     models count their thinking against it. *schema* ({name, schema}) asks for
     a JSON reply of that shape; only providers with a structured-output
-    parameter of their own are asked."""
+    parameter of their own are asked. A request with a PDF only goes to
+    providers that can take one."""
     def attempt(provider):
         try:
             model = _ai_model(provider, purpose)
@@ -4845,6 +4864,9 @@ def _ai_request(purpose: str, *, messages: list, system: str | None = None, tool
             wait = timeout or (60 if provider.wire == ai_providers.OLLAMA_WIRE else 30)
             data, headers = _ai_post(provider, purpose, body, wait, stream)
             reply = ai_providers.parse_reply(provider.wire, data)
+        except ai_providers.UnsupportedBlock as e:
+            return {"stop_reason": "error", "error": f"{provider.label}: {e}", "should_failover": False,
+                    "http_status": None}
         except Exception as e:
             return {"stop_reason": "error", **_ai_failure(provider, e)}
         served = model if provider.builtin else reply["model"] or model
@@ -4859,6 +4881,15 @@ def _ai_request(purpose: str, *, messages: list, system: str | None = None, tool
                     "should_failover": False, "http_status": None,
                     "error": "None of the AI providers set up here can return structured output "
                              "(the Anthropic and OpenAI-style ones can)."}
+        chain = usable
+    if ai_providers.has_documents(messages):
+        usable = [p for p in chain if _ai_takes_files(p, purpose)]
+        # With nothing available at all, the usual "no provider" message is the one to show.
+        if any(p.is_available() for p in chain) and not any(p.is_available() for p in usable):
+            return {"stop_reason": "error", "served_by": None, "switched": False, "attempts": [],
+                    "should_failover": False, "http_status": None,
+                    "error": "None of the AI providers set up here can take a file. Anthropic can, and so can "
+                             "OpenAI with a model that reads images."}
         chain = usable
     result = _run_ai_chain(chain, attempt)
     if result["served_by"] is None and not any("error" in a for a in result["attempts"]):
@@ -18148,7 +18179,10 @@ def _openai_chat_loop(messages: list, tools: list, model: str, api_key: str, max
         # Fails the same way on every try, so no request and no failover.
         return done("error", error=refusal, should_failover=False, http_status=None)
 
-    openai_messages = ai_providers.openai_messages(messages, system or _CHAT_SYSTEM_PROMPT)
+    try:
+        openai_messages = ai_providers.openai_messages(messages, system or _CHAT_SYSTEM_PROMPT)
+    except ai_providers.UnsupportedBlock as e:
+        return done("error", error=f"{provider.label}: {e}", should_failover=False, http_status=None)
 
     for _ in range(max_iters):
         try:
@@ -19152,7 +19186,7 @@ EXTENSIONS = extensions.load_all(
     app,
     extensions.Core(data_dir=EXTENSIONS_DATA_DIR, call_core=functools.partial(_call_self, with_status=True),
                     call_on_hub=_call_on_hub, run_blocking=_run_blocking, log=log, events=EVENT_BUS,
-                    ai_messages=_ai_messages, paths=lambda: _extension_paths(),
+                    ai_messages=_ai_messages, ai_file_input=_ai_file_input, paths=lambda: _extension_paths(),
                     snapshot=lambda name, note, keep: _extension_snapshot(name, note, keep),
                     clock_status=lambda: _clock_check(), socket_on=socketio.on_event),
     os.environ,

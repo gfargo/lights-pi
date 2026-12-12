@@ -113,6 +113,7 @@ nothing it declared is mounted.
 | `ctx.add_socket_handler(event, fn)` | Answers the Socket.IO event `ext.<name>.<event>`. See [Socket.IO](#socketio). |
 | `ctx.add_ai_provider(name, label=, wire=, endpoint=, headers=, available=, ...)` | A place the core can send its AI requests. See [AI providers](#ai-providers). |
 | `ctx.ai_messages(purpose, messages=, ...)` | One AI request through the core's provider chain. See [AI providers](#ai-providers). |
+| `ctx.ai_file_input` | True when the active AI provider can take a PDF with the request. See [AI providers](#ai-providers). |
 | `ctx.settings()` | Current setting values, defaults filled in. |
 | `ctx.call_core(method, path, body)` | An in-process call to the core's own API (`_call_self`, the same path the chat agent uses), with GET, POST, PUT, PATCH or DELETE. Returns the response's JSON object plus `status_code`; check that rather than guessing from the body. The few routes that answer with a JSON list return the list. **The only way an extension changes the lights.** |
 | `ctx.snapshot(name, note="", keep=False)` | The show as it is now, as snapshot bytes; saved in the user's list only with `keep=True`. See [show data](#show-data-paths-snapshots-and-restore). |
@@ -467,7 +468,7 @@ Two core routes go with these:
 ### Older servers
 
 `paths`, `snapshot`, `snapshot_bytes`, `clock_status`, `on_restore`,
-`add_preshow_check` and `add_socket_handler` are additions to contract
+`add_preshow_check`, `add_socket_handler` and `ai_file_input` are additions to contract
 version 1, so `LIGHTS_API` stays 1. An extension that should also load on an
 older server checks `hasattr(ctx, "on_restore")` (and so on) first.
 
@@ -489,6 +490,7 @@ ctx.add_ai_provider(
     tools=True,                            # can it call tools?
     model=None,                            # a model ID, fn(purpose), or None
     meta=lambda replies: {"text": replies[-1].get("x-note", "")},
+    files=False,                           # does it pass a PDF on to the model?
 )
 ```
 
@@ -499,6 +501,7 @@ ctx.add_ai_provider(
 | `available` | Whether to try this provider at all. Answer from what is already on the machine: it runs on request paths. Raising counts as no. |
 | `tools` | False keeps it out of Chat and Ask AI. |
 | `model` | The model to ask for. None sends the user's configured model for that wire format. The reply's `model` is what the UI shows. |
+| `files` | True when it takes a PDF `document` block: see [Files](#files). Off unless you say so. |
 | `meta` | Gets a list of case-insensitive reply-header mappings, one for each request behind the answer, and returns a small JSON object. Its `"text"` is shown under a Chat reply, an Ask AI answer or a command. On a streamed reply, a comment line `: Name: value` counts as a header. |
 
 **Purposes** name what a request is for: `command` (the one-line request on
@@ -591,6 +594,49 @@ is only present when you passed `schema`.
   `schema`.
 
 `schema` combines with `tools`, `stream` and the other arguments.
+
+#### Files
+
+A user message can carry a PDF, a scanned script for example, as an
+Anthropic-shaped `document` block beside its text:
+
+```python
+if ctx.ai_file_input:                      # read it now, not in register()
+    ctx.ai_messages("script", messages=[{"role": "user", "content": [
+        {"type": "text", "text": "Read these pages."},
+        {"type": "document", "title": "pages-1-10.pdf",
+         "source": {"type": "base64", "media_type": "application/pdf", "data": b64}},
+    ]}])
+```
+
+`ctx.ai_file_input` is true only when the provider a request would go to now
+(the first available one in the chain) can take that block. Read it with
+`getattr(ctx, "ai_file_input", False)` to run on an older server too.
+
+| Provider | Takes a PDF |
+|---|---|
+| Anthropic | yes |
+| OpenAI | yes, unless the model set for it can't read images (`gpt-3.5-turbo`, `gpt-4`, `o1-mini`, `o3-mini`) |
+| Ollama | no |
+| An extension's | only with `files=True` |
+
+`add_ai_provider(files=True)` is newer than `add_ai_provider` itself, and an
+older server refuses the argument, so pass it only when
+`hasattr(ctx, "ai_file_input")`.
+
+- **Anthropic Messages wire:** the block is sent as it is.
+- **OpenAI Chat wire:** sent as a `file` content part (the `title` as
+  `filename`, the data as a `data:application/pdf;base64,` URL) in one user
+  message with the text parts. It goes inline with the request and never
+  through the Files API, which keeps the file and isn't zero-data-retention
+  eligible. Only a base64 PDF can be sent this way; any other `document` or
+  `image` block fails with an error that says so. OpenAI limits files to
+  under 50 MB a request
+  ([file inputs](https://developers.openai.com/api/docs/guides/file-inputs)).
+
+A request with a PDF skips the providers that can't take one, as `schema`
+does. When none can, the result is `{"success": False, "error": "...", ...}`
+and nothing is sent.
 
 ### MCP tools
 

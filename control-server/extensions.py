@@ -287,6 +287,7 @@ class Core:
     log: Any = None
     events: event_bus.EventBus = field(default_factory=event_bus.EventBus)
     ai_messages: Callable[..., dict] = _no_ai
+    ai_file_input: Callable[[], bool] = lambda: False
     # The hooks below are None where the core doesn't offer them (tests, a
     # server without a show); the context then raises ExtensionError.
     paths: Callable[[], Mapping[str, Any]] | None = None
@@ -588,7 +589,8 @@ class ExtensionContext:
                         available: Callable[[], bool],
                         tools: bool = True,
                         model: str | Callable[[str], str] | None = None,
-                        meta: Callable[[list], dict] | None = None) -> None:
+                        meta: Callable[[list], dict] | None = None,
+                        files: bool = False) -> None:
         """A place the core can send its AI requests, shown as
         ``<extension>.<name>``. By default it goes ahead of the user's own
         key in the chain; docs/EXTENSIONS.md#ai-providers has the rules.
@@ -599,7 +601,8 @@ class ExtensionContext:
         all and must not use the network. *model* is the model to ask for;
         None means the user's configured one. *meta* gets the reply headers
         (one mapping per request) and returns what the UI may show, with a
-        line of text under ``"text"``.
+        line of text under ``"text"``. *files* True says it passes a PDF
+        ``document`` block on to a model that can read it.
         """
         if not valid_name(name):
             raise ExtensionError(f"bad provider name {name!r}: use a-z, 0-9, - and _")
@@ -619,7 +622,8 @@ class ExtensionContext:
         if any(p.id == provider_id for p in self.ai_providers):
             raise ExtensionError(f"provider {name!r} declared twice")
         self.ai_providers.append(ai_providers.Provider(
-            provider_id, label, wire, endpoint, headers, available, tools=bool(tools), model=model, meta=meta))
+            provider_id, label, wire, endpoint, headers, available, tools=bool(tools), model=model, meta=meta,
+            files=bool(files)))
 
     def add_accent(self, provider: Callable[[], Any]) -> None:
         """The install's accent colour, decided while the server runs.
@@ -767,6 +771,10 @@ class ExtensionContext:
         object (None when the text isn't one). Providers without such a
         parameter are skipped, never asked for JSON in the prompt.
 
+        A user message may hold a base64 PDF as a ``document`` block; see
+        :attr:`ai_file_input`. Providers that can't take it are skipped, and
+        the request fails when none can.
+
         Returns ``{"success": True, "content", "stop_reason", "usage",
         "model", "provider", "provider_meta", "attempts"}``, or
         ``{"success": False, "error", "status", "attempts"}``.
@@ -775,6 +783,17 @@ class ExtensionContext:
         return self._core.ai_messages(purpose, messages=messages, system=system, tools=tools,
                                       max_tokens=max_tokens, tool_choice=tool_choice, stream=stream,
                                       timeout=timeout, **extra)
+
+    @property
+    def ai_file_input(self) -> bool:
+        """Whether the provider a request would go to now (the first one in
+        the chain that is available) can take a PDF ``document`` block. It
+        changes with the settings and with what is available, so read it when
+        you need it, not in ``register``."""
+        try:
+            return bool(self._core.ai_file_input())
+        except Exception:
+            return False
 
     def call_on_hub(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
         self._core.call_on_hub(fn, *args, **kwargs)

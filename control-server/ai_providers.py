@@ -55,7 +55,8 @@ class Provider:
     machine, never the network. *model* is the model to ask for (a string,
     or a function of the purpose); None means the user's configured model
     for the wire format. *meta* turns the reply's HTTP headers (one dict
-    per request) into what the UI may show about the answer.
+    per request) into what the UI may show about the answer. *files* says it
+    takes a ``document`` block (a PDF) with the request.
     """
     id: str
     label: str
@@ -67,6 +68,7 @@ class Provider:
     model: str | Callable[[str], str] | None = None
     meta: Callable[[list], Any] | None = None
     builtin: bool = False
+    files: bool = False
 
     def is_available(self) -> bool:
         try:
@@ -80,11 +82,11 @@ def builtin(provider_id: str, api_key: str, model: str) -> Provider:
     if provider_id == "anthropic":
         return Provider(provider_id, "Anthropic", ANTHROPIC_WIRE, lambda: ANTHROPIC_URL,
                         lambda purpose: anthropic_headers(api_key), lambda: bool(api_key),
-                        model=model, builtin=True)
+                        model=model, builtin=True, files=True)
     if provider_id == "openai":
         return Provider(provider_id, "OpenAI", OPENAI_WIRE, lambda: OPENAI_URL,
                         lambda purpose: openai_headers(api_key), lambda: bool(api_key),
-                        model=model, builtin=True)
+                        model=model, builtin=True, files=True)
     return Provider("ollama", "Ollama", OLLAMA_WIRE, lambda: OLLAMA_URL,
                     lambda purpose: {"Content-Type": "application/json"}, lambda: True,
                     tools=False, model=model, builtin=True)
@@ -262,8 +264,56 @@ def openai_tools(tools: Iterable[Mapping]) -> list[dict]:
             for t in tools]
 
 
+# Blocks that carry a file, usually as base64. They must never reach a model as
+# text: a wire either sends them as a file or refuses the request.
+_FILE_BLOCKS = ("document", "image")
+
+
+class UnsupportedBlock(ValueError):
+    """A content block the wire can't send. Another try would fail the same way."""
+
+
+def _block_type(block: Any) -> Any:
+    return block.get("type") if isinstance(block, Mapping) else None
+
+
+def _user_blocks(messages: Iterable[Mapping]) -> Iterable[Any]:
+    """Every block of every user message, tool results' own content included."""
+    for m in messages:
+        if m.get("role") != "user" or not isinstance(m.get("content"), list):
+            continue
+        for block in m["content"]:
+            yield block
+            if _block_type(block) == "tool_result" and isinstance(block.get("content"), list):
+                yield from block["content"]
+
+
+def has_documents(messages: Iterable[Mapping]) -> bool:
+    return any(_block_type(b) == "document" for b in _user_blocks(messages))
+
+
+def _openai_file(block: Mapping) -> dict:
+    """A base64 PDF ``document`` block as an inline ``file`` content part. It
+    goes with the request, never through the Files API (which keeps the file
+    and isn't zero-data-retention eligible). PDF is the only type Chat
+    Completions takes this way."""
+    source = block.get("source")
+    if (block.get("type") != "document" or not isinstance(source, Mapping) or source.get("type") != "base64"
+            or source.get("media_type") != "application/pdf" or not isinstance(source.get("data"), str)
+            or not source["data"]):
+        kind = source.get("media_type") or source.get("type") if isinstance(source, Mapping) else None
+        raise UnsupportedBlock("Only a base64 PDF document can be sent as a file to an OpenAI-style "
+                               f"provider, not this {block.get('type')} block ({kind or 'no source'}).")
+    name = str(block.get("title") or "document")
+    if not name.lower().endswith(".pdf"):
+        name += ".pdf"
+    return {"type": "file", "file": {"filename": name, "file_data": f"data:application/pdf;base64,{source['data']}"}}
+
+
 def openai_messages(messages: Iterable[Mapping], system: str | None) -> list[dict]:
-    """Anthropic-style history as Chat Completions messages."""
+    """Anthropic-style history as Chat Completions messages. A user message
+    with a file becomes one message holding its text and file parts, after
+    any tool results. UnsupportedBlock for a file that can't be sent."""
     out: list[dict] = [{"role": "system", "content": system}] if system else []
     for m in messages:
         content = m["content"]
@@ -271,14 +321,25 @@ def openai_messages(messages: Iterable[Mapping], system: str | None) -> list[dic
             if not isinstance(content, list):
                 out.append({"role": "user", "content": content})
                 continue
+            together = any(_block_type(b) in _FILE_BLOCKS for b in content)
+            parts: list[dict] = []
             for block in content:
-                if isinstance(block, dict) and block.get("type") == "tool_result":
-                    out.append({"role": "tool", "tool_call_id": block.get("tool_use_id"),
-                                "content": block.get("content", "")})
-                elif isinstance(block, dict) and block.get("type") == "text":
-                    out.append({"role": "user", "content": block.get("text", "")})
+                if _block_type(block) == "tool_result":
+                    result = block.get("content", "")
+                    if isinstance(result, list) and any(_block_type(b) in _FILE_BLOCKS for b in result):
+                        raise UnsupportedBlock("An OpenAI-style provider can't take a file in a tool result.")
+                    out.append({"role": "tool", "tool_call_id": block.get("tool_use_id"), "content": result})
+                    continue
+                if _block_type(block) in _FILE_BLOCKS:
+                    parts.append(_openai_file(block))
+                    continue
+                text = block.get("text", "") if _block_type(block) == "text" else str(block)
+                if together:
+                    parts.append({"type": "text", "text": text})
                 else:
-                    out.append({"role": "user", "content": str(block)})
+                    out.append({"role": "user", "content": text})
+            if parts:
+                out.append({"role": "user", "content": parts})
         elif m["role"] == "assistant":
             if not isinstance(content, list):
                 out.append({"role": "assistant", "content": content})
@@ -346,7 +407,8 @@ def request_body(wire: str, model: str, messages: list, *, system: str | None = 
     """One request's JSON body in *wire* format. Messages and tools are
     Anthropic-style. *schema* (``{"name", "schema"}``) asks for a reply that
     is a JSON document of that shape, through the wire's own parameter;
-    ValueError when the schema is malformed or the wire has none."""
+    ValueError when the schema is malformed or the wire has none, and
+    UnsupportedBlock for a file the wire can't send."""
     if schema is not None:
         problem = schema_error(schema)
         if problem is None and not supports_schema(wire):
@@ -380,6 +442,8 @@ def request_body(wire: str, model: str, messages: list, *, system: str | None = 
                 "name": schema["name"], "schema": dict(schema["schema"]), "strict": True}}
         return body
     if wire == OLLAMA_WIRE:
+        if any(_block_type(b) in _FILE_BLOCKS for b in _user_blocks(messages)):
+            raise UnsupportedBlock("Ollama's generate endpoint can't take a file.")
         text = "\n\n".join(text_of(m["content"]) for m in messages)
         return {"model": model, "prompt": f"{system}\n\n{text}" if system else text, "stream": False}
     raise ValueError(f"unknown wire format {wire!r}")
