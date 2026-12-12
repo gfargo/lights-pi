@@ -19195,23 +19195,38 @@ def _call_all_timed(fns: list, timeout: float) -> list:
     deadline = time.monotonic() + timeout
     if _eventlet_active() and not _must_defer_to_hub():
         import eventlet
-        threads = [eventlet.spawn(fn) for fn in fns]
-        out = []
-        for gt in threads:
-            timer = eventlet.Timeout(max(0.001, deadline - time.monotonic()))
+        from extensions import _must_propagate
+
+        def caught(fn):
+            # An extension's own failure, an eventlet.Timeout it started
+            # included, stays in its greenlet as ("error", e): gt.wait() then
+            # raises only what is aimed at the caller (our timer, or this
+            # request being killed).
             try:
-                out.append(("ok", gt.wait()))
-            except eventlet.Timeout as t:
-                if t is not timer:
-                    raise
-                gt.kill()
-                out.append(("timeout", None))
+                return ("ok", fn())
             except BaseException as e:
-                if isinstance(e, KeyboardInterrupt):
+                if _must_propagate(e):
                     raise
-                out.append(("error", e))
-            finally:
-                timer.cancel()
+                return ("error", e)
+
+        threads = [eventlet.spawn(caught, fn) for fn in fns]
+        out = []
+        try:
+            for gt in threads:
+                timer = eventlet.Timeout(max(0.001, deadline - time.monotonic()))
+                try:
+                    out.append(gt.wait())
+                except eventlet.Timeout as t:
+                    if t is not timer:
+                        raise
+                    gt.kill()
+                    out.append(("timeout", None))
+                finally:
+                    timer.cancel()
+        except BaseException:
+            for gt in threads:      # the caller is going away: so do its checks
+                gt.kill()
+            raise
         return out
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(fns)), thread_name_prefix="ext-preshow")
     futures = [pool.submit(fn) for fn in fns]

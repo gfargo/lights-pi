@@ -634,7 +634,40 @@ def _preshow():
             for r in pair:
                 r.wait()
         tick.kill()
+        call_all_checks()
         stats["ok"] = 1
+
+    def call_all_checks():
+        # Extension pre-show checks (Core.call_all): an eventlet.Timeout an
+        # extension starts itself is that check's error, never the request's.
+        def own_timeout():
+            with eventlet.Timeout(0.01):
+                eventlet.sleep(1)
+        try:
+            out = app._call_all_timed([own_timeout, eventlet.sleep, lambda: "fine"], 1.0)
+            stats["own_timeout"] = [o for o, _v in out]
+        except BaseException as e:      # noqa: BLE001 - recorded as the failure
+            stats["own_timeout"] = f"raised {type(e).__name__}"
+        t0 = time.monotonic()
+        out = app._call_all_timed([lambda: eventlet.sleep(5), lambda: "x"], 0.3)
+        stats["slow_check"] = [o for o, _v in out]
+        stats["slow_check_s"] = round(time.monotonic() - t0, 2)
+        # A request killed while it waits stops waiting, and takes its checks with it.
+        seen = {}
+        ran = []
+
+        def waiter():
+            try:
+                app._call_all_timed([lambda: (eventlet.sleep(0.3), ran.append(1))], 5.0)
+                seen["how"] = "returned"
+            except BaseException as e:      # noqa: BLE001 - GreenletExit expected
+                seen["how"] = type(e).__name__
+        w = eventlet.spawn(waiter)
+        eventlet.sleep(0.05)
+        w.kill()
+        eventlet.sleep(0.4)
+        stats["killed_waiter"] = seen.get("how")
+        stats["orphan_check_ran"] = bool(ran)
 
     def writer():
         while time.monotonic() < deadline:
@@ -675,7 +708,10 @@ if scenario == "preview":
 if scenario == "preshow":
     passed = (passed and stats["ok"] == 1 and stats["readbacks"] > 0 and not stats["readback_fails"]
               and not stats["probe_counted"] and stats["writes_counted"]
-              and stats["reports"] == 4 and not stats["report_readback_fails"] and stats["max_gap_ms"] < 500)
+              and stats["reports"] == 4 and not stats["report_readback_fails"] and stats["max_gap_ms"] < 500
+              and stats["own_timeout"] == ["error", "ok", "ok"]
+              and stats["slow_check"] == ["timeout", "ok"] and stats["slow_check_s"] < 1
+              and stats["killed_waiter"] == "GreenletExit" and not stats["orphan_check_ran"])
 if scenario == "decode":
     passed = (passed and stats["ok"] == 1 and (stats.get("max_gap_ms") or 1e9) < DECODE_MAX_GAP_S * 1000
               and stats["fed_on_hub"] == 0)
