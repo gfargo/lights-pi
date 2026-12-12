@@ -2599,6 +2599,7 @@
         .qxf-list .qxf-sub { display: block; color: var(--paper-60); font-size: var(--fs-small); overflow-wrap: anywhere; }
         .qxf-folder { overflow-wrap: anywhere; }
         .qxf-list .qxf-gone { color: var(--paper-60); }
+        .qxf-ofl-input { flex: 1; min-width: 10rem; }
         /* Under the confirm and name dialogs, which open from inside it. */
         .modal.qxf-modal { z-index: 190; }
         .qxf-modal .modal-panel { max-width: 860px; height: 90vh; max-height: 90vh; }
@@ -4076,6 +4077,7 @@
                 <div class="tool-actions">
                     <button class="btn-primary btn-tiny" onclick="qxfNew()">New</button>
                     <button class="btn-secondary btn-tiny" onclick="qxfToggleLibrary()">Copy from library…</button>
+                    <button class="btn-secondary btn-tiny" onclick="qxfToggleOfl()">Open Fixture Library…</button>
                     <label class="btn-secondary btn-tiny" title="A .qxf file, such as the Open Fixture Library's QLC+ export">Import .qxf…<input class="tl-file" type="file" accept=".qxf,application/xml,text/xml" onchange="qxfImport(this)"></label>
                     <button class="btn-ghost btn-tiny" onclick="qxfApply()" title="QLC+ reads definitions only when it starts">Restart QLC+</button>
                 </div>
@@ -4084,6 +4086,15 @@
                     <input type="search" id="qxfSearch" class="field-input" placeholder="chauvet slimpar" autocomplete="off" oninput="qxfSearchLibrary()">
                     <ul class="qxf-list" id="qxfResults"></ul>
                 </div>
+                <form id="qxfOfl" hidden onsubmit="event.preventDefault(); qxfSearchOfl()">
+                    <label class="field-label" for="qxfOflSearch">Search the Open Fixture Library</label>
+                    <div class="tool-actions">
+                        <input type="search" id="qxfOflSearch" class="field-input qxf-ofl-input" placeholder="slimpar pro" autocomplete="off" maxlength="100">
+                        <button type="submit" class="btn-primary btn-tiny" id="qxfOflGo">Search</button>
+                    </div>
+                    <p class="field-hint">This server asks open-fixture-library.org when you press Search or Import, so it needs an internet connection. An import is checked and saved like an uploaded .qxf.</p>
+                    <ul class="qxf-list" id="qxfOflResults"></ul>
+                </form>
                 <div id="qxfResult" class="result-bar"></div>
                 <p class="hint qxf-folder" id="qxfFolder"></p>
             </div>
@@ -17687,6 +17698,49 @@
             }
         }
 
+        function qxfToggleOfl() {
+            const box = document.getElementById('qxfOfl');
+            box.hidden = !box.hidden;
+            if (!box.hidden) document.getElementById('qxfOflSearch').focus();
+        }
+
+        async function qxfSearchOfl() {
+            const q = document.getElementById('qxfOflSearch').value.trim();
+            const results = document.getElementById('qxfOflResults');
+            const go = document.getElementById('qxfOflGo');
+            if (q.length < 2) { results.innerHTML = '<li><span class="qxf-what qxf-sub">Type at least two letters.</span></li>'; return; }
+            go.disabled = true;
+            results.innerHTML = '<li><span class="qxf-what qxf-sub">Asking open-fixture-library.org…</span></li>';
+            try {
+                const { ok, data, error } = await qxfRequest(`/api/fixture_profiles/ofl?q=${encodeURIComponent(q)}`);
+                if (!ok) throw new Error(error);
+                results.innerHTML = data.fixtures.map(f => `
+                    <li>
+                        <span class="qxf-what">${qxfEsc(f.name)}
+                            <span class="qxf-sub"><a href="${qxfEsc(f.url)}" target="_blank" rel="noopener noreferrer">${qxfEsc(f.key)}</a></span>
+                        </span>
+                        <button class="btn-secondary btn-tiny" data-key="${qxfEsc(f.key)}" onclick="qxfImportOfl(this)">Import</button>
+                    </li>`).join('') || '<li><span class="qxf-what qxf-sub">Nothing found.</span></li>';
+            } catch (e) {
+                results.innerHTML = `<li><span class="qxf-what qxf-sub">${qxfEsc(e.message)}</span></li>`;
+            } finally {
+                go.disabled = false;
+            }
+        }
+
+        async function qxfImportOfl(button) {
+            const key = button.dataset.key;
+            button.disabled = true;
+            try {
+                await qxfImportFrom(replace => qxfRequest('/api/fixture_profiles/ofl/import',
+                    { method: 'POST', json: { key, replace } }));
+            } catch (e) {
+                toast(`Import failed: ${e.message}`, 'err');
+            } finally {
+                button.disabled = false;
+            }
+        }
+
         function qxfToggleLibrary() {
             const box = document.getElementById('qxfLibrary');
             box.hidden = !box.hidden;
@@ -17729,17 +17783,23 @@
             const file = input.files[0];
             input.value = '';
             if (!file) return;
-            const send = query => {
+            await qxfImportFrom(replace => {
                 const body = new FormData();
                 body.append('file', file);
-                return qxfRequest(`/api/fixture_profiles/import${query}`, { method: 'POST', body });
-            };
-            let result = await send('');
+                return qxfRequest(`/api/fixture_profiles/import${replace ? '?replace=1' : ''}`, { method: 'POST', body });
+            });
+        }
+
+        // An import, from a file or the Open Fixture Library: send(replace)
+        // makes the request; a profile of that name already there is replaced
+        // only when the user says so.
+        async function qxfImportFrom(send) {
+            let result = await send(false);
             if (result.status === 409) {
                 const yes = await askConfirm({ title: 'Replace your profile?', ok: 'Replace',
                     html: `<p>${qxfEsc(result.error)}. The one you have is kept as a .bak file.</p>` });
                 if (!yes) return;
-                result = await send('?replace=1');
+                result = await send(true);
             }
             if (!result.ok) { toast(`Import failed: ${result.error}`, 'err'); return; }
             toast(`Imported ${result.data.profile.manufacturer} ${result.data.profile.model}`);

@@ -86,6 +86,7 @@ import look_copy
 import look_tweak
 import mcp_tools
 import midi_engine
+import ofl
 import output_patch
 import palettes
 import pi_model
@@ -6732,15 +6733,46 @@ def import_fixture_profile():
     upload = request.files.get("file")
     if upload is None:
         return _profile_error("Choose a .qxf file")
+    return _profile_import(upload.read(), bool(request.args.get("replace")))
+
+
+def _profile_import(data: bytes, replace: bool):
+    """Add a .qxf file's profile; *replace* overwrites your profile of that
+    manufacturer and model. Returns the route's response."""
     try:
-        profile = qxf.normalize(qxf.parse(upload.read()))
+        profile = qxf.normalize(qxf.parse(data))
     except qxf.ProfileError as e:
         return _profile_error(f"That isn't a fixture definition: {e}")
     existing = None
-    if request.args.get("replace"):
+    if replace:
         existing = fixture_profiles.find(
             fixture_definitions.USER_FIXTURE_DIR, profile["manufacturer"], profile["model"])
     return _profile_store(profile, existing)
+
+
+@app.route("/api/fixture_profiles/ofl", methods=["GET"])
+def search_open_fixture_library():
+    """Search the Open Fixture Library: ?q=slimpar pro. The one place, with
+    its import, where this server goes out to the internet for fixtures, so
+    the UI calls it only when the user asks."""
+    try:
+        fixtures = ofl.search(request.args.get("q") or "")
+    except ofl.OflError as e:
+        return _profile_error(str(e), e.status)
+    return jsonify({"success": True, "fixtures": fixtures})
+
+
+@app.route("/api/fixture_profiles/ofl/import", methods=["POST"])
+def import_open_fixture_library():
+    """Download a fixture's QLC+ export from the Open Fixture Library and add
+    it as an uploaded .qxf would be: {"key": "chauvet-dj/slimpar-pro-w",
+    "replace"?: true}."""
+    body = request.get_json(silent=True) or {}
+    try:
+        data = ofl.download(body.get("key"))
+    except ofl.OflError as e:
+        return _profile_error(str(e), e.status)
+    return _profile_import(data, body.get("replace") is True)
 
 
 @app.route("/api/fixture_profiles/restore", methods=["POST"])

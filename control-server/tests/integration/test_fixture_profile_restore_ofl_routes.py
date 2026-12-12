@@ -4,10 +4,12 @@ import shutil
 from pathlib import Path
 
 import fixture_definitions
+import ofl
 import pytest
 import requests
 
 SAMPLES = Path(__file__).parent.parent / "fixtures" / "qxf"
+RECORDED = Path(__file__).parent.parent / "fixtures" / "ofl"
 
 
 def _body(model="Par", channels=("Red", "Green")) -> dict:
@@ -108,3 +110,69 @@ def test_a_library_definition_cannot_be_restored(editor, tmp_path, monkeypatch):
     monkeypatch.setattr(fixture_definitions, "SYSTEM_FIXTURE_DIR", library)
     assert _restore(editor, "Chauvet-SlimPAR-56.qxf").status_code == 404
     assert editor.get("/api/fixture_profiles").json["deleted"] == []
+
+
+# ── Open Fixture Library (#346) ──
+
+def test_ofl_search(editor, monkeypatch):
+    sent = []
+
+    def send(method, url, limit, **kwargs):
+        sent.append(kwargs["json"]["searchQuery"])
+        return 200, (RECORDED / "search-slimpar-pro.json").read_bytes()
+
+    monkeypatch.setattr(ofl, "_send", send)
+    found = editor.get("/api/fixture_profiles/ofl?q=slimpar+pro")
+    assert found.status_code == 200
+    assert found.json["fixtures"][0]["key"] == "chauvet-dj/slimpar-pro-h-usb" and sent == ["slimpar pro"]
+    # Too short: refused before any request
+    assert editor.get("/api/fixture_profiles/ofl?q=s").status_code == 400 and len(sent) == 1
+
+
+def test_ofl_search_offline(editor, monkeypatch):
+    def send(method, url, limit, **kwargs):
+        raise ofl.failure_message(requests.ConnectionError("Name or service not known"))
+
+    monkeypatch.setattr(ofl, "_send", send)
+    failed = editor.get("/api/fixture_profiles/ofl?q=slimpar")
+    assert failed.status_code == 502 and "internet connection" in failed.json["error"]
+
+
+def test_ofl_import_goes_through_the_import_rules(editor, monkeypatch):
+    urls = []
+
+    def send(method, url, limit, **kwargs):
+        urls.append(url)
+        return 200, (RECORDED / "chauvet-dj-slimpar-pro-w.qxf").read_bytes()
+
+    monkeypatch.setattr(ofl, "_send", send)
+    imported = editor.post("/api/fixture_profiles/ofl/import", json={"key": "chauvet-dj/slimpar-pro-w"})
+    assert imported.status_code == 200, imported.json
+    assert imported.json["id"] == "Chauvet-DJ-SlimPAR-Pro-W.qxf"
+    assert urls == ["https://open-fixture-library.org/chauvet-dj/slimpar-pro-w.qlcplus_4.12.2"]
+    assert fixture_definitions.get_definition("Chauvet DJ", "SlimPAR Pro W") is not None
+    # Same name again: refused unless replacing, which keeps a .bak
+    again = editor.post("/api/fixture_profiles/ofl/import", json={"key": "chauvet-dj/slimpar-pro-w"})
+    assert again.status_code == 409
+    replaced = editor.post("/api/fixture_profiles/ofl/import",
+                           json={"key": "chauvet-dj/slimpar-pro-w", "replace": True})
+    assert replaced.status_code == 200
+    assert editor.get("/api/fixture_profiles").json["profiles"][0]["restorable"] is True
+
+
+def test_ofl_import_of_something_that_isnt_a_definition(editor, monkeypatch):
+    monkeypatch.setattr(ofl, "_send", lambda method, url, limit, **kwargs: (200, b"<html>maintenance</html>"))
+    refused = editor.post("/api/fixture_profiles/ofl/import", json={"key": "a/b"})
+    assert refused.status_code == 400 and "isn't a fixture definition" in refused.json["error"]
+    assert editor.get("/api/fixture_profiles").json["profiles"] == []
+
+
+@pytest.mark.parametrize("body", [{}, {"key": "../x"}, {"key": "https://evil.example/a.qxf"}, {"key": ["a/b"]}])
+def test_ofl_import_refuses_a_bad_key_without_a_request(editor, body):
+    assert editor.post("/api/fixture_profiles/ofl/import", json=body).status_code == 400
+
+
+def test_ofl_import_of_a_missing_fixture(editor, monkeypatch):
+    monkeypatch.setattr(ofl, "_send", lambda method, url, limit, **kwargs: (404, b"<html/>"))
+    missing = editor.post("/api/fixture_profiles/ofl/import", json={"key": "a/b"})
+    assert missing.status_code == 404 and "no fixture a/b" in missing.json["error"]
