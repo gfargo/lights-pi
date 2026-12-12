@@ -181,20 +181,31 @@ function qlc_test_dmx() {
 # Ask the control server (on the Pi, over localhost) something with curl and
 # print the body, then a last line with the HTTP status. The shared password,
 # when LIGHTS_PASSWORD is set, goes to curl on stdin as a config file so it
-# never shows in a process list. Args: the curl arguments, URL last.
+# never shows in a process list; so does a JSON body given as
+# `--json <one-line body>` (first two arguments). The other arguments are
+# curl's, URL last.
 function _qlc_control_curl() {
-  local pw="${LIGHTS_PASSWORD:-}" cmd arg
+  local pw="${LIGHTS_PASSWORD:-}" json="" cmd arg cfg=""
+  if [[ "${1:-}" == "--json" ]]; then
+    json="$2"
+    shift 2
+  fi
   cmd="curl -sS -K - -w '\\n%{http_code}'"
   for arg in "$@"; do
     cmd+=" $(printf '%q' "$arg")"
   done
-  pw="${pw//\\/\\\\}"
-  pw="${pw//\"/\\\"}"
   if [[ -n "$pw" ]]; then
-    printf 'header = "Authorization: Bearer %s"\n' "$pw" | run "$cmd"
-  else
-    printf '' | run "$cmd"
+    pw="${pw//\\/\\\\}"
+    pw="${pw//\"/\\\"}"
+    cfg+="header = \"Authorization: Bearer ${pw}\""$'\n'
   fi
+  if [[ -n "$json" ]]; then
+    json="${json//\\/\\\\}"
+    json="${json//\"/\\\"}"
+    cfg+="header = \"Content-Type: application/json\""$'\n'
+    cfg+="data-binary = \"${json}\""$'\n'
+  fi
+  printf '%s' "$cfg" | run "$cmd"
 }
 
 # Print the error text from a control-server JSON body (stdin).
@@ -215,9 +226,11 @@ except ValueError:
 # /api/workspaces/<name>/load). The server refuses a workspace that uses a
 # fixture definition QLC+ doesn't have, and does the switch the way the UI
 # does. Nothing here touches the QLC+ systemd unit.
-# Usage: qlc_deploy_workspace <file.qxw> [name]
+# Usage: qlc_deploy_workspace <file.qxw> [name] [--no-load]
+# With --no-load it only uploads; the active workspace stays as it is.
 function qlc_deploy_workspace() {
-  local workspace="${1:-}" name="${2:-}"
+  local workspace="${1:-}" name="${2:-}" no_load=false
+  [[ "${3:-}" == "--no-load" ]] && no_load=true
   if [[ -z "$workspace" ]]; then
     echo "Usage: deploy-workspace <path/to/file.qxw> [name]" >&2
     return 1
@@ -250,6 +263,13 @@ function qlc_deploy_workspace() {
   name="$(printf '%s' "$body" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("name",""))')" || name=""
   [[ -n "$name" ]] || name="${filename%.qxw}"
   echo "Uploaded ${filename} as workspace '${name}'"
+  if [[ "$no_load" == true ]]; then
+    local missing
+    missing="$(printf '%s' "$body" | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("missing_fixtures") or []))' 2>/dev/null || echo 0)"
+    [[ "$missing" != 0 ]] && echo "Note: it uses ${missing} fixture definition(s) this Pi doesn't have; the server will refuse to switch to it until they are added." >&2
+    echo "The active workspace is unchanged; switch to '${name}' in the UI when you want it."
+    return 0
+  fi
 
   out="$(_qlc_control_curl -X POST "${base}/${name}/load")" || true
   code="${out##*$'\n'}"
@@ -260,6 +280,36 @@ function qlc_deploy_workspace() {
     return 1
   fi
   echo "Workspace '${name}' is now the active workspace"
+}
+
+# Save a generated scene into the Pi's active workspace through the control
+# server (POST /api/scenes/save), the way the UI does. It adds a scene; the
+# server doesn't check names, so saving twice makes two scenes of that name.
+# Usage: qlc_save_scene <scene_xml> [name]   (name defaults to the XML's Name)
+function qlc_save_scene() {
+  local scene_xml="${1:-}" name="${2:-}" body out code resp
+  if [[ -z "$scene_xml" ]]; then
+    echo "Usage: qlc_save_scene <scene_xml> [name]" >&2
+    return 1
+  fi
+  body="$(printf '%s' "$scene_xml" | python3 -c '
+import json, re, sys
+xml, name = sys.stdin.read(), sys.argv[1]
+if not name:
+    m = re.search(r"<Function\b[^>]*\bName=\"([^\"]*)\"", xml)
+    name = m.group(1) if m else "AI Generated Scene"
+print(json.dumps({"name": name, "scene_xml": xml}))
+' "$name")" || { echo "Could not build the scene request" >&2; return 1; }
+  out="$(_qlc_control_curl --json "$body" -X POST "http://127.0.0.1:${CONTROL_PORT:-5000}/api/scenes/save")" || true
+  code="${out##*$'\n'}"
+  resp="${out%$'\n'*}"
+  if [[ "$code" != 200 ]]; then
+    echo "Scene not saved: the control server refused it (HTTP ${code:-none})." >&2
+    printf '%s' "$resp" | _qlc_json_error >&2
+    [[ "$code" == 401 ]] && echo "It wants the shared password: set LIGHTS_PASSWORD (in .env or the environment) and retry." >&2
+    return 1
+  fi
+  printf '%s' "$resp" | _qlc_json_error
 }
 
 # Set default workspace (auto-loads on boot)
@@ -392,6 +442,7 @@ export -f qlc_list_fixtures
 export -f qlc_install_fixture
 export -f qlc_test_dmx
 export -f qlc_deploy_workspace
+export -f qlc_save_scene
 export -f qlc_set_default_workspace
 export -f qlc_pull_workspace
 export -f qlc_open_web

@@ -915,7 +915,8 @@ Organize fixtures into named groups for easier control and management.
 # Import groups from QLC+ workspace
 ./lightsctl.sh group-import
 
-# Export groups back to QLC+ workspace
+# Export groups back to a QLC+ workspace; --deploy uploads it as a NEW
+# workspace ("groups-export" or "<file>-groups") and leaves the active one alone
 ./lightsctl.sh group-export --deploy
 ```
 

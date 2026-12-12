@@ -101,3 +101,41 @@ def test_name_argument_overrides_the_file_name(tmp_path):
                              load_reply='200|{"success": true}', extra_args=("friday",))
     assert result.returncode == 0, result.stderr
     assert "name=friday" in remote and "api/workspaces/friday/load" in remote
+
+
+# ---- scene save (generate-scene --add-to-workspace and friends) -------------
+
+def _save_scene(tmp_path, reply, password=""):
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    (stubs / "ssh").write_text(SSH_STUB.replace("*api/workspaces/import*", "*api/scenes/save*"))
+    (stubs / "ssh").chmod(0o755)
+    log = tmp_path / "remote.log"
+    env = {"PATH": f"{stubs}:/usr/bin:/bin", "HOME": str(tmp_path), "STUB_LOG": str(log),
+           "STUB_IMPORT": reply, "STUB_LOAD": "500|{}", "PI_HOST": "pi.test", "PI_USER": "pi"}
+    if password:
+        env["LIGHTS_PASSWORD"] = password
+    script = f'source "{REPO}/scripts/lib/qlc.sh"; run() {{ ssh pi@pi.test "$@"; }}; qlc_save_scene "$1"'
+    xml = '<Function ID="0" Type="Scene" Name="Warm \\"wash\\"" Path="AI Generated"><Speed/></Function>'
+    result = subprocess.run([BASH, "-c", script, "x", xml], env=env, capture_output=True, text=True,
+                            stdin=subprocess.DEVNULL, timeout=60)
+    return result, (log.read_text() if log.exists() else "")
+
+
+def test_scene_save_posts_the_scene_and_does_not_touch_workspaces(tmp_path):
+    result, remote = _save_scene(tmp_path, '200|{"success": true, "message": "Scene \'x\' saved (ID 7)"}',
+                                 password="s3cret")
+    assert result.returncode == 0, result.stderr
+    assert "api/scenes/save" in remote
+    assert "api/workspaces" not in remote and "systemctl" not in remote
+    assert "Scene 'x' saved (ID 7)" in result.stdout
+    # the body and the password travel on stdin, not in the command line
+    assert 'data-binary = "{' in remote and "Bearer s3cret" in remote
+    command = remote.split("STDIN:")[0]
+    assert "s3cret" not in command and "Warm" not in command
+
+
+def test_scene_save_failure_prints_the_server_error_and_fails(tmp_path):
+    result, _ = _save_scene(tmp_path, '400|{"success": false, "error": "scene XML has no channels"}')
+    assert result.returncode != 0
+    assert "scene XML has no channels" in result.stderr
