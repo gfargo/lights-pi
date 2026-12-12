@@ -1748,6 +1748,11 @@ async def _ensure_qlc_ws():
                     max_size=2 ** 20,
                     **({"additional_headers": basic_auth_headers(*QLC_AUTH)} if QLC_AUTH else {}),
                 )
+                # A new connection may be to a QLC+ that restarted, or loaded
+                # another project, behind our back: read only universe 1 until
+                # the hub has asked QLC+ again (within a second, from
+                # _response_time_loop). Plain int/None stores, safe here.
+                _qlc_universe_after_reconnect()
                 # Start a background reader so QLC+ pushes don't fill the recv buffer
                 asyncio.create_task(_qlc_reader(_qlc_ws))
                 for command in _preview_unpatch:
@@ -2690,17 +2695,24 @@ _qlc_universe_limit = 1
 _qlc_universe_live = None       # what QLC+ itself last said, or None
 _qlc_universe_stamp = None      # the QLC+ start stamp it was said for
 _qlc_universe_cut_logged = None
+_qlc_universe_ask_failed = False
 
 
 def _qlc_universes_live() -> int | None:
     """How many universes the running QLC+ lists on its /config page, or None."""
     if MOCK_DMX:
         return None
+    global _qlc_universe_ask_failed
     try:
-        return len(_qlc_output_lines()["universes"])
+        count = len(_qlc_output_lines()["universes"])
     except Exception as e:      # noqa: BLE001 - not answering yet: fall back
-        print(f"QLC+ universe count: couldn't ask QLC+ ({type(e).__name__})")
+        if not _qlc_universe_ask_failed:
+            print(f"QLC+ universe count: couldn't ask QLC+ ({type(e).__name__}); "
+                  "reading universe 1 only until it answers")
+        _qlc_universe_ask_failed = True
         return None
+    _qlc_universe_ask_failed = False
+    return count
 
 
 def _workspace_universe_count() -> int:
@@ -2741,11 +2753,21 @@ def _before_qlc_load() -> None:
         print(f"QLC+ universe count not lowered: {type(e).__name__}: {e}")
 
 
+def _qlc_universe_after_reconnect() -> None:
+    """On the QLC+ loop thread, at each new WebSocket connection."""
+    global _qlc_universe_limit, _qlc_universe_live
+    _qlc_universe_limit = min(_qlc_universe_limit, 1)
+    _qlc_universe_live = None
+
+
 def _check_qlc_universes() -> None:
     """From the probe loop: ask again after a QLC+ restart the server didn't
     make, and until QLC+ has answered for this run of it."""
+    if _qlc_universe_live is None:
+        _refresh_qlc_universe_limit()       # no systemctl call until QLC+ answers
+        return
     stamp = _qlc_service_started_at()
-    if _qlc_universe_live is None or (stamp and stamp != _qlc_universe_stamp):
+    if stamp and stamp != _qlc_universe_stamp:
         _refresh_qlc_universe_limit(stamp)
 
 
@@ -6977,8 +6999,12 @@ def start_channel_test():
     if error:
         return _profile_error(error)
     if not qlc_readable_channel(channel):
-        return _profile_error(f"QLC+ has no universe {(channel - 1) // 512 + 1} yet: it loads the "
-                              "workspace's universes when it starts, so restart QLC+ first", 409)
+        universe = (channel - 1) // 512 + 1
+        if _qlc_universe_live is None:
+            return _profile_error(f"QLC+ hasn't said yet whether it has universe {universe}. "
+                                  "Try again in a few seconds.", 409)
+        return _profile_error(f"QLC+ has no universe {universe}: it loads the workspace's "
+                              "universes when it starts, so restart QLC+ first", 409)
     with _channel_test_lock:
         if _channel_test is not None and _channel_test["channel"] != channel:
             if not _channel_test_release():
@@ -16364,6 +16390,13 @@ def _response_time_loop() -> None:
         time.sleep(1.0)
         _hub_lag.append((time.time(), max(0.0, (time.monotonic() - t0 - 1.0) * 1000)))
         tick += 1
+        if _qlc_universe_live is None and tick % QLC_PROBE_EVERY_S != 0 and not MOCK_DMX:
+            # Just (re)connected, or QLC+ hasn't answered yet: ask every
+            # second rather than every QLC_PROBE_EVERY_S.
+            try:
+                _check_qlc_universes()
+            except Exception as e:
+                print(f"QLC+ universe count error: {e}")
         if tick % QLC_PROBE_EVERY_S == 0:
             try:
                 _check_qlc_universes()

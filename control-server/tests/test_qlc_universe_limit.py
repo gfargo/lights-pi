@@ -152,9 +152,13 @@ def test_channel_test_on_a_universe_qlc_lacks_says_why(app_module, monkeypatch):
     touched = []
     monkeypatch.setattr(app_module, "_channel_test_level", lambda ch: touched.append(ch) or 0)
     client = app_module.app.test_client()
+    monkeypatch.setattr(app_module, "_qlc_universe_live", 1)     # QLC+ said: one universe
     resp = client.post("/api/fixture_test", json={"fixture_id": 7, "channel": 0, "value": 200})
     assert resp.status_code == 409
     assert "no universe 3" in resp.get_json()["error"]
+    monkeypatch.setattr(app_module, "_qlc_universe_live", None)  # not asked yet
+    resp = client.post("/api/fixture_test", json={"fixture_id": 7, "channel": 0, "value": 200})
+    assert resp.status_code == 409 and "hasn't said yet" in resp.get_json()["error"]
     assert touched == []
 
 
@@ -172,3 +176,24 @@ def test_channel_test_reads_a_fixture_in_a_later_universe(app_module, monkeypatc
     assert resp.status_code == 200, resp.get_json()
     assert read == [2 * 512 + 4 + 1 + 1] and sent == [(1030, 200)]
     monkeypatch.setattr(app_module, "_channel_test", None)
+
+
+def test_a_reconnect_reads_universe_1_until_qlc_is_asked_again(live_rig):
+    """A new connection may be to a QLC+ restarted, or given another project,
+    behind the server's back: the old count could be too big."""
+    app_module, state = live_rig
+    state["live"] = 2
+    assert app_module._refresh_qlc_universe_limit() == 2
+    app_module._qlc_universe_after_reconnect()       # what the loop thread does
+    assert app_module._qlc_universe_limit == 1 and not app_module.qlc_readable_channel(513)
+    state["live"] = 1
+    app_module._check_qlc_universes()
+    assert app_module._qlc_universe_limit == 1 and app_module._qlc_universe_live == 1
+
+
+def test_until_qlc_answers_no_systemctl_call(live_rig, monkeypatch):
+    app_module, state = live_rig
+    calls = []
+    monkeypatch.setattr(app_module, "_qlc_service_started_at", lambda: calls.append(1) or "run-1")
+    app_module._check_qlc_universes()                # QLC+ not answering
+    assert calls == [] and app_module._qlc_universe_limit == 1
