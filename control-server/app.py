@@ -2502,7 +2502,7 @@ def _simple_desk_universes() -> list:
         data = WORKSPACE_PATH.read_bytes()
     except OSError:
         return []
-    if HOST.opens_preview_copy:
+    if getattr(HOST, "opens_preview_copy", False):
         data = output_patch.preview_copy(data)     # what the host loaded (desktop_host._load_project)
     return sorted({int(u["universe"]) + 1 for u in output_patch.read_universes(data)})
 
