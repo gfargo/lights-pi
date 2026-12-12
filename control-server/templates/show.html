@@ -1633,9 +1633,11 @@
         try {
             const path = isList() ? `/api/cue_lists/${encodeURIComponent(chosen.id)}/${action}`
                 : `/api/cue_stacks/${encodeURIComponent(chosen.id)}/${action}`;
-            const ticket = stackOrder.ticket();
             const r = await api(path, { method: 'POST', body: JSON.stringify(body || {}) }, 3000);
-            if (r.body && r.body.state && stackOrder.fresh(ticket)) apply(r.body.state);
+            // The Pi's answer to a press is the newest word there is: polls
+            // still on their way back, sent before or after it, are older.
+            if (r.status) { stackOrder.settled(); listOrder.settled(); }
+            if (r.body && r.body.state) apply(r.body.state);
             // 409 with already_running: this GO was a second press on a list
             // the Pi had already started (the first answer got lost). Nothing
             // was restarted; the poll below shows it running.

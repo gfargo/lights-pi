@@ -211,14 +211,31 @@ test('linkQuiet: counts from the last answer, or from coming back into view if l
     assert.equal(SU.linkQuiet({ now: 1000, lastOk: 2000, wokeAt: 0 }), 0);           // clock stepped back
 });
 
-test('answerOrder: a poll answered after a later press is not shown', () => {
+test('answerOrder: a poll answered after a press is not shown, whichever was sent first', () => {
     const order = SU.answerOrder();
-    const poll = order.ticket();        // poll sent
-    const press = order.ticket();       // GO sent, answered first
-    assert.equal(order.fresh(press), true);
-    assert.equal(order.fresh(poll), false);   // the late poll would show the cue the GO left
+    const before = order.ticket();      // poll sent before the GO
+    const during = order.ticket();      // poll sent while the GO was on its way
+    order.settled();                    // the GO is answered: its state is shown
+    assert.equal(order.fresh(before), false);   // either would show the cue the GO left
+    assert.equal(order.fresh(during), false);
     const next = order.ticket();
     assert.equal(order.fresh(next), true);
+});
+
+test('answerOrder: a poll shown while a press is on its way does not stop the press being shown', () => {
+    const order = SU.answerOrder();
+    const during = order.ticket();      // answered first, from before the GO took effect
+    assert.equal(order.fresh(during), true);
+    order.settled();                    // the press never asks fresh(): nothing can discard it
+    assert.equal(order.fresh(during), false);
+    assert.equal(order.fresh(order.ticket()), true);
+});
+
+test('answerOrder: an older poll answered after a newer one is not shown', () => {
+    const order = SU.answerOrder();
+    const older = order.ticket(), newer = order.ticket();
+    assert.equal(order.fresh(newer), true);
+    assert.equal(order.fresh(older), false);
 });
 
 test('answerOrder: answers in order are all shown; a ticket is shown once', () => {

@@ -242,9 +242,16 @@
      * window is refused as stale). Each request takes a ticket when it is
      * sent; an answer is fresh unless a later ticket's answer is already shown.
      *
+     * A press's own answer is never the stale one: the Pi built it after
+     * doing the press, whatever order the requests went out in (a poll sent
+     * after the GO can still be answered from before it). So a press does
+     * not ask fresh(): it calls settled(), which makes every request sent so
+     * far old news, and shows its answer.
+     *
      *   const order = answerOrder();
-     *   const t = order.ticket();          // when sending
+     *   const t = order.ticket();          // when sending a poll
      *   if (order.fresh(t)) apply(answer); // when it comes back
+     *   order.settled(); apply(state);     // when a press is answered
      */
     function answerOrder() {
         let sent = 0, shown = 0;
@@ -255,6 +262,7 @@
                 shown = t;
                 return true;
             },
+            settled() { shown = sent; },
         };
     }
 
