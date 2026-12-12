@@ -1810,20 +1810,7 @@ async def _qlc_reader(ws):
                     _call_on_hub(_save_grand_master, gm)
                     _emit("grand_master", {"value": gm, "percent": grand_master.percent(gm)})
                 continue
-            # Dispatch QLC+API responses to any pending request waiting on it
-            # QLC+ answers in order, so the oldest waiter for a marker gets
-            # the reply; several callers can wait on the same marker (#164).
-            for key, waiters in list(_qlc_pending_responses.items()):
-                if key not in msg:
-                    continue
-                while waiters:
-                    fut = waiters.popleft()
-                    if not fut.done():
-                        fut.set_result(msg)
-                        break
-                if not waiters:
-                    _qlc_pending_responses.pop(key, None)
-                break
+            _qlc_dispatch_reply(ws, msg)
     except Exception as e:
         print(f"QLC+ WebSocket reader exited: {type(e).__name__}: {e}")
     finally:
@@ -1869,6 +1856,51 @@ async def _qlc_send_raw(commands):
         _last_dmx_write_ts = time.time()
 
 
+# QLC+ answers every API request, one reply each, in the order sent. A caller
+# that stops waiting (timeout, cancel) leaves its entry behind as a
+# placeholder, so the late reply is dropped instead of reaching the next
+# caller for the same marker (#425). A placeholder whose reply never comes
+# lapses after QLC_LATE_REPLY_S, and entries from an earlier connection are
+# skipped: QLC+ answers only on the socket a request came in on.
+QLC_LATE_REPLY_S = 10.0
+
+
+class _PendingReply:
+    __slots__ = ("fut", "ws", "lapse_at")
+
+    def __init__(self, fut, ws):
+        self.fut, self.ws, self.lapse_at = fut, ws, None
+
+
+def _qlc_prune_pending(waiters, ws, now: float) -> None:
+    """Drop entries that can't get a reply any more: lapsed placeholders,
+    and requests sent on a socket that is neither *ws* nor the live one."""
+    for entry in [e for e in waiters
+                  if (e.ws is not ws and e.ws is not _qlc_ws)
+                  or (e.lapse_at is not None and now >= e.lapse_at)]:
+        waiters.remove(entry)
+
+
+def _qlc_dispatch_reply(ws, msg: str) -> bool:
+    """Hand a QLC+API reply that arrived on *ws* to the oldest request sent
+    on *ws* for it. Several callers can wait on the same marker (#164).
+    Returns True if the reply matched a pending marker."""
+    for key, waiters in list(_qlc_pending_responses.items()):
+        if key not in msg:
+            continue
+        _qlc_prune_pending(waiters, ws, time.monotonic())
+        entry = next((e for e in waiters if e.ws is ws), None)
+        if entry is not None:
+            waiters.remove(entry)
+            if entry.lapse_at is None and not entry.fut.done():
+                entry.fut.set_result(msg)
+            # else: the late reply to a request nobody waits for: dropped
+        if not waiters:
+            _qlc_pending_responses.pop(key, None)
+        return True
+    return False
+
+
 async def _qlc_request_reply(command, response_marker, timeout=2.0):
     """Send a command and wait for a response containing response_marker."""
     if MOCK_DMX:
@@ -1884,20 +1916,27 @@ async def _qlc_request_reply(command, response_marker, timeout=2.0):
         return f"QLC+API|{response_marker}|OK"
     ws = await _ensure_qlc_ws()
     fut = asyncio.get_running_loop().create_future()
+    entry = _PendingReply(fut, ws)
     waiters = _qlc_pending_responses.setdefault(response_marker, collections.deque())
-    waiters.append(fut)
+    _qlc_prune_pending(waiters, ws, time.monotonic())
+    waiters.append(entry)
+    sent = False
     try:
         async with _qlc_ws_lock:
             await ws.send(command)
+        sent = True
         return await asyncio.wait_for(fut, timeout=timeout)
     finally:
-        # Remove only this caller's future; others may still be waiting.
-        try:
-            waiters.remove(fut)
-        except ValueError:
-            pass
-        if not waiters and _qlc_pending_responses.get(response_marker) is waiters:
-            _qlc_pending_responses.pop(response_marker, None)
+        if sent and not (fut.done() and not fut.cancelled()):
+            # Gave up (timed out or cancelled) after sending: QLC+'s reply is
+            # still on its way, so this entry stays as a placeholder that
+            # drops it rather than handing it to the next caller (#425).
+            entry.lapse_at = time.monotonic() + QLC_LATE_REPLY_S
+        else:
+            with contextlib.suppress(ValueError):
+                waiters.remove(entry)
+            if not waiters and _qlc_pending_responses.get(response_marker) is waiters:
+                _qlc_pending_responses.pop(response_marker, None)
 
 
 # ---------------------------------------------------------------------------
@@ -16290,9 +16329,20 @@ def diagnostics_response_times():
 
 READBACK_STEP_S = 1.5      # one test level: write it, then read until it shows or this runs out
 READBACK_RUN_TIMEOUT_S = 12
+READBACK_FINISH_WAIT_S = 3.0   # after a timeout: how long the next run waits for the old one's restore
 
 
-async def _dmx_readback_async(channel: int) -> dict:
+async def _dmx_readback_async(channel: int, finished=None) -> dict:
+    """See _dmx_readback_steps. *finished* (a native threading.Event) is set
+    once the run has really ended, restore included, even if cancelled."""
+    try:
+        return await _dmx_readback_steps(channel)
+    finally:
+        if finished is not None:
+            finished.set()
+
+
+async def _dmx_readback_steps(channel: int) -> dict:
     """Write two test levels to *channel*, read each back, then restore it.
     QLC+ applies a write on its next tick (~20 ms), so each read retries
     briefly before giving up. Each level gets READBACK_STEP_S, so a slow
@@ -16354,25 +16404,38 @@ def _dmx_readback() -> dict:
                                       "detail": "Another read-back was running and hasn't finished."})
     run = {"done": threading.Event(), "result": None}
     _readback_current[0] = run
+    # Set on the QLC+ loop when the read-back task has really ended. A run
+    # that timed out is cancelled, and its restore may still be on its way:
+    # the next run waits for it rather than writing the channel beside it (#425).
+    finished = _native_threading_module().Event()
     try:
-        run["result"] = _dmx_readback_run()
+        run["result"] = _dmx_readback_run(finished)
         return dict(run["result"])
     finally:
+        deadline = time.monotonic() + READBACK_FINISH_WAIT_S
+        while not finished.is_set() and time.monotonic() < deadline:
+            time.sleep(0.05)        # green under eventlet: the hub keeps running
         _readback_current[0] = None
         run["done"].set()
 
 
-def _dmx_readback_run() -> dict:
+def _dmx_readback_run(finished=None) -> dict:
+    """One read-back. *finished* is set when nothing more will write the
+    test channel: at once if the test doesn't run, else by the task."""
+    if finished is None:
+        finished = _native_threading_module().Event()
     fixtures = _workspace_fixtures_readable()
     if fixtures is None:
+        finished.set()
         return {"status": "skip", "channel": None,
                 "detail": "Not run: the workspace file can't be read, so there's no telling which channel is free."}
     channel = probes.pick_test_channel(integrity.patched_channels(fixtures))
     if channel is None:
+        finished.set()
         return {"status": "skip", "detail": "Every channel of universe 1 is patched, so there's none free to test.",
                 "channel": None}
     try:
-        result = _qlc_run(_dmx_readback_async(channel), timeout=READBACK_RUN_TIMEOUT_S)
+        result = _qlc_run(_dmx_readback_async(channel, finished), timeout=READBACK_RUN_TIMEOUT_S)
     except Exception as e:
         return {"status": "fail", "detail": f"QLC+ didn't answer ({type(e).__name__}).", "channel": channel}
     if result.get("error"):
