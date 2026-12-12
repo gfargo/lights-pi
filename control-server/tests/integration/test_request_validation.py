@@ -103,6 +103,29 @@ def test_text_fields_of_the_wrong_type_are_refused(flask_client, method, path, b
     assert _error(r) == f"{field} must be a string"
 
 
+@pytest.mark.parametrize("field,value", [
+    ("name", 5), ("name", ["A"]), ("description", 5), ("description", {"a": 1}),
+    ("audio_file", 5), ("audio_file", True),
+])
+def test_cue_list_patch_text_fields_of_the_wrong_type_are_refused(flask_client, field, value):
+    client, _ = flask_client
+    made = client.post("/api/cue_lists", json={"name": "Patch me", "cues": [{"at": "0:00", "action": "blackout"}]})
+    cl_id = made.get_json()["cue_list"]["id"]
+    assert _error(client.patch(f"/api/cue_lists/{cl_id}", json={field: value})) == f"{field} must be a string"
+    # Nothing was changed by the refused edit.
+    after = client.get(f"/api/cue_lists/{cl_id}").get_json()["cue_list"]
+    assert after["name"] == "Patch me" and not after.get("audio_file")
+
+
+def test_cue_list_patch_still_takes_strings_and_null(flask_client):
+    client, _ = flask_client
+    made = client.post("/api/cue_lists", json={"name": "Patch ok", "cues": [{"at": "0:00", "action": "blackout"}]})
+    cl_id = made.get_json()["cue_list"]["id"]
+    r = client.patch(f"/api/cue_lists/{cl_id}", json={"name": " Renamed ", "description": None, "audio_file": None})
+    assert r.status_code == 200, r.get_data(as_text=True)[:300]
+    assert r.get_json()["cue_list"]["name"] == "Renamed"
+
+
 def test_workspace_names_of_the_wrong_type_are_refused(flask_client, monkeypatch):
     import app as app_module
     monkeypatch.setattr(app_module, "IS_LOCAL", True)
