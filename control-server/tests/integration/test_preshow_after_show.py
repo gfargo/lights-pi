@@ -124,10 +124,11 @@ class TestReadback:
         import app as app_module
         started, release, runs = threading.Event(), threading.Event(), []
 
-        def slow_run():
+        def slow_run(finished):
             runs.append(1)
             started.set()
             release.wait(5)
+            finished.set()
             return {"status": "ok", "channel": 512, "detail": "fine"}
 
         monkeypatch.setattr(app_module, "_dmx_readback_run", slow_run)
