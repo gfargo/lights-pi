@@ -13777,35 +13777,54 @@
         // whole song, which on the page froze it for a second or more (longer
         // on a phone). The samples are copied over (an AudioBuffer's can't be
         // moved). On the page if workers fail.
+        // One worker, any number of jobs in flight (Attach and Suggest cues can
+        // overlap): each job is answered by its id. If the worker dies, every
+        // job still waiting is worked out on the page instead.
         let tlEnvWorker = null, tlEnvJob = 0;
+        const tlEnvPending = new Map();    // id -> {buffer, resolve, reject}
+        function tlEnvHere(job) {
+            try { job.resolve(tlAudioEnvelope(job.buffer)); } catch (e) { job.reject(e); }
+        }
+        function tlEnvWorkerFailed() {
+            if (tlEnvWorker) { try { tlEnvWorker.terminate(); } catch { /* gone already */ } }
+            tlEnvWorker = null;
+            const jobs = [...tlEnvPending.values()];
+            tlEnvPending.clear();
+            jobs.forEach(tlEnvHere);
+        }
+        function tlEnvWorkerGet() {
+            if (tlEnvWorker) return tlEnvWorker;
+            try {
+                const src = `importScripts('${location.origin}/static/js/audio_cues.js');
+                    onmessage = (e) => {
+                        try { postMessage({ id: e.data.id, ok: AudioCues.envelopeFromChannels(e.data.chans, e.data.sampleRate, 10) }); }
+                        catch (err) { postMessage({ id: e.data.id, error: String((err && err.message) || err) }); }
+                    };`;
+                const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+                w.onmessage = (e) => {
+                    const job = tlEnvPending.get(e.data && e.data.id);
+                    if (!job) return;
+                    tlEnvPending.delete(e.data.id);
+                    if (e.data.error) tlEnvHere(job); else job.resolve(e.data.ok);
+                };
+                w.onerror = (e) => { e.preventDefault(); if (w === tlEnvWorker) tlEnvWorkerFailed(); };
+                tlEnvWorker = w;
+            } catch (e) { tlEnvWorker = null; }
+            return tlEnvWorker;
+        }
         function tlAudioEnvelopeAsync(buffer) {
             if (!window.AudioCues) return Promise.resolve(null);
             return new Promise((resolve, reject) => {
-                const here = () => { try { resolve(tlAudioEnvelope(buffer)); } catch (e) { reject(e); } };
-                let w = tlEnvWorker;
-                if (!w) {
-                    try {
-                        const src = `importScripts('${location.origin}/static/js/audio_cues.js');
-                            onmessage = (e) => {
-                                try { postMessage({ id: e.data.id, ok: AudioCues.envelopeFromChannels(e.data.chans, e.data.sampleRate, 10) }); }
-                                catch (err) { postMessage({ id: e.data.id, error: String((err && err.message) || err) }); }
-                            };`;
-                        w = tlEnvWorker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
-                    } catch (e) { w = null; }
-                }
-                if (!w) { here(); return; }
+                const job = { buffer, resolve, reject };
+                const w = tlEnvWorkerGet();
+                if (!w) { tlEnvHere(job); return; }
                 const id = ++tlEnvJob;
-                const fail = () => { w.terminate(); tlEnvWorker = null; here(); };
-                w.onmessage = (e) => {
-                    if (e.data.id !== id) return;
-                    if (e.data.error) fail(); else resolve(e.data.ok);
-                };
-                w.onerror = (e) => { e.preventDefault(); fail(); };
+                tlEnvPending.set(id, job);
                 try {
                     const chans = [];
                     for (let c = 0; c < buffer.numberOfChannels; c++) chans.push(buffer.getChannelData(c).slice());
                     w.postMessage({ id, chans, sampleRate: buffer.sampleRate }, chans.map(a => a.buffer));
-                } catch (e) { fail(); }
+                } catch (e) { tlEnvPending.delete(id); tlEnvHere(job); }
             });
         }
         async function tlSectionSong(ed, step) {
