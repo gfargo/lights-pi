@@ -482,6 +482,46 @@ class TestPreshowAiCues:
         cue = _ok(rig["client"].get(f"/api/cue_lists/{cl}"))["cue_list"]["cues"][1]
         assert cue["action"] == "generate_scene"
 
+    def test_the_fix_keeps_an_edit_saved_while_the_scene_was_written(self, rig, monkeypatch):
+        """The workspace write waits off the hub (#413), so another request can
+        save the cue lists meanwhile: the fix must not put its older copy back."""
+        app = rig["app"]
+        monkeypatch.setattr(app, "IS_LOCAL", True)
+        cl = self._show(rig)
+        other = _ok(rig["client"].post("/api/cue_lists", json={"name": "Other", "cues": [{"at_ms": 0, "action": "blackout"}]}))["cue_list"]["id"]
+        inject = app._inject_scene_into_workspace
+
+        def inject_while_another_request_saves(xml, scene_id):
+            data, found = app._find_cue_list(other)
+            found["name"] = "Renamed meanwhile"
+            app._save_cue_lists(data)
+            return inject(xml, scene_id)
+
+        monkeypatch.setattr(app, "_inject_scene_into_workspace", inject_while_another_request_saves)
+        rig["script"]["gateway"].append(_says(XML))
+        _ok(rig["client"].post(f"/api/cue_lists/{cl}/cues/1/save_as_scene"))
+        assert _ok(rig["client"].get(f"/api/cue_lists/{other}"))["cue_list"]["name"] == "Renamed meanwhile"
+        assert _ok(rig["client"].get(f"/api/cue_lists/{cl}"))["cue_list"]["cues"][1]["action"] == "activate_scene"
+
+    def test_the_fix_gives_way_when_its_cue_changed_meanwhile(self, rig, monkeypatch):
+        app = rig["app"]
+        monkeypatch.setattr(app, "IS_LOCAL", True)
+        cl = self._show(rig)
+        inject = app._inject_scene_into_workspace
+
+        def inject_while_the_cue_is_edited(xml, scene_id):
+            data, found = app._find_cue_list(cl)
+            found["cues"][1]["parameters"] = {"description": "dawn"}
+            app._save_cue_lists(data)
+            return inject(xml, scene_id)
+
+        monkeypatch.setattr(app, "_inject_scene_into_workspace", inject_while_the_cue_is_edited)
+        rig["script"]["gateway"].append(_says(XML))
+        body = _ok(rig["client"].post(f"/api/cue_lists/{cl}/cues/1/save_as_scene"), status=409)
+        assert "AI: dusk" in body["error"]
+        cue = _ok(rig["client"].get(f"/api/cue_lists/{cl}"))["cue_list"]["cues"][1]
+        assert cue["action"] == "generate_scene" and cue["parameters"] == {"description": "dawn"}
+
 
 class TestRegistration:
     def _load(self, tmp_path, register):

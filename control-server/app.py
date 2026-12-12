@@ -12055,12 +12055,20 @@ def cue_save_as_scene(cl_id_or_name, index):
         return fail("The cue changed while the scene was being made. Run the check again.", 409)
 
     base = "AI: " + (" ".join(str(params.get("description") or "").split())[:40] or "scene")
-    taken = {s["name"] for s in get_workspace_scenes()}
-    name = next(n for n in (base if i == 1 else f"{base} {i}" for i in range(1, 1000)) if n not in taken)
-    with _WORKSPACE_LOCK:
+    with _WORKSPACE_LOCK:     # the name too: two of these at once must not pick the same one
+        taken = {s["name"] for s in get_workspace_scenes()}
+        name = next(n for n in (base if i == 1 else f"{base} {i}" for i in range(1, 1000)) if n not in taken)
         scene_id = get_next_scene_id()
         if not _inject_scene_into_workspace(_merged_scene_xml(xmls, name), scene_id):
             return fail("Failed to save the scene to the workspace", 500)
+
+    # The workspace write waits in the thread pool, and other requests run
+    # meanwhile: read the cue lists again, or this save would put an older
+    # copy back over whatever they saved.
+    data, cl, cues = find()
+    if cl is None or index >= len(cues) or cues[index] != cue:
+        return fail(f'The cue changed while the scene was being saved. The scene is in the library as "{name}".',
+                    409)
 
     fade = {k: params[k] for k in ("fade_ms", "fade") if k in params}
     cues[index] = {**cue, "action": "activate_scene", "parameters": {"scene": name, **fade}, "groups": None}
@@ -13290,6 +13298,12 @@ def put_cue_list_audio(cl_id_or_name):
         tmp.unlink(missing_ok=True)
         log.warning("cue_audio_store_failed", cue_list_id=cl["id"], error=str(e))
         return jsonify({"success": False, "error": f"Couldn't store the song: {e}"}), 500
+    # The upload took a while and other requests ran meanwhile: save onto the
+    # cue lists as they are now, not the copy read before it.
+    data, cl = _find_cue_list(cl["id"])
+    if cl is None:
+        (CUE_AUDIO_DIR / name).unlink(missing_ok=True)
+        return jsonify({"success": False, "error": "The cue list was deleted during the upload"}), 404
     cl["audio_stored"] = name
     _save_cue_lists(data)
     log.info("cue_audio_stored", cue_list_id=cl["id"], bytes=written, format=ext)
@@ -16777,13 +16791,17 @@ def _snapshot_restore_files(manifest: dict, files: dict, before: dict, keep_outp
     ws_name = str(manifest.get("workspace_name") or "default")
     if _safe_workspace_name(f"{ws_name}.qxw"):
         _set_active_workspace_name(ws_name)
-    _write_file_atomic(WORKSPACE_PATH, workspace)
-    autostart = WORKSPACE_DIR / "autostart.qxw"
-    if autostart.exists():
-        _write_file_atomic(autostart, workspace)
-    named = WORKSPACE_DIR / f"{ws_name}.qxw"
-    if ws_name != "default" and _safe_workspace_name(named.name) and named != WORKSPACE_PATH:
-        _write_file_atomic(named, workspace)
+    # Under the lock every workspace save holds from its read to its write: a
+    # save still waiting on its fsync would otherwise land the workspace from
+    # before the restore on top of this one.
+    with _WORKSPACE_LOCK:
+        _write_file_atomic(WORKSPACE_PATH, workspace)
+        autostart = WORKSPACE_DIR / "autostart.qxw"
+        if autostart.exists():
+            _write_file_atomic(autostart, workspace)
+        named = WORKSPACE_DIR / f"{ws_name}.qxw"
+        if ws_name != "default" and _safe_workspace_name(named.name) and named != WORKSPACE_PATH:
+            _write_file_atomic(named, workspace)
 
     for member, path in _snapshot_paths().items():   # groups resolve after the pointer moved
         if member == "workspace.qxw":
