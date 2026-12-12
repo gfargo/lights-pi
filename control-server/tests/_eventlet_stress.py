@@ -40,7 +40,9 @@ scenarios:
            every event in order, only ever on the hub, see every cue fire, and
            get nothing after unload.
   preshow - DMX read-backs alone must never count as DMX output; then
-           read-backs beside hand-set channel writes from hub greenlets.
+           read-backs beside hand-set channel writes from hub greenlets; then
+           whole pre-show checks two at a time, sharing one read-back, with
+           snapshot and SD card checks in the thread pool (hub gaps < 500 ms).
   preview - LIGHTS_OUTPUT=preview against a WebSocket server that keeps
            dropping the connection, as a restarting QLC+ does: every new
            connection must get the unpatch commands first, while an Art-Net
@@ -64,6 +66,14 @@ src, scenario = sys.argv[1], sys.argv[2]
 seconds = float(sys.argv[3]) if len(sys.argv) > 3 else 3.0
 os.environ["MOCK_DMX"] = "1"
 sys.path.insert(0, src)
+if scenario == "preshow":
+    # Its own data folder: it saves snapshots and writes the SD card test file.
+    import shutil  # noqa: E402
+    import tempfile  # noqa: E402
+    _data = tempfile.mkdtemp(prefix="lights-pi-stress-")
+    shutil.copy(os.path.join(src, "tests", "fixtures", "sample.qxw"), os.path.join(_data, "default.qxw"))
+    os.environ["LIGHTS_DATA_DIR"] = _data
+    os.environ["QLC_WORKSPACE"] = os.path.join(_data, "default.qxw")
 
 # The hub prints exceptions raised inside its timers to stderr; capture them.
 captured = io.StringIO()
@@ -582,9 +592,28 @@ def _preview():
 def _preshow():
     """DMX read-backs through the real bridge: the probe's writes run on the
     loop thread marked as a probe, so alone they never count as DMX output;
-    then read-backs beside hand-set channels, which do."""
-    stats.update(readbacks=0, readback_fails=0, probe_counted=False, writes_counted=False)
+    then read-backs beside hand-set channels, which do. Then whole pre-show
+    checks, two at a time (one read-back between them), whose snapshot and
+    SD card checks run in the thread pool while a ticker watches the hub."""
+    stats.update(readbacks=0, readback_fails=0, probe_counted=False, writes_counted=False,
+                 reports=0, report_readback_fails=0, max_gap_ms=0)
     app._last_dmx_write_ts = None
+    for i in range(3):
+        app._snapshot_save(f"Stress {i}")
+
+    def reporter():
+        report = app._preshow_report()
+        stats["reports"] += 1
+        line = next(c for c in report["checks"] if c["id"] == "dmx_readback")
+        stats["report_readback_fails"] += line["status"] != "ok"
+
+    def ticker(until):
+        last = time.monotonic()
+        while time.monotonic() < until:
+            eventlet.sleep(0.01)
+            now = time.monotonic()
+            stats["max_gap_ms"] = max(stats["max_gap_ms"], round((now - last) * 1000))
+            last = now
 
     def prober():
         while time.monotonic() < deadline - seconds / 2:
@@ -599,7 +628,46 @@ def _preshow():
         for w in writers:
             w.wait()
         stats["writes_counted"] = app._last_dmx_write_ts is not None
+        tick = eventlet.spawn(ticker, time.monotonic() + 1e9)
+        for _ in range(2):
+            pair = [eventlet.spawn(reporter) for _ in range(2)]
+            for r in pair:
+                r.wait()
+        tick.kill()
+        call_all_checks()
         stats["ok"] = 1
+
+    def call_all_checks():
+        # Extension pre-show checks (Core.call_all): an eventlet.Timeout an
+        # extension starts itself is that check's error, never the request's.
+        def own_timeout():
+            with eventlet.Timeout(0.01):
+                eventlet.sleep(1)
+        try:
+            out = app._call_all_timed([own_timeout, eventlet.sleep, lambda: "fine"], 1.0)
+            stats["own_timeout"] = [o for o, _v in out]
+        except BaseException as e:      # noqa: BLE001 - recorded as the failure
+            stats["own_timeout"] = f"raised {type(e).__name__}"
+        t0 = time.monotonic()
+        out = app._call_all_timed([lambda: eventlet.sleep(5), lambda: "x"], 0.3)
+        stats["slow_check"] = [o for o, _v in out]
+        stats["slow_check_s"] = round(time.monotonic() - t0, 2)
+        # A request killed while it waits stops waiting, and takes its checks with it.
+        seen = {}
+        ran = []
+
+        def waiter():
+            try:
+                app._call_all_timed([lambda: (eventlet.sleep(0.3), ran.append(1))], 5.0)
+                seen["how"] = "returned"
+            except BaseException as e:      # noqa: BLE001 - GreenletExit expected
+                seen["how"] = type(e).__name__
+        w = eventlet.spawn(waiter)
+        eventlet.sleep(0.05)
+        w.kill()
+        eventlet.sleep(0.4)
+        stats["killed_waiter"] = seen.get("how")
+        stats["orphan_check_ran"] = bool(ran)
 
     def writer():
         while time.monotonic() < deadline:
@@ -639,7 +707,11 @@ if scenario == "preview":
               and stats["unpatched_first"] and stats["max_gap_ms"] < 500)
 if scenario == "preshow":
     passed = (passed and stats["ok"] == 1 and stats["readbacks"] > 0 and not stats["readback_fails"]
-              and not stats["probe_counted"] and stats["writes_counted"])
+              and not stats["probe_counted"] and stats["writes_counted"]
+              and stats["reports"] == 4 and not stats["report_readback_fails"] and stats["max_gap_ms"] < 500
+              and stats["own_timeout"] == ["error", "ok", "ok"]
+              and stats["slow_check"] == ["timeout", "ok"] and stats["slow_check_s"] < 1
+              and stats["killed_waiter"] == "GreenletExit" and not stats["orphan_check_ran"])
 if scenario == "decode":
     passed = (passed and stats["ok"] == 1 and (stats.get("max_gap_ms") or 1e9) < DECODE_MAX_GAP_S * 1000
               and stats["fed_on_hub"] == 0)

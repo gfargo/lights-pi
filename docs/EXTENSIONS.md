@@ -322,6 +322,7 @@ They are the events the browser gets from `GET /api/events`, with the same
 | `master_changed` | The master channel is set. | `value` |
 | `effects` | Effects start or stop. | `running` (effect ids) |
 | `effects_speed` | The effect speed multiplier changes. | `multiplier` |
+| `effects_tempo` | The tap tempo changes: tapped, or set with `POST /api/effects/tempo`. | `tap_bpm`, `audio_bpm`, `speed_multiplier` |
 | `flash_state` | A flash is pressed or released, or a blackout ends them all. | `holds` (each one's `id`, `owner`, `key`, `channels`, `ltp_channels`), `owners` (how many different connections or callers hold them) |
 | `chase_started`, `chase_stopped` | A chase starts or stops. | `chase_id`, `chase_name` |
 | `group_modified` | Fixture groups change. | `group_name`, `action` |
@@ -397,7 +398,9 @@ def register(ctx):
   With `keep=False` nothing is written: the user's snapshot list doesn't
   change and no `snapshot_saved` is sent. `keep=True` saves it in the list as
   well. A name or note that is too long is an `ExtensionError`; no workspace
-  yet is `FileNotFoundError`.
+  yet is `FileNotFoundError`. Packing reads and zips the whole show off the
+  hub (it can take a second on a Pi 3), so don't call it on every
+  `show_changed`: debounce, and snapshot once the edits stop.
 - **`ctx.snapshot_bytes(file)`** reads a saved snapshot by the file name the
   `snapshot_saved` event or `GET /api/snapshots` gives. Any other name is an
   `ExtensionError`.
@@ -405,15 +408,17 @@ def register(ctx):
   `data_root` (`~/.qlcplus` or `LIGHTS_DATA_DIR`), `snapshot_dir`,
   `audio_dir` (cue list audio, which snapshots don't carry), `chat_db` and
   `user_fixtures_dir`. Read them; change the show only through the API.
-- **`show_changed`** comes once per write, so a burst of edits is a burst of
+- **`show_changed`** comes once per write that changes a file (saving the
+  same bytes again sends nothing), so a burst of edits is a burst of
   events. Debounce before doing anything slow.
 - **`ctx.on_restore(fn)`** is called with `members` (member name → bytes,
   read-only, already validated) and the snapshot's `manifest`, after the
   core has written every file and before QLC+ restarts. Hooks run in load
   order on the hub, inside the restore request: keep them short, or use
-  `ctx.run_blocking`. One that raises is logged and listed as failed in the
-  restore's answer (`"extensions": [{"extension", "ok", "error"}]`); the
-  restore carries on.
+  `ctx.run_blocking`. One that raises (anything, `SystemExit` and an
+  `eventlet.Timeout` of its own included) is logged and listed as failed in
+  the restore's answer (`"extensions": [{"extension", "ok", "error"}]`); the
+  restore carries on, and QLC+ restarts whatever the hooks did.
 
 ### Pre-show checks
 
@@ -429,8 +434,10 @@ ctx.add_preshow_check(lambda: ("ok", "Backed up 10 min ago") if fresh()
 
 - An extension's line is a **warning at most**: `fail` is shown as `warn`,
   so an extension can never make the check say the show isn't ready.
-- It runs on the hub every time the check runs. Answer from memory, or from
-  something a service keeps up to date; don't use the network here.
+- It runs on the hub every time the check runs, beside the other
+  extensions' checks. Answer from memory, or from something a service keeps
+  up to date; don't use the network here. A check that hasn't answered
+  within a second shows as a warning, "Didn't answer within 1 s".
 - A function that raises, or returns something else, shows as a warning
   saying so. The line's id is `ext-<name>-<n>`.
 - `ctx.clock_status()` gives the clock line's verdict, for an extension that
