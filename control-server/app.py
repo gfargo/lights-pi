@@ -1018,13 +1018,20 @@ CHAT_SUMMARIZE_EVERY = int(os.getenv("CHAT_SUMMARIZE_EVERY", "20"))
 _WORKSPACE_LOCK = threading.RLock()
 
 
-def _atomic_write_tree(tree: ET.ElementTree) -> None:
-    """Write an ElementTree to WORKSPACE_PATH atomically (tmp file + os.replace).
+def _disk_io(fn, *args):
+    """Run file work that can stall on the SD card (an fsync can take hundreds
+    of ms on the Pi) off the hub when called on it, so the hub keeps serving
+    meanwhile; the caller waits for it either way. On any other thread (the
+    QLC+ loop, a pool worker, a native thread, or before the hub is known)
+    it runs inline: those must not hand work to eventlet's pool. *fn* must
+    not touch green primitives (locks, queues, logging)."""
+    if _hub_thread_ident is not None and _native_ident() == _hub_thread_ident and _eventlet_active():
+        return _run_blocking(fn, *args)
+    return fn(*args)
 
-    Callers must hold _WORKSPACE_LOCK. Writing to a temp file in the same
-    directory and replacing it keeps concurrent readers from ever observing
-    a torn/truncated .qxw.
-    """
+
+def _write_tree_file(tree: ET.ElementTree) -> None:
+    """The file half of _atomic_write_tree: plain file I/O only (see _disk_io)."""
     d = WORKSPACE_PATH.parent
     fd, tmp = tempfile.mkstemp(prefix=".qlc-ws-", suffix=".qxw", dir=str(d))
     try:
@@ -1039,6 +1046,18 @@ def _atomic_write_tree(tree: ET.ElementTree) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+    atomic_file.fsync_dir(d)            # the rename itself, after a power cut
+
+
+def _atomic_write_tree(tree: ET.ElementTree) -> None:
+    """Write an ElementTree to WORKSPACE_PATH atomically (tmp file + os.replace).
+
+    Callers must hold _WORKSPACE_LOCK. Writing to a temp file in the same
+    directory and replacing it keeps concurrent readers from ever observing
+    a torn/truncated .qxw. The write and its fsync run off the hub (_disk_io):
+    tap tempo and scene saves land here, and an SD card fsync is slow.
+    """
+    _disk_io(_write_tree_file, tree)
     _show_changed("workspace.qxw")
 
 
@@ -13245,6 +13264,12 @@ def put_cue_list_audio(cl_id_or_name):
                 if written > CUE_AUDIO_MAX_BYTES:
                     raise ValueError(f"The song is larger than {limit_mb} MB (CUE_AUDIO_MAX_MB)")
                 out.write(chunk)
+            if written == length:
+                # On disk before it replaces the old song (a power cut
+                # mid-show must not leave half a file), off the hub: a
+                # 50 MB fsync on the SD card takes seconds.
+                out.flush()
+                _disk_io(os.fsync, out.fileno())
         if written != length:
             raise ValueError("The upload was cut short")
         ext = _sniff_audio(head)
@@ -13255,6 +13280,7 @@ def put_cue_list_audio(cl_id_or_name):
         name = f"cue_list_{int(cl['id'])}.song.{ext}"
         old = _stored_audio_path(cl)
         os.replace(tmp, CUE_AUDIO_DIR / name)
+        _disk_io(atomic_file.fsync_dir, CUE_AUDIO_DIR)
         if old is not None and old.name != name:
             old.unlink(missing_ok=True)
     except ValueError as e:

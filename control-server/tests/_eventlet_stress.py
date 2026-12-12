@@ -41,6 +41,10 @@ scenarios:
            get nothing after unload.
   preshow - DMX read-backs alone must never count as DMX output; then
            read-backs beside hand-set channel writes from hub greenlets.
+  saves  - scene renames through the real route while every fsync takes
+           200 ms, as on a slow SD card (#413): the workspace write and its
+           fsync must run in the thread pool, never on the hub's thread, and a
+           ticker greenlet's longest gap must stay under 120 ms.
   preview - LIGHTS_OUTPUT=preview against a WebSocket server that keeps
            dropping the connection, as a restarting QLC+ does: every new
            connection must get the unpatch commands first, while an Art-Net
@@ -391,6 +395,61 @@ def _decode():
     return [eventlet.spawn(attacher), eventlet.spawn(ticker)]
 
 
+SAVES = 5
+SAVES_MAX_GAP_S = 0.12
+
+
+def _saves():
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    tmp = Path(tempfile.mkdtemp(prefix="saves-stress-"))
+    ws = tmp / "workspace.qxw"
+    shutil.copy(Path(src) / "tests" / "fixtures" / "sample.qxw", ws)
+    app.WORKSPACE_PATH = ws
+
+    hub_thread = eventlet.patcher.original("threading").get_ident()
+    real_fsync = os.fsync
+    stats["fsyncs"] = 0
+    stats["fsync_on_hub"] = 0
+
+    def slow_fsync(fd):
+        stats["fsyncs"] += 1
+        if eventlet.patcher.original("threading").get_ident() == hub_thread:
+            stats["fsync_on_hub"] += 1
+        native_time.sleep(0.2)
+        return real_fsync(fd)
+
+    os.fsync = slow_fsync
+    client = app.app.test_client()
+    done = {"finished": False}
+    gaps = []
+
+    def saver():
+        for i in range(SAVES):
+            r = client.patch("/api/scenes/1", json={"name": f"Stress {i}"})
+            if r.status_code == 200:
+                stats["ok"] += 1
+            else:
+                stats["other"] += 1
+                print("rename failed:", r.status_code, r.get_data(as_text=True)[:200], file=real_stderr)
+        stats["renamed"] = 'Name="Stress 4"' in ws.read_text()
+        done["finished"] = True
+
+    def ticker():
+        last = native_time.monotonic()
+        while not done["finished"]:
+            eventlet.sleep(0.01)
+            now = native_time.monotonic()
+            gaps.append(now - last)
+            last = now
+        stats["max_gap_ms"] = round(max(gaps) * 1000) if gaps else None
+        stats["ticks"] = len(gaps)
+
+    return [eventlet.spawn(saver), eventlet.spawn(ticker)]
+
+
 def _desktop():
     import tempfile
     from pathlib import Path
@@ -612,7 +671,7 @@ def _preshow():
 
 SCENARIOS = {"log": _log_from_loop, "emit": _emit_from_loop, "calls": _calls, "wedge": _wedge, "stack": _stack,
              "fx": _fx, "strobe": _strobe, "osc": _osc, "decode": _decode, "desktop": _desktop,
-             "events": _events, "preview": _preview, "preshow": _preshow}
+             "events": _events, "preview": _preview, "preshow": _preshow, "saves": _saves}
 workers = SCENARIOS[scenario]()
 
 watch_end = deadline + 20
@@ -640,6 +699,9 @@ if scenario == "preview":
 if scenario == "preshow":
     passed = (passed and stats["ok"] == 1 and stats["readbacks"] > 0 and not stats["readback_fails"]
               and not stats["probe_counted"] and stats["writes_counted"])
+if scenario == "saves":
+    passed = (passed and stats["ok"] == SAVES and stats["renamed"] and stats["fsyncs"] >= SAVES
+              and stats["fsync_on_hub"] == 0 and (stats.get("max_gap_ms") or 1e9) < SAVES_MAX_GAP_S * 1000)
 if scenario == "decode":
     passed = (passed and stats["ok"] == 1 and (stats.get("max_gap_ms") or 1e9) < DECODE_MAX_GAP_S * 1000
               and stats["fed_on_hub"] == 0)
