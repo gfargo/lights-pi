@@ -9,6 +9,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parent.parent.parent
 CTL = REPO / "lightsctl.sh"
 BASH = shutil.which("bash")  # lightsctl.sh needs bash 4.2+; the stub PATH would find the system 3.2
@@ -150,7 +152,8 @@ def test_scene_save_failure_prints_the_server_error_and_fails(tmp_path):
 
 def _no_unit_edits(remote):
     assert "sed" not in remote and "python3 -" not in remote and "daemon-reload" not in remote
-    assert "systemctl restart" not in remote and "scp" not in remote.replace("scp ", "", 1)
+    assert "systemctl restart" not in remote
+    assert remote.count("scp ") == 1                 # only the upload to /tmp
     assert ".qlcplus/default.qxw" not in remote.split("systemctl cat")[0]
 
 
@@ -178,3 +181,21 @@ def test_set_default_stops_when_the_server_refuses(tmp_path):
     assert result.returncode != 0 and msg in result.stderr
     assert "systemctl cat" not in remote
     _no_unit_edits(remote)
+
+
+def test_set_default_again_on_the_same_name_says_how(tmp_path):
+    result, remote = _deploy(tmp_path, command="set-default-workspace",
+                             import_reply='409|{"success": false, "error": "Workspace \'show.qxw\' already exists"}')
+    assert result.returncode != 0
+    assert "set-default-workspace show.qxw <name>" in result.stderr
+    assert "api/workspaces/show/load" not in remote
+
+
+@pytest.mark.parametrize("load, warned", [
+    ('200|{"success": true, "name": "show", "restarted": false, "needs_manual_restart": true}', True),
+    (OK_LOAD, False),
+])
+def test_a_switch_without_a_qlc_restart_says_so(tmp_path, load, warned):
+    result, _ = _deploy(tmp_path, load_reply=load)
+    assert result.returncode == 0, result.stderr
+    assert ("QLC+ didn't restart" in result.stderr) is warned

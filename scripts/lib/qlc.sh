@@ -256,7 +256,7 @@ function qlc_deploy_workspace() {
     printf '%s' "$body" | _qlc_json_error >&2
     case "$code" in
       401) echo "It wants the shared password: set LIGHTS_PASSWORD (in .env or the environment) and retry." >&2 ;;
-      409) echo "To replace it, delete it in the UI first, or pass another name: deploy-workspace ${filename} <name>" >&2 ;;
+      409) echo "The server never overwrites a workspace. Pass another name: ${QLC_DEPLOY_COMMAND:-deploy-workspace} ${filename} <name>, or delete '${name}' in the UI first." >&2 ;;
     esac
     return 1
   fi
@@ -280,6 +280,9 @@ function qlc_deploy_workspace() {
     return 1
   fi
   echo "Workspace '${name}' is now the active workspace"
+  if printf '%s' "$body" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("needs_manual_restart") else 1)' 2>/dev/null; then
+    echo "QLC+ didn't restart, so it still runs the previous workspace until it does: ./lightsctl.sh restart" >&2
+  fi
 }
 
 # Save a generated scene into the Pi's active workspace through the control
@@ -322,7 +325,7 @@ function qlc_set_default_workspace() {
     echo "Usage: set-default-workspace <path/to/file.qxw> [name]" >&2
     return 1
   fi
-  qlc_deploy_workspace "$workspace" "$name" || return 1
+  QLC_DEPLOY_COMMAND=set-default-workspace qlc_deploy_workspace "$workspace" "$name" || return 1
 
   # Read-only: does QLC+ open the file the server just switched?
   exec_line="$("${REMOTE_CMD[@]}" "systemctl cat ${SERVICE:-qlcplus-web} 2>/dev/null | grep '^ExecStart=' | tail -1" 2>/dev/null)" || exec_line=""
