@@ -475,8 +475,10 @@ def reload_user_definitions() -> None:
     """Re-read only the user's definitions: parsing QLC+'s whole library again
     takes seconds on a Pi."""
     if not _index_built:
+        # A build already under way (the startup warm-up) may have read the
+        # user's folder before the change this call is for: wait for it, then
+        # read the folder again all the same.
         _build_index()
-        return
     _off_caller(_reload_user_now)
 
 

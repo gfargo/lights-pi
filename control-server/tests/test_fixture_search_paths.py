@@ -158,3 +158,15 @@ def test_use_threading_swaps_the_cache_lock(definitions):
     definitions.use_threading(Module)
     assert definitions._cache_lock is Module.made[0]
     assert definitions.index_size() == 0
+
+
+def test_a_reload_during_the_first_build_still_reads_the_user_folder(definitions, monkeypatch):
+    """A profile saved while the startup warm-up is scanning: the warm-up may
+    have read the user's folder already, so the reload reads it again once
+    the build is done instead of taking the build's word for it."""
+    calls = []
+    monkeypatch.setattr(definitions, "_index_built", False)
+    monkeypatch.setattr(definitions, "_build_index", lambda force=False: calls.append("build"))
+    monkeypatch.setattr(definitions, "_reload_user_now", lambda: calls.append("reload"))
+    definitions.reload_user_definitions()
+    assert calls == ["build", "reload"]
