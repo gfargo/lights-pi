@@ -39,7 +39,9 @@ also gives the address to open on the iPad.
 "4 brown-outs in the last hour, 39 in the last day (longest 6 s)" instead of
 only "since boot". The fix is the supply: the official Raspberry Pi adapter
 for your model (5.1 V; 2.5 A for a Pi 3, 3 A for a Pi 4, 5 A for a Pi 5)
-and a short cable. Every model gets this check.
+and a short cable. Every model gets this check. The hardware side (cable,
+UPS, powered hub, the network and a read-only filesystem for show nights) is
+in [SHOW_NIGHT_HARDWARE.md](SHOW_NIGHT_HARDWARE.md).
 
 **Power supply on a Pi 5.** A Pi 5 asks its supply what it can deliver. With
 anything less than 5 A it runs, but limits its USB ports to 600 mA in total,

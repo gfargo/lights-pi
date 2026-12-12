@@ -10,6 +10,9 @@ mic gear, so they can be a separate, shorter sitting.
 Each step says what to do and what a pass looks like. Note anything that
 doesn't pass in the results table at the end, and open an issue for it.
 
+For the power, network and filesystem setup to have in place on a real show
+night, see [SHOW_NIGHT_HARDWARE.md](SHOW_NIGHT_HARDWARE.md).
+
 You need: the iPad (or a phone) on the same network as the Pi, a USB MIDI
 controller, a USB microphone, a Mac with QLab if you use it, TouchOSC
 on the iPad, an audio file of a song from the set (step 10) and an AI
@@ -53,6 +56,7 @@ each fixture, look at the stage, and mark **Works** or **Doesn't**.
 - **Version** says up to date, and **Clock** is set from the network.
 
 Write down the Power line's brown-out counts; step 4 compares against them.
+If Power warns, [SHOW_NIGHT_HARDWARE.md](SHOW_NIGHT_HARDWARE.md) says what to change.
 
 ## 2. Palettes and effects
 
