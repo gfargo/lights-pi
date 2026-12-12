@@ -398,11 +398,39 @@ class TestHubLanes:
         assert out == ["next"]
         assert "boom" in capsys.readouterr().out
 
-    def test_a_full_lane_drops_its_oldest_calls(self, monkeypatch):
-        monkeypatch.setattr(app, "HUB_LANE_MAX", 3)
-        state = {"queue": collections.deque(), "dropped": 0}
+    def test_a_deep_lane_keeps_every_call(self, monkeypatch):
+        """A lost note-off or stop is worse than a late one: nothing is dropped."""
+        monkeypatch.setattr(app, "HUB_LANE_DEEP", 3)
+        warned = []
+        monkeypatch.setattr(app.log, "warning", lambda event, **kw: warned.append((event, kw)))
+        state = {"queue": collections.deque()}
         app._hub_lanes["midi"] = state         # a busy lane: its worker is elsewhere
-        for x in range(5):
-            app._hub_lane_put("midi", print, (x,), {}, False)
-        assert [args[0] for _fn, args, _kw in state["queue"]] == [2, 3, 4]
-        assert state["dropped"] == 2
+        for n in range(7):
+            app._hub_lane_put("midi", print, (n,), {}, False)
+        assert [args[0] for _fn, args, _kw in state["queue"]] == list(range(7))
+        assert [kw["queued"] for event, kw in warned if event == "hub_lane_deep"] == [3, 6]
+
+    def test_a_worker_that_dies_hands_its_lane_on(self):
+        """A BaseException out of a call retires the lane; the calls it still
+        held, and later ones, run on a fresh worker."""
+        out = []
+
+        def dies():
+            raise asyncio.CancelledError()
+
+        state = {"queue": collections.deque([(dies, (), {}), (out.append, ("held",), {})])}
+        app._hub_lanes["midi"] = state
+        with pytest.raises(asyncio.CancelledError):
+            app._hub_lane_run("midi", state)
+        app._call_on_hub_in_order("midi", out.append, "later")
+        deadline = time.monotonic() + 2
+        while len(out) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert out == ["held", "later"]
+        assert "midi" not in app._hub_lanes
+
+    def test_a_stopped_runs_queued_cues_are_skipped(self):
+        fired = []
+        app._if_still_running({}, fired.append, "running")
+        app._if_still_running({"stopped": True}, fired.append, "stopped")
+        assert fired == ["running"]

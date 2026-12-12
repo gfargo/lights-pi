@@ -84,8 +84,11 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:$CONTROL_PORT -c gunicorn.conf.py app:app
   cue list has a lane for its cues, and MIDI, cue stack follows and effect
   fade-outs have one each. Before this, one cue waiting on a slow QLC+ held up
   every MIDI message, event and other list's cue queued behind it. A lane
-  holds at most `HUB_LANE_MAX` calls and drops the oldest past that
-  (`hub_lane_full` in the log). The `slowqlc` stress scenario covers it.
+  never drops a call (a lost note-off, stop or blackout is worse than a late
+  one); `hub_lane_deep` in the log says one has fallen `HUB_LANE_DEEP` calls
+  behind. A list's queued cues are skipped once its run is stopped, and a
+  stack timeline's follow goes through that list's lane, so it runs after
+  the timeline's last cues. The `slowqlc` stress scenario covers it.
 - Files read on every poll are parsed once per version of the file (its
   path, inode, modification time and size), since the one worker answers
   every Show mode, Console and Stage poll. `_workspace_root()` keeps the
