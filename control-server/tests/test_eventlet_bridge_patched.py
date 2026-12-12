@@ -38,9 +38,15 @@ def _result_line(proc: subprocess.CompletedProcess) -> str:
 
 
 @pytest.mark.parametrize("scenario", ["log", "emit", "calls", "stack", "fx", "strobe", "osc", "decode",
-                                      "desktop", "events", "preview", "preshow", "slowqlc"])
+                                      "desktop", "events", "preview", "preshow"])
 def test_loop_thread_never_wedges(scenario):
     proc = _run(scenario)
+    assert proc.returncode == 0, _result_line(proc)
+
+
+def test_slow_qlc_holds_nothing_else_up():
+    """A cue waiting on a slow QLC+ holds up neither MIDI, OSC nor other lists (#412)."""
+    proc = _run("slowqlc")
     assert proc.returncode == 0, _result_line(proc)
 
 
