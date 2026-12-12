@@ -192,7 +192,7 @@ The `scripts/debug/` directory has tools for workspace diagnostics:
 # From the repo root:
 ./lightsctl.sh deploy-workspace studio.qxw
 
-# Or set as default (copies to ~/.qlcplus/default.qxw):
+# The same, and check that QLC+ opens it at boot:
 ./lightsctl.sh set-default-workspace studio.qxw
 ```
 

@@ -20,6 +20,7 @@ stdin="$(cat)"
 case "$*" in
   *api/workspaces/import*) reply="$STUB_IMPORT" ;;
   *api/workspaces/*/load*) reply="$STUB_LOAD" ;;
+  *"systemctl cat"*) printf '%s\\n' "$STUB_UNIT"; exit 0 ;;
   *) exit 0 ;;
 esac
 printf '%s\\n%s' "${reply#*|}" "${reply%%|*}"
@@ -34,7 +35,11 @@ OK_IMPORT = '201|{"success": true, "name": "show", "missing_fixtures": []}'
 OK_LOAD = '200|{"success": true, "name": "show", "restarted": true}'
 
 
-def _deploy(tmp_path, import_reply=OK_IMPORT, load_reply=OK_LOAD, password="", extra_args=()):
+GOOD_UNIT = "ExecStart=/usr/bin/qlcplus --nogui --web --web-port 9999 --open /home/pi/.qlcplus/default.qxw"
+
+
+def _deploy(tmp_path, import_reply=OK_IMPORT, load_reply=OK_LOAD, password="", extra_args=(),
+            command="deploy-workspace", unit=GOOD_UNIT):
     stubs = tmp_path / "bin"
     stubs.mkdir()
     (stubs / "ssh").write_text(SSH_STUB)
@@ -46,11 +51,11 @@ def _deploy(tmp_path, import_reply=OK_IMPORT, load_reply=OK_LOAD, password="", e
     (work / "show.qxw").write_text("<Workspace/>")
     log = tmp_path / "remote.log"
     env = {"PATH": f"{stubs}:/usr/bin:/bin", "HOME": str(tmp_path), "STUB_LOG": str(log),
-           "STUB_IMPORT": import_reply, "STUB_LOAD": load_reply,
+           "STUB_IMPORT": import_reply, "STUB_LOAD": load_reply, "STUB_UNIT": unit,
            "PI_HOST": "pi.test", "PI_USER": "pi"}
     if password:
         env["LIGHTS_PASSWORD"] = password
-    result = subprocess.run([BASH, str(CTL), "deploy-workspace", str(work / "show.qxw"), *extra_args],
+    result = subprocess.run([BASH, str(CTL), command, str(work / "show.qxw"), *extra_args],
                             cwd=work, env=env, capture_output=True, text=True,
                             stdin=subprocess.DEVNULL, timeout=60)
     return result, (log.read_text() if log.exists() else "")
@@ -139,3 +144,37 @@ def test_scene_save_failure_prints_the_server_error_and_fails(tmp_path):
     result, _ = _save_scene(tmp_path, '400|{"success": false, "error": "scene XML has no channels"}')
     assert result.returncode != 0
     assert "scene XML has no channels" in result.stderr
+
+
+# ── set-default-workspace (#436): the same import and switch, plus a check ──
+
+def _no_unit_edits(remote):
+    assert "sed" not in remote and "python3 -" not in remote and "daemon-reload" not in remote
+    assert "systemctl restart" not in remote and "scp" not in remote.replace("scp ", "", 1)
+    assert ".qlcplus/default.qxw" not in remote.split("systemctl cat")[0]
+
+
+def test_set_default_imports_then_switches_and_only_reads_the_unit(tmp_path):
+    result, remote = _deploy(tmp_path, command="set-default-workspace")
+    assert result.returncode == 0, result.stderr
+    assert remote.index("api/workspaces/import") < remote.index("api/workspaces/show/load") < remote.index("systemctl cat")
+    _no_unit_edits(remote)
+    assert "is now the active workspace" in result.stdout
+    assert "QLC+ opens it at boot" in result.stdout
+
+
+def test_set_default_warns_when_the_unit_opens_something_else(tmp_path):
+    unit = "ExecStart=/usr/bin/qlcplus --nogui --web --web-port 9999 --open /home/pi/old.qxw"
+    result, remote = _deploy(tmp_path, command="set-default-workspace", unit=unit)
+    assert result.returncode == 0, result.stderr
+    assert "doesn't open ~/.qlcplus/default.qxw" in result.stderr and "fix_qlc_service.sh" in result.stderr
+    _no_unit_edits(remote)
+
+
+def test_set_default_stops_when_the_server_refuses(tmp_path):
+    msg = "Missing fixture definition: Acme Par."
+    result, remote = _deploy(tmp_path, command="set-default-workspace",
+                             load_reply=f'409|{{"success": false, "error": "{msg}"}}')
+    assert result.returncode != 0 and msg in result.stderr
+    assert "systemctl cat" not in remote
+    _no_unit_edits(remote)
