@@ -12925,7 +12925,22 @@
             // drifted far enough to start a drag. Otherwise the cue keeps a moved place that
             // isn't marked as a change (so leaving doesn't warn), and tl.dragging stays set,
             // which blocks undo and auto-follow.
+            // A drag moves the cues on every pointermove but redraws at most
+            // once per frame: a pen or a 120 Hz screen sends moves far faster
+            // than a full lane rebuild (and the ruler, marks and waveform) can keep up.
+            let dragFrame = 0, dragPaint = null;
+            const paintSoon = (fn) => {
+                dragPaint = fn;
+                if (dragFrame) return;
+                dragFrame = requestAnimationFrame(() => {
+                    dragFrame = 0;
+                    const f = dragPaint; dragPaint = null;
+                    if (tl && f) f();
+                });
+            };
+            const paintCancel = () => { if (dragFrame) cancelAnimationFrame(dragFrame); dragFrame = 0; dragPaint = null; };
             const abandonDrag = () => {
+                paintCancel();
                 if (drag && !drag.pending && tl) {
                     if (drag.origParams) { const c = tl.cues.find(x => x.key === drag.key); if (c) c.parameters = drag.origParams; }
                     for (const c of tl.cues) if (drag.orig && drag.orig.has(c.key)) c.at_ms = drag.orig.get(c.key);
@@ -13041,8 +13056,7 @@
                         if (!cue) return;
                         const fade = TimelineEdges.clampFade(tlSnap(drag.origFade + dx / tl.k), drag.lengthMs);
                         cue.parameters = { ...drag.origParams, fade_ms: fade };
-                        tlRender();
-                        showEdge(cue.at_ms + fade, `Fade ${tlFadeText(fade)}`);
+                        paintSoon(() => { tlRender(); showEdge(cue.at_ms + fade, `Fade ${tlFadeText(fade)}`); });
                         tlSetStatus(`Fade → ${tlFadeText(fade)}`);
                         return;
                     }
@@ -13051,10 +13065,9 @@
                     if (ms == null) ms = orig;   // boxed in by its neighbours
                     const cue = tl.cues.find(c => c.key === drag.key);
                     if (cue) cue.at_ms = ms;
-                    tlRender();
+                    paintSoon(() => { tlRender(); showEdge(ms, tlFormat(ms)); });
                     const delta = ms - orig;
                     const sign = delta >= 0 ? '+' : '−';
-                    showEdge(ms, tlFormat(ms));
                     tlSetStatus(`${drag.prevMs == null ? 'Start' : 'Boundary'} → ${tlFormat(ms)} (${sign}${tlFormat(Math.abs(delta))})`);
                     return;
                 }
@@ -13067,13 +13080,17 @@
                 let delta = tlSnap(anchorOrig + dx / tl.k) - anchorOrig;
                 delta = Math.max(delta, -minOrig);
                 for (const c of tl.cues) if (drag.orig.has(c.key)) c.at_ms = drag.orig.get(c.key) + delta;
-                tlRender();
-                const el = lane.querySelector(`[data-key="${drag.key}"]`);
-                if (el) el.classList.add('dragging');
+                const dragKey = drag.key;
+                paintSoon(() => {
+                    tlRender();
+                    const el = lane.querySelector(`[data-key="${dragKey}"]`);
+                    if (el) el.classList.add('dragging');
+                });
                 tlSetStatus(`${drag.orig.size > 1 ? drag.orig.size + ' cues' : 'Cue'} → ${tlFormat(anchorOrig + delta)} (${delta >= 0 ? '+' : '−'}${tlFormat(Math.abs(delta))})`);
             });
             const endDrag = (e) => {
                 if (longPress) { clearTimeout(longPress); longPress = null; }
+                paintCancel();       // the drop renders the final positions itself
                 if (!drag) return;
                 const d = drag; drag = null;
                 if (d.touchTap) { tlSelect(d.key, false); return; }
