@@ -1403,6 +1403,34 @@ def _must_defer_to_hub() -> bool:
     )
 
 
+def _off_hub(fn, *args):
+    """Run *fn* in eventlet's thread pool when called on the hub, and wait
+    for it there; on any other thread (or without eventlet) run it inline.
+    For slow, native-only work (file scans) that touches no green primitive."""
+    if _eventlet_active() and not _must_defer_to_hub():
+        import eventlet.tpool
+        return eventlet.tpool.execute(fn, *args)
+    return fn(*args)
+
+
+# The fixture library index (every .qxf QLC+ ships, ~2 s to scan on the Pi 3)
+# is built and reloaded in the thread pool, under a native lock (#438).
+fixture_definitions.use_threading(_native_threading_module())
+fixture_definitions.set_build_runner(_off_hub)
+
+
+def _warm_fixture_index() -> None:
+    """Build the fixture library index now, at startup, so the first cue or
+    colour change after a restart doesn't wait for the scan."""
+    t0 = time.monotonic()
+    try:
+        count = fixture_definitions.index_size()
+    except Exception as e:      # noqa: BLE001 - the first lookup builds it instead
+        print(f"⚠ Fixture library: couldn't index it at startup: {type(e).__name__}: {e}")
+        return
+    print(f"✓ Fixture library indexed: {count} definitions in {time.monotonic() - t0:.1f}s")
+
+
 def _call_on_hub(fn, *args, **kwargs) -> None:
     """Run fn now if this thread may, otherwise queue it for the hub drainer.
 
@@ -19202,6 +19230,10 @@ def init_runtime() -> None:
     if _runtime_initialized:
         return
     _runtime_initialized = True
+
+    # Index the fixture library in the background (the scan runs in the
+    # thread pool): lookups that come first wait for it there, off the hub.
+    threading.Thread(target=_warm_fixture_index, daemon=True, name="fixture-index").start()
 
     # Mark the workspace so the grand master dims every fixture evenly.
     _mark_even_master_at_startup()

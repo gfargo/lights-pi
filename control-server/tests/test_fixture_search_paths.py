@@ -120,3 +120,41 @@ def test_qlc_is_not_credited_with_the_extra_folders(definitions, tmp_path):
                  '<Manufacturer>Example</Manufacturer><Model>Lamp</Model><Mode>1 Channel</Mode>'
                  '<Name>One</Name></Fixture></Engine></Workspace>').encode()
     assert [m["model"] for m in definitions.missing_definitions(workspace)] == ["Lamp"]
+
+
+def test_builds_reloads_and_new_folders_go_through_the_runner(definitions, tmp_path):
+    """app.py runs every scan (and every wait for the lock one holds) in the
+    thread pool through the runner (#438)."""
+    ran = []
+
+    def runner(fn, *args):
+        ran.append(fn.__name__)
+        return fn(*args)
+
+    definitions.set_build_runner(runner)
+    write_fixture(definitions.SYSTEM_FIXTURE_DIR)
+    assert definitions.get_definition("Example", "Lamp") is not None
+    definitions.get_definition("Example", "Lamp")           # built: no runner call
+    definitions.reload_user_definitions()
+    assert definitions.reload_definitions() == 1
+    definitions.add_search_path(write_fixture(tmp_path / "extra", model="Bulb").parent)
+    assert definitions.index_size() == 2
+    assert ran == ["_build_index_now", "_reload_user_now", "_build_index_now",
+                   "_add_search_path_now", "_build_index_now"]
+
+
+def test_use_threading_swaps_the_cache_lock(definitions):
+    import threading
+
+    class Module:
+        made = []
+
+        @staticmethod
+        def Lock():
+            lock = threading.Lock()
+            Module.made.append(lock)
+            return lock
+
+    definitions.use_threading(Module)
+    assert definitions._cache_lock is Module.made[0]
+    assert definitions.index_size() == 0

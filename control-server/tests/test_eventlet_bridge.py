@@ -327,3 +327,38 @@ class TestCallOnHub:
         assert app._drain_hub_pending() == 2
         assert out == ["after"]
         assert "nope" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# _off_hub — slow native work (the fixture index scan, #438) off the hub
+# ---------------------------------------------------------------------------
+
+class TestOffHub:
+    def test_runs_inline_without_eventlet(self):
+        assert app._off_hub(threading.get_ident) == threading.get_ident()
+
+    def test_runs_in_the_thread_pool_on_the_hub(self, monkeypatch):
+        monkeypatch.setattr(app, "_eventlet_active", lambda: True)
+        monkeypatch.setattr(app, "_hub_thread_ident", threading.get_ident())
+        assert app._off_hub(threading.get_ident) != threading.get_ident()
+        assert app._off_hub(lambda a, b: a + b, 2, 3) == 5
+
+    def test_runs_inline_off_the_hub(self, monkeypatch):
+        monkeypatch.setattr(app, "_eventlet_active", lambda: True)
+        monkeypatch.setattr(app, "_hub_thread_ident", -1)        # this is not the hub
+        assert app._off_hub(threading.get_ident) == threading.get_ident()
+
+    def test_the_fixture_index_is_built_through_it(self):
+        assert app.fixture_definitions._build_runner is app._off_hub
+
+    def test_warm_up_reports_the_count(self, monkeypatch, capsys):
+        monkeypatch.setattr(app.fixture_definitions, "index_size", lambda: 42)
+        app._warm_fixture_index()
+        assert "42 definitions" in capsys.readouterr().out
+
+    def test_warm_up_failure_is_reported_not_raised(self, monkeypatch, capsys):
+        def boom():
+            raise OSError("no library")
+        monkeypatch.setattr(app.fixture_definitions, "index_size", boom)
+        app._warm_fixture_index()
+        assert "no library" in capsys.readouterr().out

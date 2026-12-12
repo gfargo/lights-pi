@@ -78,6 +78,13 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:$CONTROL_PORT -c gunicorn.conf.py app:app
   hand work to the hub with `_call_on_hub()`. For MIDI, fader messages are
   coalesced on the way: the hub applies the newest value per control, so a
   fader sweep costs one QLC+ write per hub pass rather than one per message.
+- The fixture library index (every `.qxf` QLC+ ships: 1,700 files, ~2 s on
+  the Pi 3) is built and reloaded in the thread pool, never on the hub
+  (#438). `fixture_definitions` runs its scans, and anything that waits for
+  the lock a scan holds, through `_off_hub()`, and takes a native lock from
+  `use_threading()`. `init_runtime()` starts the build in the background, so
+  the first cue after a restart finds it ready. The `fixtures` stress
+  scenario covers it.
 - Files read on every poll are parsed once per version of the file (its
   path, inode, modification time and size), since the one worker answers
   every Show mode, Console and Stage poll. `_workspace_root()` keeps the
