@@ -205,3 +205,117 @@ def test_restart_resets_the_desk_only_after_a_reload(ws, monkeypatch):
     monkeypatch.setattr(app_module, "HOST", Host({"success": True}))
     app_module._restart_qlc()
     assert calls == ["reset"]
+
+
+# ── review follow-ups ──
+
+def test_startup_leaves_a_workspace_with_missing_fixtures_alone(ws, tmp_path, monkeypatch):
+    app_module, path = ws
+    monkeypatch.setattr(app_module, "_workspace_missing_fixtures",
+                        lambda data, *a: [{"manufacturer": "Acme", "model": "Beam 1"}] if b"Beam" in data else [])
+    beam = BARE.replace(b"<Engine>", b"<Engine><Fixture><Model>Beam 1</Model></Fixture>")
+    (tmp_path / "gig.qxw").write_bytes(beam)
+    assert app_module._add_missing_workspace_doctypes() == ["default.qxw"]
+    assert (tmp_path / "gig.qxw").read_bytes() == beam      # stock QLC+ would stop at a dialog
+
+
+def test_fixing_the_live_workspace_asks_for_a_qlc_restart(ws, monkeypatch):
+    app_module, path = ws
+    updates = []
+
+    class Host:
+        opens_preview_copy = False
+
+        def can(self, what):
+            return what == "qlc_restart"
+
+    monkeypatch.setattr(app_module, "HOST", Host())
+    monkeypatch.setattr(app_module, "MOCK_DMX", False)
+    monkeypatch.setattr(app_module, "_qlc_service_started_at", lambda: "stamp-1")
+    monkeypatch.setattr(app_module, "_gm_file_update", lambda **k: updates.append(k))
+    app_module._add_missing_workspace_doctypes()
+    assert updates == [{"even_pending_qlc_start": "stamp-1"}]
+    updates.clear()
+    app_module._add_missing_workspace_doctypes()    # nothing left to fix
+    assert updates == []
+
+
+def test_preview_resets_the_universes_of_the_copy_it_loaded(ws, monkeypatch):
+    app_module, path = ws
+    import output_patch
+
+    class Host:
+        opens_preview_copy = True
+
+    monkeypatch.setattr(app_module, "HOST", Host())
+    expected = sorted({int(u["universe"]) + 1 for u in output_patch.read_universes(output_patch.preview_copy(BARE))})
+    assert expected and app_module._simple_desk_universes() == expected
+
+
+def test_a_failed_reset_doesnt_stop_the_others_and_output_is_resent(ws, monkeypatch):
+    app_module, path = ws
+    sent, resends = [], []
+    path.write_bytes(wf.with_doctype(
+        f'<Workspace xmlns="{NS}"><Engine><InputOutputMap><Universe ID="0"/><Universe ID="1"/>'
+        f'</InputOutputMap></Engine></Workspace>'.encode()))
+
+    async def reply(command, marker, timeout=2.0):
+        sent.append(command)
+        if command.endswith("|1"):
+            raise TimeoutError
+        return "QLC+API|getChannelsValues|1|0"
+
+    def run(coro, timeout=10):
+        import asyncio
+        return asyncio.run(coro)
+
+    monkeypatch.setattr(app_module, "MOCK_DMX", False)
+    monkeypatch.setattr(app_module, "_qlc_request_reply", reply)
+    monkeypatch.setattr(app_module, "_qlc_run", run)
+    monkeypatch.setattr(app_module, "_request_output_resend", lambda: resends.append(1))
+    app_module._reset_simple_desk_after_load()
+    assert sent == ["QLC+API|sdResetUniverse|1", "QLC+API|sdResetUniverse|2"]
+    assert resends == [1]
+
+
+def test_restart_holds_the_last_look_saver_off(ws, monkeypatch):
+    app_module, path = ws
+    seen = []
+    monkeypatch.setattr(app_module, "_reset_simple_desk_after_load",
+                        lambda: seen.append(app_module._qlc_restarts_running))
+    monkeypatch.setattr(app_module, "_ensure_even_master", lambda: 0)
+    monkeypatch.setattr(app_module, "_gm_file_update", lambda **k: None)
+    monkeypatch.setattr(app_module, "_preview_unpatch", None)
+
+    class Host:
+        def can(self, what):
+            return True
+
+        def restart_qlc(self):
+            return {"success": True, "reloaded": True}
+
+    monkeypatch.setattr(app_module, "HOST", Host())
+    app_module._restart_qlc()
+    assert seen == [1] and app_module._qlc_restarts_running == 0
+
+
+@pytest.mark.parametrize("script", ["workspace_inject", "fixture_groups_sync"])
+def test_the_cli_workspace_writers_keep_the_doctype(script, tmp_path):
+    import importlib.util
+    import json
+    from pathlib import Path
+    lib = Path(__file__).resolve().parents[2] / "scripts" / "lib"
+    spec = importlib.util.spec_from_file_location(script, lib / f"{script}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    src, out = tmp_path / "in.qxw", tmp_path / "out.qxw"
+    src.write_bytes(wf.with_doctype(BARE))
+    if script == "workspace_inject":
+        assert mod.inject_scene(str(src), '<Function Type="Scene" Name="New"/>', str(out), 9)
+    else:
+        groups = tmp_path / "groups.json"
+        groups.write_text(json.dumps({"groups": {"all": {"name": "All", "fixtures": [0]}}}))
+        assert mod.export_to_workspace(str(groups), str(src), str(out)) == 1
+    data = out.read_bytes()
+    assert wf.has_doctype(data) and b"ns0:" not in data
+    ET.fromstring(data)

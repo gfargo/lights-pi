@@ -2446,11 +2446,23 @@ def _qlc_service_status() -> tuple:
     return status
 
 
+_qlc_restarts_running = 0     # _last_look_saver_loop waits for these to finish
+
+
 def _restart_qlc(recover: bool = False, fresh: bool = False) -> dict:
     """Restart QLC+, on a host that can. *recover*: it stopped answering.
     *fresh*: a new process, for what QLC+ only reads at start."""
     if not HOST.can("qlc_restart"):
         return {"success": False, "error": "not local — restart manually"}
+    global _qlc_restarts_running
+    _qlc_restarts_running += 1
+    try:
+        return _restart_qlc_now(recover, fresh)
+    finally:
+        _qlc_restarts_running -= 1
+
+
+def _restart_qlc_now(recover: bool, fresh: bool) -> dict:
     global _qlc_service_status_cache
     _qlc_service_status_cache = None
     _qlc_started_chases.clear()     # a restarted QLC+ runs nothing until told to
@@ -2482,13 +2494,17 @@ def _restart_qlc(recover: bool = False, fresh: bool = False) -> dict:
 def _simple_desk_universes() -> list:
     """QLC+ universe numbers (1-based) the loaded workspace has: the ones
     in its InputOutputMap, which the load rebuilt. Never more: QLC+ 4.14.4
-    stops answering (web server and output) on an sdResetUniverse for a
-    universe it doesn't have."""
+    answers each reset with that universe's channel values, and for a
+    universe it doesn't have, SimpleDesk::getAbsoluteChannelValue returns
+    without releasing the universes lock, so the output and the web server
+    stop for good (seen in a real QLC+)."""
     try:
-        saved = output_patch.read_universes(WORKSPACE_PATH.read_bytes())
+        data = WORKSPACE_PATH.read_bytes()
     except OSError:
-        saved = []
-    return sorted({int(u["universe"]) + 1 for u in saved})
+        return []
+    if HOST.opens_preview_copy:
+        data = output_patch.preview_copy(data)     # what the host loaded (desktop_host._load_project)
+    return sorted({int(u["universe"]) + 1 for u in output_patch.read_universes(data)})
 
 
 def _reset_simple_desk_after_load() -> None:
@@ -2500,14 +2516,23 @@ def _reset_simple_desk_after_load() -> None:
     getChannelsValues message, so each goes out as a request for it. With
     no universes in the file nothing is reset (see _simple_desk_universes)."""
     async def reset_all():
+        failed = []
         for n in _simple_desk_universes():
-            await _qlc_request_reply(f"QLC+API|sdResetUniverse|{n}", "getChannelsValues", timeout=2.0)
+            try:
+                await _qlc_request_reply(f"QLC+API|sdResetUniverse|{n}", "getChannelsValues", timeout=2.0)
+            except Exception as e:      # noqa: BLE001 - reset the others anyway
+                failed.append(f"{n} ({type(e).__name__})")
+        return failed
     if MOCK_DMX:
         return
     try:
-        _qlc_run(reset_all(), timeout=12)
+        failed = _qlc_run(reset_all(), timeout=30)
+        if failed:
+            print(f"simple desk reset after a workspace load: universe(s) {', '.join(failed)} failed")
     except Exception as e:
         print(f"simple desk reset after a workspace load failed: {type(e).__name__}: {e}")
+    # A look written between the load and the resets was wiped by them.
+    _request_output_resend()
 
 
 def _restore_grand_master(level: int) -> None:
@@ -3059,6 +3084,11 @@ def _last_look_saver_loop():
     while True:
         time.sleep(LAST_LOOK_SAVE_INTERVAL_S)
         try:
+            if _qlc_restarts_running:
+                # Mid-restart: after a reload the simple desk resets would
+                # wipe a look restored now, and the new stamp would already
+                # be taken. Look again next time.
+                continue
             stamp = _qlc_service_started_at()
             if stamp and qlc_started_at and stamp != qlc_started_at:
                 print("last-look saver: qlcplus-web restart detected — checking for blackout")
@@ -8749,6 +8779,16 @@ def _add_missing_workspace_doctypes() -> list:
             if data == raw:
                 continue
             try:
+                missing = _workspace_missing_fixtures(raw)
+            except Exception:       # noqa: BLE001 - can't tell: leave the file as it is
+                missing = [{}]
+            if missing:
+                # QLC+ couldn't load it anyway: stock QLC+ stops at a dialog
+                # and never opens its web port (#352). Leave it as it was.
+                names = ", ".join(f"{m.get('manufacturer', '?')} {m.get('model', '?')}" for m in missing)
+                print(f"workspace DOCTYPE: left {path.name} as it is; fixture definitions missing: {names}")
+                continue
+            try:
                 atomic_file.write_bytes(path, data)
             except OSError as e:
                 print(f"workspace DOCTYPE: couldn't fix {path.name}: {e}")
@@ -8756,6 +8796,12 @@ def _add_missing_workspace_doctypes() -> list:
             fixed.append(path.name)
     if fixed:
         print(f"workspace DOCTYPE: added to {', '.join(fixed)}; QLC+ loads them from its next start")
+    if WORKSPACE_PATH.name in fixed and HOST.can("qlc_restart") and not MOCK_DMX:
+        # The running QLC+ has none of the workspace yet: the grand master
+        # card asks for the restart that loads it, like a new even-master mark.
+        stamp = _qlc_service_started_at()
+        if stamp:
+            _gm_file_update(even_pending_qlc_start=stamp)
     return fixed
 
 
@@ -19282,11 +19328,12 @@ def init_runtime() -> None:
         return
     _runtime_initialized = True
 
-    # Mark the workspace so the grand master dims every fixture evenly.
+    # Workspace files that lost their DOCTYPE, before a desktop host starts QLC+.
     try:
-        _add_missing_workspace_doctypes()      # before a desktop host starts QLC+
+        _add_missing_workspace_doctypes()
     except Exception as e:      # noqa: BLE001 - never stop startup for it
         print(f"workspace DOCTYPE check skipped: {type(e).__name__}: {e}")
+    # Mark the workspace so the grand master dims every fixture evenly.
     _mark_even_master_at_startup()
 
     # Ready the pages now rather than on the first visitor's request.

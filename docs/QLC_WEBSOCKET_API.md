@@ -266,6 +266,13 @@ control server sends the resets itself after each load it makes (the desktop
 host's `restart_qlc()`). Each reset is answered with a
 `QLC+API|getChannelsValues|...` message.
 
+Never ask for a universe QLC+ doesn't have, with `sdResetUniverse` or
+`getChannelsValues`. In 4.14.4, `SimpleDesk::getAbsoluteChannelValue`
+returns early for one without releasing the universes lock, which stops the
+output and the web server until QLC+ is restarted. A load replaces the
+universes with the ones in the file's `InputOutputMap`, so the studio
+workspace has only universe 1.
+
 ### Virtual Console shows all zeros despite active scene
 
 The scene was injected into the workspace XML but not activated. After inject +
