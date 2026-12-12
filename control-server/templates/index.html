@@ -568,10 +568,14 @@
         .sw-group { padding: 0.5rem 0.75rem 0.2rem; font-size: var(--fs-meta); color: var(--paper-50); }
         .form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.75rem; }
         input[type="checkbox"] { accent-color: var(--amber-tungsten); width: 18px; height: 18px; }
-        /* Badges give up space before the brand name does. */
-        .ext-badges { display: flex; align-items: center; gap: 0.75rem; flex: 0 100 auto; min-width: 0; overflow: hidden;
+        /* Header badges (an extension's link or status) keep their full width:
+           a badge cut to "Bu…" can't be read or tapped with confidence. The
+           install name and the health pill truncate instead. A long badge is
+           still capped, and on phones capped harder. */
+        .ext-badges { display: flex; align-items: center; gap: 0.75rem; flex: none;
             white-space: nowrap; font-size: var(--fs-meta); color: var(--paper-60); }
-        .ext-badge { max-width: 16rem; overflow: hidden; text-overflow: ellipsis; }
+        .ext-badge { flex: none; max-width: 16rem; overflow: hidden; text-overflow: ellipsis; }
+        .ext-badge a { display: inline-flex; align-items: center; min-height: var(--hit); }
         .ext-settings { padding: 0.6rem 0; border-top: 1px solid var(--rule); }
         .tool-header + .ext-settings { border-top: 0; }
         .ext-settings > .field-label { margin-top: 0; }
@@ -1719,6 +1723,7 @@
             h1 { font-size: 1.0625rem; }
             .health-widget { position: static; margin-left: auto; }
             .ext-badges { margin-left: auto; }
+            .ext-badge { max-width: 7rem; }
             .ext-badges + .health-widget { margin-left: 0; }
             .health-summary { border: none; background: transparent; padding: 0; width: var(--hit); justify-content: center; }
             .health-summary:hover { background: transparent; }
