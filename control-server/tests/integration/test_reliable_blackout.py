@@ -240,6 +240,14 @@ def test_midi_chase_toggle_uses_the_chase_helpers(rig):
     assert ("chase_stopped", {"chase_id": fid, "chase_name": "Tapped"}) in rig.events
 
 
+def test_a_full_blackout_says_it_stopped_a_tap_chase(rig):
+    fid = _chase(rig, "Tapped", tempo_source="tap")
+    _ok(rig.client.post(f"/api/chases/{fid}/start"))
+    _ok(rig.client.post("/api/blackout", json={}))
+    assert rig.app._tap_runners == {}
+    assert rig.events.count(("chase_stopped", {"chase_id": fid, "chase_name": "Tapped"})) == 1
+
+
 # ── Deleting a running chase stops it first ──
 
 def test_deleting_a_running_qlc_chase_stops_it(rig):
