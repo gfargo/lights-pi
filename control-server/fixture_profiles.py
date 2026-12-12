@@ -94,6 +94,69 @@ def remove(path: Path) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Previous versions (<name>.qxf.bak)
+# ---------------------------------------------------------------------------
+
+BACKUP_SUFFIX = ".bak"
+
+
+def backups(base: Path) -> dict:
+    """{id: path} for every <name>.qxf.bak under the user fixtures folder,
+    keyed by the id of the profile it was (which may no longer exist). As
+    with files(), the id is the only way a request can name one."""
+    if not base.is_dir():
+        return {}
+    found = {}
+    for path in sorted(base.rglob(f"*.qxf{BACKUP_SUFFIX}")):
+        if path.is_file():
+            found[path.relative_to(base).as_posix()[:-len(BACKUP_SUFFIX)]] = path
+    return found
+
+
+def deleted_listing(base: Path) -> list:
+    """Deleted profiles that can be restored: a .bak with no profile beside it."""
+    current = files(base)
+    deleted = []
+    for profile_id, path in backups(base).items():
+        if profile_id in current:
+            continue
+        entry = {"id": profile_id}
+        try:
+            entry.update(summary(read(path)))
+        except (qxf.ProfileError, OSError) as e:
+            entry["error"] = str(e)
+        deleted.append(entry)
+    deleted.sort(key=lambda p: _key(p.get("manufacturer") or p["id"], p.get("model") or ""))
+    return deleted
+
+
+def restore(base: Path, profile_id: str) -> bool:
+    """Swap a profile's .bak in for it. The file it replaces becomes the new
+    .bak, so a restore can itself be undone; a deleted profile simply comes
+    back. Returns whether a .bak is left. Raises KeyError for an id with no
+    backup, OSError when the files can't be moved."""
+    backup = backups(base)[profile_id]
+    path = backup.with_name(backup.name[:-len(BACKUP_SUFFIX)])
+    if not path.exists():
+        os.replace(backup, path)
+        return False
+    swap = path.with_name(f"{path.name}.restoring")
+    os.replace(backup, swap)
+    try:
+        os.replace(path, backup)
+    except OSError:
+        os.replace(swap, backup)
+        raise
+    try:
+        os.replace(swap, path)
+    except OSError:
+        os.replace(backup, path)
+        os.replace(swap, backup)
+        raise
+    return True
+
+
+# ---------------------------------------------------------------------------
 # The patch
 # ---------------------------------------------------------------------------
 

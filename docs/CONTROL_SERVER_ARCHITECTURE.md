@@ -407,6 +407,9 @@ Settings → **Fixture profiles** edits the `.qxf` files in the user folder.
   silently drop (overlapping ranges, unknown groups, missing mode channels).
 - `fixture_profiles.py` holds the file rules. A replaced or deleted file is
   kept as `<name>.qxf.bak`; a request can only name a file that is listed.
+  Restoring swaps the `.bak` back in and keeps the file it replaces as the
+  new `.bak`, so a restore can be undone; a deleted profile is listed as
+  deleted until it is restored.
 - `static/js/fixture_model.js` keeps modes, heads and aliases in step as
   channels are renamed, removed and reordered.
 
@@ -542,6 +545,7 @@ Extension routes under `/api/ext/` read their own bodies.
 | GET | `/api/fixture_profiles/library?q=` | Search the definitions QLC+ ships |
 | POST | `/api/fixture_profiles/duplicate` | Copy a definition into your folder, optionally renamed |
 | POST | `/api/fixture_profiles/import` | Add an uploaded `.qxf` (`?replace=1` to overwrite) |
+| POST | `/api/fixture_profiles/restore` | Swap a profile's previous version (`.qxf.bak`) back in, deleted ones too: `{"id"}`. The file it replaces becomes the `.bak` |
 | POST | `/api/fixture_profiles/apply` | Restart QLC+ so it reads the definitions |
 | POST, DELETE | `/api/fixture_test` | Drive one channel `{"fixture_id", "channel", "value"}`; release it |
 | POST | `/api/channel` | Set a single fixture channel value (`channel` is 0-based; past the fixture's last channel answers 400) |

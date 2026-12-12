@@ -6639,12 +6639,17 @@ def list_fixture_profiles():
     """The user's own fixture definitions, and the options a profile can use."""
     base = fixture_definitions.USER_FIXTURE_DIR
     profiles, unreadable = fixture_profiles.listing(base)
+    previous = fixture_profiles.backups(base)
     fixtures = get_workspace_fixtures()
     for entry in profiles:
         entry["patched"] = [f["name"] for f in fixture_profiles.patched(
             fixtures, entry["manufacturer"], entry["model"])]
+        entry["restorable"] = entry["id"] in previous
+    for entry in unreadable:
+        entry["restorable"] = entry["id"] in previous
     return jsonify({
-        "profiles": profiles, "unreadable": unreadable, "folder": str(base),
+        "profiles": profiles, "unreadable": unreadable, "deleted": fixture_profiles.deleted_listing(base),
+        "folder": str(base),
         "options": {"types": qxf.TYPES, "groups": qxf.GROUPS, "colours": qxf.COLOURS,
                     "channel_presets": qxf.CHANNEL_PRESETS, "capability_presets": qxf.CAPABILITY_PRESETS,
                     "connectors": qxf.CONNECTORS},
@@ -6736,6 +6741,32 @@ def import_fixture_profile():
         existing = fixture_profiles.find(
             fixture_definitions.USER_FIXTURE_DIR, profile["manufacturer"], profile["model"])
     return _profile_store(profile, existing)
+
+
+@app.route("/api/fixture_profiles/restore", methods=["POST"])
+def restore_fixture_profile():
+    """Swap a profile's previous version (<name>.qxf.bak) back in: {"id"}.
+    Works for a deleted profile too. The file it replaces is kept as the
+    .bak, so restoring again undoes it."""
+    profile_id = (request.get_json(silent=True) or {}).get("id")
+    base = fixture_definitions.USER_FIXTURE_DIR
+    with _fixture_profile_lock:
+        backup = fixture_profiles.backups(base).get(profile_id) if isinstance(profile_id, str) else None
+        if backup is None:
+            return _profile_error("There's no previous version of that profile", 404)
+        try:
+            profile = qxf.normalize(fixture_profiles.read(backup))
+        except (qxf.ProfileError, OSError) as e:
+            return _profile_error(f"The previous version can't be read: {e}", 422)
+        if fixture_profiles.find(base, profile["manufacturer"], profile["model"], exclude=profile_id):
+            return _profile_error(
+                f"You already have another profile for {profile['manufacturer']} {profile['model']}", 409)
+        try:
+            kept = fixture_profiles.restore(base, profile_id)
+        except OSError as e:
+            return _profile_error(f"Couldn't restore the profile: {e.strerror or e}", 500)
+    _fixture_definitions_changed()
+    return jsonify({**_profile_detail(profile_id, profile), "backup": kept})
 
 
 @app.route("/api/fixture_profiles/files/<path:profile_id>", methods=["DELETE"])

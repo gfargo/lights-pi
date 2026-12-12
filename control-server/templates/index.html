@@ -2598,6 +2598,7 @@
         .qxf-list .qxf-what { flex: 1; min-width: 0; }
         .qxf-list .qxf-sub { display: block; color: var(--paper-60); font-size: var(--fs-small); overflow-wrap: anywhere; }
         .qxf-folder { overflow-wrap: anywhere; }
+        .qxf-list .qxf-gone { color: var(--paper-60); }
         /* Under the confirm and name dialogs, which open from inside it. */
         .modal.qxf-modal { z-index: 190; }
         .qxf-modal .modal-panel { max-width: 860px; height: 90vh; max-height: 90vh; }
@@ -17645,12 +17646,44 @@
                         <span class="qxf-what">${qxfEsc(p.manufacturer)} ${qxfEsc(p.model)}
                             <span class="qxf-sub">${qxfEsc(p.type)} · ${p.modes.map(m => `${qxfEsc(m.name)} (${m.channels} ch)`).join(', ')}${p.patched.length ? ` · patched: ${p.patched.map(qxfEsc).join(', ')}` : ''}</span>
                         </span>
+                        ${qxfRestoreButton(p, 'Restore previous', 'btn-ghost')}
                         <button class="btn-secondary btn-tiny" data-id="${qxfEsc(p.id)}" onclick="qxfEdit(this.dataset.id)">Edit</button>
                     </li>`).join('') + data.unreadable.map(p => `
-                    <li><span class="qxf-what">${qxfEsc(p.id)}<span class="qxf-sub">${qxfEsc(p.error)}</span></span></li>`).join('')
+                    <li><span class="qxf-what">${qxfEsc(p.id)}<span class="qxf-sub">${qxfEsc(p.error)}</span></span>
+                        ${qxfRestoreButton(p, 'Restore previous', 'btn-ghost')}</li>`).join('') + (data.deleted || []).map(p => `
+                    <li class="qxf-gone">
+                        <span class="qxf-what">${p.manufacturer ? `${qxfEsc(p.manufacturer)} ${qxfEsc(p.model)}` : qxfEsc(p.id)}
+                            <span class="qxf-sub">Deleted, can be restored${p.error ? ` · ${qxfEsc(p.error)}` : ` · ${qxfEsc(p.type)} · ${p.modes.map(m => `${qxfEsc(m.name)} (${m.channels} ch)`).join(', ')}`}</span>
+                        </span>
+                        ${p.error ? '' : qxfRestoreButton({ ...p, restorable: true }, 'Restore', 'btn-secondary', true)}
+                    </li>`).join('')
                     || '<li><span class="qxf-what qxf-sub">No profiles of your own yet.</span></li>';
             } catch (e) {
                 list.innerHTML = `<li><span class="qxf-what qxf-sub">Couldn't load profiles: ${qxfEsc(e.message)}</span></li>`;
+            }
+        }
+
+        const qxfRestoreButton = (p, label, style, deleted = false) => p.restorable
+            ? `<button class="${style} btn-tiny" data-id="${qxfEsc(p.id)}" onclick="qxfRestore(this.dataset.id, ${deleted})" title="Swap in the copy kept as ${qxfEsc(p.id)}.bak">${label}</button>`
+            : '';
+
+        async function qxfRestore(id, deleted) {
+            const yes = await askConfirm({
+                title: deleted ? 'Restore this profile?' : 'Restore the previous version?', ok: 'Restore',
+                html: deleted
+                    ? `<p>${qxfEsc(id)} comes back from its .bak file.</p>`
+                    : `<p>The previous version of ${qxfEsc(id)} replaces the one you have now. The one you have now is kept as the .bak, so restoring again swaps them back.</p>`,
+            });
+            if (!yes) return;
+            const { ok, data, error } = await qxfRequest('/api/fixture_profiles/restore', { method: 'POST', json: { id } });
+            if (!ok) { toast(`Restore failed: ${error}`, 'err'); return; }
+            loadFixtureProfiles();
+            const name = `${data.profile.manufacturer} ${data.profile.model}`;
+            if (data.patched.length) {
+                toast(`Restored ${name}`);
+                qxfApply(data.patched);
+            } else {
+                toast(`Restored ${name}. QLC+ reads definitions only when it starts; restart it to use this one.`, 'ok', { ms: 8000 });
             }
         }
 

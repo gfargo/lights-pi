@@ -117,7 +117,8 @@ See [docs/AUDIO_CUE_SUGGESTIONS.md](docs/AUDIO_CUE_SUGGESTIONS.md) and
 - **Fixture profiles.** Write a `.qxf` definition for a light QLC+ doesn't
   know, or fix one it gets wrong, trying each channel on the fixture as you
   go. Starts from scratch, a library copy or an imported file such as the
-  Open Fixture Library's QLC+ export.
+  Open Fixture Library's QLC+ export. A saved-over or deleted profile can be
+  restored.
 - **Grand master.** One fader dims the whole rig, through the dimmer where a
   fixture has one and through its colour where it doesn't.
 - **Scenes and palettes.** Crossfade scenes over their own fade time, save the
