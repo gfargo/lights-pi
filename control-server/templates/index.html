@@ -9497,9 +9497,15 @@
                 const rank = stk.cues.map((c, j) => j)
                     .sort((a, b) => (parseFloat(stk.cues[a].number) - parseFloat(stk.cues[b].number)) || (a - b))
                     .indexOf(at);
+                const before = stk.cues;
                 if (!(await stkSave())) return;
                 if (!stk || stk.id !== stackId) return;
-                target = id ? stk.cues.find(c => c.id === id) : stk.cues[rank];
+                // The server's copy comes back in number order, so a new cue
+                // (no id yet) is found by its rank. A save answered "changed
+                // since" keeps the rows as they were: the rank means nothing
+                // there, and the cue itself is still the one to look at.
+                if (id) target = stk.cues.find(c => c.id === id);
+                else if (stk.cues !== before) target = stk.cues[rank];
             }
             if (!target || !target.id) {
                 const status = document.getElementById('stkStatus');
