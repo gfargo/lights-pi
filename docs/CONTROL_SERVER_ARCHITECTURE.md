@@ -407,6 +407,14 @@ Settings → **Fixture profiles** edits the `.qxf` files in the user folder.
   silently drop (overlapping ranges, unknown groups, missing mode channels).
 - `fixture_profiles.py` holds the file rules. A replaced or deleted file is
   kept as `<name>.qxf.bak`; a request can only name a file that is listed.
+  Restoring swaps the `.bak` back in and keeps the file it replaces as the
+  new `.bak`, so a restore can be undone; a deleted profile is listed as
+  deleted until it is restored.
+- `ofl.py` searches the [Open Fixture Library](https://open-fixture-library.org/)
+  (`POST /api/v1/get-search-results`) and fetches a fixture's QLC+ export
+  (`/<manufacturer>/<fixture>.qlcplus_4.12.2`). The server goes out to the
+  internet only when the user searches or imports, with short timeouts and a
+  generic User-Agent; an import then takes the same path as an uploaded file.
 - `static/js/fixture_model.js` keeps modes, heads and aliases in step as
   channels are renamed, removed and reordered.
 
@@ -542,6 +550,9 @@ Extension routes under `/api/ext/` read their own bodies.
 | GET | `/api/fixture_profiles/library?q=` | Search the definitions QLC+ ships |
 | POST | `/api/fixture_profiles/duplicate` | Copy a definition into your folder, optionally renamed |
 | POST | `/api/fixture_profiles/import` | Add an uploaded `.qxf` (`?replace=1` to overwrite) |
+| POST | `/api/fixture_profiles/restore` | Swap a profile's previous version (`.qxf.bak`) back in, deleted ones too: `{"id"}`. The file it replaces becomes the `.bak` |
+| GET | `/api/fixture_profiles/ofl?q=` | Search the Open Fixture Library (goes out to the internet; 502/504 when it can't) |
+| POST | `/api/fixture_profiles/ofl/import` | Download a fixture's QLC+ export from the Open Fixture Library and add it like an upload: `{"key": "chauvet-dj/slimpar-pro-w", "replace"?: true}` |
 | POST | `/api/fixture_profiles/apply` | Restart QLC+ so it reads the definitions |
 | POST, DELETE | `/api/fixture_test` | Drive one channel `{"fixture_id", "channel", "value"}`; release it |
 | POST | `/api/channel` | Set a single fixture channel value (`channel` is 0-based; past the fixture's last channel answers 400) |

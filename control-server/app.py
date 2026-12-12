@@ -86,6 +86,7 @@ import look_copy
 import look_tweak
 import mcp_tools
 import midi_engine
+import ofl
 import output_patch
 import palettes
 import pi_model
@@ -6639,12 +6640,17 @@ def list_fixture_profiles():
     """The user's own fixture definitions, and the options a profile can use."""
     base = fixture_definitions.USER_FIXTURE_DIR
     profiles, unreadable = fixture_profiles.listing(base)
+    previous = fixture_profiles.backups(base)
     fixtures = get_workspace_fixtures()
     for entry in profiles:
         entry["patched"] = [f["name"] for f in fixture_profiles.patched(
             fixtures, entry["manufacturer"], entry["model"])]
+        entry["restorable"] = entry["id"] in previous
+    for entry in unreadable:
+        entry["restorable"] = entry["id"] in previous
     return jsonify({
-        "profiles": profiles, "unreadable": unreadable, "folder": str(base),
+        "profiles": profiles, "unreadable": unreadable, "deleted": fixture_profiles.deleted_listing(base),
+        "folder": str(base),
         "options": {"types": qxf.TYPES, "groups": qxf.GROUPS, "colours": qxf.COLOURS,
                     "channel_presets": qxf.CHANNEL_PRESETS, "capability_presets": qxf.CAPABILITY_PRESETS,
                     "connectors": qxf.CONNECTORS},
@@ -6727,15 +6733,93 @@ def import_fixture_profile():
     upload = request.files.get("file")
     if upload is None:
         return _profile_error("Choose a .qxf file")
+    return _profile_import(upload.read(), bool(request.args.get("replace")))
+
+
+def _profile_import(data: bytes, replace: bool):
+    """Add a .qxf file's profile; *replace* overwrites your profile of that
+    manufacturer and model. Returns the route's response."""
     try:
-        profile = qxf.normalize(qxf.parse(upload.read()))
+        profile = qxf.normalize(qxf.parse(data))
     except qxf.ProfileError as e:
         return _profile_error(f"That isn't a fixture definition: {e}")
     existing = None
-    if request.args.get("replace"):
+    if replace:
         existing = fixture_profiles.find(
             fixture_definitions.USER_FIXTURE_DIR, profile["manufacturer"], profile["model"])
     return _profile_store(profile, existing)
+
+
+@app.route("/api/fixture_profiles/ofl", methods=["GET"])
+def search_open_fixture_library():
+    """Search the Open Fixture Library: ?q=slimpar pro. The one place, with
+    its import, where this server goes out to the internet for fixtures, so
+    the UI calls it only when the user asks."""
+    try:
+        fixtures = ofl.search(request.args.get("q") or "")
+    except ofl.OflError as e:
+        return _profile_error(str(e), e.status)
+    return jsonify({"success": True, "fixtures": fixtures})
+
+
+@app.route("/api/fixture_profiles/ofl/import", methods=["POST"])
+def import_open_fixture_library():
+    """Download a fixture's QLC+ export from the Open Fixture Library and add
+    it as an uploaded .qxf would be: {"key": "chauvet-dj/slimpar-pro-w",
+    "replace"?: true}."""
+    body = request.get_json(silent=True) or {}
+    try:
+        data = ofl.download(body.get("key"))
+    except ofl.OflError as e:
+        return _profile_error(str(e), e.status)
+    return _profile_import(data, body.get("replace") is True)
+
+
+@app.route("/api/fixture_profiles/restore", methods=["POST"])
+def restore_fixture_profile():
+    """Swap a profile's previous version (<name>.qxf.bak) back in: {"id"}.
+    Works for a deleted profile too. The file it replaces is kept as the
+    .bak, so restoring again undoes it."""
+    profile_id = (request.get_json(silent=True) or {}).get("id")
+    base = fixture_definitions.USER_FIXTURE_DIR
+    with _fixture_profile_lock:
+        backup = fixture_profiles.backups(base).get(profile_id) if isinstance(profile_id, str) else None
+        if backup is None:
+            return _profile_error("There's no previous version of that profile", 404)
+        try:
+            profile = qxf.normalize(fixture_profiles.read(backup))
+        except (qxf.ProfileError, OSError) as e:
+            return _profile_error(f"The previous version can't be read: {e}", 422)
+        if fixture_profiles.find(base, profile["manufacturer"], profile["model"], exclude=profile_id):
+            return _profile_error(
+                f"You already have another profile for {profile['manufacturer']} {profile['model']}", 409)
+        # As delete does: the version in use may be the only definition
+        # patched fixtures have, and the previous one may be for another
+        # fixture (renamed since), so QLC+ would be left without one.
+        current_path = fixture_profiles.files(base).get(profile_id)
+        force = (request.get_json(silent=True) or {}).get("force") is True
+        if current_path is not None and not force:
+            try:
+                current = fixture_profiles.read(current_path)
+            except (qxf.ProfileError, OSError):
+                current = None
+            if (current is not None
+                    and fixture_profiles._key(current["manufacturer"], current["model"])
+                    != fixture_profiles._key(profile["manufacturer"], profile["model"])):
+                names = _profile_patched(current)
+                if names and fixture_definitions.library_definition(
+                        current["manufacturer"], current["model"]) is None:
+                    return _profile_error(
+                        f"The previous version is for {profile['manufacturer']} {profile['model']}, "
+                        f"and patched fixtures use this one: " + ", ".join(names), 409, patched=names)
+        try:
+            kept = fixture_profiles.restore(base, profile_id)
+        except FileExistsError as e:
+            return _profile_error(str(e), 409)
+        except OSError as e:
+            return _profile_error(f"Couldn't restore the profile: {e.strerror or e}", 500)
+    _fixture_definitions_changed()
+    return jsonify({**_profile_detail(profile_id, profile), "backup": kept})
 
 
 @app.route("/api/fixture_profiles/files/<path:profile_id>", methods=["DELETE"])
