@@ -4,7 +4,7 @@
  * same amount; the editor offers to move them all by that amount, so each
  * keeps its place in the song (lead-in cues keep their distance from it).
  *
- * Pure: no DOM, no network. index.html asks question() with confirm(),
+ * Pure: no DOM, no network. index.html asks question() with uiConfirm(),
  * then moves its cues with shift().
  *
  * Loaded by templates/index.html as window.SongShift, and by

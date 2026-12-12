@@ -399,6 +399,8 @@
     const POLL_MS = 500;
     const DOWN_AFTER_MS = 2000;      // banner within 3 s of the Pi going quiet
     const BUSY_MAX_MS = 15000;       // status answers this late while songs still arrive: call it lost after all
+    const TL_RETRY_MS = 1500;        // before asking again for a timeline's cues after a failed fetch
+    const SONG_STALL_MS = 15000;     // a song download with nothing arriving for this long is given up
     const SONG_BYTES_PER_S = 2e6;    // a song download's top speed, so status polls and GO get through
     const GO_LOCKOUT_MS = 500;       // one press, one cue
     const STORE_KEY = 'lights.showStack';
@@ -408,6 +410,8 @@
     let pickedHere = false;          // the operator chose (or is choosing) here: don't follow the server's stack
     let chosen = null;               // {id, name, cues} picked here before the first GO
     let lastOk = 0;
+    let wokeAt = 0;                  // Date.now() the page last came back into view: quiet before it isn't the Pi's
+    let pollParked = false;          // polling paused while the page is hidden (see SU.keepPolling)
     let connected = null;            // null until the first answer
     let piBusy = false;              // status answers late, but songs are arriving: the Pi is busy, not gone
     let songBytesAt = 0;             // Date.now() a piece of a song last arrived from the Pi
@@ -484,8 +488,16 @@
         }
         if (state && state.blackout && connected !== false) {
             const cur = activeHere() && state.current;
+            // A timeline cue comes back only by carrying its timeline on: one
+            // that has played to its end (or stopped) would start its song
+            // again from the top, so GO is the way on (#423).
+            const tlCue = cur && isTimelineCue(cur);
+            const t = tlCue && curTimeline();
+            const ended = tlCue && !(t && t.running);
+            const note = isList() ? 'The cue list is paused. GO carries on from here.'
+                : ended ? `Cue ${esc(cur.number_text)} has finished. GO starts the next cue` : 'GO brings the lights back';
             out.push('<div class="banner dark" role="alert"><span>BLACKOUT</span>' +
-                (cur ? `<button class="hold hold-btn" id="restoreBtn">Hold to restore cue ${esc(cur.number_text)}</button>` : `<span class="banner-note">${isList() ? 'The cue list is paused. GO carries on from here.' : 'GO brings the lights back'}</span>`) +
+                (cur && !ended ? `<button class="hold hold-btn" id="restoreBtn">Hold to restore cue ${esc(cur.number_text)}</button>` : `<span class="banner-note">${note}</span>`) +
                 '</div>');
         }
         if (resume && connected !== false) out.push(resumeBanner());
@@ -495,7 +507,11 @@
         lastBanners = html;
         $('banners').innerHTML = html;
         const restore = $('restoreBtn');
-        if (restore) holdable(restore, 1000, () => send('go', { cue: state.current.id }));
+        // from: on a page that is behind, Restore must not jump the show back to the cue it still shows.
+        // resume: a timeline carries on, and never starts again from the top.
+        if (restore) holdable(restore, 1000, () => send('go', isTimelineCue(state.current)
+            ? { cue: state.current.id, resume: true, from: shownCueId() }
+            : { cue: state.current.id, from: shownCueId() }));
         const resumeBtn = $('resumeBtn');
         if (resumeBtn) holdable(resumeBtn, 800, () => answerResume(false));
         const dismissBtn = $('dismissResumeBtn');
@@ -574,10 +590,20 @@
                 if (resumePolls++ % 20 === 0) pollResume();
                 if (isList()) await pollList();
                 apply(r.body, rtt);
+                // The running timeline's cues and song, if that fetch has not been answered yet.
+                const tl = curTimeline();
+                if (tl && !tlRun) loadTimelineCues(tl.cue_list_id);
             }
         } catch { /* timeout or network: the watchdog decides */ }
-        setTimeout(poll, POLL_MS);
+        // Hidden and not playing songs: stop asking until the page is seen again.
+        if (SU.keepPolling({ hidden: document.visibilityState === 'hidden', musicOn: music.on })) setTimeout(poll, POLL_MS);
+        else pollParked = true;
     }
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState !== 'visible') return;
+        wokeAt = Date.now();         // timers were paused or slowed meanwhile: give the next answer its time
+        if (pollParked) { pollParked = false; poll(); }
+    });
 
     // ── Timed cue lists ──
     const isList = () => !!(chosen && chosen.kind === 'list');
@@ -684,7 +710,7 @@
         ['pointerdown', 'touchstart', 'touchmove', 'wheel'].forEach(t => list.addEventListener(t, touched, { passive: true }));
         // Momentum and scrollbar drags keep it "in hand" while they last.
         list.addEventListener('scroll', () => { if (upTouch && Date.now() - upTouch < 1000) touched(); }, { passive: true });
-        setInterval(() => snapUpcoming(false), 1000);
+        setInterval(() => { if (document.visibilityState !== 'hidden') snapUpcoming(false); }, 1000);
     }
 
     function renderList() {
@@ -729,7 +755,8 @@
        core encrypting a download), and GO stays on. Not for more than
        BUSY_MAX_MS: past that the page can't see the lights' state. */
     setInterval(() => {
-        const quiet = lastOk ? Date.now() - lastOk : 0;
+        if (pollParked) return;      // not asking while hidden: nothing to judge
+        const quiet = SU.linkQuiet({ now: Date.now(), lastOk, wokeAt });
         if (!lastOk || quiet <= DOWN_AFTER_MS) { setPiBusy(false); return; }
         if (Date.now() - songBytesAt < DOWN_AFTER_MS && quiet < BUSY_MAX_MS) {
             setPiBusy(true);
@@ -748,6 +775,12 @@
     let tlAt = 0;                    // performance.now() of the last state
     let tlLastIdx = null;
 
+    // A stack cue that runs a timeline (look.cue_list), as cue_stack.timeline_ref.
+    function isTimelineCue(c) {
+        const ref = c && c.look && typeof c.look === 'object' ? c.look.cue_list : null;
+        return ref !== null && ref !== undefined && ref !== '';
+    }
+
     function curTimeline() {
         const t = activeHere() && state.timeline;
         return t && state.current && t.cue_id === state.current.id ? t : null;
@@ -759,17 +792,28 @@
         return t.duration_ms ? Math.min(t.duration_ms, ms) : ms;
     }
 
+    let tlFailed = { id: null, until: 0 };   // the last fetch that failed, and when to ask again
+
     async function loadTimelineCues(id) {
         if (tlRun && String(tlRun.id) === String(id)) return;
+        if (String(tlFailed.id) === String(id) && Date.now() < tlFailed.until) return;
         tlRun = { id, cues: null };
+        let ok = false;
         try {
             const r = await api(`/api/cue_lists/${encodeURIComponent(id)}`, {}, 3000);
+            ok = r.ok;
             if (r.ok && tlRun && String(tlRun.id) === String(id)) {
                 tlRun.cues = [...r.body.cue_list.cues].sort((a, b) => a.at_ms - b.at_ms);
                 tlRun.audio = r.body.cue_list.audio || null;
                 render();
             }
-        } catch { if (tlRun && String(tlRun.id) === String(id)) tlRun = null; }   // the next render retries
+        } catch { /* timeout or network */ }
+        // Not answered (often right at GO, when the Pi is busiest): without the
+        // cues there is no song, countdown or Next list, so poll() asks again.
+        if (!ok && tlRun && String(tlRun.id) === String(id) && !tlRun.cues) {
+            tlRun = null;
+            tlFailed = { id, until: Date.now() + TL_RETRY_MS };
+        }
     }
 
 
@@ -916,9 +960,19 @@
             try { blob = await songStore.get(k); } catch { /* not kept: download it */ }
             const kept = !!blob;
             if (!blob) {
-                const r = await fetch(musicPiUrl(entry.id, entry.version), { cache: 'no-store' });
-                if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                blob = await songRead(r, entry);
+                // Given up when nothing arrives for SONG_STALL_MS (Wi-Fi dropped
+                // mid-song): one stuck download must not hold up every later song.
+                const ctl = new AbortController();
+                let stall = 0;
+                const alive = () => { clearTimeout(stall); stall = setTimeout(() => ctl.abort(), SONG_STALL_MS); };
+                alive();
+                try {
+                    const r = await fetch(musicPiUrl(entry.id, entry.version), { cache: 'no-store', signal: ctl.signal });
+                    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                    blob = await songRead(r, entry, alive);
+                } catch (e) {
+                    throw ctl.signal.aborted ? new Error('stalled') : e;
+                } finally { clearTimeout(stall); }
                 if (songs.get(k) !== entry) return;
                 if (music.on) songStore.put(k, blob).catch(e => musicLog('not kept', { song: entry.id, error: e && e.message }));
             }
@@ -941,7 +995,7 @@
        and holding off a little while status answers are late or a GO is on
        its way, so the download never crowds those out. Each piece is also
        the sign that the Pi is still there (songBytesAt, the watchdog). */
-    async function songRead(r, entry) {
+    async function songRead(r, entry, alive = () => {}) {
         entry.total = +r.headers.get('Content-Length') || 0;
         entry.got = 0;
         if (!r.body || !r.body.getReader) return r.blob();
@@ -952,6 +1006,7 @@
         for (;;) {
             const { done, value } = await reader.read();
             if (done) break;
+            alive();
             parts.push(value);
             entry.got += value.length;
             songBytesAt = Date.now();
@@ -962,7 +1017,7 @@
             const rate = slow ? SONG_BYTES_PER_S / 4 : SONG_BYTES_PER_S;
             due = Math.max(due, performance.now() - 500) + value.length / rate * 1000;
             const wait = due - performance.now();
-            if (wait > 10) await sleep(Math.min(wait, 1000));
+            if (wait > 10) { await sleep(Math.min(wait, 1000)); alive(); }   // our own pause is not a stall
         }
         return new Blob(parts, { type: r.headers.get('Content-Type') || '' });
     }
@@ -1572,9 +1627,15 @@
                 : `/api/cue_stacks/${encodeURIComponent(chosen.id)}/${action}`;
             const r = await api(path, { method: 'POST', body: JSON.stringify(body || {}) }, 3000);
             if (r.body && r.body.state) apply(r.body.state);
-            if (!r.ok) say(r.body.error || `Didn’t work (${r.status})`);
+            // 409 with already_running: this GO was a second press on a list
+            // the Pi had already started (the first answer got lost). Nothing
+            // was restarted; the poll below shows it running.
+            const repeat = r.status === 409 && r.body && r.body.already_running;
+            if (!r.ok && !repeat) say(r.body.error || `Didn’t work (${r.status})`);
             else { say(''); if (blackoutFailed) { blackoutFailed = ''; renderBanners(); } }
-            if (isList()) await pollList();
+            // The press has been answered. A status read that then times out
+            // is not "no answer": the regular poll catches up.
+            if (isList()) { try { await pollList(); } catch { /* the next poll */ } }
         } catch {
             say('No answer from the lights');
         } finally {
@@ -1617,14 +1678,23 @@
         if (isList()) musicKick(); else musicUnlock();
         if (isList()) {
             const rt = rt0 || { running: false };
-            send(!rt.running ? 'go' : rt.paused ? 'resume' : 'pause');
+            // if_stopped: a start only. Pressed again after a lost answer, it
+            // must not start a running list (and its song) again from the top.
+            if (!rt.running) send('go', { if_stopped: true });
+            else send(rt.paused ? 'resume' : 'pause');
             return;
         }
         const t = curTimeline();
-        if (t && t.running && t.paused) { send('go', { cue: state.current.id }); return; }   // carries the timeline on
-        send('go');
+        // resume: carries the timeline on, and never restarts one that is already running.
+        if (t && t.running && t.paused) { send('go', { cue: state.current.id, resume: true, from: shownCueId() }); return; }
+        send('go', { from: shownCueId() });
     }
-    function back() { if (!isList() && !$('backBtn').disabled) send('back'); }
+    function back() { if (!isList() && !$('backBtn').disabled) send('back', { from: shownCueId() }); }
+    // The cue this page shows as current (null before the first). GO and
+    // Back say which cue they were pressed on, so the same press arriving
+    // twice, or after another device has moved the stack, is refused
+    // instead of moving a second cue.
+    function shownCueId() { return activeHere() && state && state.current ? state.current.id : null; }
 
     $('goBtn').onclick = (e) => { e.currentTarget.blur(); go(); };
     $('backBtn').onclick = (e) => { e.currentTarget.blur(); back(); };
