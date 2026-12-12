@@ -11319,6 +11319,7 @@ def _serialize_cue_list(cl: dict, include_runtime: bool = False, include_cues: b
     }
     if include_cues:
         out["cues"] = [_serialize_cue(c) for c in cl.get("cues", [])]
+        out["cues_version"] = _cues_version(cl.get("cues", []))
     if include_runtime:
         out["runtime"] = _cue_list_runtime(_active_cue_lists.get(cl["id"]))
     return out
@@ -11800,6 +11801,35 @@ def list_active_cue_lists():
     return jsonify({"active": active})
 
 
+def _cues_version(cues) -> str:
+    """A short hash of a cue list's or a stack's cues as stored. Editors send
+    it back with a save ("base_cues_version"); a different one means someone
+    else (another device, chat, the MCP server) saved the cues meanwhile
+    (#416). Only the cues: a song attached or a rename isn't a conflict for a
+    save that replaces the cues."""
+    raw = json.dumps(cues or [], sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.blake2b(raw.encode(), digest_size=8).hexdigest()
+
+
+def _stale_cues_response(body: dict, stored_cues, kind: str, current: dict):
+    """A 409 with the current copy when *body* replaces the cues from a stale
+    base, a 400 when the base isn't a string, else None. No base: no check
+    (MCP, chat and scripts overwrite, as before)."""
+    if "cues" not in body or body.get("base_cues_version") is None:
+        return None
+    base = body["base_cues_version"]
+    if not isinstance(base, str):
+        return jsonify({"success": False, "error": "base_cues_version must be a string"}), 400
+    if base == _cues_version(stored_cues):
+        return None
+    what = "timeline" if kind == "cue_list" else "cue stack"
+    return jsonify({
+        "success": False, "stale": True,
+        "error": f"This {what} was changed somewhere else since you opened it",
+        kind: current,
+    }), 409
+
+
 def _cue_list_version(cl: dict) -> str:
     """A short hash of a cue list as stored (its cues, name, length, song
     settings): it changes whenever any of them does, and only then."""
@@ -11919,6 +11949,9 @@ def update_cue_list(cl_id_or_name):
     data, cl = _find_cue_list(cl_id_or_name)
     if cl is None:
         return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
+    stale = _stale_cues_response(body, cl.get("cues", []), "cue_list", _serialize_cue_list(cl))
+    if stale:
+        return stale
 
     new_name = (body.get("name") or "").strip()
     if new_name and new_name.lower() != cl["name"].lower():
@@ -13931,6 +13964,7 @@ def _serialize_cue_stack(stack: dict) -> dict:
         "cue_count": len(stack.get("cues", [])),
         "cues": [{**cue_stack.public_cue(c), "look_label": _cue_look_label(c), **_cue_timeline_summary(c)}
                  for c in stack.get("cues", [])],
+        "cues_version": _cues_version(stack.get("cues", [])),
     }
 
 
@@ -14600,6 +14634,9 @@ def update_cue_stack(stack_ref):
     data, stack = _find_cue_stack(stack_ref)
     if stack is None:
         return jsonify({"success": False, "error": f"Cue stack not found: {stack_ref}"}), 404
+    stale = _stale_cues_response(body, stack.get("cues", []), "cue_stack", _serialize_cue_stack(stack))
+    if stale:
+        return stale
     err = cue_stack.text_error(body)
     if err:
         return jsonify({"success": False, "error": err}), 400
