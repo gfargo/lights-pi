@@ -78,6 +78,14 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:$CONTROL_PORT -c gunicorn.conf.py app:app
   hand work to the hub with `_call_on_hub()`. For MIDI, fader messages are
   coalesced on the way: the hub applies the newest value per control, so a
   fader sweep costs one QLC+ write per hub pass rather than one per message.
+- Deferred work that waits on QLC+ goes to a hub lane rather than the drainer
+  (#412): `_call_on_hub_in_order(lane, fn, ...)` runs it on that lane's own
+  greenlet, in order, while the drainer and other lanes carry on. Each timed
+  cue list has a lane for its cues, and MIDI, cue stack follows and effect
+  fade-outs have one each. Before this, one cue waiting on a slow QLC+ held up
+  every MIDI message, event and other list's cue queued behind it. A lane
+  holds at most `HUB_LANE_MAX` calls and drops the oldest past that
+  (`hub_lane_full` in the log). The `slowqlc` stress scenario covers it.
 - Files read on every poll are parsed once per version of the file (its
   path, inode, modification time and size), since the one worker answers
   every Show mode, Console and Stage poll. `_workspace_root()` keeps the
