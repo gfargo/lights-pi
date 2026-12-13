@@ -268,11 +268,21 @@ not always the level they had.
 
 What the server does not do: reset the channels of a look it is holding with
 no function to take them (they would go dark), or reset anything when a chase
-stops. After a handed-over chase stops or a single-shot chase ends, its
-intensity channels are at 0: the look that was up before it does not come
-back by itself. A QLC+ chase therefore still doesn't show on a channel that an effect
+stops. A QLC+ chase therefore still doesn't show on a channel that an effect
 or fade keeps writing, and a function started from QLC+'s own Virtual Console
 doesn't show on channels the server has written.
+
+### When a chase stops, its fixtures stay dark
+
+A chase that stops, or a single-shot chase that reaches its end, leaves its
+fixtures dark until the next cue or look. QLC+ takes the chase's intensity
+channels to 0 when it stops (its other channels stay where the chase left
+them), and the server does not write the look that was up before the chase
+back. This is decided, not an omission: it is what QLC+ does with any
+function, and the next cue says what the rig should show.
+
+For the operator: follow a chase with a cue or a look. Stopping a chase is
+not a way back to the look underneath it.
 
 Not measured: the armhf build the Pi 3 runs (same source, built from the same
 tree), a DMX USB Pro output in place of Art-Net, and timing on the Pi itself,
