@@ -114,7 +114,7 @@
         .banner.down { background: var(--signal-red-deep); color: var(--signal-red-text); border: 2px solid var(--signal-red); animation: pulse 1.2s ease-in-out infinite; }
         .banner.up { background: var(--signal-green-deep); color: var(--signal-green-text); }
         .banner.dark { background: var(--signal-red-deep); color: var(--signal-red-text); display: flex; align-items: center; justify-content: center; gap: 16px; flex-wrap: wrap; }
-        .banner.dark .hold-btn { color: var(--signal-red-text); border-color: var(--signal-red-text-dim); font-size: 1rem; min-height: 52px; }
+        .banner.dark .hold-btn, .banner.down .hold-btn { color: var(--signal-red-text); border-color: var(--signal-red-text-dim); font-size: 1rem; min-height: 52px; }
         @keyframes pulse { 50% { opacity: 0.72; } }
         @media (prefers-reduced-motion: reduce) { .banner.down { animation: none; } }
         .banner.resume { background: var(--ink-2); color: var(--text); border: 2px solid var(--amber-tungsten); text-align: left; display: grid; gap: 12px; }
@@ -481,6 +481,12 @@
             out.push('<div class="banner down" role="alert">Blackout didn’t reach the lights' +
                 `<div class="banner-note">${esc(blackoutFailed)}. Press Blackout again.</div></div>`);
         }
+        if (dmxLost && connected !== false) {
+            out.push('<div class="banner down" role="alert">The lights are not getting DMX' +
+                '<div class="banner-note">The DMX adapter was unplugged and plugged back in. QLC+ has to restart to find it; the look comes back after.</div>' +
+                (dmxReconnecting ? '<span class="banner-note">Reconnecting…</span>'
+                    : '<button class="hold hold-btn" id="dmxReconnectBtn">Hold to reconnect</button>') + '</div>');
+        }
         if (connected === false) {
             out.push('<div class="banner down" role="alert">No connection to the lights. GO is off until it comes back; Blackout still tries.</div>');
         } else if (justBack) {
@@ -512,6 +518,8 @@
         if (restore) holdable(restore, 1000, () => send('go', isTimelineCue(state.current)
             ? { cue: state.current.id, resume: true, from: shownCueId() }
             : { cue: state.current.id, from: shownCueId() }));
+        const dmxBtn = $('dmxReconnectBtn');
+        if (dmxBtn) holdable(dmxBtn, 1000, reconnectDmx);
         const resumeBtn = $('resumeBtn');
         if (resumeBtn) holdable(resumeBtn, 800, () => answerResume(false));
         const dismissBtn = $('dismissResumeBtn');
@@ -520,12 +528,26 @@
 
     // ── LIGHTS_OUTPUT=preview: GO plays, nothing reaches the rig ──
     let preview = false;
+    // QLC+ lost the USB DMX adapter to a replug: every press "works" and the
+    // lights get nothing until QLC+ restarts (#478).
+    let dmxLost = false;
+    let dmxReconnecting = false;
+
+    async function reconnectDmx() {
+        if (dmxReconnecting) return;
+        dmxReconnecting = true;
+        renderBanners();
+        try { await api('/api/output/reconnect', { method: 'POST', body: '{}' }, 30000); } catch { /* the next check says */ }
+        dmxReconnecting = false;
+        await checkOutput();
+    }
 
     async function checkOutput() {
         try {
             const r = await api('/api/output');
             if (!r.ok) return;
             preview = r.body.output.mode === 'preview';
+            dmxLost = !!(r.body.adapter && r.body.adapter.held === false);
             renderBanners();
         } catch { /* the connection banner covers it */ }
     }
@@ -1873,6 +1895,7 @@
     else { $('musicToggle').checked = false; songStore.clear().catch(() => {}); }
 
     checkOutput();
+    setInterval(() => { if (!document.hidden && connected !== false) checkOutput(); }, 10000);   // a replugged adapter (#478)
     poll();
 })();
 </script>
