@@ -6812,6 +6812,22 @@ def restore_fixture_profile():
                     return _profile_error(
                         f"The previous version is for {profile['manufacturer']} {profile['model']}, "
                         f"and patched fixtures use this one: " + ", ".join(names), 409, patched=names)
+        if not force:
+            # Same fixture, but a mode patched fixtures use is missing from the
+            # previous version (renamed since, say): QLC+ would stop at its
+            # load-error dialog on the next start, with its web page closed.
+            modes = {mode["name"] for mode in profile["modes"]}
+            missing = [f"\"{f['name']}\" uses mode \"{f.get('mode') or ''}\""
+                       for f in fixture_profiles.patched(get_workspace_fixtures(),
+                                                         profile["manufacturer"], profile["model"])
+                       if (f.get("mode") or "") not in modes]
+            if missing:
+                return _profile_error("The previous version doesn't have a mode patched fixtures use: "
+                                      + "; ".join(missing), 409, missing_modes=missing)
+            errors = qxf.errors(qxf.validate(profile))
+            if errors:
+                return _profile_error(f"The previous version has a fault: {errors[0]['message']}",
+                                      409, issues=errors)
         try:
             kept = fixture_profiles.restore(base, profile_id)
         except FileExistsError as e:

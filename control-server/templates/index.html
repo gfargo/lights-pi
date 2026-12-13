@@ -17686,7 +17686,16 @@
                     : `<p>The previous version of ${qxfEsc(id)} replaces the one you have now. The one you have now is kept as the .bak, so restoring again swaps them back, until the next save or delete.</p>`,
             });
             if (!yes) return;
-            const { ok, data, error } = await qxfRequest('/api/fixture_profiles/restore', { method: 'POST', json: { id } });
+            let { ok, status, data, error } = await qxfRequest('/api/fixture_profiles/restore', { method: 'POST', json: { id } });
+            if (!ok && status === 409 && (data.missing_modes || data.issues)) {
+                // Fixable later, but QLC+ may not load it as it is: ask first.
+                const anyway = await askConfirm({
+                    title: 'Restore it anyway?', ok: 'Restore anyway',
+                    html: `<p>${qxfEsc(error)}</p><p>Restore it only if you'll fix that before QLC+ next starts.</p>`,
+                });
+                if (!anyway) return;
+                ({ ok, status, data, error } = await qxfRequest('/api/fixture_profiles/restore', { method: 'POST', json: { id, force: true } }));
+            }
             if (!ok) { toast(`Restore failed: ${error}`, 'err'); return; }
             loadFixtureProfiles();
             const name = `${data.profile.manufacturer} ${data.profile.model}`;

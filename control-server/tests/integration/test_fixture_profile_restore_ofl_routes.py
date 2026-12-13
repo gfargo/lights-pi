@@ -193,3 +193,36 @@ def test_restore_wont_take_a_definition_from_patched_fixtures(editor, monkeypatc
     assert refused.status_code == 409 and refused.json["patched"] == ["Front"]
     forced = editor.post("/api/fixture_profiles/restore", json={"id": profile_id, "force": True})
     assert forced.status_code == 200 and forced.json["profile"]["model"] == "Old"
+
+
+def test_restore_asks_first_when_a_patched_mode_is_missing(editor, monkeypatch):
+    """Same fixture, but the mode patched fixtures use was renamed since: the
+    previous version would leave QLC+ at its load-error dialog."""
+    import app as app_module
+
+    old = _body(model="Par")
+    old["profile"]["modes"][0]["name"] = "7 Channel"
+    profile_id = editor.post("/api/fixture_profiles", json=old).json["id"]
+    new = _body(model="Par")
+    new["profile"]["modes"][0]["name"] = "7ch"
+    assert editor.put(f"/api/fixture_profiles/files/{profile_id}", json=new).status_code == 200
+    monkeypatch.setattr(app_module, "get_workspace_fixtures", lambda: [
+        {"id": 1, "name": "Front", "manufacturer": "Acme", "model": "Par", "mode": "7ch", "channels": 2}])
+
+    refused = _restore(editor, profile_id)
+    assert refused.status_code == 409
+    assert refused.json["missing_modes"] == ['"Front" uses mode "7ch"']
+    assert editor.get("/api/fixture_profiles").status_code == 200
+    forced = editor.post("/api/fixture_profiles/restore", json={"id": profile_id, "force": True})
+    assert forced.status_code == 200 and forced.json["profile"]["modes"][0]["name"] == "7 Channel"
+
+
+def test_a_new_profile_doesnt_take_a_deleted_ones_file_name(editor):
+    """The deleted profile's .bak would otherwise attach to the new one, and
+    the new one's first save would overwrite it."""
+    first = editor.post("/api/fixture_profiles", json=_body(model="Par")).json["id"]
+    assert editor.delete(f"/api/fixture_profiles/files/{first}").status_code == 200
+    second = editor.post("/api/fixture_profiles", json=_body(model="Par")).json["id"]
+    assert second != first and second.endswith("-2.qxf")
+    listing = editor.get("/api/fixture_profiles").json
+    assert not next(p for p in listing["profiles"] if p["id"] == second)["restorable"]

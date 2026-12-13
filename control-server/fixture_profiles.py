@@ -74,7 +74,9 @@ def write(base: Path, profile: dict, profile_id: str | None = None) -> str:
     existing = files(base)
     if profile_id is None:
         stem = qxf.file_name(profile["manufacturer"], profile["model"])[:-len(".qxf")]
-        taken = {name.lower() for name in existing}
+        # A deleted profile's .bak under that name would attach to the new
+        # one (its "Restore previous", and its first save would overwrite it).
+        taken = {name.lower() for name in existing} | {name.lower() for name in backups(base)}
         profile_id, n = f"{stem}.qxf", 1
         while profile_id.lower() in taken:
             n += 1
