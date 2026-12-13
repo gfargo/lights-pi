@@ -218,6 +218,12 @@ performance. It runs a cue stack, or a timed cue list (below). It's a separate p
   allows it (it needs HTTPS), and otherwise with a silent looping video. For
   a long show, also set the iPad's **Auto-Lock** to Never, or use Guided
   Access to stop anyone leaving the page.
+- The silent video only helps on an iPad or phone. On a laptop at a plain
+  `http://` address the display can still sleep, and the chip says
+  **Screen may sleep**. Open show mode at its `https://` address
+  ([TAILSCALE.md](TAILSCALE.md): the control server is on `:5443`); when the
+  server answers there, show mode offers **Hold for HTTPS**. No browser
+  keeps the screen on for a tab that isn't the one in front.
 
 **After a restart.** The server saves where the show is (the cue stack's
 cue, Blackout, running effects, cue lists and their position) about once a
