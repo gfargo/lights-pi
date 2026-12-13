@@ -71,7 +71,11 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:$CONTROL_PORT -c gunicorn.conf.py app:app
 - Cue stack fades (#140) run as one task on the QLC+ loop, like the audio
   effects: each GO cancels the running task and starts a new one that reads
   live levels, writes ~25 frames a second and runs any follow. It hands state
-  publishing and the next cue's GO to the hub with `_call_on_hub()`. The
+  publishing and the next cue's GO to the hub with `_call_on_hub()`. On the
+  hub, a stack move (GO, Back, jump, release, a follow) holds
+  `_stack_move_lock` from reading the position to starting its fade, so two
+  that overlap run one after the other (#454); the fade itself is outside it,
+  and the loop thread never takes it. The
   `stack` scenario in `tests/_eventlet_stress.py` drives it under a real patch.
 - Other native threads follow the same rule. Microphone capture
   (`audio_engine.py`) and rtmidi's callback thread (`midi_engine.py`) only
