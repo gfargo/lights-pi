@@ -17883,7 +17883,8 @@
                     ${cap.aliases.length ? '' : '<span class="qxf-res">While this range is set, swap one of a mode\'s channels for one the mode leaves out.</span>'}
                     ${cap.aliases.map((a, k) => {
                         const choices = M.aliasChoices(qxfEd.profile, ch.name, a.mode);
-                        const pick = (what, list, label) => `<select class="field-input" data-qxf="alias-${what}" ${at} data-a="${k}" aria-label="${label}">${qxfSelectOptions(list, a[what])}</select>`;
+                        // An empty channel (the mode has none to offer) shows as "none", not as the first channel.
+                        const pick = (what, list, label) => `<select class="field-input" data-qxf="alias-${what}" ${at} data-a="${k}" aria-label="${label}">${qxfSelectOptions(list, a[what], what !== 'mode' && !a[what] ? '— none —' : null)}</select>`;
                         return `<div class="qxf-alias">
                             ${pick('mode', choices.modes, 'In mode')}
                             ${pick('channel', choices.swapOut, 'Swap out')}

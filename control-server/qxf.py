@@ -218,8 +218,11 @@ def _read_capability(element) -> dict:
             aliases.append({"mode": child.get("Mode", ""), "channel": child.get("Channel", ""),
                             "with": child.get("With", "")})
     name = element.text or ""
-    if aliases and name.endswith(_ALIAS_INDENT):
-        name = name[:-len(_ALIAS_INDENT)]
+    if aliases:
+        # The name is the text before the <Alias> children, with their
+        # indent around it (QLC+'s own, or another writer's, such as OFL).
+        name = name[:-len(_ALIAS_INDENT)] if name.endswith(_ALIAS_INDENT) else name
+        name = name.strip()
     return {
         "min": _int(element.get("Min")), "max": _int(element.get("Max")), "name": name,
         "preset": element.get("Preset"), "res1": element.get("Res1"), "res2": element.get("Res2"),

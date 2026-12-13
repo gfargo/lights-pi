@@ -293,3 +293,22 @@ def test_options_and_gobos(editor, monkeypatch, tmp_path):
     assert "default-src 'none'" in image.headers["Content-Security-Policy"]
     for name in ("Others/missing.svg", "../fixtures/x.qxf", "..%2F..%2Fapp.py"):
         assert editor.get(f"/api/fixture_profiles/gobos/{name}").status_code == 404
+
+
+def test_import_keeps_a_file_with_faults_so_the_editor_can_fix_them(editor):
+    """A colour QLC+ can't read is an error the editor shows, not a reason
+    to refuse the file: the import is the only way into the editor."""
+    xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE FixtureDefinition>
+<FixtureDefinition xmlns="http://www.qlcplus.org/FixtureDefinition">
+ <Creator><Name>OFL</Name><Version>1</Version><Author>x</Author></Creator>
+ <Manufacturer>Acme</Manufacturer><Model>Macro</Model><Type>Color Changer</Type>
+ <Channel Name="Colour"><Group Byte="0">Colour</Group>
+  <Capability Min="0" Max="255" Preset="ColorMacro" Res1="not-a-colour">Odd</Capability>
+ </Channel>
+ <Mode Name="1ch"><Channel Number="0">Colour</Channel></Mode>
+</FixtureDefinition>"""
+    resp = editor.post("/api/fixture_profiles/import", content_type="multipart/form-data",
+                       data={"file": (io.BytesIO(xml), "export.qxf")})
+    assert resp.status_code == 200, resp.get_json()
+    assert any(i["level"] == "error" for i in resp.json["issues"])

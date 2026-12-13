@@ -407,3 +407,11 @@ def test_saving_an_alias_changes_that_range_only():
     assert removed == ['<Alias Mode="8 Channel" Channel="Programs" With="Color Macros"/>']
     assert added == ['<Alias Mode="8 Channel" Channel="Programs" With="Program Speed"/>',
                      '<Alias Mode="8 Channel" Channel="Strobing" With="Sound Sensivity"/>']
+
+
+def test_an_alias_capability_name_loses_another_writers_indent():
+    """OFL writes the name on its own line before the <Alias> children."""
+    import xml.etree.ElementTree as ET
+    element = ET.fromstring('<Capability Min="0" Max="9">\n      Wide\n      '
+                            '<Alias Mode="m" Channel="A" With="B"/>\n    </Capability>')
+    assert qxf._read_capability(element)["name"] == "Wide"

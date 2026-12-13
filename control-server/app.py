@@ -6755,7 +6755,9 @@ def import_fixture_profile():
     if request.args.get("replace"):
         existing = fixture_profiles.find(
             fixture_definitions.USER_FIXTURE_DIR, profile["manufacturer"], profile["model"])
-    return _profile_store(profile, existing)
+    # As a library copy: a file with faults of its own (a colour QLC+ can't
+    # read, say) is saved so the editor can fix it, not refused outright.
+    return _profile_store(profile, existing, allow_invalid=True)
 
 
 @app.route("/api/fixture_profiles/files/<path:profile_id>", methods=["DELETE"])
