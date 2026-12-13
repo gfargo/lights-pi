@@ -237,14 +237,28 @@ commands sent back to back:
 | `setFunctionStatus\|2\|1`, then `sdResetChannel` × 3 | 3 of 300: `(30, 40, 10)`, one channel handed over a tick before the others. Never a dark frame. |
 
 So a reset is only safe **after** the function is running, and only on
-channels that are overridden. The control server does exactly that when it
-starts a chase in QLC+ (`_hand_over_to_chase` in `app.py`): it starts the
-chase, reads the override flags, asks `getFunctionStatus` and resets the
-chase's overridden channels only when QLC+ answers `Running`. Channels a
-running effect, audio-react, look fade, tap chase, held flash or the channel
-test is driving are skipped. Through the server, against the same QLC+: the
-chase's four pinned channels changed in one frame, 40 ms after the chase's
-first frame, and an override on a channel the chase doesn't use stayed.
+channels that are overridden.
+
+`getFunctionStatus` lags the start. Asked right after
+`setFunctionStatus|<id>|1`, QLC+ answered `Stopped` 300 times of 300, and
+still 281 times of 300 with a 512-channel read in between. It said `Running`
+after a median of 54 ms (75 ms at most). One `Stopped` answer therefore
+doesn't mean the function failed to start: ask again for a bounded time.
+
+The control server does this when it starts a chase in QLC+
+(`_hand_over_to_chase` in `app.py`): it starts the chase, reads the override
+flags, asks `getFunctionStatus` until QLC+ answers `Running` (for up to
+0.6 s) and only then resets the chase's overridden channels. Channels a
+running effect, audio-react, look fade, cue stack fade, brightness fade,
+flash strobe, tap chase, held flash or the channel test is driving are
+skipped. A full blackout that comes in while the chase is starting wins: the
+chase is stopped, nothing stays handed over and Show mode keeps BLACKOUT.
+
+Through the server, against the same QLC+: the chase's four pinned channels
+changed in one frame, 40 ms after the chase's first frame, and an override on
+a channel the chase doesn't use stayed. With the start sent the moment before
+the hand-over (QLC+ still answering `Stopped`), 100 of 100 hand-overs reset
+the four channels, in 83 ms (median; 132 ms at most).
 
 The fixture editor's channel test resets instead of writing the old level
 back when the channel was an intensity channel and not an override before the
@@ -254,7 +268,9 @@ not always the level they had.
 
 What the server does not do: reset the channels of a look it is holding with
 no function to take them (they would go dark), or reset anything when a chase
-stops. A QLC+ chase therefore still doesn't show on a channel that an effect
+stops. After a handed-over chase stops or a single-shot chase ends, its
+intensity channels are at 0: the look that was up before it does not come
+back by itself. A QLC+ chase therefore still doesn't show on a channel that an effect
 or fade keeps writing, and a function started from QLC+'s own Virtual Console
 doesn't show on channels the server has written.
 

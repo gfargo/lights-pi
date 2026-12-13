@@ -4647,7 +4647,8 @@ def fade_brightness_live(target, duration, target_groups=None, *, wait=True):
 
     # A new fade takes over from one still running (they'd fight otherwise).
     global _bright_fade
-    state = _bright_fade = {"overridden": set(), "fading": True}
+    state = _bright_fade = {"overridden": set(), "fading": True,
+                            "channels": frozenset(ch for ch, _level in channels)}
 
     if not wait:
         _qlc_submit(_fade_brightness_async(channels, target_value, seconds, steps, state))
@@ -10974,10 +10975,18 @@ def _reset_channel_commands(channels) -> list[str]:
 
 def _server_driven_channels() -> set[int]:
     """Channels something in the server keeps writing: under a running
-    effect or audio-react, in a look fade or a tap chase, or under the
-    fixture editor's channel test. Hub side. (Held flashes are added on the
-    QLC+ loop, where the flash layer lives.)"""
+    effect or audio-react, in a look, cue stack or brightness fade, in the
+    flash strobe or a tap chase, or under the fixture editor's channel test.
+    Hub side. (Held flashes are added on the QLC+ loop, where the flash
+    layer lives.)"""
     driven = set(_fx_base)
+    stack_fade = _stack_rt.get("fade")
+    if stack_fade:      # also while it waits out the cue's delay
+        driven.update(set(stack_fade.get("channels", ())) - _stack_rt["overridden"])
+    bright = _bright_fade
+    if bright.get("fading"):
+        driven.update(set(bright.get("channels", ())) - bright["overridden"])
+    driven.update(_flash_strobe["levels"])
     react = _audio_react
     if react:
         driven.update(react.get("base") or ())
@@ -10995,19 +11004,48 @@ def _server_driven_channels() -> set[int]:
     return driven
 
 
-async def _hand_over_to_function_async(function_id: int, channels: set, driven: set) -> list[int]:
+# QLC+ reports a function it has just started as Stopped for a while: asked
+# right after the start it said Stopped 300 times of 300, and Running after
+# 54 ms (75 ms at most), in QLC+ 4.14.4. So Stopped is asked again, this long.
+HANDOVER_RUNNING_WAIT_S = 0.6
+HANDOVER_RUNNING_POLL_S = 0.03
+
+
+async def _function_running_async(function_id: int) -> bool:
+    """Whether QLC+ reports the function running, waiting out the moment
+    after a start in which it still says Stopped."""
+    deadline = asyncio.get_running_loop().time() + HANDOVER_RUNNING_WAIT_S
+    while True:
+        reply = await _qlc_request_reply(f"QLC+API|getFunctionStatus|{int(function_id)}",
+                                         "getFunctionStatus", timeout=1.0)
+        status = reply.rsplit("|", 1)[-1].strip()
+        if status == "Running":
+            return True
+        if status != "Stopped" or asyncio.get_running_loop().time() >= deadline:
+            return False        # no such function in QLC+, or it never started (or has ended)
+        await asyncio.sleep(HANDOVER_RUNNING_POLL_S)
+
+
+async def _hand_over_to_function_async(function_id: int, channels: set, driven: set,
+                                       blackouts: int | None = None) -> list[int] | None:
     """Reset the overridden channels among *channels*, once QLC+ reports the
-    function running. Returns the channels reset; none if it isn't running
-    (a reset would then drop them to 0) or the levels couldn't be read."""
+    function running. Returns the channels reset, or None when nothing was
+    handed over: the function isn't running (a reset would then drop its
+    channels to 0), a full blackout has come in since the start
+    (*blackouts* is _fade_gen as it was then), or the levels couldn't be read."""
     _values, flags = await _fetch_channel_flags(max(channels))
-    resets = _handover_channels(channels, flags, set(driven) | _flash.held_channels())
-    if not resets:
-        return []
+    if not flags:
+        return None
+    if not _handover_channels(channels, flags, ()):
+        return []       # nothing of the chase's is pinned
     # Asked last, right before the resets: a single-shot chase can end at
     # any time, and its channels then belong to the look again.
-    status = await _qlc_request_reply(f"QLC+API|getFunctionStatus|{int(function_id)}",
-                                      "getFunctionStatus", timeout=1.0)
-    if status.rsplit("|", 1)[-1].strip() != "Running":
+    if not await _function_running_async(function_id):
+        return None
+    if blackouts is not None and _fade_gen != blackouts:    # a plain int read: loop-thread safe
+        return None
+    resets = _handover_channels(channels, flags, set(driven) | _flash.held_channels())
+    if not resets:
         return []
     # QLC+ answers each reset with a getChannelsValues message, so each goes
     # out as a request for it. All at once: one by one, the chase would take
@@ -11021,7 +11059,7 @@ async def _hand_over_to_function_async(function_id: int, channels: set, driven: 
     return resets
 
 
-def _hand_over_to_chase(chase_element, function_id: int) -> list[int]:
+def _hand_over_to_chase(chase_element, function_id: int, blackouts: int | None = None) -> list[int]:
     """Let a chase QLC+ has just started show on the channels the server has
     written. Never raises: a chase left pinned is no worse than before."""
     if MOCK_DMX:
@@ -11030,11 +11068,41 @@ def _hand_over_to_chase(chase_element, function_id: int) -> list[int]:
         channels = _chase_channels(chase_element)
         if not channels:
             return []
-        return _qlc_run(_hand_over_to_function_async(int(function_id), channels, _server_driven_channels()),
-                        timeout=6)
+        released = _qlc_run(
+            _hand_over_to_function_async(int(function_id), channels, _server_driven_channels(), blackouts),
+            timeout=4)
     except Exception as e:      # noqa: BLE001 - the chase runs either way
         print(f"chase {function_id}: channels not handed over to QLC+: {type(e).__name__}: {e}")
         return []
+    if released is None:
+        return []
+    with _channel_test_lock:
+        hold = _channel_test
+        if hold is not None and hold["channel"] in channels:
+            # The chase owns the channel under test from now on: the test's
+            # release gives it to the chase, not back to the old look.
+            hold["qlc_owned"] = True
+    return released
+
+
+def _chase_start_met_blackout(function_id: int, name, released: list) -> tuple[dict, int]:
+    """A full blackout came in while the chase was starting. It may have
+    looked for chases to stop before this one was listed, so the chase is
+    stopped here, anything handed to it goes back to 0, and show mode keeps
+    saying BLACKOUT."""
+    stopped, raw = set_function_status(int(function_id), running=False)
+    if released:
+        set_channel_values([(ch, 0) for ch in released])
+    error = "A blackout came in while the chase was starting, so the chase was stopped"
+    if not stopped:
+        error = f"A blackout came in while the chase was starting, and QLC+ didn't take its stop: {raw}"
+    return {
+        "success": False,
+        "chase": {"id": int(function_id), "name": name},
+        "response": raw,
+        "error": error,
+        "released_channels": [],
+    }, 200
 
 
 def _start_chase_by_ref(chase_id):
@@ -11073,12 +11141,17 @@ def _start_chase_by_ref(chase_id):
             "error": "",
         }, 200
 
+    blackouts = _fade_gen       # a full blackout bumps it
     ok, raw = set_function_status(int(fid), running=True)
     released = []
+    if ok and _fade_gen != blackouts:
+        return _chase_start_met_blackout(int(fid), name, released)
     if ok:
         # After the start, never before: a reset ahead of it showed a dark
         # frame in 2 of 300 hand-overs (#447).
-        released = _hand_over_to_chase(chase, int(fid))
+        released = _hand_over_to_chase(chase, int(fid), blackouts)
+        if _fade_gen != blackouts:
+            return _chase_start_met_blackout(int(fid), name, released)
         _clear_blackout_flag()
         _emit("chase_started", {"chase_id": int(fid), "chase_name": name})
     return {
@@ -14261,7 +14334,7 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
     try:
         if cue["delay_ms"]:
             rt["fade"] = {"cue_id": cue["id"], "started_at": time.time(), "duration_ms": 0,
-                          "delay_ms": cue["delay_ms"], "waiting": True}
+                          "delay_ms": cue["delay_ms"], "waiting": True, "channels": frozenset(target)}
             _call_on_hub(_emit_cue_stack_state)  # reads the stack file: hub side
             await asyncio.sleep(cue["delay_ms"] / 1000)
         rt["overridden"] = set()
@@ -14270,7 +14343,7 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
         length = cue_stack.fade_length_ms(start, target, cue["fade_ms"], cue["fade_out_ms"])
         t0 = loop.time()
         rt["fade"] = {"cue_id": cue["id"], "started_at": time.time(), "duration_ms": length,
-                      "delay_ms": cue["delay_ms"], "waiting": False}
+                      "delay_ms": cue["delay_ms"], "waiting": False, "channels": frozenset(target)}
         _call_on_hub(_emit_cue_stack_state)  # reads the stack file: hub side
         sent: dict = {}
         write_fails = _WriteFailures("cue-stack")
