@@ -175,6 +175,35 @@ class TestChat:
         assert _ok(_chat(rig))["provider"] == "acme.gateway"
 
 
+class TestChatWithoutItsHistory:
+    """The turn's tools have run by the time it is saved: a history that can't
+    be written must not turn the answer into an error to retry (#470)."""
+
+    def test_a_damaged_database_still_gets_an_answer(self, rig, monkeypatch, tmp_path):
+        bad = tmp_path / "bad.db"
+        bad.write_bytes(b"\x07" * 8192)
+        monkeypatch.setattr(rig["app"], "CHAT_DB_PATH", bad)
+        rig["script"]["gateway"] = [_says("still here")]
+        body = _ok(_chat(rig))
+        assert body["success"] is True and body["history_saved"] is False
+        assert body["conversation_id"] is None
+        assert body["messages"][-1]["content"][0]["text"] == "still here"
+
+    def test_a_save_that_fails_after_the_turn(self, rig, monkeypatch):
+        import sqlite3
+
+        def full(*_a, **_k):
+            raise sqlite3.OperationalError("database or disk is full")
+        monkeypatch.setattr(rig["app"].chat_store, "append_messages", full)
+        rig["script"]["gateway"] = [_says("done")]
+        body = _ok(_chat(rig))
+        assert body["success"] is True and body["history_saved"] is False and body["conversation_id"]
+
+    def test_a_saved_turn_says_so(self, rig):
+        rig["script"]["gateway"] = [_says("done")]
+        assert _ok(_chat(rig))["history_saved"] is True
+
+
 def _cue_list(client):
     cues = [{"at_ms": 0, "action": "blackout"}, {"at_ms": 5000, "action": "blackout"}]
     return _ok(client.post("/api/cue_lists", json={"name": "Show", "cues": cues}))["cue_list"]["id"]
