@@ -40,6 +40,7 @@ def qlc(monkeypatch):
     import app as app_module
     monkeypatch.setattr(app_module, "MOCK_DMX", False)
     monkeypatch.setattr(app_module, "_qlc_pending_responses", {})
+    monkeypatch.setattr(app_module, "_qlc_placeholder_eats", {})
     monkeypatch.setattr(app_module, "_qlc_ws_lock", None)
     monkeypatch.setattr(app_module, "_qlc_ws", None)
     current = {}
@@ -323,3 +324,68 @@ def test_a_readback_whose_setup_raises_does_not_wait(monkeypatch):
     with pytest.raises(OSError):
         app_module._dmx_readback()
     assert time.monotonic() - t0 < 0.5 and app_module._readback_current == [None]
+
+
+def test_a_lost_reply_costs_one_timeout_not_every_reply_after_it(qlc):
+    """A's reply never comes. B's is eaten by A's placeholder, so B times out;
+    B leaves no placeholder of its own, so C gets its own reply."""
+    app_module, run = qlc
+
+    async def body(connect):
+        ws = connect()
+        with pytest.raises(asyncio.TimeoutError):
+            await _ask(app_module, "A", 0.05)              # lost for good
+        b = asyncio.create_task(_ask(app_module, "B", 0.1))
+        await asyncio.sleep(0.01)
+        ws.reply("QLC+API|getChannelsValues|for-B")      # A's placeholder takes it
+        with pytest.raises(asyncio.TimeoutError):
+            await b
+        c = asyncio.create_task(_ask(app_module, "C", 1.0))
+        await asyncio.sleep(0.01)
+        ws.reply("QLC+API|getChannelsValues|for-C")
+        return await c
+
+    assert run(body).endswith("for-C")
+    assert app_module._qlc_pending_responses == {}
+
+
+def test_a_readback_qlc_never_started_does_not_hold_the_next_one(monkeypatch):
+    """_qlc_run gave up before the coroutine ran: nothing of ours will write
+    the channel, so the slot frees at once rather than after the finish wait."""
+    import app as app_module
+    monkeypatch.setattr(app_module, "_readback_current", [None])
+    monkeypatch.setattr(app_module, "READBACK_FINISH_WAIT_S", 2.0)
+    monkeypatch.setattr(app_module, "_workspace_fixtures_readable", lambda: [])
+
+    def never_runs(coro, timeout=10):
+        coro.close()
+        raise TimeoutError()
+
+    monkeypatch.setattr(app_module, "_qlc_run", never_runs)
+    t0 = time.monotonic()
+    assert app_module._dmx_readback()["status"] == "fail"
+    assert time.monotonic() - t0 < 0.5 and app_module._readback_current == [None]
+
+
+def test_a_readback_that_starts_after_its_caller_gave_up_touches_nothing(monkeypatch):
+    import app as app_module
+    sent = []
+
+    async def send(commands):
+        sent.extend(commands)
+
+    monkeypatch.setattr(app_module, "_qlc_send_commands", send)
+    finished, claim = threading.Event(), {}
+    app_module._readback_give_up(finished, claim)        # the caller gave up first
+    assert finished.is_set()
+    result = asyncio.run(app_module._dmx_readback_async(512, finished, claim))
+    assert result["steps"] == [] and sent == []
+
+
+def test_a_started_readback_keeps_finished_for_itself(monkeypatch):
+    """Once the loop has claimed the run, the caller giving up (a killed
+    request) leaves *finished* to the task, which sets it after its restore."""
+    import app as app_module
+    finished, claim = threading.Event(), {"by": "loop"}
+    app_module._readback_give_up(finished, claim)
+    assert not finished.is_set()

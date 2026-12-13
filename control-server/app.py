@@ -1864,10 +1864,14 @@ async def _qlc_send_raw(commands):
 # skipped: QLC+ answers only on the socket a request came in on.
 QLC_LATE_REPLY_S = 10.0
 # Only these get placeholders: QLC+ 4.14.4 answers every well-formed one
-# (webaccess.cpp). A placeholder for a request that never gets an answer
-# would eat the next caller's reply, and that caller's placeholder the one
-# after, until requests pause for QLC_LATE_REPLY_S.
+# (webaccess.cpp). getFunctionStatus is for the chase checks (#424).
+# A reply that is lost all the same is eaten by its placeholder's place in
+# line: the next caller's. That caller then times out with a reply having
+# arrived meanwhile, and doesn't leave a placeholder of its own, so a lost
+# reply costs one timeout instead of shifting every reply after it.
 _QLC_ALWAYS_ANSWERS = frozenset({"getChannelsValues", "getFunctionStatus"})
+# Replies eaten by a placeholder, per marker (QLC+ loop thread only).
+_qlc_placeholder_eats: dict = {}
 
 
 class _PendingReply:
@@ -1899,7 +1903,9 @@ def _qlc_dispatch_reply(ws, msg: str) -> bool:
             waiters.remove(entry)
             if entry.lapse_at is None and not entry.fut.done():
                 entry.fut.set_result(msg)
-            # else: the late reply to a request nobody waits for: dropped
+            elif entry.lapse_at is not None:
+                # The late reply to a request nobody waits for: dropped.
+                _qlc_placeholder_eats[key] = _qlc_placeholder_eats.get(key, 0) + 1
         if not waiters:
             _qlc_pending_responses.pop(key, None)
         return True
@@ -1925,7 +1931,8 @@ async def _qlc_request_reply(command, response_marker, timeout=2.0):
     waiters = _qlc_pending_responses.setdefault(response_marker, collections.deque())
     _qlc_prune_pending(waiters, ws, time.monotonic())
     waiters.append(entry)
-    sent = False
+    eats_before = _qlc_placeholder_eats.get(response_marker, 0)
+    sent = timed_out = False
     try:
         async with _qlc_ws_lock:
             # Counts as sent from here: websockets writes the frame before it
@@ -1933,9 +1940,18 @@ async def _qlc_request_reply(command, response_marker, timeout=2.0):
             # a reply (#425). A dead socket's entries are pruned anyway.
             sent = True
             await ws.send(command)
-        return await asyncio.wait_for(fut, timeout=timeout)
+        try:
+            return await asyncio.wait_for(fut, timeout=timeout)
+        except TimeoutError:
+            timed_out = True
+            raise
     finally:
-        if sent and response_marker in _QLC_ALWAYS_ANSWERS and not (fut.done() and not fut.cancelled()):
+        # Timed out though a placeholder ahead took a reply meanwhile: that
+        # was most likely ours (the placeholder's own reply was lost), so no
+        # placeholder here, or the next caller would lose its reply too.
+        ours_eaten = timed_out and _qlc_placeholder_eats.get(response_marker, 0) != eats_before
+        if (sent and response_marker in _QLC_ALWAYS_ANSWERS and not ours_eaten
+                and not (fut.done() and not fut.cancelled())):
             # Gave up (timed out or cancelled) after sending: QLC+'s reply is
             # still on its way, so this entry stays as a placeholder that
             # drops it rather than handing it to the next caller (#425).
@@ -16417,9 +16433,13 @@ READBACK_RUN_TIMEOUT_S = 12
 READBACK_FINISH_WAIT_S = 3.0   # after a timeout: how long the next run waits for the old one's restore
 
 
-async def _dmx_readback_async(channel: int, finished=None) -> dict:
+async def _dmx_readback_async(channel: int, finished=None, claim=None) -> dict:
     """See _dmx_readback_steps. *finished* (a native threading.Event) is set
-    once the run has really ended, restore included, even if cancelled."""
+    once the run has really ended, restore included, even if cancelled.
+    *claim* (a dict) settles a race with the caller giving up before this
+    starts: whichever of the two claims it first owns setting *finished*."""
+    if claim is not None and claim.setdefault("by", "loop") != "loop":
+        return {"error": "given up before it started", "steps": [], "restored": True}
     try:
         return await _dmx_readback_steps(channel)
     finally:
@@ -16509,14 +16529,24 @@ def _dmx_readback_run(finished=None) -> dict:
     test channel: at once if the test doesn't run, else by the task."""
     if finished is None:
         finished = _native_threading_module().Event()
+    claim: dict = {}
     try:
-        return _dmx_readback_checked(finished)
+        return _dmx_readback_checked(finished, claim)
     except BaseException:
-        finished.set()      # nothing of ours is left to write the channel (or wait for)
+        _readback_give_up(finished, claim)   # this request was killed
         raise
 
 
-def _dmx_readback_checked(finished) -> dict:
+def _readback_give_up(finished, claim: dict) -> None:
+    """The caller stopped waiting. If the read-back never started on the QLC+
+    loop it now never will, so nothing of ours writes the channel: say so.
+    If it did start, it sets *finished* itself once its restore is done.
+    (dict.setdefault is atomic, so only one side wins the claim.)"""
+    if claim.setdefault("by", "caller") == "caller":
+        finished.set()
+
+
+def _dmx_readback_checked(finished, claim=None) -> dict:
     fixtures = _workspace_fixtures_readable()
     if fixtures is None:
         finished.set()
@@ -16527,9 +16557,11 @@ def _dmx_readback_checked(finished) -> dict:
         finished.set()
         return {"status": "skip", "detail": "Every channel of universe 1 is patched, so there's none free to test.",
                 "channel": None}
+    claim = {} if claim is None else claim
     try:
-        result = _qlc_run(_dmx_readback_async(channel, finished), timeout=READBACK_RUN_TIMEOUT_S)
+        result = _qlc_run(_dmx_readback_async(channel, finished, claim), timeout=READBACK_RUN_TIMEOUT_S)
     except Exception as e:
+        _readback_give_up(finished, claim)
         return {"status": "fail", "detail": f"QLC+ didn't answer ({type(e).__name__}).", "channel": channel}
     if result.get("error"):
         return {"status": "fail", "detail": "QLC+ didn't answer the read-back. Check the QLC+ link.",
