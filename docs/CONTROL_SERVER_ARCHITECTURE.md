@@ -555,7 +555,7 @@ Extension routes under `/api/ext/` read their own bodies.
 | GET | `/api/chases/<id>` | Describe a chase (full step list, scene names, timing) |
 | POST | `/api/chases` | Create a new chase from name + ordered step list |
 | DELETE | `/api/chases/<id>` | Remove a chase from the workspace (a running one is stopped first) |
-| POST | `/api/chases/<id>/start` | Start chase playback (QLC+API setFunctionStatus 1) |
+| POST | `/api/chases/<id>/start` | Start chase playback (QLC+API setFunctionStatus 1). Once QLC+ reports the chase running, the channels it uses that the server had written are reset in QLC+'s Simple Desk so the chase shows on them (`released_channels`; see QLC_WEBSOCKET_API.md, "Simple Desk overrides") |
 | POST | `/api/chases/<id>/stop` | Stop chase playback (QLC+API setFunctionStatus 0) |
 | GET | `/api/cue_lists` | List saved cue lists + runtime status. `?colors=1` adds each list's swatch colours; `?summary=1` leaves out each list's `cues` (`cue_count` stays), for pickers that only show the lists |
 | GET | `/api/cue_lists/active` | Currently-playing cue lists, with elapsed time |

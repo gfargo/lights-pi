@@ -167,6 +167,103 @@ These were tested and return no response:
 
 ---
 
+## Simple Desk overrides (`sdResetChannel`, `sdResetUniverse`)
+
+Every `CH|<channel>|<value>` goes through QLC+'s Simple Desk
+(`SimpleDesk::setAbsoluteChannelValue`), which makes the channel a Simple Desk
+**override**. An override wins over QLC+'s own functions (scenes and chases
+started with `setFunctionStatus`) until it is reset. The control server writes
+all its looks this way, so a channel it has written stays pinned at that level
+against any function QLC+ runs (#447).
+
+`getChannelsValues` says which channels are overridden: from 4.14.2 on, the
+fourth field of each channel is `1` for an override
+(`<ch>|<value>|<type>|<override>`).
+
+### Requests
+
+```
+QLC+API|sdResetChannel|<channel>     absolute channel, 1-based, the same number CH takes
+QLC+API|sdResetUniverse|<universe>   1-based
+```
+
+QLC+ answers both with a `QLC+API|getChannelsValues|...` message for the
+desk's current page of sliders, so send them as requests and take the reply
+off the socket: left unread, it would answer the next real read. The reply is
+built before the reset is applied (on the master timer's next tick, about
+20 ms), so it still shows the old level with the override flag already `0`.
+
+### What a reset does to the output (measured)
+
+Measured in QLC+ 4.14.4 (the `lightspi2` arm64 package, in Docker, headless),
+with the universe patched to Art-Net and every changed frame read off the
+wire. QLC+ sent a frame about every 20 ms while levels changed. The workspace
+had a SlimPAR Pro H (12 channel: dimmer 1, red 2, green 3, strobe 8), a
+SlimPAR 56 (red 13, green 14) and a Showtec ACT PC 60 (strobe 36 with
+`Default="40"`, master dimmer 37 with `Default="255"`). Scene A sets 1=200,
+2=255, 8=50, 13=100. Scene B sets 1=30, 3=255, 8=90, 14=120.
+
+| Before the reset | `sdResetChannel` puts the output at |
+|---|---|
+| Override, and a running function sets the channel | The function's level, in one frame (77 → 200). No frame of 0 or of anything else. The same for an intensity channel and for the strobe. |
+| Override, a scene is fading in on the channel | The fade's current level. The fade starts from the overridden level, not from 0 (77 → 78 → 79 … 200 over the 2 s; from 250 it fades down to 200). |
+| Override, no function on the channel | **0.** Dimmer 200 → 0, RGB 80 → 0, a channel with no fixture 99 → 0. The strobe with `Default="40"` goes to 40. The master dimmer with `Default="255"` goes to 0, not 255. |
+| Override, and a scene that ran underneath it has stopped | **0** (dimmer 77 → 0, strobe 10 → 0). |
+| Not an override, a running function sets the channel | No change. |
+| Not an override, no function, still at a level a stopped scene left (strobe at 90) | **0.** The reset zeroes it even though it was never overridden. |
+| Channel never written, no desk fader for the universe yet | No change. |
+
+After a reset the channel takes `CH` writes again as before (it becomes an
+override again).
+
+`sdResetUniverse` does the same to every channel of the universe at once, and
+more: while scene A ran, an overridden channel of A's went to A's level and
+an override on another channel went to 0, but with no function running **everything went to
+0**, including the strobe's default of 40 and the level a stopped scene had
+left. Never ask for a universe QLC+ doesn't have.
+
+When a function stops, its intensity channels go to 0 and its other channels
+stay where it left them. That is QLC+'s own behaviour and has nothing to do
+with overrides, but it is what shows once a channel has been handed over.
+
+### Handing a channel to a function: start first, then reset
+
+300 hand-overs from a held look (1=77, 3=40, 8=10) to scene B, each way,
+commands sent back to back:
+
+| Order | Frames that were neither the look nor scene B |
+|---|---|
+| `sdResetChannel` × 3, then `setFunctionStatus\|2\|1` | 2 of 300: one all-dark frame `(0, 0, 0)`, one `(0, 0, 10)`. The resets and the start landed in different ticks. |
+| `setFunctionStatus\|2\|1`, then `sdResetChannel` × 3 | 3 of 300: `(30, 40, 10)`, one channel handed over a tick before the others. Never a dark frame. |
+
+So a reset is only safe **after** the function is running, and only on
+channels that are overridden. The control server does exactly that when it
+starts a chase in QLC+ (`_hand_over_to_chase` in `app.py`): it starts the
+chase, reads the override flags, asks `getFunctionStatus` and resets the
+chase's overridden channels only when QLC+ answers `Running`. Channels a
+running effect, audio-react, look fade, tap chase, held flash or the channel
+test is driving are skipped. Through the server, against the same QLC+: the
+chase's four pinned channels changed in one frame, 40 ms after the chase's
+first frame, and an override on a channel the chase doesn't use stayed.
+
+The fixture editor's channel test resets instead of writing the old level
+back when the channel was an intensity channel and not an override before the
+test (its level was a function's, or 0). Other channels are written back as
+before and stay overridden: a reset would move them to their default, which is
+not always the level they had.
+
+What the server does not do: reset the channels of a look it is holding with
+no function to take them (they would go dark), or reset anything when a chase
+stops. A QLC+ chase therefore still doesn't show on a channel that an effect
+or fade keeps writing, and a function started from QLC+'s own Virtual Console
+doesn't show on channels the server has written.
+
+Not measured: the armhf build the Pi 3 runs (same source, built from the same
+tree), a DMX USB Pro output in place of Art-Net, and timing on the Pi itself,
+where ticks take longer.
+
+---
+
 ## Debugging
 
 A probe script is available at `scripts/debug/probe_qlc_ws.py`. Copy it to the
