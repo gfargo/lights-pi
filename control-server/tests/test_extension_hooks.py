@@ -400,3 +400,29 @@ def test_member_for_path(tmp_path):
     assert show_snapshot.member_for_path(tmp_path / "show_state.json", paths) is None
     assert show_snapshot.member_for_path(tmp_path / "stage_background.png", paths, tmp_path) == "stage_background"
     assert show_snapshot.member_for_path(tmp_path / "other" / "stage_background.png", paths, tmp_path) is None
+
+
+def test_a_restore_hook_that_hangs_is_given_up_on_and_the_rest_still_run(tmp_path):
+    """A hook stuck for ever mustn't keep QLC+ from restarting on the restored
+    show: each hook gets Core.call_all with the restore timeout."""
+    seen = []
+
+    def call_all(fns, timeout):
+        seen.append(timeout)
+        if len(seen) == 1:
+            return [("timeout", None)]       # what call_all says for a hook that didn't answer
+        return [("ok", fn()) for fn in fns]
+
+    calls = []
+
+    def register(ctx):
+        ctx.on_restore(lambda members, manifest: calls.append("stuck"))
+        ctx.on_restore(lambda members, manifest: calls.append(manifest["name"]))
+
+    log = Log()
+    reg, _rec = _load(tmp_path, register, call_all=call_all, log=log)
+    results = reg.run_restore_hooks({}, {"name": "Opening"}, timeout=2.5)
+    assert seen == [2.5, 2.5]
+    assert [r["ok"] for r in results] == [False, True] and calls == ["Opening"]
+    assert results[0]["error"] == "Didn't finish within 2.5 s"
+    assert any(e == "extension_restore_hook_failed" for _lvl, e, _kw in log.lines)

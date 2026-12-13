@@ -269,3 +269,54 @@ class TestMcpAnswersStaySmall:
         fixture = report["fixtures"][0]["id"]
         answer = mcp_module.record_fixture_walk(fixture, "pass")
         assert answer["success"] and "report" not in answer
+
+
+class TestSecondReview:
+    def test_two_storage_checks_at_once_use_their_own_files(self, client, monkeypatch, tmp_path):
+        import app as app_module
+        monkeypatch.setattr(app_module, "WORKSPACE_DIR", tmp_path)
+        start = threading.Barrier(2)
+        real_open = open
+        names = []
+
+        def slow_open(path, mode="r", *a, **k):
+            if str(path).endswith(".tmp") and "w" in mode:
+                names.append(str(path))
+                start.wait(timeout=5)        # both have written before either reads back
+            return real_open(path, mode, *a, **k)
+
+        monkeypatch.setattr("builtins.open", slow_open)
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(app_module._storage_write_test()))
+                   for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+        assert [r["ok"] for r in results] == [True, True], results
+        assert len(set(names)) == 2 and not list(tmp_path.glob(".selftest-*"))
+
+    def test_a_switch_during_a_check_keeps_its_facts_out_of_the_new_workspace(self, client, monkeypatch):
+        import app as app_module
+        real = app_module._preshow_facts
+
+        def facts_then_switch():
+            facts = real()
+            app_module._preshow_forget()      # a workspace load or restore while it ran
+            return facts
+
+        monkeypatch.setattr(app_module, "_preshow_facts", facts_then_switch)
+        report = app_module._preshow_report()
+        assert report["checked_at"]               # the caller still gets its answer
+        assert app_module._preshow_last["facts"] is None
+        assert app_module._preshow_rescored() is None
+
+    def test_a_snapshot_member_removed_mid_read_is_just_missing(self, client, monkeypatch, tmp_path):
+        import app as app_module
+        gone = tmp_path / "gone.json"
+        here = tmp_path / "here.json"
+        here.write_bytes(b"{}")
+        monkeypatch.setattr(app_module, "_snapshot_paths",
+                            lambda: {"gone.json": gone, "here.json": here})
+        monkeypatch.setattr(app_module, "_stage_background_file", lambda: tmp_path / "bg.png")
+        assert app_module._snapshot_collect() == {"here.json": b"{}"}
