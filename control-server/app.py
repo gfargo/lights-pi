@@ -16208,9 +16208,13 @@ def _preshow_walk_reset() -> None:
     _preshow_walk["workspace"] = None
 
 
+_preshow_generation = [0]
+
+
 def _preshow_forget() -> None:
     """The show changed under the pre-show check (a workspace switch, a
     restore): its walk and its last run no longer describe this rig."""
+    _preshow_generation[0] += 1
     _preshow_walk_reset()
     _preshow_last["facts"] = None
 
@@ -16296,9 +16300,13 @@ _preshow_last: dict = {"facts": None, "workspace": None, "checked_at": None}
 
 
 def _preshow_report() -> dict:
-    facts = _preshow_facts()
+    generation, workspace = _preshow_generation[0], _active_workspace_name()
+    facts = _preshow_facts()       # yields for seconds
     checked_at = time.time()
-    _preshow_last.update(facts=facts, workspace=_active_workspace_name(), checked_at=checked_at)
+    # A switch or restore while it ran: these facts describe the old rig, so
+    # answer this caller but keep nothing for later walk marks to re-score.
+    if _preshow_generation[0] == generation and _active_workspace_name() == workspace:
+        _preshow_last.update(facts=facts, workspace=workspace, checked_at=checked_at)
     return _preshow_result(facts, _preshow_walk_results(), checked_at)
 
 
@@ -16663,7 +16671,9 @@ def _clock_check() -> dict:
 
 def _storage_write_test() -> dict:
     """Write, sync, read back and delete a small file in the show's folder."""
-    path = WORKSPACE_DIR / f".selftest-{os.getpid()}.tmp"
+    # Its own file per call: two checks at once (the page and the MCP tool,
+    # say) mustn't overwrite or delete each other's before the read-back.
+    path = WORKSPACE_DIR / f".selftest-{os.getpid()}-{os.urandom(6).hex()}.tmp"
     payload = os.urandom(4096)
     t0 = time.perf_counter()
     try:
@@ -16818,12 +16828,19 @@ def _snapshot_paths() -> dict:
 
 def _snapshot_collect() -> dict:
     files = {}
+    # A restore can remove a member between exists() and the read (this runs
+    # off the hub, beside it): a file that's gone is a file the show lacks.
     for member, path in _snapshot_paths().items():
-        if path.exists():
+        try:
             files[member] = path.read_bytes()
+        except FileNotFoundError:
+            continue
     background = _stage_background_file()
     if background is not None:
-        files[background.name] = background.read_bytes()
+        try:
+            files[background.name] = background.read_bytes()
+        except FileNotFoundError:
+            pass
     if "workspace.qxw" in files:
         files.update(show_snapshot.fixture_members(files["workspace.qxw"], _user_fixture_files()))
     return files

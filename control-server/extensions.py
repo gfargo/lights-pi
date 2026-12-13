@@ -82,6 +82,9 @@ PRESHOW_STATUSES = ("ok", "warn", "fail", "skip")
 MAX_PRESHOW_DETAIL = 200
 # How long the pre-show check waits for an extension's lines, all together.
 PRESHOW_CHECK_TIMEOUT_S = 1.0
+# How long a snapshot restore waits for each extension's restore hook. One
+# that hangs mustn't keep QLC+ from restarting on the restored show.
+RESTORE_HOOK_TIMEOUT_S = 10.0
 
 try:
     from greenlet import GreenletExit as _GreenletExit
@@ -1051,23 +1054,28 @@ class Registry:
             "flags": self.flags(),
         }
 
-    def run_restore_hooks(self, members: Mapping[str, bytes], manifest: Mapping[str, Any]) -> list[dict]:
+    def run_restore_hooks(self, members: Mapping[str, bytes], manifest: Mapping[str, Any],
+                          timeout: float = RESTORE_HOOK_TIMEOUT_S) -> list[dict]:
         """Call every loaded extension's restore hooks, in load order. Each
-        gets a read-only view of *members* and its own copy of *manifest*.
-        Returns one ``{"extension", "ok", "error"}`` per hook; never raises."""
+        gets a read-only view of *members* and its own copy of *manifest*,
+        and *timeout* seconds (Core.call_all: on the Pi one that hasn't
+        answered is stopped). Returns one ``{"extension", "ok", "error"}``
+        per hook; never raises."""
         view = types.MappingProxyType(dict(members))
         out = []
         for rec in self.loaded:
             for fn in rec.context.restore_hooks:
-                try:
-                    fn(view, json.loads(json.dumps(manifest, default=str)))
+                copy = json.loads(json.dumps(manifest, default=str))
+                result = list(self.core.call_all([lambda fn=fn, copy=copy: fn(view, copy)], timeout))
+                outcome, value = (result or [("timeout", None)])[0]
+                if outcome == "ok":
                     out.append({"extension": rec.name, "ok": True, "error": None})
-                except BaseException as e:
-                    if _must_propagate(e):
-                        raise
-                    out.append({"extension": rec.name, "ok": False, "error": _describe(e)})
-                    _log(self.core, "error", "extension_restore_hook_failed",
-                         extension=rec.name, error=_describe(e))
+                    continue
+                error = (f"Didn't finish within {timeout:g} s" if outcome == "timeout"
+                         else _describe(value))
+                out.append({"extension": rec.name, "ok": False, "error": error})
+                _log(self.core, "error", "extension_restore_hook_failed",
+                     extension=rec.name, error=error)
         return out
 
     def preshow_lines(self, timeout: float = PRESHOW_CHECK_TIMEOUT_S) -> list[dict]:
