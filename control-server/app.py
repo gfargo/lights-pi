@@ -16127,6 +16127,10 @@ def _preshow_system_facts() -> dict:
     facts: dict = {"power": None, "temp_c": None, "disk": None, "services": None, "wifi": None,
                    "power_events": None, "qlc_web": None}
     try:
+        facts["port"] = int(os.getenv("CONTROL_PORT") or 0) or None    # the port this server listens on
+    except ValueError:
+        pass
+    try:
         facts["temp_c"] = HOST.cpu_temp_c()
     except Exception:
         pass
