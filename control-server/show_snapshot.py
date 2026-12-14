@@ -2,9 +2,14 @@
 
 A snapshot is a zip with a manifest and one member per piece of show state
 (workspace, cue lists and stacks, groups, MIDI bindings, OSC settings, the
-stage plan and its floor-plan image), plus any custom fixture definitions
-the workspace uses. Pure helpers only: app.py decides where each member
-lives on disk and what to reload after a restore.
+stage plan and its floor-plan image, rehearsal marks), the timelines'
+waveforms, plus any custom fixture definitions the workspace uses. Pure
+helpers only: app.py decides where each member lives on disk and what to
+reload after a restore.
+
+Songs are not in it (one can be 100 MB): the manifest records each stored
+song's file name, size and SHA-256, so a restore can say which timelines no
+longer have the song they were saved with (#475).
 
 The DMX output setup belongs to the device, not the show: a restore carries
 the receiving workspace's InputOutputMap over to the restored one.
@@ -40,8 +45,21 @@ MEMBERS = {
     "effects.json": ("Effects", True),
     "palettes.json": ("Palettes", True),
     "chat_tools.json": ("Chat tools setting", True),
+    "rehearsal_marks.json": ("Rehearsal marks", True),
 }
 IMAGE_TYPES = ("png", "jpg", "webp")
+# Waveforms are stored as audio/cue_list_<id>.peaks.json.
+WAVEFORM_PREFIX = "audio/"
+WAVEFORM_LABEL = "Waveforms"
+_WAVEFORM_MEMBER = re.compile(r"audio/cue_list_\d{1,9}\.peaks\.json")
+# What a snapshot from before the manifest listed "covers" could hold. Such a
+# snapshot says nothing about the kinds added since, so a restore leaves
+# those as they are and "is the show saved?" doesn't count them.
+LEGACY_COVERS = frozenset(MEMBERS) - {"rehearsal_marks.json"}
+# Saved and restored, but not part of "is the show saved?": a mark made
+# during a run is a note about the show, and shouldn't turn the pre-show
+# check amber before the next one.
+NOT_COMPARED = frozenset({"rehearsal_marks.json"})
 # Custom fixture definitions are stored as fixtures/<file>.qxf.
 FIXTURE_PREFIX = "fixtures/"
 FIXTURE_LABEL = "Custom fixture definitions"
@@ -56,7 +74,21 @@ MAX_NOTE = 1000
 
 def allowed_member(name: str) -> bool:
     return (name in MEMBERS or name in {f"stage_background.{ext}" for ext in IMAGE_TYPES}
-            or is_fixture_member(name))
+            or is_fixture_member(name) or is_waveform_member(name))
+
+
+def is_waveform_member(name: str) -> bool:
+    return bool(_WAVEFORM_MEMBER.fullmatch(name))
+
+
+def covers(manifest: dict) -> frozenset:
+    """The kinds of member the snapshot was able to hold: names from MEMBERS
+    and WAVEFORM_PREFIX. One of them missing from the zip means the show had
+    none; a kind not covered means the snapshot doesn't know."""
+    listed = manifest.get("covers") if isinstance(manifest, dict) else None
+    if isinstance(listed, list):
+        return frozenset(str(kind) for kind in listed)
+    return LEGACY_COVERS
 
 
 def is_fixture_member(name: str) -> bool:
@@ -85,6 +117,8 @@ def member_for_path(path, member_paths: dict, stage_dir=None) -> str | None:
 def member_label(name: str) -> str:
     if name in MEMBERS:
         return MEMBERS[name][0]
+    if name.startswith(WAVEFORM_PREFIX):
+        return WAVEFORM_LABEL
     return FIXTURE_LABEL if name.startswith(FIXTURE_PREFIX) else "Floor-plan image"
 
 
@@ -131,10 +165,12 @@ def safe_file(name: str) -> bool:
 
 
 def pack(name: str, files: dict, *, created: float, workspace_name: str, note: str = "",
-         auto: bool = False) -> bytes:
+         auto: bool = False, songs: dict | None = None) -> bytes:
     """Build a snapshot zip. *files* maps member name → bytes (missing
     pieces are simply left out and are cleared again on restore). *auto*
-    marks one the app took itself (before a restore), which it may prune."""
+    marks one the app took itself (before a restore), which it may prune.
+    *songs* maps a cue list id → {"file", "bytes", "sha256"} for each stored
+    song: recorded, not packed."""
     manifest = {
         "format": FORMAT,
         "version": VERSION,
@@ -144,6 +180,8 @@ def pack(name: str, files: dict, *, created: float, workspace_name: str, note: s
         "created": created,
         "workspace_name": workspace_name,
         "members": sorted(files),
+        "covers": sorted([*MEMBERS, WAVEFORM_PREFIX]),
+        "songs": {str(k): songs[k] for k in sorted(songs or {}, key=str)},
     }
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -217,7 +255,62 @@ def validate(files: dict) -> str | None:
     for member, content in files.items():
         if member.startswith(FIXTURE_PREFIX) and fixture_identity(content) is None:
             return f"{member} in the snapshot isn't a fixture definition"
+        if member.startswith(WAVEFORM_PREFIX):
+            try:
+                json.loads(content)
+            except (ValueError, UnicodeDecodeError):
+                return f"{member} in the snapshot is damaged"
     return None
+
+
+def recorded_songs(manifest: dict) -> dict | None:
+    """{cue list id as text: {"file", "bytes", "sha256"}} as the snapshot
+    recorded it, or None for one from before songs were recorded."""
+    songs = manifest.get("songs") if isinstance(manifest, dict) else None
+    if not isinstance(songs, dict):
+        return None
+    return {str(k): v for k, v in songs.items() if isinstance(v, dict) and v.get("sha256")}
+
+
+def song_problems(cue_lists: list, recorded: dict | None, on_disk: dict) -> list:
+    """Timelines of a restored show that don't have the song they were saved
+    with. *cue_lists*: the restored lists; *recorded*: recorded_songs() of
+    the snapshot; *on_disk*: the same shape for the songs there now.
+
+    "missing": the timeline names a stored song and no such file is there.
+    "different": a file is there and it isn't the one recorded. A snapshot
+    with no record can only tell "missing". Pure."""
+    problems = []
+    for cl in cue_lists if isinstance(cue_lists, list) else []:
+        if not isinstance(cl, dict) or not cl.get("audio_stored"):
+            continue
+        key = str(cl.get("id"))
+        now, want = on_disk.get(key), (recorded or {}).get(key)
+        if now is None:
+            problem = "missing"
+        elif want is not None and want.get("sha256") != now.get("sha256"):
+            problem = "different"
+        else:
+            continue
+        problems.append({"id": cl.get("id"), "name": cl.get("name"), "problem": problem,
+                         "song": cl.get("audio_file") or cl.get("audio_stored")})
+    return problems
+
+
+def song_problem_text(problems: list) -> str:
+    """One sentence for the restore's answer, or "" when every song is right."""
+    if not problems:
+        return ""
+    def names(kind):
+        return ", ".join(f"“{p.get('name') or p.get('id')}”" for p in problems if p["problem"] == kind)
+    parts = []
+    if names("different"):
+        parts.append(f"{names('different')} now has a different song than the one saved with this show")
+    if names("missing"):
+        parts.append(f"the song for {names('missing')} isn't on this device")
+    text = "; ".join(parts)
+    return (f"Songs are not part of a snapshot: {text}. The cues are restored; "
+            "attach the right song again before running these timelines.")
 
 
 def is_auto(manifest: dict) -> bool:
@@ -411,18 +504,29 @@ def _without_output_patch(workspace: bytes) -> bytes | None:
     return ET.tostring(root)
 
 
-def comparable(current: dict, saved: dict) -> tuple[dict, dict]:
+def comparable(current: dict, saved: dict, covered=None) -> tuple[dict, dict]:
     """Both sides of "is the show saved?", without the differences a restore
     leaves on purpose: the device's output setup, and the file names custom
-    definitions were installed under."""
+    definitions were installed under. *covered* is covers() of the saved
+    snapshot: what it couldn't hold isn't counted as a change."""
     def fold(files):
-        out = {k: v for k, v in files.items() if not k.startswith(FIXTURE_PREFIX)}
+        out = {k: v for k, v in files.items()
+               if not k.startswith((FIXTURE_PREFIX, WAVEFORM_PREFIX))}
         fixtures = sorted(v for k, v in files.items() if k.startswith(FIXTURE_PREFIX))
         if fixtures:
             out[FIXTURE_PREFIX] = b"\0".join(fixtures)
+        waves = sorted(k.encode() + b"\0" + v for k, v in files.items() if k.startswith(WAVEFORM_PREFIX))
+        if waves:
+            out[WAVEFORM_PREFIX] = b"\0".join(waves)
         return out
 
     current, saved = fold(current), fold(saved)
+    uncounted = set(NOT_COMPARED)
+    if covered is not None:
+        uncounted |= (set(MEMBERS) | {WAVEFORM_PREFIX}) - set(covered)
+    for kind in uncounted:
+        current.pop(kind, None)
+        saved.pop(kind, None)
     ours, theirs = current.get("workspace.qxw"), saved.get("workspace.qxw")
     if ours and theirs and ours != theirs:
         stripped = _without_output_patch(ours)

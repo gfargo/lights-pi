@@ -1227,10 +1227,12 @@ def list_show_snapshots() -> dict:
 
 @mcp.tool()
 def save_show_snapshot(name: str, note: str = "") -> dict:
-    """Save the whole show (workspace with its scenes and chases, cue lists,
-    cue stacks, groups, MIDI bindings, OSC settings, stage plan) as one
-    snapshot that can be restored later. name: up to 60 characters; note: up
-    to 1000, line breaks kept. Longer is refused, not cut."""
+    """Save the show (workspace with its scenes and chases, cue lists,
+    cue stacks, groups, MIDI bindings, OSC settings, stage plan, rehearsal
+    marks, waveforms) as one snapshot that can be restored later. Songs
+    attached to timelines are NOT in it, only their names and checksums.
+    name: up to 60 characters; note: up to 1000, line breaks kept. Longer
+    is refused, not cut."""
     return _post("/api/snapshots", {"name": name, "note": note})
 
 
@@ -1239,7 +1241,10 @@ def restore_show_snapshot(file: str, confirm: bool = False) -> dict:
     """Replace the whole show with a saved snapshot (file from
     list_show_snapshots) and restart QLC+. Only do this when the user asked
     for it; pass confirm=True. The current show is saved first as an
-    automatic "Before restoring" snapshot, so it can be undone."""
+    automatic "Before restoring" snapshot, so it can be undone. Songs are
+    not restored: `songs` in the answer lists each timeline whose song is
+    now missing or different from the one saved (`songs_note` says it in
+    words). Tell the user when it isn't empty."""
     return _post(f"/api/snapshots/{_q(file)}/restore", {"confirm": confirm})
 
 

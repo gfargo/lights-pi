@@ -5521,7 +5521,7 @@
         // ── Show snapshots (#143) ──
         function snapResult(text, ok) {
             const el = document.getElementById('snapshotResult');
-            el.className = 'result-bar ' + (ok === undefined ? '' : ok ? 'ok' : 'err');
+            el.className = 'result-bar ' + (ok === undefined ? '' : ok === 'warn' ? 'warn' : ok ? 'ok' : 'err');
             el.textContent = text;
         }
 
@@ -5563,7 +5563,7 @@
             const name = btn.dataset.name;
             const takePatch = document.getElementById('snapshotRestorePatch').checked;
             const patchLine = takePatch ? 'The DMX output setup is replaced with the snapshot’s.' : 'This device’s DMX output setup is kept.';
-            if (!await uiConfirm({ title: `Restore “${name}”?`, message: `This replaces the whole show (workspace, cue lists, cue stacks, groups, MIDI, OSC, stage plan) and restarts QLC+. ${patchLine} The current show is saved first as an automatic snapshot.`, confirmLabel: 'Restore', danger: true })) return;
+            if (!await uiConfirm({ title: `Restore “${name}”?`, message: `This replaces the whole show (workspace, cue lists, cue stacks, groups, MIDI, OSC, stage plan, rehearsal marks) and restarts QLC+. Songs are not in a snapshot: the ones on this device stay. ${patchLine} The current show is saved first as an automatic snapshot.`, confirmLabel: 'Restore', danger: true })) return;
             btn.disabled = true;
             snapResult('Restoring…');
             try {
@@ -5572,7 +5572,9 @@
                     body: JSON.stringify({ confirm: true, keep_output_patch: !takePatch }) });
                 const d = await r.json().catch(() => ({}));
                 if (!r.ok) { snapResult(d.error || 'Restore failed', false); return; }
-                snapResult(`Restored “${d.restored}”.` + (d.qlc_restarted ? ' QLC+ is restarting; give it a few seconds.' : ''), true);
+                // A song that isn't the saved one is a warning, shown as one.
+                snapResult(`Restored “${d.restored}”.` + (d.qlc_restarted ? ' QLC+ is restarting; give it a few seconds.' : '') +
+                    (d.songs_note ? ' ' + d.songs_note : ''), d.songs_note ? 'warn' : true);
                 loadSnapshots();
                 setTimeout(() => { loadPreshow(); }, 4000);
             } catch (e) {

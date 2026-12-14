@@ -192,7 +192,7 @@ See [docs/MCP_SERVER.md](docs/MCP_SERVER.md), [docs/MIDI.md](docs/MIDI.md),
   unused channel, response times, missing scenes or palettes behind any cue,
   SD card health, the clock, brown-outs, and whether the show has changed since
   its last snapshot.
-- **Show snapshots.** Save and restore the whole show in one step.
+- **Show snapshots.** Save and restore the show in one step (songs stay on the device; a restore says when one doesn't match).
 - **Recovery.** If QLC+ restarts, the look comes back on every channel, running
   effects included. A watchdog restarts QLC+ only when the link can't recover
   on its own.
