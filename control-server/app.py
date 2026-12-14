@@ -18121,7 +18121,7 @@ def _songs_on_disk(cue_lists: list) -> dict:
     for cl in cue_lists if isinstance(cue_lists, list) else []:
         try:
             path = _stored_audio_path(cl)
-        except (KeyError, TypeError, ValueError):
+        except (AttributeError, KeyError, TypeError, ValueError):     # not a cue list
             continue
         identity = _song_identity(path) if path is not None else None
         if identity is not None:
