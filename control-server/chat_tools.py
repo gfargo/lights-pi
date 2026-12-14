@@ -275,6 +275,34 @@ def aliases_in_history(messages) -> set[str]:
     return found
 
 
+def without_orphan_tool_results(messages: list) -> list:
+    """*messages* without tool results that have no tool call just before them.
+
+    A provider refuses such a history with a 400 on every request, so a
+    conversation that got one stored (#472) could never be used again. The
+    orphan blocks are left out, and a message that held nothing else goes
+    with them. Returns the same list object when nothing had to go. Pure."""
+    out, changed = [], False
+    for msg in messages:
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if isinstance(content, list) and any(
+                isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+            before = out[-1] if out else None
+            calls = before.get("content") if isinstance(before, dict) and before.get("role") == "assistant" else None
+            asked = {b.get("id") for b in calls if isinstance(b, dict) and b.get("type") == "tool_use"} \
+                if isinstance(calls, list) else set()
+            kept = [b for b in content
+                    if not (isinstance(b, dict) and b.get("type") == "tool_result"
+                            and b.get("tool_use_id") not in asked)]
+            if len(kept) != len(content):
+                changed = True
+                if not kept:
+                    continue
+                msg = {**msg, "content": kept}
+        out.append(msg)
+    return out if changed else messages
+
+
 # ---------------------------------------------------------------------------
 # Tool function → LLM tool definition
 # ---------------------------------------------------------------------------
