@@ -9069,7 +9069,8 @@
                 try { stkTimelines = ((await fetch('/api/cue_lists?colors=1&summary=1').then(x => x.json())).cue_lists) || []; } catch (e) { stkTimelines = []; }
                 const d = await fetch(`/api/cue_stacks/${id}`).then(r => r.json());
                 if (!d.success) { if (!quiet) uiAlert({ title: 'Not opened', message: d.error || 'Could not open the cue stack' }); return false; }
-                stk = { id: d.cue_stack.id, name: d.cue_stack.name, cues: d.cue_stack.cues.map(c => ({ ...c })), dirty: false, state: d.state };
+                stk = { id: d.cue_stack.id, name: d.cue_stack.name, cues: d.cue_stack.cues.map(c => ({ ...c })), dirty: false, state: d.state,
+                        cuesVersion: d.cue_stack.cues_version || null };   // sent back with a save (#416)
                 stkShowList(false);
                 document.getElementById('stkName').textContent = stk.name;
                 stkSetDirty(false);
@@ -9433,7 +9434,23 @@
             stkRender();
         }
 
+        // One save at a time per stack. A second one sent before the first
+        // is answered (Save, then GO on the unsaved stack) would carry the
+        // same base_cues_version and be refused as "changed somewhere else"
+        // by this editor's own first save. It waits instead, and saves only
+        // what is still unsaved after that.
         async function stkSave() {
+            const ed = stk;
+            if (!ed) return false;
+            while (ed.saving) {
+                try { await ed.saving; } catch (e) { /* its own caller reports it */ }
+                if (stk !== ed) return false;
+                if (!ed.dirty) return true;
+            }
+            const run = ed.saving = stkSaveNow();
+            try { return await run; } finally { if (ed.saving === run) ed.saving = null; }
+        }
+        async function stkSaveNow() {
             if (!stk) return false;
             const status = document.getElementById('stkStatus');
             // As saveTimeline: the answer belongs to the stack and the edits
@@ -9442,15 +9459,34 @@
             // dropped connection says so instead of failing without a word
             // (GO and Back on an unsaved stack wait on this).
             const ed = stk, rev = ed.rev || 0;
-            let d;
+            let d, status409 = false;
             try {
-                const r = await fetch(`/api/cue_stacks/${ed.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cues: ed.cues }) });
+                const r = await fetch(`/api/cue_stacks/${ed.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ cues: ed.cues, base_cues_version: ed.cuesVersion || undefined }) });
                 d = await r.json();
+                status409 = r.status === 409;
             } catch (e) {
                 if (stk === ed) { status.textContent = 'Not saved: no answer from the Pi. Your changes are still here; try again.'; status.classList.add('err'); }
                 return false;
             }
             if (stk !== ed) return false;
+            if (status409 && d.stale) {
+                // Saved somewhere else since this editor loaded it: ask (see tlSaveOverStale).
+                const over = await uiConfirm({
+                    title: 'Changed somewhere else',
+                    message: `Someone saved “${ed.name}” from another device, chat or the MCP server since you opened it. Save your version over theirs?\n\nNot now keeps your edits here, unsaved. Revert loads theirs.`,
+                    confirmLabel: 'Save mine over theirs', cancelLabel: 'Not now', danger: true,
+                });
+                if (stk !== ed) return false;
+                if (!over) {
+                    status.textContent = 'Not saved: it was changed somewhere else. Save again to put yours over it, or Revert to load theirs.';
+                    status.classList.add('err');
+                    return false;
+                }
+                ed.cuesVersion = (d.cue_stack && d.cue_stack.cues_version) || null;
+                return stkSaveNow();
+            }
+            if (d.success) ed.cuesVersion = d.cue_stack.cues_version || null;
             if (d.success && (ed.rev || 0) !== rev) {
                 ed.state = d.state;
                 status.textContent = 'Saved, but you changed it since; save again to keep the newest edits.';
@@ -9498,6 +9534,7 @@
             const status = document.getElementById('stkStatus');
             if (!d.success) { status.textContent = d.error || 'Could not record'; status.classList.add('err'); return; }
             stk.cues = d.cue_stack.cues.map(c => ({ ...c }));
+            stk.cuesVersion = d.cue_stack.cues_version || null;
             status.textContent = ''; status.classList.remove('err');
             toast(`Recorded cue ${d.cue.number_text} in ${stk.name}.`);
             stkRender();
@@ -9525,14 +9562,25 @@
             if (!stk || !stk.cues[i]) return;
             const stackId = stk.id;
             let target = stk.cues[i];
-            if (stk.dirty || !target.id) {
-                const id = target.id;
+            // A save that comes back "Saved, but you changed it since" leaves the
+            // newest edits (and a just-added cue) without ids: save again, a
+            // few times at most, until the cue has one.
+            for (let tries = 0; tries < 3 && stk && stk.id === stackId && (stk.dirty || !target || !target.id); tries++) {
+                const id = target && target.id;
+                const at = stk.cues.indexOf(target);
+                if (at < 0) break;
                 const rank = stk.cues.map((c, j) => j)
                     .sort((a, b) => (parseFloat(stk.cues[a].number) - parseFloat(stk.cues[b].number)) || (a - b))
-                    .indexOf(i);
+                    .indexOf(at);
+                const before = stk.cues;
                 if (!(await stkSave())) return;
                 if (!stk || stk.id !== stackId) return;
-                target = id ? stk.cues.find(c => c.id === id) : stk.cues[rank];
+                // The server's copy comes back in number order, so a new cue
+                // (no id yet) is found by its rank. A save answered "changed
+                // since" keeps the rows as they were: the rank means nothing
+                // there, and the cue itself is still the one to look at.
+                if (id) target = stk.cues.find(c => c.id === id);
+                else if (stk.cues !== before) target = stk.cues[rank];
             }
             if (!target || !target.id) {
                 const status = document.getElementById('stkStatus');
@@ -10081,6 +10129,7 @@
                     errorKeys: new Set(),
                     marks: data.cue_list.marks || [],
                     markActive: null,
+                    cuesVersion: data.cue_list.cues_version || null,   // sent back with a save (#416)
                 };
                 tl.cues = tl.saved.map(c => ({ ...c, parameters: { ...c.parameters } }));
                 tl.hist = UndoHistory.createHistory({ limit: 100 });
@@ -10110,7 +10159,17 @@
         async function timelineToStack() {
             if (!tl) return;
             const asked = tl;
-            if (tl.dirty && !await uiConfirm({ title: 'Unsaved changes', message: 'This timeline has unsaved changes. The cue stack is made from the saved version. Carry on?', confirmLabel: 'Carry on' })) return;
+            // The stack is made from the saved timeline: save first, so the
+            // edits on screen are in it (and nothing is thrown away below).
+            if (tl.dirty) {
+                if (!await uiConfirm({ title: 'Save first?', message: 'This timeline has unsaved changes. Save them and make the cue stack from it?', confirmLabel: 'Save and make' })) return;
+                if (tl !== asked) return;
+                if (!(await saveTimeline()) || tl !== asked) return;
+                if (tl.dirty) {
+                    uiAlert({ title: 'Not made', message: 'You changed the timeline while it was saving. Save again, then make the cue stack.' });
+                    return;
+                }
+            }
             if (tl !== asked) return;
             try {
                 const r = await fetch(`/api/cue_lists/${tl.id}/to_cue_stack`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
@@ -10127,10 +10186,29 @@
                 msg += '\n\nOpen it now?';
                 if (!await uiConfirm({ title: 'Cue stack made', message: msg, confirmLabel: 'Open it', cancelLabel: 'Not now' })) { loadCueStacks(); return; }
                 if (tl !== asked) { loadCueStacks(); return; }   // moved on while asking
-                tl.dirty = false;
-                await closeTimeline({ url: 'none' });
+                // Edited while asking: closeTimeline asks before discarding.
+                if (!(await closeTimeline({ url: 'none' }))) { loadCueStacks(); return; }
                 openCueStack(s.id, { url: 'replace' });
             } catch (e) { uiAlert({ title: 'No answer', message: 'No answer from the server. No cue stack was made.' }); }
+        }
+
+        // The timeline was saved somewhere else (another device, chat, the MCP
+        // server) since this editor loaded it: saving would silently replace
+        // those cues. Ask; only an explicit yes saves over them. "Not now"
+        // keeps the edits here, unsaved.
+        async function tlSaveOverStale(ed, data) {
+            const over = await uiConfirm({
+                title: 'Changed somewhere else',
+                message: `Someone saved “${ed.name}” from another device, chat or the MCP server since you opened it. Save your version over theirs?\n\nNot now keeps your edits here, unsaved. To see theirs instead, close the timeline without saving and open it again.`,
+                confirmLabel: 'Save mine over theirs', cancelLabel: 'Not now', danger: true,
+            });
+            if (tl !== ed) return false;
+            if (!over) {
+                tlSetStatus('Not saved: it was changed somewhere else. Save again to put yours over it.', true);
+                return false;
+            }
+            ed.cuesVersion = (data.cue_list && data.cue_list.cues_version) || null;
+            return saveTimelineNow();
         }
 
         // Resolves false when the user keeps it open (unsaved changes).
@@ -10165,7 +10243,20 @@
             tlSetStatus('Reverted to the last save. ⌘/Ctrl Z brings the changes back.');
         }
 
+        // One save at a time per timeline, as stkSave: a second press of Save
+        // (or ⌘S) before the first is answered waits for it.
         async function saveTimeline() {
+            const ed = tl;
+            if (!ed) return false;
+            while (ed.saving) {
+                try { await ed.saving; } catch (e) { /* its own caller reports it */ }
+                if (tl !== ed) return false;
+                if (!ed.dirty) return true;
+            }
+            const run = ed.saving = saveTimelineNow();
+            try { return await run; } finally { if (ed.saving === run) ed.saving = null; }
+        }
+        async function saveTimelineNow() {
             if (!tl) return false;
             // The editor can change (or close, or open another list) while
             // the PATCH is in flight; only touch the one this save came from.
@@ -10181,10 +10272,11 @@
                 const r = await fetch(`/api/cue_lists/${ed.id}`, {
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ cues: sorted.map(tlToApi) }),
+                    body: JSON.stringify({ cues: sorted.map(tlToApi), base_cues_version: ed.cuesVersion || undefined }),
                 });
                 const data = await r.json();
                 if (tl !== ed) return !!data.success;
+                if (r.status === 409 && data.stale) return tlSaveOverStale(ed, data);
                 if (!data.success) {
                     ed.errorKeys = new Set((data.cue_errors || []).map(e => sorted[e.index] && sorted[e.index].key).filter(Boolean));
                     const first = (data.cue_errors || [])[0];
@@ -10197,6 +10289,7 @@
                     return false;
                 }
                 ed.saved = data.cue_list.cues.map(tlFromServer);
+                ed.cuesVersion = data.cue_list.cues_version || null;
                 ed.errorKeys.clear();
                 ed.saveError = null;
                 tlClearGoError();
@@ -12854,6 +12947,12 @@
         }
 
         /* ── pointer + keyboard wiring (bound once) ── */
+        // Unsaved timeline, cue stack or level-editor edits: the browser asks
+        // before leaving. On the page from the start (not when the timeline
+        // editor first opens), so a stack edited first is covered too.
+        window.addEventListener('beforeunload', (e) => {
+            if ((tl && tl.dirty) || (stk && stk.dirty) || (lookEd && lookEd.dirty())) { e.preventDefault(); e.returnValue = ''; }
+        });
         let tlBound = false;
         function tlBindOnce() {
             if (tlBound) return;
@@ -12963,7 +13062,22 @@
             // drifted far enough to start a drag. Otherwise the cue keeps a moved place that
             // isn't marked as a change (so leaving doesn't warn), and tl.dragging stays set,
             // which blocks undo and auto-follow.
+            // A drag moves the cues on every pointermove but redraws at most
+            // once per frame: a pen or a 120 Hz screen sends moves far faster
+            // than a full lane rebuild (and the ruler, marks and waveform) can keep up.
+            let dragFrame = 0, dragPaint = null;
+            const paintSoon = (fn) => {
+                dragPaint = fn;
+                if (dragFrame) return;
+                dragFrame = requestAnimationFrame(() => {
+                    dragFrame = 0;
+                    const f = dragPaint; dragPaint = null;
+                    if (tl && f) f();
+                });
+            };
+            const paintCancel = () => { if (dragFrame) cancelAnimationFrame(dragFrame); dragFrame = 0; dragPaint = null; };
             const abandonDrag = () => {
+                paintCancel();
                 if (drag && !drag.pending && tl) {
                     if (drag.origParams) { const c = tl.cues.find(x => x.key === drag.key); if (c) c.parameters = drag.origParams; }
                     for (const c of tl.cues) if (drag.orig && drag.orig.has(c.key)) c.at_ms = drag.orig.get(c.key);
@@ -13079,8 +13193,7 @@
                         if (!cue) return;
                         const fade = TimelineEdges.clampFade(tlSnap(drag.origFade + dx / tl.k), drag.lengthMs);
                         cue.parameters = { ...drag.origParams, fade_ms: fade };
-                        tlRender();
-                        showEdge(cue.at_ms + fade, `Fade ${tlFadeText(fade)}`);
+                        paintSoon(() => { tlRender(); showEdge(cue.at_ms + fade, `Fade ${tlFadeText(fade)}`); });
                         tlSetStatus(`Fade → ${tlFadeText(fade)}`);
                         return;
                     }
@@ -13089,10 +13202,9 @@
                     if (ms == null) ms = orig;   // boxed in by its neighbours
                     const cue = tl.cues.find(c => c.key === drag.key);
                     if (cue) cue.at_ms = ms;
-                    tlRender();
+                    paintSoon(() => { tlRender(); showEdge(ms, tlFormat(ms)); });
                     const delta = ms - orig;
                     const sign = delta >= 0 ? '+' : '−';
-                    showEdge(ms, tlFormat(ms));
                     tlSetStatus(`${drag.prevMs == null ? 'Start' : 'Boundary'} → ${tlFormat(ms)} (${sign}${tlFormat(Math.abs(delta))})`);
                     return;
                 }
@@ -13105,13 +13217,17 @@
                 let delta = tlSnap(anchorOrig + dx / tl.k) - anchorOrig;
                 delta = Math.max(delta, -minOrig);
                 for (const c of tl.cues) if (drag.orig.has(c.key)) c.at_ms = drag.orig.get(c.key) + delta;
-                tlRender();
-                const el = lane.querySelector(`[data-key="${drag.key}"]`);
-                if (el) el.classList.add('dragging');
+                const dragKey = drag.key;
+                paintSoon(() => {
+                    tlRender();
+                    const el = lane.querySelector(`[data-key="${dragKey}"]`);
+                    if (el) el.classList.add('dragging');
+                });
                 tlSetStatus(`${drag.orig.size > 1 ? drag.orig.size + ' cues' : 'Cue'} → ${tlFormat(anchorOrig + delta)} (${delta >= 0 ? '+' : '−'}${tlFormat(Math.abs(delta))})`);
             });
             const endDrag = (e) => {
                 if (longPress) { clearTimeout(longPress); longPress = null; }
+                paintCancel();       // the drop renders the final positions itself
                 if (!drag) return;
                 const d = drag; drag = null;
                 if (d.touchTap) { tlSelect(d.key, false); return; }
@@ -13169,7 +13285,6 @@
                 if (!e.target.closest('#tlClusterList, .tl-cluster')) tlCloseCluster();
             });
 
-            window.addEventListener('beforeunload', (e) => { if (tl && tl.dirty) { e.preventDefault(); e.returnValue = ''; } });
         }
 
         /* ── keyboard shortcuts (timeline + virtual rig) ──
@@ -18161,8 +18276,17 @@
             modal.addEventListener('change', qxfChange);
             modal.addEventListener('keydown', e => {
                 e.stopPropagation();          // typing here isn't a show shortcut
-                if (e.key === 'Escape') qxfClose();
             });
+            // Escape closes the editor wherever the focus is: releasing the
+            // channel test disables the button that had it, and the focus
+            // falls back to the page, outside this dialog. A dialog on top
+            // (the discard question, a name prompt) takes its own Escape.
+            document.addEventListener('keydown', e => {
+                if (e.key !== 'Escape' || !qxfEd || uiDlg.cur) return;
+                if (document.querySelector('#confirmModal.open, #nameModal.open')) return;
+                e.stopPropagation();
+                qxfClose();
+            }, true);
             // Leaving the page: the server's lease would release it, this is sooner.
             window.addEventListener('pagehide', () => {
                 if (qxfTestOn) fetch('/api/fixture_test', { method: 'DELETE', keepalive: true });

@@ -231,7 +231,7 @@ class TestFollow:
         _ok(client.post(f"/api/cue_stacks/{stack['id']}/go", json={}))
         entry = app_module._active_cue_lists[a["id"]]
         # The song has played to its end.
-        entry["clock"] = cue_transport.new_clock(3000, time.time())
+        entry["clock"] = cue_transport.new_clock(3000, time.monotonic())
         _run(_watches(app_module, handles)[-1])
         state = _ok(client.get("/api/cue_stacks/active"))
         assert state["current"]["number"] == 2
@@ -242,7 +242,7 @@ class TestFollow:
         import cue_transport
         stack, a, *_ = _show(client, app_module)
         _ok(client.post(f"/api/cue_stacks/{stack['id']}/go", json={}))
-        app_module._active_cue_lists[a["id"]]["clock"] = cue_transport.new_clock(3500, time.time())
+        app_module._active_cue_lists[a["id"]]["clock"] = cue_transport.new_clock(3500, time.monotonic())
         _run(_watches(app_module, handles)[-1])
         state = _ok(client.get("/api/cue_stacks/active"))
         assert state["current"]["number"] == 1

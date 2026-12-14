@@ -18,6 +18,7 @@ import functools
 import gzip
 import hashlib
 import hmac
+import html
 import inspect
 import ipaddress
 import json
@@ -29,6 +30,7 @@ import random
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -248,7 +250,8 @@ _LOGIN_MAX_ATTEMPTS = 5
 _LOGIN_LOCKOUT_S = 60
 _LOGIN_ATTEMPTS: dict[str, list[float]] = {}
 
-_AUTH_EXEMPT_PATHS = {"/login", "/healthz", "/manifest.json", "/icon.svg", "/sw.js", "/logo", "/theme.css"}
+_AUTH_EXEMPT_PATHS = {"/login", "/healthz", "/manifest.json", "/icon.svg", "/show-icon.svg", "/sw.js", "/logo",
+                      "/theme.css"}
 
 # 5. Per-install branding. BRAND_NAME names the install in the header, the
 # tab title and the installed app; BRAND_ACCENT sets the one action colour.
@@ -702,6 +705,13 @@ def _bad_field(err):
     return jsonify({"success": False, "error": str(err)}), 400
 
 
+@app.errorhandler(sqlite3.Error)
+def _chat_history_unavailable(err):
+    """Only the chat history is in SQLite: say so instead of a bare 500."""
+    log.error("chat_db_error", error=str(err), path=request.path)
+    return jsonify({"success": False, "error": f"Chat history is unavailable: {err}"}), 503
+
+
 @app.errorhandler(413)
 def _request_too_large(_err):
     """Say what the limit is instead of Werkzeug's HTML page, for API callers."""
@@ -1019,13 +1029,21 @@ CHAT_SUMMARIZE_EVERY = int(os.getenv("CHAT_SUMMARIZE_EVERY", "20"))
 _WORKSPACE_LOCK = threading.RLock()
 
 
-def _atomic_write_tree(tree: ET.ElementTree) -> None:
-    """Write an ElementTree to WORKSPACE_PATH atomically (tmp file + os.replace).
+def _disk_io(fn, *args):
+    """Run file work that can stall on the SD card (an fsync can take hundreds
+    of ms on the Pi) off the hub when called on it, so the hub keeps serving
+    meanwhile; the caller waits for it either way. On any other thread (the
+    QLC+ loop, a pool worker, a native thread, or before the hub is known)
+    it runs inline: those must not hand work to eventlet's pool. *fn* must
+    not touch green primitives (locks, queues, logging)."""
+    if _hub_thread_ident is not None and _native_ident() == _hub_thread_ident and _eventlet_active():
+        return _run_blocking(fn, *args)
+    return fn(*args)
 
-    Callers must hold _WORKSPACE_LOCK. Writing to a temp file in the same
-    directory and replacing it keeps concurrent readers from ever observing
-    a torn/truncated .qxw.
-    """
+
+def _write_tree_file(tree: ET.ElementTree) -> bool:
+    """The file half of _atomic_write_tree: plain file I/O only (see _disk_io).
+    Returns whether the file already held these bytes."""
     d = WORKSPACE_PATH.parent
     fd, tmp = tempfile.mkstemp(prefix=".qlc-ws-", suffix=".qxw", dir=str(d))
     try:
@@ -1044,7 +1062,20 @@ def _atomic_write_tree(tree: ET.ElementTree) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
-    if not same:
+    atomic_file.fsync_dir(d)            # the rename itself, after a power cut
+    return same
+
+
+def _atomic_write_tree(tree: ET.ElementTree) -> None:
+    """Write an ElementTree to WORKSPACE_PATH atomically (tmp file + os.replace).
+
+    Callers must hold _WORKSPACE_LOCK. Writing to a temp file in the same
+    directory and replacing it keeps concurrent readers from ever observing
+    a torn/truncated .qxw. The write and its fsync run off the hub (_disk_io):
+    tap tempo and scene saves land here, and an SD card fsync is slow.
+    Saving the same bytes again sends no show_changed.
+    """
+    if not _disk_io(_write_tree_file, tree):
         _show_changed("workspace.qxw")
 
 
@@ -1202,8 +1233,15 @@ SERVICE_NAME = os.getenv("SERVICE", "qlcplus-web.service")
 # A LIGHTS_DATA_DIR that doesn't exist yet is made here, before anything saves.
 data_dir().mkdir(parents=True, exist_ok=True)
 
-# Initialise the chat history database on startup (idempotent).
-chat_store.init_db(CHAT_DB_PATH)
+# Initialise the chat history database on startup (idempotent). Nothing a show
+# needs is in it, so a damaged or unwritable file must not stop the server:
+# a damaged one is moved aside and a new one started, anything else leaves
+# chat history off and the rest running (#470).
+CHAT_DB_STATUS = chat_store.open_or_recover(CHAT_DB_PATH)
+if CHAT_DB_STATUS["moved_to"]:
+    log.warning("chat_db_replaced", error=CHAT_DB_STATUS["error"], moved_to=CHAT_DB_STATUS["moved_to"])
+elif not CHAT_DB_STATUS["ok"]:
+    log.error("chat_db_unavailable", error=CHAT_DB_STATUS["error"], path=str(CHAT_DB_PATH))
 
 
 def _is_local():
@@ -1425,6 +1463,34 @@ def _must_defer_to_hub() -> bool:
     )
 
 
+def _off_hub(fn, *args):
+    """Run *fn* in eventlet's thread pool when called on the hub, and wait
+    for it there; on any other thread (or without eventlet) run it inline.
+    For slow, native-only work (file scans) that touches no green primitive."""
+    if _eventlet_active() and not _must_defer_to_hub():
+        import eventlet.tpool
+        return eventlet.tpool.execute(fn, *args)
+    return fn(*args)
+
+
+# The fixture library index (every .qxf QLC+ ships, ~2 s to scan on the Pi 3)
+# is built and reloaded in the thread pool, under a native lock (#438).
+fixture_definitions.use_threading(_native_threading_module())
+fixture_definitions.set_build_runner(_off_hub)
+
+
+def _warm_fixture_index() -> None:
+    """Build the fixture library index now, at startup, so the first cue or
+    colour change after a restart doesn't wait for the scan."""
+    t0 = time.monotonic()
+    try:
+        count = fixture_definitions.index_size()
+    except Exception as e:      # noqa: BLE001 - the first lookup builds it instead
+        print(f"⚠ Fixture library: couldn't index it at startup: {type(e).__name__}: {e}")
+        return
+    print(f"✓ Fixture library indexed: {count} definitions in {time.monotonic() - t0:.1f}s")
+
+
 def _call_on_hub(fn, *args, **kwargs) -> None:
     """Run fn now if this thread may, otherwise queue it for the hub drainer.
 
@@ -1453,6 +1519,96 @@ def _drain_hub_pending(limit: int = 1000) -> int:
             print(f"deferred hub call {getattr(fn, '__name__', fn)} failed: "
                   f"{type(e).__name__}: {e}")
     return ran
+
+
+# Ordered lanes (#412). Deferred work that waits on QLC+ (a cue's channel
+# writes, a MIDI mapping, a cue stack follow) must not run on the drainer
+# itself: the drainer is one greenlet, so a cue waiting 300 ms on a slow
+# QLC+ held up every later MIDI message, event, log line and other list's
+# cue behind it. Such work goes to a lane instead: one worker greenlet per
+# source (a cue list, MIDI, the cue stack), so a source's calls run in order
+# while the drainer and every other lane carry on. The QLC+ waits themselves
+# already leave the hub (_qlc_run -> _native_wait -> tpool).
+#
+# Lanes live on the hub only: the drainer, lane workers and hub greenlets
+# touch them; a non-hub thread (the loop, rtmidi) reaches one through
+# _hub_pending like any other deferred call. So the lock below is only ever
+# taken by hub greenlets (or, without eventlet, by plain threads).
+# A lane never drops a call. Most are edges, not levels: a note-off that
+# releases a flash, a stop or blackout cue, the token that lets a fader queue
+# its next value. Losing one leaves a flash on or a fader dead for good,
+# where a late one only arrives late. (The queue they came through,
+# _hub_pending, has no limit either.) A deep lane is logged instead.
+HUB_LANE_DEEP = 256  # queued calls on one lane worth a warning
+_hub_lanes: dict = {}  # lane key -> {"queue": deque}
+_hub_lanes_lock = threading.Lock()
+
+
+def _call_on_hub_in_order(lane, fn, *args, **kwargs) -> None:
+    """_call_on_hub() for work that may wait on QLC+: runs on *lane*'s worker,
+    after every earlier call for the same lane, without holding up the
+    drainer or other lanes. Fire-and-forget, like _call_on_hub()."""
+    if _must_defer_to_hub():
+        _hub_pending.append((_hub_lane_put, (lane, fn, args, kwargs, False), {}))
+    else:
+        _hub_lane_put(lane, fn, args, kwargs, True)
+
+
+def _hub_lane_put(lane, fn, args, kwargs, inline: bool) -> None:
+    """Queue a call on *lane* (hub side) and make sure a worker runs it. With
+    *inline* and the lane idle, the caller becomes the worker and runs it
+    now, as _call_on_hub() does off the loop thread."""
+    with _hub_lanes_lock:
+        state = _hub_lanes.get(lane)
+        start = state is None
+        if start:
+            state = _hub_lanes[lane] = {"queue": collections.deque()}
+        q = state["queue"]
+        q.append((fn, args, kwargs))
+        depth = len(q)
+    if depth >= HUB_LANE_DEEP and depth % HUB_LANE_DEEP == 0:
+        log.warning("hub_lane_deep", lane=str(lane), queued=depth)
+    if not start:
+        return
+    if inline:
+        _hub_lane_run(lane, state)
+    else:
+        threading.Thread(target=_hub_lane_run, args=(lane, state), daemon=True,
+                         name=f"hub-lane-{lane}").start()
+
+
+def _hub_lane_run(lane, state) -> None:
+    """A lane's worker: run its calls in order until it is empty, then retire
+    the lane (the next call starts a fresh worker)."""
+    q = state["queue"]
+    retired = False
+    try:
+        while True:
+            with _hub_lanes_lock:
+                if not q:
+                    if _hub_lanes.get(lane) is state:
+                        del _hub_lanes[lane]
+                    retired = True
+                    return
+                fn, args, kwargs = q.popleft()
+            try:
+                fn(*args, **kwargs)
+            except Exception as e:
+                print(f"hub lane {lane} call {getattr(fn, '__name__', fn)} failed: "
+                      f"{type(e).__name__}: {e}")
+    finally:
+        # Out through something no call should raise (a CancelledError, a
+        # killed greenlet): a lane left registered with no worker would queue
+        # every later call and run none. Retire it; what it still held goes
+        # to a fresh worker.
+        if not retired:
+            with _hub_lanes_lock:
+                left = list(q)
+                q.clear()
+                if _hub_lanes.get(lane) is state:
+                    del _hub_lanes[lane]
+            for fn, args, kwargs in left:
+                _hub_lane_put(lane, fn, args, kwargs, False)
 
 
 def _start_hub_drainer() -> None:
@@ -5530,6 +5686,27 @@ def pwa_icon():
     response = app.response_class(svg, mimetype="image/svg+xml")
     response.headers["Cache-Control"] = "public, max-age=86400"
     return response
+
+
+@app.route("/show-icon.svg", methods=["GET"])
+def show_icon():
+    """Show mode's own tab icon, so its tab stands out from the main page's."""
+    response = app.response_class(_show_icon_svg(64, BRAND["accent"]), mimetype="image/svg+xml")
+    response.headers["Cache-Control"] = "public, max-age=86400"
+    return response
+
+
+def _show_icon_svg(size: int, accent: str) -> str:
+    """Show mode's mark: the GO panel, a block of the brand accent with a
+    play triangle cut out of it. Plain shapes, so it reads at 16 px."""
+    r = size * 0.19
+    a, b, c = size * 0.36, size * 0.26, size * 0.74
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}">'
+        f'<rect width="{size}" height="{size}" rx="{r:.1f}" fill="{html.escape(accent, quote=True)}"/>'
+        f'<path d="M{a:.1f} {b:.1f} L{c + size * 0.02:.1f} {size / 2:.1f} L{a:.1f} {c:.1f} Z" fill="#0a0a0a"/></svg>'
+    )
 
 
 def _swatch_icon_svg(size: int) -> str:
@@ -11343,6 +11520,7 @@ def _serialize_cue_list(cl: dict, include_runtime: bool = False, include_cues: b
     }
     if include_cues:
         out["cues"] = [_serialize_cue(c) for c in cl.get("cues", [])]
+        out["cues_version"] = _cues_version(cl.get("cues", []))
     if include_runtime:
         out["runtime"] = _cue_list_runtime(_active_cue_lists.get(cl["id"]))
     return out
@@ -11463,11 +11641,21 @@ CUE_LIST_EXTERNAL_HOLD_S = 0.5    # an external clock that goes quiet this long 
 CUE_LIST_EXTERNAL_JUMP_MS = 250   # external time this far from ours is a jump, not drift
 
 
+def _transport_now() -> float:
+    """The clock cue list runs are timed on (the cue_transport anchors, the
+    external-time hold, a stack fade's progress): seconds that only go
+    forward, like _fx_clock. Not the wall clock: the Pi has no RTC, and an
+    NTP step mid-run would fire every remaining cue at once or freeze the
+    list (#411). Wall time is kept only for display ("started_at") and in the
+    saved show state, which outlives a reboot."""
+    return time.monotonic()
+
+
 async def _run_cue_list_async(
     cue_list_id: int,
     cues: list[dict],
     *,
-    now=time.time,
+    now=_transport_now,
     sleep=asyncio.sleep,
     entry: dict | None = None,
 ):
@@ -11494,7 +11682,7 @@ async def _run_cue_list_async(
         entry = _active_cue_lists.setdefault(cue_list_id, {})
     if "clock" not in entry:
         entry["clock"] = cue_transport.new_clock(0, started_at)
-    entry.setdefault("started_at", started_at)
+    entry.setdefault("started_at", time.time())     # wall time, for display only
     entry["cues_fired"] = fired_indexes
 
     # Stable order in case caller passed cues out of timestamp order
@@ -11510,8 +11698,11 @@ async def _run_cue_list_async(
         late = pos - cue["at_ms"] if pos is not None else 0
         # execute_lighting_action is sync and waits on this same loop for
         # its channel writes, so on the loop thread it must run on the hub
-        # instead (deferred, fire-and-forget). Elsewhere it runs inline.
-        _call_on_hub(_fire_cue, cue_list_id, original[i], cue["action"], action_data, cue.get("groups"), late)
+        # instead (deferred, fire-and-forget), on this list's own lane: in
+        # order, without holding up MIDI or other lists (#412). Elsewhere it
+        # runs inline.
+        _call_on_hub_in_order(("cue_list", cue_list_id), _if_still_running, entry, _fire_cue, cue_list_id,
+                              original[i], cue["action"], action_data, cue.get("groups"), late)
         fired_indexes.append(original[i])
 
     gen = None
@@ -11548,7 +11739,8 @@ async def _run_cue_list_async(
                     # the last base cue, so stops before it never fire. Stop
                     # effects this point wouldn't have running (on the hub,
                     # ahead of the replayed cues).
-                    _call_on_hub(_fx_reconcile, cue_transport.effects_at(ordered, pos))
+                    _call_on_hub_in_order(("cue_list", cue_list_id), _if_still_running, entry, _fx_reconcile,
+                                          cue_transport.effects_at(ordered, pos))
                 for i in cue_transport.replay_indexes(ordered, pos):
                     fire(i, pos)
                 nxt = cue_transport.next_index(ordered, pos)
@@ -11583,10 +11775,20 @@ async def _run_cue_list_async(
 SLOW_CUE_ACTIONS = frozenset({"generate_scene"})
 
 
+def _if_still_running(entry: dict, fn, *args) -> None:
+    """Run a cue list's queued hub call unless its run has been stopped since
+    (a stop, the same list started again, a cue stack moving on). A cue can
+    wait on its lane behind a slow QLC+; fired after the stop it would light
+    its look over whatever replaced the run. A run that played to its end is
+    not stopped, so its last cues still fire."""
+    if not entry.get("stopped"):
+        fn(*args)
+
+
 def _fire_cue(cue_list_id, idx, action, action_data, groups, late_ms: float = 0) -> None:
     """Fire one cue. A slow action gets its own greenlet (a thread without
-    eventlet): cues run on the one hub drainer, and a 30 s AI call there would
-    hold back every later cue, MIDI message and event until it returned."""
+    eventlet): a list's cues run in order on its hub lane, and a 30 s AI call
+    there would hold back every later cue of the list until it returned."""
     if action in SLOW_CUE_ACTIONS:
         threading.Thread(
             target=_fire_cue_now, args=(cue_list_id, idx, action, action_data, groups, late_ms),
@@ -11634,12 +11836,12 @@ def _go_cue_list(cue_list: dict, at_ms: float = 0, *, external: bool = False, pa
         existing["stopped"] = True         # a cue stack waiting on the old run lets go
 
     # A fresh registry entry per run, so the old run's cleanup can't remove it.
-    now = time.time()
+    now = _transport_now()
     entry = {
         "clock": cue_transport.new_clock(at_ms, now, paused=paused),
         "external": external,
         "last_ext": now if external else None,
-        "started_at": now,
+        "started_at": time.time(),         # wall time, for display only
         "cues_fired": [],
         "next": 0,
         "end_ms": _cue_list_end_ms(cue_list),
@@ -11661,7 +11863,7 @@ def _cue_list_transport(cl_id: int, op: str, at_ms: float | None = None) -> dict
     entry = _active_cue_lists.get(cl_id)
     if entry is None or "clock" not in entry:
         return None
-    now = time.time()
+    now = _transport_now()
     clock = entry["clock"]
     if op == "pause":
         entry["clock"] = cue_transport.pause(clock, now)
@@ -11681,7 +11883,7 @@ def _cue_list_external_time(cue_list: dict, seconds: float) -> str:
     """Follow another app's playhead (OSC /cue_list/<id>/time). Starts the
     list if needed; jumps when the time moves more than a small drift."""
     pos = seconds * 1000
-    now = time.time()
+    now = _transport_now()
     entry = _active_cue_lists.get(cue_list["id"])
     if entry is None or "clock" not in entry:
         _go_cue_list(cue_list, pos, external=True)
@@ -11699,7 +11901,7 @@ def _cue_list_external_time(cue_list: dict, seconds: float) -> str:
 def _cue_list_runtime(entry: dict | None, now: float | None = None) -> dict:
     if not entry or "clock" not in entry:
         return {"running": False}
-    now = time.time() if now is None else now
+    now = _transport_now() if now is None else now
     pos = int(cue_transport.position(entry["clock"], now))
     return {
         "running": True,
@@ -11824,6 +12026,36 @@ def list_active_cue_lists():
     return jsonify({"active": active})
 
 
+def _cues_version(cues) -> str:
+    """A short hash of a cue list's or a stack's cues as stored. Editors send
+    it back with a save ("base_cues_version"); a different one means someone
+    else (another device, chat, the MCP server) saved the cues meanwhile
+    (#416). Only the cues: a song attached or a rename isn't a conflict for a
+    save that replaces the cues."""
+    raw = json.dumps(cues or [], sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.blake2b(raw.encode(), digest_size=8).hexdigest()
+
+
+def _stale_cues_response(body: dict, stored_cues, kind: str, current):
+    """A 409 with the current copy when *body* replaces the cues from a stale
+    base, a 400 when the base isn't a string, else None. No base: no check
+    (MCP, chat and scripts overwrite, as before). *current* builds the copy
+    to send back, and is only called for a stale save."""
+    if "cues" not in body or body.get("base_cues_version") is None:
+        return None
+    base = body["base_cues_version"]
+    if not isinstance(base, str):
+        return jsonify({"success": False, "error": "base_cues_version must be a string"}), 400
+    if base == _cues_version(stored_cues):
+        return None
+    what = "timeline" if kind == "cue_list" else "cue stack"
+    return jsonify({
+        "success": False, "stale": True,
+        "error": f"This {what} was changed somewhere else since you opened it",
+        kind: current(),
+    }), 409
+
+
 def _cue_list_version(cl: dict) -> str:
     """A short hash of a cue list as stored (its cues, name, length, song
     settings): it changes whenever any of them does, and only then."""
@@ -11943,8 +12175,11 @@ def update_cue_list(cl_id_or_name):
     data, cl = _find_cue_list(cl_id_or_name)
     if cl is None:
         return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
+    stale = _stale_cues_response(body, cl.get("cues", []), "cue_list", lambda: _serialize_cue_list(cl))
+    if stale:
+        return stale
 
-    new_name = (body.get("name") or "").strip()
+    new_name = _text_field(body, "name")          # a non-string answers 400, not 500
     if new_name and new_name.lower() != cl["name"].lower():
         if "/" in new_name:
             return _name_slash_response()
@@ -11953,7 +12188,7 @@ def update_cue_list(cl_id_or_name):
         cl["name"] = new_name
 
     if "description" in body:
-        cl["description"] = (body.get("description") or "").strip()
+        cl["description"] = _text_field(body, "description")
 
     if "audio_offset_ms" in body:
         offset, offset_err = _parse_audio_offset_ms(body.get("audio_offset_ms"))
@@ -11965,7 +12200,7 @@ def update_cue_list(cl_id_or_name):
             cl.pop("audio_offset_ms", None)
 
     if "audio_file" in body:
-        new_audio = (body.get("audio_file") or "").strip() or None
+        new_audio = _text_field(body, "audio_file") or None
         if new_audio != cl.get("audio_file"):
             # A waveform drawn from the old file would now be wrong, and so would its song.
             _waveform_sidecar_path(cl["id"]).unlink(missing_ok=True)
@@ -12060,12 +12295,20 @@ def cue_save_as_scene(cl_id_or_name, index):
         return fail("The cue changed while the scene was being made. Run the check again.", 409)
 
     base = "AI: " + (" ".join(str(params.get("description") or "").split())[:40] or "scene")
-    taken = {s["name"] for s in get_workspace_scenes()}
-    name = next(n for n in (base if i == 1 else f"{base} {i}" for i in range(1, 1000)) if n not in taken)
-    with _WORKSPACE_LOCK:
+    with _WORKSPACE_LOCK:     # the name too: two of these at once must not pick the same one
+        taken = {s["name"] for s in get_workspace_scenes()}
+        name = next(n for n in (base if i == 1 else f"{base} {i}" for i in range(1, 1000)) if n not in taken)
         scene_id = get_next_scene_id()
         if not _inject_scene_into_workspace(_merged_scene_xml(xmls, name), scene_id):
             return fail("Failed to save the scene to the workspace", 500)
+
+    # The workspace write waits in the thread pool, and other requests run
+    # meanwhile: read the cue lists again, or this save would put an older
+    # copy back over whatever they saved.
+    data, cl, cues = find()
+    if cl is None or index >= len(cues) or cues[index] != cue:
+        return fail(f'The cue changed while the scene was being saved. The scene is in the library as "{name}".',
+                    409)
 
     fade = {k: params[k] for k in ("fade_ms", "fade") if k in params}
     cues[index] = {**cue, "action": "activate_scene", "parameters": {"scene": name, **fade}, "groups": None}
@@ -13269,6 +13512,12 @@ def put_cue_list_audio(cl_id_or_name):
                 if written > CUE_AUDIO_MAX_BYTES:
                     raise ValueError(f"The song is larger than {limit_mb} MB (CUE_AUDIO_MAX_MB)")
                 out.write(chunk)
+            if written == length:
+                # On disk before it replaces the old song (a power cut
+                # mid-show must not leave half a file), off the hub: a
+                # 50 MB fsync on the SD card takes seconds.
+                out.flush()
+                _disk_io(os.fsync, out.fileno())
         if written != length:
             raise ValueError("The upload was cut short")
         ext = _sniff_audio(head)
@@ -13279,6 +13528,7 @@ def put_cue_list_audio(cl_id_or_name):
         name = f"cue_list_{int(cl['id'])}.song.{ext}"
         old = _stored_audio_path(cl)
         os.replace(tmp, CUE_AUDIO_DIR / name)
+        _disk_io(atomic_file.fsync_dir, CUE_AUDIO_DIR)
         if old is not None and old.name != name:
             old.unlink(missing_ok=True)
     except ValueError as e:
@@ -13288,6 +13538,12 @@ def put_cue_list_audio(cl_id_or_name):
         tmp.unlink(missing_ok=True)
         log.warning("cue_audio_store_failed", cue_list_id=cl["id"], error=str(e))
         return jsonify({"success": False, "error": f"Couldn't store the song: {e}"}), 500
+    # The upload took a while and other requests ran meanwhile: save onto the
+    # cue lists as they are now, not the copy read before it.
+    data, cl = _find_cue_list(cl["id"])
+    if cl is None:
+        (CUE_AUDIO_DIR / name).unlink(missing_ok=True)
+        return jsonify({"success": False, "error": "The cue list was deleted during the upload"}), 404
     cl["audio_stored"] = name
     _save_cue_lists(data)
     log.info("cue_audio_stored", cue_list_id=cl["id"], bytes=written, format=ext)
@@ -13836,6 +14092,29 @@ _stack_rt: dict = {
 }
 _stack_task = None
 
+# One stack move at a time (#454). A move (GO, Back, jump, release, a follow,
+# a resume's re-attach) reads the position, then stops what the last cue ran
+# and starts the new cue's effects, which wait on QLC+ and so let other hub
+# greenlets run, and only then starts its fade. Two moves that overlapped
+# stepped from the same cue, or left the earlier cue's fade as the live one.
+# Held for the hub side of a move only: the fade, the follow wait and the
+# timeline watch run as tasks on the QLC+ loop, so a GO never waits on a fade.
+# Re-entrant, because moves nest (a follow GOes, a restore releases). Taken
+# on the hub only (request greenlets, deferred calls, MIDI and OSC handlers):
+# the QLC+ loop thread reaches a move through _call_on_hub() and never
+# touches this lock. A blackout and a QLC+ loop restart cancel the fade
+# without it, so neither ever waits behind a move.
+_stack_move_lock = threading.RLock()
+
+
+def _stack_move(fn):
+    """Run *fn* as one whole cue stack move: see _stack_move_lock."""
+    @functools.wraps(fn)
+    def one_at_a_time(*args, **kwargs):
+        with _stack_move_lock:
+            return fn(*args, **kwargs)
+    return one_at_a_time
+
 
 def _load_cue_stacks() -> dict:
     if not CUE_STACKS_FILE.exists():
@@ -13955,6 +14234,7 @@ def _serialize_cue_stack(stack: dict) -> dict:
         "cue_count": len(stack.get("cues", [])),
         "cues": [{**cue_stack.public_cue(c), "look_label": _cue_look_label(c), **_cue_timeline_summary(c)}
                  for c in stack.get("cues", [])],
+        "cues_version": _cues_version(stack.get("cues", [])),
     }
 
 
@@ -13994,7 +14274,7 @@ def _cue_stack_state() -> dict:
     fade = rt["fade"]
     fade_out = None
     if fade:
-        elapsed = max(0, int((time.time() - fade["started_at"]) * 1000))
+        elapsed = max(0, int((_transport_now() - fade["started_at"]) * 1000))
         fade_out = {**{k: v for k, v in fade.items() if k != "started_at"}, "elapsed_ms": elapsed}
     # The stack is the shared read-only view and this state goes out as an
     # event (extensions get the object), so the cues in it are copies.
@@ -14021,7 +14301,7 @@ def _cue_stack_timeline_state() -> dict | None:
         return None
     entry = tl["entry"]
     clock = entry.get("clock")
-    pos = cue_transport.position(clock, time.time()) if clock else 0
+    pos = cue_transport.position(clock, _transport_now()) if clock else 0
     prog = cue_stack.timeline_progress(pos, tl["length_ms"], paused=bool(clock and clock["paused"]),
                                        stopped=bool(entry.get("stopped")))
     return {"cue_id": tl["cue_id"], "cue_list_id": tl["cue_list_id"], "name": tl["name"],
@@ -14072,7 +14352,7 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
     loop = asyncio.get_running_loop()
     try:
         if cue["delay_ms"]:
-            rt["fade"] = {"cue_id": cue["id"], "started_at": time.time(), "duration_ms": 0,
+            rt["fade"] = {"cue_id": cue["id"], "started_at": _transport_now(), "duration_ms": 0,
                           "delay_ms": cue["delay_ms"], "waiting": True}
             _call_on_hub(_emit_cue_stack_state)  # reads the stack file: hub side
             await asyncio.sleep(cue["delay_ms"] / 1000)
@@ -14081,7 +14361,7 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
         start = {ch: live.get(ch, rt["levels"].get(ch, 0)) for ch in target}
         length = cue_stack.fade_length_ms(start, target, cue["fade_ms"], cue["fade_out_ms"])
         t0 = loop.time()
-        rt["fade"] = {"cue_id": cue["id"], "started_at": time.time(), "duration_ms": length,
+        rt["fade"] = {"cue_id": cue["id"], "started_at": _transport_now(), "duration_ms": length,
                       "delay_ms": cue["delay_ms"], "waiting": False}
         _call_on_hub(_emit_cue_stack_state)  # reads the stack file: hub side
         sent: dict = {}
@@ -14123,7 +14403,7 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
             rt["following"] = False
             if rt["run"] == run:
                 # Resolving the next look reads the workspace: do it on the hub.
-                _call_on_hub(_cue_stack_follow, run)
+                _call_on_hub_in_order("cue_stack", _cue_stack_follow, run)
                 return
         _call_on_hub(_emit_cue_stack_state)  # reads the stack file: hub side
     except asyncio.CancelledError:
@@ -14133,8 +14413,10 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
         print(f"[cue-stack] fade error: {type(exc).__name__}: {exc}")
 
 
+@_stack_move
 def _cue_stack_follow(run: int) -> None:
-    """Hub side of a follow: GO the next cue if nothing else happened since."""
+    """Hub side of a follow: GO the next cue if nothing else happened since
+    (checked once any move it arrived during has finished)."""
     if _stack_rt["run"] != run or _stack_rt["stack_id"] is None:
         return
     _cue_stack_go(_stack_rt["stack_id"], "next")
@@ -14161,6 +14443,7 @@ def stack_from_mismatch(expected_from, current_id) -> bool:
     return (None if expected_from is None else str(expected_from)) != (None if current_id is None else str(current_id))
 
 
+@_stack_move
 def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None, *, expect_from=STACK_FROM_ANY,
                   resume_only: bool = False) -> tuple[dict, str | None, int]:
     """GO (direction "next"), Back ("back") or jump (cue_ref given).
@@ -14405,7 +14688,7 @@ def _timeline_played_out(tl: dict) -> bool:
     entry = tl["entry"]
     clock = entry.get("clock")
     length = entry.get("end_ms") or tl["length_ms"]
-    return bool(clock) and bool(length) and cue_transport.position(clock, time.time()) >= length
+    return bool(clock) and bool(length) and cue_transport.position(clock, _transport_now()) >= length
 
 
 def _cue_stack_attach_timeline(cue: dict, cl: dict, entry: dict | None) -> None:
@@ -14459,7 +14742,7 @@ async def _run_cue_stack_timeline_async(run: int, cue: dict, entry: dict, length
             if rt["run"] != run or entry.get("stopped"):
                 return
             clock = entry.get("clock")
-            pos = cue_transport.position(clock, time.time()) if clock else 0
+            pos = cue_transport.position(clock, _transport_now()) if clock else 0
             length_ms = entry.get("end_ms") or length_ms     # a save can move the end
             if pos >= length_ms:
                 break
@@ -14471,7 +14754,12 @@ async def _run_cue_stack_timeline_async(run: int, cue: dict, entry: dict, length
             await asyncio.sleep(cue["follow_ms"] / 1000)
             rt["following"] = False
             if rt["run"] == run:
-                _call_on_hub(_cue_stack_follow, run)
+                # After the timeline's own queued cues, as when one queue
+                # carried both: the follow goes through the list's lane, which
+                # hands it on to the stack's.
+                tl = rt.get("timeline") or {}
+                _call_on_hub_in_order(("cue_list", tl.get("cue_list_id")), _call_on_hub_in_order,
+                                      "cue_stack", _cue_stack_follow, run)
                 return
         _call_on_hub(_emit_cue_stack_state)
     except asyncio.CancelledError:
@@ -14504,6 +14792,7 @@ def _cue_stack_effects(cue: dict) -> None:
             print(f"[cue-stack] cue {cue.get('number')}: audio react: {err}")
 
 
+@_stack_move
 def _cue_stack_release() -> dict:
     """Stop any fade or follow and forget the position. Output stays as it is."""
     _cue_stack_cancel()
@@ -14624,6 +14913,9 @@ def update_cue_stack(stack_ref):
     data, stack = _find_cue_stack(stack_ref)
     if stack is None:
         return jsonify({"success": False, "error": f"Cue stack not found: {stack_ref}"}), 404
+    stale = _stale_cues_response(body, stack.get("cues", []), "cue_stack", lambda: _serialize_cue_stack(stack))
+    if stale:
+        return stale
     err = cue_stack.text_error(body)
     if err:
         return jsonify({"success": False, "error": err}), 400
@@ -14653,8 +14945,9 @@ def delete_cue_stack(stack_ref):
     data, stack = _find_cue_stack(stack_ref)
     if stack is None:
         return jsonify({"success": False, "error": f"Cue stack not found: {stack_ref}"}), 404
-    if _stack_rt["stack_id"] == stack["id"]:
-        _cue_stack_release()
+    with _stack_move_lock:             # the check and the release are one move
+        if _stack_rt["stack_id"] == stack["id"]:
+            _cue_stack_release()
     data["stacks"] = [s for s in data["stacks"] if s["id"] != stack["id"]]
     _save_cue_stacks(data)
     _emit("cue_stack_modified", {"id": stack["id"], "action": "deleted"})
@@ -14751,10 +15044,11 @@ def cue_stack_release(stack_ref):
     _, stack = _find_cue_stack(stack_ref)
     if stack is None:
         return jsonify({"success": False, "error": f"Cue stack not found: {stack_ref}"}), 404
-    if _stack_rt["stack_id"] not in (None, stack["id"]):
-        return jsonify({"success": False, "error": f"{stack['name']} isn't the active cue stack",
-                        "state": _cue_stack_state()}), 409
-    return jsonify({"success": True, "state": _cue_stack_release()})
+    with _stack_move_lock:             # the check and the release are one move
+        if _stack_rt["stack_id"] not in (None, stack["id"]):
+            return jsonify({"success": False, "error": f"{stack['name']} isn't the active cue stack",
+                            "state": _cue_stack_state()}), 409
+        return jsonify({"success": True, "state": _cue_stack_release()})
 
 
 # ---------------------------------------------------------------------------
@@ -14989,7 +15283,7 @@ async def _run_effects_async() -> None:
             for eid, run in faded_out if sent else []:
                 if not run.get("finishing"):
                     run["finishing"] = True
-                    _call_on_hub(_fx_finish_stop, eid, run)
+                    _call_on_hub_in_order("fx", _fx_finish_stop, eid, run)
             await asyncio.sleep(EFFECTS_FRAME_S)
     except asyncio.CancelledError:
         raise
@@ -15885,12 +16179,15 @@ _qlc_watch: dict = qlc_watchdog.new_state()
 
 
 def _show_state_now(now: float | None = None) -> dict:
+    """*now*: the wall time the state is stamped with (it outlives a reboot).
+    Positions are read on the transport's own clock."""
     now = time.time() if now is None else now
+    here = _transport_now()
     lists = []
     for cl_id, entry in list(_active_cue_lists.items()):
         clock = entry.get("clock")
         if clock is not None:
-            lists.append({"id": cl_id, "pos_ms": cue_transport.position(clock, now), "paused": clock["paused"]})
+            lists.append({"id": cl_id, "pos_ms": cue_transport.position(clock, here), "paused": clock["paused"]})
     rt = _stack_rt
     return show_state.capture(stack_id=rt["stack_id"], cue_id=rt["cue_id"], blackout=rt.get("blackout", False),
                               effect_ids=list(_fx_running), cue_lists=lists, now=now)
@@ -16012,6 +16309,7 @@ def _show_resume_apply(dismiss: bool = False) -> dict:
     return {"success": not errors, **_show_resume_public()}
 
 
+@_stack_move
 def _show_resume_reattach_timeline(cl: dict) -> None:
     """A stack whose current cue ran this timeline picks it back up (paused,
     as the timeline comes back), so GO on that cue carries it on and its
@@ -16877,13 +17175,17 @@ def _snapshot_restore_files(manifest: dict, files: dict, before: dict, keep_outp
     ws_name = str(manifest.get("workspace_name") or "default")
     if _safe_workspace_name(f"{ws_name}.qxw"):
         _set_active_workspace_name(ws_name)
-    _write_file_atomic(WORKSPACE_PATH, workspace)
-    autostart = WORKSPACE_DIR / "autostart.qxw"
-    if autostart.exists():
-        _write_file_atomic(autostart, workspace)
-    named = WORKSPACE_DIR / f"{ws_name}.qxw"
-    if ws_name != "default" and _safe_workspace_name(named.name) and named != WORKSPACE_PATH:
-        _write_file_atomic(named, workspace)
+    # Under the lock every workspace save holds from its read to its write: a
+    # save still waiting on its fsync would otherwise land the workspace from
+    # before the restore on top of this one.
+    with _WORKSPACE_LOCK:
+        _write_file_atomic(WORKSPACE_PATH, workspace)
+        autostart = WORKSPACE_DIR / "autostart.qxw"
+        if autostart.exists():
+            _write_file_atomic(autostart, workspace)
+        named = WORKSPACE_DIR / f"{ws_name}.qxw"
+        if ws_name != "default" and _safe_workspace_name(named.name) and named != WORKSPACE_PATH:
+            _write_file_atomic(named, workspace)
 
     for member, path in _snapshot_paths().items():   # groups resolve after the pointer moved
         if member == "workspace.qxw":
@@ -17763,9 +18065,9 @@ def _on_midi_message(port_name: str, raw_message: list) -> None:
             _midi_cc_latest[slot] = parsed
             if slot not in _midi_cc_queued:
                 _midi_cc_queued.add(slot)
-                _call_on_hub(_handle_midi_cc, port_name, slot)
+                _call_on_hub_in_order("midi", _handle_midi_cc, port_name, slot)
         else:
-            _call_on_hub(_handle_midi_message, port_name, parsed)
+            _call_on_hub_in_order("midi", _handle_midi_message, port_name, parsed)
     except Exception as exc:
         print(f"[midi-listener] could not queue message: {type(exc).__name__}: {exc}")
 
@@ -18551,14 +18853,20 @@ def handle_chat():
             chain, "No API key configured for any provider in the failover chain")}), 400
 
     # Resolve or create the conversation for persistence.
+    # A history that can't be read or written doesn't stop the turn: it runs
+    # unsaved, and the answer says so (history_saved).
     conv_id = data.get("conversation_id") or None
-    if conv_id and chat_store.conversation_exists(CHAT_DB_PATH, conv_id):
-        existing_count = chat_store.message_count(CHAT_DB_PATH, conv_id)
-    else:
-        conv_id = chat_store.create_conversation(
-            CHAT_DB_PATH, title=_derive_chat_title(incoming_messages)
-        )
-        existing_count = 0
+    history_error = None
+    try:
+        if conv_id and chat_store.conversation_exists(CHAT_DB_PATH, conv_id):
+            existing_count = chat_store.message_count(CHAT_DB_PATH, conv_id)
+        else:
+            conv_id = chat_store.create_conversation(
+                CHAT_DB_PATH, title=_derive_chat_title(incoming_messages)
+            )
+            existing_count = 0
+    except sqlite3.Error as err:
+        history_error, conv_id, existing_count = str(err), None, 0
 
     tools = _build_chat_tools(history=incoming_messages)
     result = _run_chat_with_failover(list(incoming_messages), tools)
@@ -18566,14 +18874,22 @@ def handle_chat():
     served_model = result.get("served_model") or (_provider_config(served_by)[0] if served_by else AI_MODEL)
 
     # Persist the new turns (everything that wasn't already in the DB).
-    new_turns = _chat_turns_to_store(incoming_messages, result, existing_count)
-    if new_turns:
-        chat_store.append_messages(CHAT_DB_PATH, conv_id, new_turns)
+    # The turn's tools have already run by now, so a failed save must not turn
+    # the answer into an error: the caller would retry and run them again.
+    if history_error is None:
+        try:
+            new_turns = _chat_turns_to_store(incoming_messages, result, existing_count)
+            if new_turns:
+                chat_store.append_messages(CHAT_DB_PATH, conv_id, new_turns)
 
-    # Auto-summarise asynchronously when we cross a multiple of CHAT_SUMMARIZE_EVERY.
-    total = chat_store.message_count(CHAT_DB_PATH, conv_id)
-    if total >= CHAT_SUMMARIZE_EVERY and total % CHAT_SUMMARIZE_EVERY == 0:
-        threading.Thread(target=_try_summarize, args=(conv_id,), daemon=True).start()
+            # Auto-summarise asynchronously when we cross a multiple of CHAT_SUMMARIZE_EVERY.
+            total = chat_store.message_count(CHAT_DB_PATH, conv_id)
+            if total >= CHAT_SUMMARIZE_EVERY and total % CHAT_SUMMARIZE_EVERY == 0:
+                threading.Thread(target=_try_summarize, args=(conv_id,), daemon=True).start()
+        except sqlite3.Error as err:
+            history_error = str(err)
+    if history_error is not None:
+        log.error("chat_history_not_saved", error=history_error)
 
     return jsonify({
         "success": result.get("stop_reason") not in ("error",),
@@ -18588,6 +18904,7 @@ def handle_chat():
         "switched": result.get("switched", False),
         "failover_chain": [p.id for p in chain],
         "attempts": result.get("attempts", []),
+        "history_saved": history_error is None,
         **({"error": result["error"]} if result.get("error") else {}),
     })
 
@@ -19007,8 +19324,9 @@ class _OscActions:
 
     def stack_release(self, ref):
         stack = _cue_stack_target_ref(ref)
-        if stack is not None and _stack_rt["stack_id"] in (None, stack["id"]):
-            _cue_stack_release()
+        with _stack_move_lock:         # the check and the release are one move
+            if stack is not None and _stack_rt["stack_id"] in (None, stack["id"]):
+                _cue_stack_release()
 
     def cue_pause(self, ref):
         for cl_id in self._running_cue_list_ids(ref):
@@ -19395,6 +19713,10 @@ def init_runtime() -> None:
 
     # Mark the workspace so the grand master dims every fixture evenly.
     _mark_even_master_at_startup()
+
+    # Index the fixture library in the background (the scan runs in the
+    # thread pool): lookups that come first wait for it there, off the hub.
+    threading.Thread(target=_warm_fixture_index, daemon=True, name="fixture-index").start()
 
     # Ready the pages now rather than on the first visitor's request.
     try:
