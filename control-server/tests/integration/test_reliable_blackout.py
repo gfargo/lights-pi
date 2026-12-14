@@ -57,6 +57,8 @@ def rig(flask_client, monkeypatch):
     monkeypatch.setattr(app_module, "_qlc_submit", submit)
     monkeypatch.setattr(app_module, "_start_qlc_loop", lambda: None)
     monkeypatch.setattr(app_module, "_send_function_status", send_status)
+    monkeypatch.setattr(app_module, "_send_function_stops",
+                        lambda ids: {fid: send_status(fid, False)[0] for fid in ids})
     monkeypatch.setattr(app_module, "_emit", lambda event, data: events.append((event, data)))
     monkeypatch.setattr(app_module, "_qlc_started_chases", set())
     monkeypatch.setattr(app_module, "_tap_runners", {})
@@ -238,6 +240,14 @@ def test_midi_chase_toggle_uses_the_chase_helpers(rig):
     assert rig.app._midi_stop_chase(str(fid)) is True
     assert str(fid) not in rig.app._tap_runners
     assert ("chase_stopped", {"chase_id": fid, "chase_name": "Tapped"}) in rig.events
+
+
+def test_a_full_blackout_says_it_stopped_a_tap_chase(rig):
+    fid = _chase(rig, "Tapped", tempo_source="tap")
+    _ok(rig.client.post(f"/api/chases/{fid}/start"))
+    _ok(rig.client.post("/api/blackout", json={}))
+    assert rig.app._tap_runners == {}
+    assert rig.events.count(("chase_stopped", {"chase_id": fid, "chase_name": "Tapped"})) == 1
 
 
 # ── Deleting a running chase stops it first ──

@@ -265,6 +265,45 @@ def _universe_count(engine) -> int:
     return count
 
 
+def qlc_universe_count(workspace: bytes | None) -> int:
+    """How many universes QLC+ 4.14 has with *workspace* opened at its start.
+    Pure. It starts with four; a workspace it loads (only one with
+    <!DOCTYPE Workspace>) replaces them with the ones its InputOutputMap
+    lists, gaps filled, and adds any its fixtures sit in.
+
+    Reads past these hang QLC+ for good (#344): its getChannelsValues
+    answers every channel asked for, across universes, and
+    SimpleDesk::getAbsoluteChannelValue returns without releasing the
+    universes lock for a universe it doesn't have."""
+    if not workspace or b"<!DOCTYPE Workspace" not in workspace[:4096]:
+        return DEFAULT_UNIVERSES
+    _, engine = _parse(workspace)
+    if engine is None:
+        return DEFAULT_UNIVERSES
+    iomap = engine.find(_tag("InputOutputMap"))
+    count = DEFAULT_UNIVERSES
+    if iomap is not None:
+        ids = [_universe_id(u, i) for i, u in enumerate(iomap.findall(_tag("Universe")))]
+        count = max(ids) + 1 if ids else 0
+    for element in engine.findall(f"{_tag('Fixture')}/{_tag('Universe')}"):
+        if (element.text or "").strip().isdigit():
+            count = max(count, int(element.text) + 1)
+    return count
+
+
+def choose_universe_limit(live: int | None, file_count: int, last_live: int | None) -> int:
+    """How many universes it is safe to read from QLC+. Pure. *live* is
+    what QLC+'s own /config page lists now (None when it couldn't be asked),
+    *file_count* is qlc_universe_count of the workspace, *last_live* what
+    QLC+ said before. QLC+'s own answer wins. Without it, the workspace file
+    can say more than QLC+ loaded (it changes without a QLC+ restart), and a
+    read past QLC+'s universes hangs it, so never more than QLC+ last said,
+    and only universe 1 if it never said."""
+    if live is not None:
+        return max(0, live)
+    return min(file_count, last_live if last_live is not None else 1)
+
+
 def _universe_id(universe, index: int) -> int:
     value = universe.get("ID", "")
     return int(value) if value.isdigit() else index
@@ -290,6 +329,36 @@ def _describe(output) -> dict:
     return {"plugin": output.get("Plugin", ""), "line": int(line) if line.isdigit() else None,
             "name": output.get("UID", ""),
             "parameters": dict(parameters.attrib) if parameters is not None else {}}
+
+
+def uses_usb_adapter(universes: list) -> bool:
+    """True when a universe of the saved patch goes out through "DMX USB"."""
+    return any(o.get("plugin") == USB_PLUGIN for u in universes or [] for o in u.get("outputs") or [])
+
+
+# How long after it connects QLC+ may take to open the adapter.
+ADAPTER_GRACE_S = 45.0
+
+
+def adapter_held(*, patched: bool, qlc_connected_s: float | None, serial_node: str | None,
+                 grace_s: float = ADAPTER_GRACE_S) -> bool | None:
+    """Does QLC+ hold the USB DMX adapter? True, False, or None for "can't say".
+
+    QLC+ opens the adapter through libusb, which takes it from the kernel's
+    serial driver: while QLC+ holds it there is no /dev/ttyUSB* node for it.
+    When the adapter is unplugged and plugged back in (or its hub is), the
+    kernel driver gets the new device and the node appears, and QLC+ keeps
+    sending to the old one without an error. So a node for the adapter while
+    QLC+ has been up for a while means the lights get nothing (#478).
+
+    *patched*: the workspace sends a universe to "DMX USB". *qlc_connected_s*:
+    how long this server has been connected to QLC+ (None: it isn't).
+    *serial_node*: the adapter's /dev node if it has one."""
+    if not patched or qlc_connected_s is None:
+        return None
+    if not serial_node:
+        return True
+    return None if qlc_connected_s < grace_s else False
 
 
 def read_universes(workspace: bytes | None) -> list:

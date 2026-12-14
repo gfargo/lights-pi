@@ -134,13 +134,16 @@ Network / WiFi:
 System:
   lsusb                         show USB devices (ENTTEC should appear)
   backup [--auto]               pull QLC+ config dirs to ${BACKUP_STORAGE}; --auto also pushes to BACKUP_REMOTE
-  restore <backup.tar.gz>       restore QLC+ config from backup (local path or s3://…/rclone:/scp URI)
+  restore <backup.tar.gz> [--yes]  restore QLC+ show data from a backup (local path or s3://…/rclone:/scp URI);
+                                checks the file first and keeps the current data beside it
   backup-timer-install          install daily 04:00 automated backup timer on the Pi
   backup-timer-status           show backup timer status
   backup-timer-logs             show recent backup logs
   backup-timer-uninstall        remove the automated backup timer
   os-version                    show Raspberry Pi OS and kernel version
   drift                         compare repo files + systemd units against what's deployed on the Pi
+  deploy-check [--commit <sha>] [--guards] [--no-preshow]
+                                after a deploy: services, /healthz, deployed commit, pre-show check, logs
   pull-file <remote> [dest]     copy a file from the Pi back into the repo for review/commit
   hdmi-disable                  disable HDMI to save power
   reboot                        reboot the Pi
@@ -279,6 +282,11 @@ function command_benchmark() {
 function command_drift() {
   source "${SCRIPT_DIR}/scripts/lib/drift.sh"
   deploy_drift
+}
+
+function command_deploy_check() {
+  source "${SCRIPT_DIR}/scripts/lib/deploy_check.sh"
+  deploy_check "$@"
 }
 
 function command_pull_file() {
@@ -1420,6 +1428,7 @@ case "$1" in
   hdmi-disable) command_hdmi_disable ;;
   os-version) command_os_version ;;
   drift) command_drift ;;
+  deploy-check) shift; command_deploy_check "$@" ;;
   pull-file) shift; command_pull_file "$@" ;;
   setup) command_setup ;;
   harden) command_harden ;;

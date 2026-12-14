@@ -37,6 +37,12 @@ def _result_line(proc: subprocess.CompletedProcess) -> str:
     return lines[-1] if lines else f"(no RESULT line)\n{proc.stderr[-2000:]}"
 
 
+def test_fixture_index_builds_off_the_hub():
+    """The fixture library index is scanned in the thread pool, never on the hub (#438)."""
+    proc = _run("fixtures")
+    assert proc.returncode == 0, _result_line(proc)
+
+
 @pytest.mark.parametrize("scenario", ["log", "emit", "calls", "stack", "fx", "strobe", "osc", "decode",
                                       "desktop", "events", "preview", "preshow"])
 def test_loop_thread_never_wedges(scenario):
@@ -44,6 +50,18 @@ def test_loop_thread_never_wedges(scenario):
     assert proc.returncode == 0, _result_line(proc)
 
 
+def test_slow_qlc_holds_nothing_else_up():
+    """A cue waiting on a slow QLC+ holds up neither MIDI, OSC nor other lists (#412)."""
+    proc = _run("slowqlc")
+    assert proc.returncode == 0, _result_line(proc)
+
+
 def test_watchdog_replaces_a_wedged_loop():
     proc = _run("wedge", seconds=1.0)
+    assert proc.returncode == 0, _result_line(proc)
+
+
+def test_saves_never_starve_the_hub():
+    """Workspace saves fsync in the thread pool, never on the hub (#413)."""
+    proc = _run("saves")
     assert proc.returncode == 0, _result_line(proc)

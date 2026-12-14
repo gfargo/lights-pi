@@ -382,6 +382,21 @@ WIFI2_SSID="StudioNet" WIFI2_PSK="studio-pass" \
 > and restarts `lighting-control.service`. Without it, the Pi keeps running
 > whatever code was last deployed.
 
+After a deploy, check the Pi in one command:
+
+```bash
+./lightsctl.sh deploy-check
+```
+
+It reads the services, `/healthz`, the deployed commit (against this
+checkout's `HEAD`, or `--commit <sha>`), the pre-show check and the warnings
+logged since the restart, prints one line per check, and exits 1 if any
+failed. The pre-show check writes a test level to one unused DMX channel and
+puts it back, as "Run check" on the page does; `--no-preshow` leaves it out.
+`--guards` also presses GO and Back on the active cue stack naming a cue that
+doesn't exist: the server must refuse both and stay where it is. Only use it
+on a server newer than v2.48.0: an older one has no such guard and would move a cue.
+
 A few related gotchas worth knowing:
 
 - **MCP server installs separately.** `./lightsctl.sh mcp-install` is not
@@ -666,7 +681,7 @@ the UI, or install the definition and `./lightsctl.sh restart`.
 # Create backup
 ./lightsctl.sh backup
 
-# Restore from backup
+# Restore from backup (asks first; --yes skips the question)
 ./lightsctl.sh restore backups/qlcplus-backup-20260305T203838Z.tar.gz
 
 # List available backups
@@ -674,6 +689,16 @@ ls -lh backups/
 ```
 
 Backups include `.config/qlcplus` and `.qlcplus` directories from the Pi.
+
+A restore checks the file before it touches the Pi: it must be a readable
+`.tar.gz` holding at least one of those two folders, and only those folders
+are restored (a timer archive's copy of the code is left out). The file is
+uploaded while everything still runs. Then QLC+ and the control server stop,
+the current folders are moved to `<folder>.pre-restore-<time>` beside them,
+and the backup is extracted. If the extract fails the folders are moved back.
+The services are started again however it ends. The moved-aside copy stays
+until the next restore that succeeds; delete it by hand when you are sure.
+A show snapshot (`.zip`) is restored from the web UI, not with this command.
 
 ---
 
