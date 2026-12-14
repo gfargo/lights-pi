@@ -59,9 +59,20 @@ create_snapshot() {
   local tmp="${snapshot}.tmp"
   log "INFO: creating snapshot ${snapshot}"
   # ${arr[@]+...}: an empty array is "unbound" under set -u on older bash.
-  tar -czf "${tmp}" -C "${HOME}" ${excludes[@]+"${excludes[@]}"} "${dirs[@]}"
-  gzip -t "${tmp}"
-  mv -f "${tmp}" "${snapshot}"
+  # Each step says so when it fails: main reads this function's output in a
+  # $(...), where bash switches set -e off, so a failed tar used to go on to
+  # be renamed, counted by retention and pushed as a good snapshot (#474).
+  if ! tar -czf "${tmp}" -C "${HOME}" ${excludes[@]+"${excludes[@]}"} "${dirs[@]}"; then
+    log "ERROR: tar failed; no snapshot written (disk full, or a file that can't be read?)"
+    rm -f "${tmp}"
+    return 1
+  fi
+  if ! gzip -t "${tmp}"; then
+    log "ERROR: the new archive doesn't read back; no snapshot written"
+    rm -f "${tmp}"
+    return 1
+  fi
+  mv -f "${tmp}" "${snapshot}" || return 1
   log "INFO: snapshot created ($(du -sh "${snapshot}" | cut -f1))"
   echo "${snapshot}"
 }
@@ -214,7 +225,10 @@ main() {
   log "INFO: starting backup"
 
   local snapshot
-  snapshot="$(create_snapshot)"
+  if ! snapshot="$(create_snapshot)"; then
+    log "ERROR: backup failed; earlier snapshots are untouched"
+    exit 1
+  fi
 
   [[ -n "$snapshot" ]] && prune_retention
 

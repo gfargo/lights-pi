@@ -697,7 +697,8 @@ uploaded while everything still runs. Then QLC+ and the control server stop,
 the current folders are moved to `<folder>.pre-restore-<time>` beside them,
 and the backup is extracted. If the extract fails the folders are moved back.
 The services are started again however it ends. The moved-aside copy stays
-until the next restore that succeeds; delete it by hand when you are sure.
+through the next two restores that succeed (the newest three are kept;
+`RESTORE_KEEP_COPIES` changes that); delete it by hand when you are sure.
 A show snapshot (`.zip`) is restored from the web UI, not with this command.
 
 ---

@@ -14,6 +14,12 @@ function backup_create() {
   stamp="$(date -u +"%Y%m%dT%H%M%SZ")"
   remote_tmp="/tmp/qlcplus-backup-${stamp}.tar.gz"
   local_target="${BACKUP_STORAGE}/qlcplus-backup-${stamp}.tar.gz"
+  # A Pi that can't be reached reads as "the folder isn't there" below, and
+  # that used to end as "nothing to back up", exit 0 (#474).
+  if ! run_sudo true; then
+    echo "Can't reach ${PI_USER}@${PI_HOST} (or sudo failed there). No backup was made." >&2
+    return 1
+  fi
   dirs=()
   for entry in ".config/qlcplus" ".qlcplus"; do
     if run_sudo test -e "/home/${PI_USER}/${entry}"; then
@@ -21,8 +27,8 @@ function backup_create() {
     fi
   done
   if [[ ${#dirs[@]} -eq 0 ]]; then
-    echo "No QLC+ configuration found under /home/${PI_USER} on ${PI_HOST}."
-    return 0
+    echo "No QLC+ configuration found under /home/${PI_USER} on ${PI_HOST}. No backup was made." >&2
+    return 1
   fi
   mkdir -p "${BACKUP_STORAGE}"
   run_sudo tar -czf "${remote_tmp}" -C "/home/${PI_USER}" "${dirs[@]}"
@@ -59,28 +65,35 @@ function _push_to_remote() {
 # Fetch a backup URI (s3://, rclone:, or user@host:/path/file.tar.gz) to a
 # local tmp path and echo the resulting local path. Leaves non-URI args
 # (plain local paths) untouched. Does not check existence — callers verify.
+# A download that fails returns non-zero and prints no path. Each download
+# goes to a new folder, so an earlier restore's file of the same name is
+# never picked up in place of one that didn't arrive (#474).
 function _fetch_from_remote() {
   local backup_file="$1"
   local local_file="$backup_file"
+  local tmp_dir="" tmp_file=""
+  if [[ "$backup_file" == s3://* || "$backup_file" == rclone:* || "$backup_file" == *@*:* ]]; then
+    tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/lights-restore.XXXXXX")" || return 1
+  fi
 
   # Transfer commands' stdout is discarded below — this function's own stdout
   # is the caller's `local_file="$(_fetch_from_remote ...)"` capture, and e.g.
   # `aws s3 cp` prints a "download: ..." completion line to stdout by default,
   # which would otherwise get appended into the returned path.
   if [[ "$backup_file" == s3://* ]]; then
-    local tmp_file="/tmp/restore-$(basename "${backup_file}")"
+    tmp_file="${tmp_dir}/restore-$(basename "${backup_file}")"
     echo "Downloading from S3: ${backup_file}" >&2
-    aws s3 cp "${backup_file}" "${tmp_file}" >/dev/null
+    aws s3 cp "${backup_file}" "${tmp_file}" >/dev/null || { rm -rf "$tmp_dir"; return 1; }
     local_file="$tmp_file"
   elif [[ "$backup_file" == rclone:* ]]; then
-    local tmp_file="/tmp/restore-$(basename "${backup_file}")"
+    tmp_file="${tmp_dir}/restore-$(basename "${backup_file}")"
     echo "Downloading via rclone: ${backup_file#rclone:}" >&2
-    rclone copyto "${backup_file#rclone:}" "$tmp_file" >/dev/null
+    rclone copyto "${backup_file#rclone:}" "$tmp_file" >/dev/null || { rm -rf "$tmp_dir"; return 1; }
     local_file="$tmp_file"
   elif [[ "$backup_file" == *@*:* ]]; then
-    local tmp_file="/tmp/restore-$(basename "${backup_file##*:}")"
+    tmp_file="${tmp_dir}/restore-$(basename "${backup_file##*:}")"
     echo "Downloading via scp: ${backup_file}" >&2
-    scp "${backup_file}" "${tmp_file}" >/dev/null
+    scp "${backup_file}" "${tmp_file}" >/dev/null || { rm -rf "$tmp_dir"; return 1; }
     local_file="$tmp_file"
   fi
 
@@ -137,7 +150,15 @@ function backup_restore() {
   fi
 
   local local_file
-  local_file="$(_fetch_from_remote "$backup_file")"
+  if ! local_file="$(_fetch_from_remote "$backup_file")"; then
+    echo "Could not download ${backup_file}. Nothing on the Pi was changed." >&2
+    return 1
+  fi
+  if [[ "$local_file" != "$backup_file" ]]; then
+    # The downloaded copy goes when this function ends, however it ends.
+    # shellcheck disable=SC2064
+    trap "rm -rf '$(dirname "$local_file")'; trap - RETURN" RETURN
+  fi
 
   if [[ ! -f "$local_file" ]]; then
     echo "Backup file not found: ${local_file}" >&2
@@ -260,12 +281,14 @@ for m in $MEMBERS; do
   sudo chown -R "$OWNER:$OWNER" "$d" 2>/dev/null || true
 done
 rm -f "$ARCHIVE"
-# Keep one earlier copy: this restore's. Older ones go now that this worked.
+# Keep the newest $KEEP earlier copies, this restore's among them. Only the
+# last one used to stay, so restoring a second backup to undo a wrong one
+# deleted the only copy of the data that was live before the first (#483).
 for m in $MEMBERS; do
   d="${m#./}"
-  for old in "$d".pre-restore-*; do
-    [ -e "$old" ] || continue
-    [ "$old" = "$d.pre-restore-$STAMP" ] || sudo rm -rf "$old"
+  # The stamp sorts by time, newest first here.
+  ls -1d "$d".pre-restore-* 2>/dev/null | sort -r | tail -n +$((KEEP + 1)) | while IFS= read -r old; do
+    sudo rm -rf "$old"
   done
 done
 for d in $moved; do
@@ -276,7 +299,7 @@ exit 0
 REMOTE
 
   local status=0
-  printf '%s' "$remote" | run "HOME_DIR='${home}' ARCHIVE='${remote_tmp}' STAMP='${stamp}' OWNER='${PI_USER}' SERVICE='${SERVICE}' CONTROL_SERVICE='lighting-control.service' MEMBERS='${members[*]}' bash -s" || status=$?
+  printf '%s' "$remote" | run "HOME_DIR='${home}' ARCHIVE='${remote_tmp}' STAMP='${stamp}' KEEP='${RESTORE_KEEP_COPIES:-3}' OWNER='${PI_USER}' SERVICE='${SERVICE}' CONTROL_SERVICE='lighting-control.service' MEMBERS='${members[*]}' bash -s" || status=$?
   if [[ $status -eq 255 ]]; then
     echo "" >&2
     echo "Lost the connection to ${PI_HOST}. If the restore had started, it carries on there and" >&2
