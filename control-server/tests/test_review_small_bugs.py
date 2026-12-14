@@ -108,7 +108,7 @@ class TestMcpWaits:
         waits = []
 
         class Client:
-            def post(self, path, json=None, timeout=None):
+            def request(self, method, path, json=None, timeout=None):
                 waits.append(timeout)
                 raise httpx.ReadTimeout("slow")
 

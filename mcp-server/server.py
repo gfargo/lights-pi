@@ -13,7 +13,9 @@ Tools are thin wrappers around REST endpoints — the Flask app owns the
 persistent QLC+ WebSocket and remains the single writer.
 """
 
+import functools
 import hmac
+import inspect
 import ipaddress
 import os
 import re
@@ -21,6 +23,7 @@ import sys
 from typing import Any
 from urllib.parse import quote
 
+import anyio.to_thread
 import httpx
 from mcp.server.fastmcp import FastMCP
 from starlette.responses import JSONResponse
@@ -45,7 +48,37 @@ MCP_BEARER_TOKEN = (
 
 HTTP_TIMEOUT = float(os.getenv("MCP_HTTP_TIMEOUT", "30"))
 
-mcp = FastMCP(
+
+
+class _OffLoopFastMCP(FastMCP):
+    """FastMCP whose plain (non-async) tools run in a worker thread.
+
+    FastMCP calls a plain function right on the server's event loop. Every
+    tool here waits on an HTTP call to the control server, so one slow call
+    (a 60 s fade, a song being attached) held up every other tool, new
+    session and ping until it returned: a blackout asked for meanwhile wasn't
+    even sent (#467). The function itself stays as written and is returned
+    unchanged, for the tests and for control-server/mcp_tools.py, which is
+    generated from the tool bodies."""
+
+    def tool(self, *args, **kwargs):
+        register = super().tool(*args, **kwargs)
+
+        def decorate(fn):
+            if inspect.iscoroutinefunction(fn):
+                return register(fn)
+
+            @functools.wraps(fn)        # keeps the name, docstring and signature
+            async def off_loop(*a, **kw):
+                return await anyio.to_thread.run_sync(functools.partial(fn, *a, **kw))
+
+            register(off_loop)
+            return fn
+
+        return decorate
+
+
+mcp = _OffLoopFastMCP(
     name="qlc-lights",
     instructions=(
         "Control the Riversway studio lights via QLC+. Use list_fixtures, "
@@ -105,16 +138,20 @@ def _result(r: httpx.Response) -> dict[str, Any]:
     return {"success": True, "status_code": r.status_code, "result": body}
 
 
-def _get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-    return _result(_http().get(path, params=params))
-
-
-def _post(path: str, payload: dict[str, Any] | None = None,
-          timeout: float | None = None) -> dict[str, Any]:
-    """``timeout`` lengthens the wait for slow calls (a song decoding on the Pi)."""
-    wait = max(timeout or 0, HTTP_TIMEOUT, _action_timeout(path, payload))
+def _send(method: str, path: str, wait: float = HTTP_TIMEOUT, **kwargs) -> dict[str, Any]:
+    """One request to the control server, as a tool result. A request that
+    got no answer is a result too, not an exception: FastMCP would report
+    that as "Error executing tool", which says nothing about what to do."""
     try:
-        return _result(_http().post(path, json=payload or {}, timeout=wait))
+        return _result(_http().request(method, path, timeout=wait, **kwargs))
+    except httpx.ConnectError as err:
+        # Nothing was sent, so nothing happened.
+        return {
+            "success": False,
+            "unreachable": True,
+            "error": (f"Can't reach the control server at {CONTROL_URL} ({err}). Nothing was "
+                      "changed. Is lighting-control running?"),
+        }
     except httpx.TimeoutException:
         # The control server keeps working after we stop waiting, so a retry
         # would do the thing twice (a second scene, a fade started again).
@@ -124,6 +161,25 @@ def _post(path: str, payload: dict[str, Any] | None = None,
             "error": (f"No answer from the control server after {wait:g}s. It may still be "
                       "working on this: check get_status before trying again."),
         }
+    except httpx.TransportError as err:
+        # The connection broke part-way: the request may have been acted on.
+        return {
+            "success": False,
+            "timed_out": True,
+            "error": (f"The connection to the control server broke ({type(err).__name__}: {err}). "
+                      "It may have acted on this: check get_status before trying again."),
+        }
+
+
+def _get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    return _send("GET", path, params=params)
+
+
+def _post(path: str, payload: dict[str, Any] | None = None,
+          timeout: float | None = None) -> dict[str, Any]:
+    """``timeout`` lengthens the wait for slow calls (a song decoding on the Pi)."""
+    wait = max(timeout or 0, HTTP_TIMEOUT, _action_timeout(path, payload))
+    return _send("POST", path, wait, json=payload or {})
 
 
 def _fade_timeout(duration) -> float:
@@ -159,14 +215,12 @@ def _action_timeout(path: str, payload) -> float:
 
 
 def _patch(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-    return _result(_http().patch(path, json=payload or {}))
+    return _send("PATCH", path, json=payload or {})
 
 
 def _delete(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-    if payload is None:
-        return _result(_http().delete(path))
-    # httpx's delete() takes no body; group fixture removal wants one.
-    return _result(_http().request("DELETE", path, json=payload))
+    # Group fixture removal sends a body; the rest send none.
+    return _send("DELETE", path, **({} if payload is None else {"json": payload}))
 
 
 # ---------------------------------------------------------------------------
