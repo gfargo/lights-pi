@@ -3,8 +3,9 @@ name: Tests
 on:
   push:
     branches: [main]
+  # Any pull request, whatever it is based on: one stacked on another
+  # branch gets checked before the branch below it merges.
   pull_request:
-    branches: [main]
 
 # A new push to the same ref supersedes any run still in flight.
 concurrency:

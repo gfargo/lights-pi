@@ -13,10 +13,12 @@ import concurrent.futures
 import contextlib
 import contextvars
 import copy
+import filecmp
 import functools
 import gzip
 import hashlib
 import hmac
+import html
 import inspect
 import ipaddress
 import json
@@ -28,6 +30,7 @@ import random
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -247,7 +250,8 @@ _LOGIN_MAX_ATTEMPTS = 5
 _LOGIN_LOCKOUT_S = 60
 _LOGIN_ATTEMPTS: dict[str, list[float]] = {}
 
-_AUTH_EXEMPT_PATHS = {"/login", "/healthz", "/manifest.json", "/icon.svg", "/sw.js", "/logo", "/theme.css"}
+_AUTH_EXEMPT_PATHS = {"/login", "/healthz", "/manifest.json", "/icon.svg", "/show-icon.svg", "/sw.js", "/logo",
+                      "/theme.css"}
 
 # 5. Per-install branding. BRAND_NAME names the install in the header, the
 # tab title and the installed app; BRAND_ACCENT sets the one action colour.
@@ -701,6 +705,13 @@ def _bad_field(err):
     return jsonify({"success": False, "error": str(err)}), 400
 
 
+@app.errorhandler(sqlite3.Error)
+def _chat_history_unavailable(err):
+    """Only the chat history is in SQLite: say so instead of a bare 500."""
+    log.error("chat_db_error", error=str(err), path=request.path)
+    return jsonify({"success": False, "error": f"Chat history is unavailable: {err}"}), 503
+
+
 @app.errorhandler(413)
 def _request_too_large(_err):
     """Say what the limit is instead of Werkzeug's HTML page, for API callers."""
@@ -1018,13 +1029,21 @@ CHAT_SUMMARIZE_EVERY = int(os.getenv("CHAT_SUMMARIZE_EVERY", "20"))
 _WORKSPACE_LOCK = threading.RLock()
 
 
-def _atomic_write_tree(tree: ET.ElementTree) -> None:
-    """Write an ElementTree to WORKSPACE_PATH atomically (tmp file + os.replace).
+def _disk_io(fn, *args):
+    """Run file work that can stall on the SD card (an fsync can take hundreds
+    of ms on the Pi) off the hub when called on it, so the hub keeps serving
+    meanwhile; the caller waits for it either way. On any other thread (the
+    QLC+ loop, a pool worker, a native thread, or before the hub is known)
+    it runs inline: those must not hand work to eventlet's pool. *fn* must
+    not touch green primitives (locks, queues, logging)."""
+    if _hub_thread_ident is not None and _native_ident() == _hub_thread_ident and _eventlet_active():
+        return _run_blocking(fn, *args)
+    return fn(*args)
 
-    Callers must hold _WORKSPACE_LOCK. Writing to a temp file in the same
-    directory and replacing it keeps concurrent readers from ever observing
-    a torn/truncated .qxw.
-    """
+
+def _write_tree_file(tree: ET.ElementTree) -> bool:
+    """The file half of _atomic_write_tree: plain file I/O only (see _disk_io).
+    Returns whether the file already held these bytes."""
     d = WORKSPACE_PATH.parent
     fd, tmp = tempfile.mkstemp(prefix=".qlc-ws-", suffix=".qxw", dir=str(d))
     try:
@@ -1034,12 +1053,30 @@ def _atomic_write_tree(tree: ET.ElementTree) -> None:
             os.fsync(fh.fileno())       # on disk before it replaces the old one
         with contextlib.suppress(OSError):
             shutil.copymode(WORKSPACE_PATH, tmp)  # mkstemp defaults to 0600; keep the original mode
+        try:
+            same = filecmp.cmp(tmp, str(WORKSPACE_PATH), shallow=False)
+        except OSError:
+            same = False
         os.replace(tmp, str(WORKSPACE_PATH))
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
-    _show_changed("workspace.qxw")
+    atomic_file.fsync_dir(d)            # the rename itself, after a power cut
+    return same
+
+
+def _atomic_write_tree(tree: ET.ElementTree) -> None:
+    """Write an ElementTree to WORKSPACE_PATH atomically (tmp file + os.replace).
+
+    Callers must hold _WORKSPACE_LOCK. Writing to a temp file in the same
+    directory and replacing it keeps concurrent readers from ever observing
+    a torn/truncated .qxw. The write and its fsync run off the hub (_disk_io):
+    tap tempo and scene saves land here, and an SD card fsync is slow.
+    Saving the same bytes again sends no show_changed.
+    """
+    if not _disk_io(_write_tree_file, tree):
+        _show_changed("workspace.qxw")
 
 
 # show_changed: published whenever a file a show snapshot carries is written
@@ -1057,6 +1094,22 @@ def _show_changed(*members) -> None:
 
 
 _SHOW_FILE_SUFFIXES = (".json", ".qxw", *(f".{ext}" for ext in show_snapshot.IMAGE_TYPES))
+
+
+def _show_file_holds(path, data: bytes) -> bool:
+    """Does the show file *path* already hold exactly *data*? Saving the same
+    bytes again isn't a change, so it sends no show_changed (a backup
+    extension would otherwise upload the show again for nothing). Files no
+    snapshot carries aren't read."""
+    if Path(path).suffix not in _SHOW_FILE_SUFFIXES:
+        return False
+    try:
+        if os.stat(path).st_size != len(data):
+            return False
+        with open(path, "rb") as f:
+            return f.read() == data
+    except OSError:
+        return False
 
 
 def _note_show_write(path) -> None:
@@ -1180,8 +1233,15 @@ SERVICE_NAME = os.getenv("SERVICE", "qlcplus-web.service")
 # A LIGHTS_DATA_DIR that doesn't exist yet is made here, before anything saves.
 data_dir().mkdir(parents=True, exist_ok=True)
 
-# Initialise the chat history database on startup (idempotent).
-chat_store.init_db(CHAT_DB_PATH)
+# Initialise the chat history database on startup (idempotent). Nothing a show
+# needs is in it, so a damaged or unwritable file must not stop the server:
+# a damaged one is moved aside and a new one started, anything else leaves
+# chat history off and the rest running (#470).
+CHAT_DB_STATUS = chat_store.open_or_recover(CHAT_DB_PATH)
+if CHAT_DB_STATUS["moved_to"]:
+    log.warning("chat_db_replaced", error=CHAT_DB_STATUS["error"], moved_to=CHAT_DB_STATUS["moved_to"])
+elif not CHAT_DB_STATUS["ok"]:
+    log.error("chat_db_unavailable", error=CHAT_DB_STATUS["error"], path=str(CHAT_DB_PATH))
 
 
 def _is_local():
@@ -1316,6 +1376,7 @@ _qlc_loop: asyncio.AbstractEventLoop = None  # type: ignore
 _qlc_loop_thread: threading.Thread = None  # type: ignore
 _qlc_loop_thread_ident: int = None  # type: ignore  # OS thread id of the loop thread
 _qlc_ws = None  # the actual websocket connection (lives on _qlc_loop)
+_qlc_ws_connected_at = None  # time.monotonic() of the last connect; a plain float, safe from either thread
 # Preview on a host that doesn't start QLC+ itself: sent on every new
 # connection, ahead of anything else, to unpatch the outputs QLC+ loaded.
 # Built on the hub (it reads the workspace), only read on the loop.
@@ -1403,6 +1464,34 @@ def _must_defer_to_hub() -> bool:
     )
 
 
+def _off_hub(fn, *args):
+    """Run *fn* in eventlet's thread pool when called on the hub, and wait
+    for it there; on any other thread (or without eventlet) run it inline.
+    For slow, native-only work (file scans) that touches no green primitive."""
+    if _eventlet_active() and not _must_defer_to_hub():
+        import eventlet.tpool
+        return eventlet.tpool.execute(fn, *args)
+    return fn(*args)
+
+
+# The fixture library index (every .qxf QLC+ ships, ~2 s to scan on the Pi 3)
+# is built and reloaded in the thread pool, under a native lock (#438).
+fixture_definitions.use_threading(_native_threading_module())
+fixture_definitions.set_build_runner(_off_hub)
+
+
+def _warm_fixture_index() -> None:
+    """Build the fixture library index now, at startup, so the first cue or
+    colour change after a restart doesn't wait for the scan."""
+    t0 = time.monotonic()
+    try:
+        count = fixture_definitions.index_size()
+    except Exception as e:      # noqa: BLE001 - the first lookup builds it instead
+        print(f"⚠ Fixture library: couldn't index it at startup: {type(e).__name__}: {e}")
+        return
+    print(f"✓ Fixture library indexed: {count} definitions in {time.monotonic() - t0:.1f}s")
+
+
 def _call_on_hub(fn, *args, **kwargs) -> None:
     """Run fn now if this thread may, otherwise queue it for the hub drainer.
 
@@ -1431,6 +1520,96 @@ def _drain_hub_pending(limit: int = 1000) -> int:
             print(f"deferred hub call {getattr(fn, '__name__', fn)} failed: "
                   f"{type(e).__name__}: {e}")
     return ran
+
+
+# Ordered lanes (#412). Deferred work that waits on QLC+ (a cue's channel
+# writes, a MIDI mapping, a cue stack follow) must not run on the drainer
+# itself: the drainer is one greenlet, so a cue waiting 300 ms on a slow
+# QLC+ held up every later MIDI message, event, log line and other list's
+# cue behind it. Such work goes to a lane instead: one worker greenlet per
+# source (a cue list, MIDI, the cue stack), so a source's calls run in order
+# while the drainer and every other lane carry on. The QLC+ waits themselves
+# already leave the hub (_qlc_run -> _native_wait -> tpool).
+#
+# Lanes live on the hub only: the drainer, lane workers and hub greenlets
+# touch them; a non-hub thread (the loop, rtmidi) reaches one through
+# _hub_pending like any other deferred call. So the lock below is only ever
+# taken by hub greenlets (or, without eventlet, by plain threads).
+# A lane never drops a call. Most are edges, not levels: a note-off that
+# releases a flash, a stop or blackout cue, the token that lets a fader queue
+# its next value. Losing one leaves a flash on or a fader dead for good,
+# where a late one only arrives late. (The queue they came through,
+# _hub_pending, has no limit either.) A deep lane is logged instead.
+HUB_LANE_DEEP = 256  # queued calls on one lane worth a warning
+_hub_lanes: dict = {}  # lane key -> {"queue": deque}
+_hub_lanes_lock = threading.Lock()
+
+
+def _call_on_hub_in_order(lane, fn, *args, **kwargs) -> None:
+    """_call_on_hub() for work that may wait on QLC+: runs on *lane*'s worker,
+    after every earlier call for the same lane, without holding up the
+    drainer or other lanes. Fire-and-forget, like _call_on_hub()."""
+    if _must_defer_to_hub():
+        _hub_pending.append((_hub_lane_put, (lane, fn, args, kwargs, False), {}))
+    else:
+        _hub_lane_put(lane, fn, args, kwargs, True)
+
+
+def _hub_lane_put(lane, fn, args, kwargs, inline: bool) -> None:
+    """Queue a call on *lane* (hub side) and make sure a worker runs it. With
+    *inline* and the lane idle, the caller becomes the worker and runs it
+    now, as _call_on_hub() does off the loop thread."""
+    with _hub_lanes_lock:
+        state = _hub_lanes.get(lane)
+        start = state is None
+        if start:
+            state = _hub_lanes[lane] = {"queue": collections.deque()}
+        q = state["queue"]
+        q.append((fn, args, kwargs))
+        depth = len(q)
+    if depth >= HUB_LANE_DEEP and depth % HUB_LANE_DEEP == 0:
+        log.warning("hub_lane_deep", lane=str(lane), queued=depth)
+    if not start:
+        return
+    if inline:
+        _hub_lane_run(lane, state)
+    else:
+        threading.Thread(target=_hub_lane_run, args=(lane, state), daemon=True,
+                         name=f"hub-lane-{lane}").start()
+
+
+def _hub_lane_run(lane, state) -> None:
+    """A lane's worker: run its calls in order until it is empty, then retire
+    the lane (the next call starts a fresh worker)."""
+    q = state["queue"]
+    retired = False
+    try:
+        while True:
+            with _hub_lanes_lock:
+                if not q:
+                    if _hub_lanes.get(lane) is state:
+                        del _hub_lanes[lane]
+                    retired = True
+                    return
+                fn, args, kwargs = q.popleft()
+            try:
+                fn(*args, **kwargs)
+            except Exception as e:
+                print(f"hub lane {lane} call {getattr(fn, '__name__', fn)} failed: "
+                      f"{type(e).__name__}: {e}")
+    finally:
+        # Out through something no call should raise (a CancelledError, a
+        # killed greenlet): a lane left registered with no worker would queue
+        # every later call and run none. Retire it; what it still held goes
+        # to a fresh worker.
+        if not retired:
+            with _hub_lanes_lock:
+                left = list(q)
+                q.clear()
+                if _hub_lanes.get(lane) is state:
+                    del _hub_lanes[lane]
+            for fn, args, kwargs in left:
+                _hub_lane_put(lane, fn, args, kwargs, False)
 
 
 def _start_hub_drainer() -> None:
@@ -1708,7 +1887,7 @@ def _forget_loop_work() -> None:
 
 async def _ensure_qlc_ws():
     """Open the persistent WebSocket if needed. Lock-protected."""
-    global _qlc_ws, _ws_reconnect_count
+    global _qlc_ws, _ws_reconnect_count, _qlc_ws_connected_at
     # In mock mode, return a MockQLCWebSocket immediately (no real connection).
     if MOCK_DMX:
         if _qlc_ws is None:
@@ -1753,6 +1932,7 @@ async def _ensure_qlc_ws():
                 # the hub has asked QLC+ again (within a second, from
                 # _response_time_loop). Plain int/None stores, safe here.
                 _qlc_universe_after_reconnect()
+                _qlc_ws_connected_at = time.monotonic()
                 # Start a background reader so QLC+ pushes don't fill the recv buffer
                 asyncio.create_task(_qlc_reader(_qlc_ws))
                 for command in _preview_unpatch:
@@ -1793,20 +1973,7 @@ async def _qlc_reader(ws):
                     _call_on_hub(_save_grand_master, gm)
                     _emit("grand_master", {"value": gm, "percent": grand_master.percent(gm)})
                 continue
-            # Dispatch QLC+API responses to any pending request waiting on it
-            # QLC+ answers in order, so the oldest waiter for a marker gets
-            # the reply; several callers can wait on the same marker (#164).
-            for key, waiters in list(_qlc_pending_responses.items()):
-                if key not in msg:
-                    continue
-                while waiters:
-                    fut = waiters.popleft()
-                    if not fut.done():
-                        fut.set_result(msg)
-                        break
-                if not waiters:
-                    _qlc_pending_responses.pop(key, None)
-                break
+            _qlc_dispatch_reply(ws, msg)
     except Exception as e:
         print(f"QLC+ WebSocket reader exited: {type(e).__name__}: {e}")
     finally:
@@ -1852,6 +2019,62 @@ async def _qlc_send_raw(commands):
         _last_dmx_write_ts = time.time()
 
 
+# QLC+ answers every API request, one reply each, in the order sent. A caller
+# that stops waiting (timeout, cancel) leaves its entry behind as a
+# placeholder, so the late reply is dropped instead of reaching the next
+# caller for the same marker (#425). A placeholder whose reply never comes
+# lapses after QLC_LATE_REPLY_S, and entries from an earlier connection are
+# skipped: QLC+ answers only on the socket a request came in on.
+QLC_LATE_REPLY_S = 10.0
+# Only these get placeholders: QLC+ 4.14.4 answers every well-formed one
+# (webaccess.cpp). getFunctionStatus is for the chase checks (#424).
+# A reply that is lost all the same is eaten by its placeholder's place in
+# line: the next caller's. That caller then times out with a reply having
+# arrived meanwhile, and doesn't leave a placeholder of its own, so a lost
+# reply costs one timeout instead of shifting every reply after it.
+_QLC_ALWAYS_ANSWERS = frozenset({"getChannelsValues", "getFunctionStatus"})
+# Replies eaten by a placeholder, per marker (QLC+ loop thread only).
+_qlc_placeholder_eats: dict = {}
+
+
+class _PendingReply:
+    __slots__ = ("fut", "ws", "lapse_at")
+
+    def __init__(self, fut, ws):
+        self.fut, self.ws, self.lapse_at = fut, ws, None
+
+
+def _qlc_prune_pending(waiters, ws, now: float) -> None:
+    """Drop entries that can't get a reply any more: lapsed placeholders,
+    and requests sent on a socket that is neither *ws* nor the live one."""
+    for entry in [e for e in waiters
+                  if (e.ws is not ws and e.ws is not _qlc_ws)
+                  or (e.lapse_at is not None and now >= e.lapse_at)]:
+        waiters.remove(entry)
+
+
+def _qlc_dispatch_reply(ws, msg: str) -> bool:
+    """Hand a QLC+API reply that arrived on *ws* to the oldest request sent
+    on *ws* for it. Several callers can wait on the same marker (#164).
+    Returns True if the reply matched a pending marker."""
+    for key, waiters in list(_qlc_pending_responses.items()):
+        if key not in msg:
+            continue
+        _qlc_prune_pending(waiters, ws, time.monotonic())
+        entry = next((e for e in waiters if e.ws is ws), None)
+        if entry is not None:
+            waiters.remove(entry)
+            if entry.lapse_at is None and not entry.fut.done():
+                entry.fut.set_result(msg)
+            elif entry.lapse_at is not None:
+                # The late reply to a request nobody waits for: dropped.
+                _qlc_placeholder_eats[key] = _qlc_placeholder_eats.get(key, 0) + 1
+        if not waiters:
+            _qlc_pending_responses.pop(key, None)
+        return True
+    return False
+
+
 async def _qlc_request_reply(command, response_marker, timeout=2.0):
     """Send a command and wait for a response containing response_marker."""
     if MOCK_DMX:
@@ -1863,24 +2086,45 @@ async def _qlc_request_reply(command, response_marker, timeout=2.0):
             except (ValueError, IndexError):
                 max_ch = 512
             return _mock_dmx.serialize_get_channels_values(max_ch)
-        # setFunctionStatus — mock simply acknowledges
+        # Nothing else asks for a reply in mock mode: chases run on the
+        # mock stepper (_send_function_status).
         return f"QLC+API|{response_marker}|OK"
     ws = await _ensure_qlc_ws()
     fut = asyncio.get_running_loop().create_future()
+    entry = _PendingReply(fut, ws)
     waiters = _qlc_pending_responses.setdefault(response_marker, collections.deque())
-    waiters.append(fut)
+    _qlc_prune_pending(waiters, ws, time.monotonic())
+    waiters.append(entry)
+    eats_before = _qlc_placeholder_eats.get(response_marker, 0)
+    sent = timed_out = False
     try:
         async with _qlc_ws_lock:
+            # Counts as sent from here: websockets writes the frame before it
+            # waits on drain, so a caller cancelled inside send() still gets
+            # a reply (#425). A dead socket's entries are pruned anyway.
+            sent = True
             await ws.send(command)
-        return await asyncio.wait_for(fut, timeout=timeout)
-    finally:
-        # Remove only this caller's future; others may still be waiting.
         try:
-            waiters.remove(fut)
-        except ValueError:
-            pass
-        if not waiters and _qlc_pending_responses.get(response_marker) is waiters:
-            _qlc_pending_responses.pop(response_marker, None)
+            return await asyncio.wait_for(fut, timeout=timeout)
+        except TimeoutError:
+            timed_out = True
+            raise
+    finally:
+        # Timed out though a placeholder ahead took a reply meanwhile: that
+        # was most likely ours (the placeholder's own reply was lost), so no
+        # placeholder here, or the next caller would lose its reply too.
+        ours_eaten = timed_out and _qlc_placeholder_eats.get(response_marker, 0) != eats_before
+        if (sent and response_marker in _QLC_ALWAYS_ANSWERS and not ours_eaten
+                and not (fut.done() and not fut.cancelled())):
+            # Gave up (timed out or cancelled) after sending: QLC+'s reply is
+            # still on its way, so this entry stays as a placeholder that
+            # drops it rather than handing it to the next caller (#425).
+            entry.lapse_at = time.monotonic() + QLC_LATE_REPLY_S
+        else:
+            with contextlib.suppress(ValueError):
+                waiters.remove(entry)
+            if not waiters and _qlc_pending_responses.get(response_marker) is waiters:
+                _qlc_pending_responses.pop(response_marker, None)
 
 
 # ---------------------------------------------------------------------------
@@ -2866,6 +3110,7 @@ def _atomic_write_text(path, text: str) -> None:
     one, never half of one (#168): temp file in the same directory, fsync,
     then rename over the original."""
     path = Path(path)
+    same = _show_file_holds(path, text.encode())
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w") as f:
@@ -2877,7 +3122,8 @@ def _atomic_write_text(path, text: str) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
-    _note_show_write(path)
+    if not same:
+        _note_show_write(path)
 
 
 def _quarantine_corrupt(path) -> None:
@@ -5621,6 +5867,27 @@ def pwa_icon():
     return response
 
 
+@app.route("/show-icon.svg", methods=["GET"])
+def show_icon():
+    """Show mode's own tab icon, so its tab stands out from the main page's."""
+    response = app.response_class(_show_icon_svg(64, BRAND["accent"]), mimetype="image/svg+xml")
+    response.headers["Cache-Control"] = "public, max-age=86400"
+    return response
+
+
+def _show_icon_svg(size: int, accent: str) -> str:
+    """Show mode's mark: the GO panel, a block of the brand accent with a
+    play triangle cut out of it. Plain shapes, so it reads at 16 px."""
+    r = size * 0.19
+    a, b, c = size * 0.36, size * 0.26, size * 0.74
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}">'
+        f'<rect width="{size}" height="{size}" rx="{r:.1f}" fill="{html.escape(accent, quote=True)}"/>'
+        f'<path d="M{a:.1f} {b:.1f} L{c + size * 0.02:.1f} {size / 2:.1f} L{a:.1f} {c:.1f} Z" fill="#0a0a0a"/></svg>'
+    )
+
+
 def _swatch_icon_svg(size: int) -> str:
     """The swatch mark as a square SVG: eight fixture cells (the Sunset
     scene) on ink, with a margin so it survives a maskable crop."""
@@ -5853,6 +6120,74 @@ def _find_usb_device_sysfs(sysfs_root=_USB_SYSFS_ROOT, ids=DMX_USB_IDS):
     return None
 
 
+def _tty_usb_id(dev, tty_sysfs_root=None):
+    """ "vvvv:pppp" of the USB device behind a serial node such as
+    /dev/ttyUSB0, or None. Walks up from the tty's sysfs device to the first
+    folder that has idVendor / idProduct."""
+    tty_sysfs_root = tty_sysfs_root or HOST.tty_sysfs_root
+    if not tty_sysfs_root:
+        return None
+    try:
+        base = os.path.realpath(os.path.join(tty_sysfs_root, os.path.basename(dev), "device"))
+    except OSError:
+        return None
+    for _ in range(6):
+        try:
+            with open(os.path.join(base, "idVendor")) as fh:
+                vid = fh.read().strip().lower()
+            with open(os.path.join(base, "idProduct")) as fh:
+                pid = fh.read().strip().lower()
+            return f"{vid}:{pid}"
+        except OSError:
+            parent = os.path.dirname(base)
+            if parent == base:
+                return None
+            base = parent
+    return None
+
+
+def _dmx_serial_node(devices=None, usb_id_fn=_tty_usb_id, ids=DMX_USB_IDS):
+    """The /dev node of a USB DMX adapter the kernel's serial driver holds,
+    or None. Other serial devices (a MIDI or Arduino board) don't count."""
+    wanted = {f"{v.lower()}:{p.lower()}" for v, p in ids}
+    for dev in (HOST.dmx_tty_devices() if devices is None else devices):
+        if usb_id_fn(dev) in wanted:
+            return dev
+    return None
+
+
+_dmx_adapter_cache = {"at": 0.0, "state": None}
+DMX_ADAPTER_CACHE_S = 5.0
+
+
+def _dmx_adapter_state(now=None) -> dict:
+    """{"held": True | False | None, "device": node or None}: whether QLC+
+    still holds the USB DMX adapter (output_patch.adapter_held). Kept for a
+    few seconds: Show mode asks on a timer."""
+    now = time.monotonic() if now is None else now
+    cached = _dmx_adapter_cache["state"]
+    if cached is not None and now - _dmx_adapter_cache["at"] < DMX_ADAPTER_CACHE_S:
+        return cached
+    state = {"held": None, "device": None}
+    try:
+        if not MOCK_DMX and not OUTPUT_PREVIEW and HOST.can("qlc_restart"):
+            try:
+                workspace = WORKSPACE_PATH.read_bytes()
+            except OSError:
+                workspace = None
+            connected = _qlc_ws is not None and not getattr(_qlc_ws, "closed", False)
+            since = _qlc_ws_connected_at
+            node = _dmx_serial_node()
+            state = {"device": node, "held": output_patch.adapter_held(
+                patched=output_patch.uses_usb_adapter(output_patch.read_universes(workspace)),
+                qlc_connected_s=(now - since) if connected and since is not None else None,
+                serial_node=node)}
+    except Exception as e:
+        log.warning("dmx_adapter_check_failed", error=f"{type(e).__name__}: {e}")
+    _dmx_adapter_cache.update(at=now, state=state)
+    return state
+
+
 _LSUSB_ID_RE = re.compile(r"\bID\s+([0-9a-fA-F]{4}):([0-9a-fA-F]{4})\b")
 
 
@@ -5881,6 +6216,7 @@ def _healthz_status(
     usb_sysfs_root=None,
     qlc_timeouts=None,
     qlc_loop_restarts=None,
+    dmx_adapter=None,
 ):
     """Aggregate health of all subsystems. Returns (payload_dict, all_critical_ok).
 
@@ -5957,6 +6293,9 @@ def _healthz_status(
         "qlc_consecutive_timeouts": qlc_timeouts,
         "qlc_loop_restarts": qlc_loop_restarts,
         "dmx_device": dmx_device or False,
+        # False: QLC+ lost the adapter to a replug and sends to nothing (#478).
+        # Not part of the 200/503 verdict: a deploy must not fail on a cable.
+        "dmx_adapter_held": (_dmx_adapter_state() if dmx_adapter is None else dmx_adapter)["held"],
         "last_dmx_write_age_s": dmx_age,
         "workspace_loaded": workspace_ok,
     }
@@ -6024,8 +6363,9 @@ def sse_events():
     """Server-Sent Events stream for real-time rig state changes.
 
     Optional query param:
-        ?filter=scenes,channels,groups,qlc,status
-    Omit *filter* (or leave empty) to receive all event types.
+        ?filter=scenes,channels,groups,qlc,status,audio,effects,flash,master,chases,cues
+    Omit *filter* (or leave empty) to receive all event types; event_bus.py
+    says which types each word selects.
 
     Event types:
         channel_change  — {channels: [{channel, value}, ...]}
@@ -6036,6 +6376,11 @@ def sse_events():
         service_status  — {uptime_s, qlc_connected}  (heartbeat, ≤15 s)
         audio_state / audio_level / audio_bpm / audio_onset — the mic, with
             ?filter=audio (audio_state is sent once on connect)
+        effects / effects_speed — ?filter=effects
+        flash_state     — ?filter=flash
+        grand_master    — {value, percent}, ?filter=master
+        chase_started / chase_stopped — {chase_id, chase_name}, ?filter=chases
+        cue_stack / cue_stack_modified — ?filter=cues
     """
     allowed = parse_filter(request.args.get("filter"))
 
@@ -7508,7 +7853,26 @@ def get_output():
         workspace = WORKSPACE_PATH.read_bytes()
     except OSError:
         workspace = None
-    return jsonify({"success": True, "output": OUTPUT, "universes": output_patch.read_universes(workspace)})
+    return jsonify({"success": True, "output": OUTPUT, "universes": output_patch.read_universes(workspace),
+                    "adapter": _dmx_adapter_state()})
+
+
+@app.route("/api/output/reconnect", methods=["POST"])
+def reconnect_output():
+    """Restart QLC+ so it opens the USB DMX adapter again after a replug. The
+    look comes back on its own (see _restore_after_qlc_restart). Only when
+    QLC+ has lost the adapter: 409 otherwise, so a stray press can't drop a
+    working output."""
+    _dmx_adapter_cache.update(state=None)
+    state = _dmx_adapter_state()
+    if state["held"] is not False:
+        return jsonify({"success": False, "error": "QLC+ has not lost the DMX adapter", "adapter": state}), 409
+    log.warning("dmx_adapter_reconnect", device=state["device"])
+    result = _restart_qlc()
+    _dmx_adapter_cache.update(state=None)
+    if not result.get("success"):
+        return jsonify({"success": False, "error": result.get("error") or "QLC+ didn't restart"}), 502
+    return jsonify({"success": True})
 
 
 @app.route("/api/output/lines", methods=["GET"])
@@ -7737,7 +8101,7 @@ def load_workspace(name):
     _show_changed("workspace.qxw", "fixture_groups.json")
 
     _qlc_started_chases.clear()     # the old workspace's chase ids mean nothing now
-    _preshow_walk_reset()           # and nor do its fixture ids
+    _preshow_forget()               # and nor do its fixture ids
     restart_result = _restart_qlc()
     return jsonify({
         "success": True,
@@ -8661,6 +9025,7 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
     """
     global _fade_gen
     fixtures = _target_fixtures(target_groups)
+    stopped_taps: list[str] = []
     if target_groups is None:
         # A full blackout stops everything that could bring the rig back up a
         # moment later (#161): a cue stack fade or follow, effects, look and
@@ -8677,8 +9042,7 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
         _flash_strobe_stop(restore=False)
         _flash_drop_all()
         _stop_audio_react(restore=False)
-        for chase_id in list(_tap_runners):
-            _stop_tap_runner(chase_id, teardown=False)
+        stopped_taps = [c for c in list(_tap_runners) if _stop_tap_runner(c, teardown=False)]
         with _active_audio_chases_lock:
             audio_chases = list(_active_audio_chases)
         for chase_key in audio_chases:
@@ -8709,6 +9073,12 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
             success = False
             error = "Blackout didn't stop every chase: QLC+ didn't take the stop for " + \
                 ", ".join(str(fid) for fid in stuck)
+    # Other screens show a tap chase as running until told. Said after the
+    # write, so nothing here can hold up the lights going dark.
+    for chase_id in stopped_taps:
+        chase = _find_function_element(chase_id, function_type="Chaser")
+        _emit("chase_stopped", {"chase_id": int(chase_id),
+                                "chase_name": chase.get("Name") if chase is not None else None})
     if target_groups is None and success:
         # Show mode shows BLACKOUT until a GO, a restore or any light comes
         # back; only once the blackout has reached QLC+.
@@ -10470,14 +10840,61 @@ def _inject_chase_into_workspace(chase_xml: str) -> bool:
         return False
 
 
-async def _set_function_status_async(function_id: int, running: bool) -> str:
-    """Tell QLC+ to start or stop a function via the persistent WebSocket."""
+# QLC+ applies a start or stop on its master timer's next tick (about 20 ms),
+# so the status read after it is retried until it matches, for this long.
+FUNCTION_STATUS_SETTLE_S = 0.5
+FUNCTION_STATUS_POLL_S = 0.04
+
+
+async def _set_function_status_async(function_id: int, running: bool) -> tuple[bool, str]:
+    """Tell QLC+ to start or stop a function, then read its status back.
+
+    QLC+ never answers setFunctionStatus (webaccess.cpp returns without a
+    reply), so waiting for an answer only ever timed out (#424). It does
+    answer getFunctionStatus: Running, Stopped, or Undefined for an id it
+    doesn't have. Returns (settled, last status reply): settled is False if
+    the status still didn't match after FUNCTION_STATUS_SETTLE_S. A start
+    raises LookupError if QLC+ has no such function; a stop counts that as
+    stopped."""
     flag = "1" if running else "0"
-    return await _qlc_request_reply(
-        f"QLC+API|setFunctionStatus|{function_id}|{flag}",
-        response_marker="setFunctionStatus",
-        timeout=2.0,
-    )
+    ws = await _ensure_qlc_ws()
+    async with _qlc_ws_lock:
+        await ws.send(f"QLC+API|setFunctionStatus|{function_id}|{flag}")
+    return await _confirm_function_status_async(ws, function_id, running)
+
+
+async def _confirm_function_status_async(ws, function_id: int, running: bool) -> tuple[bool, str]:
+    """Read a function's status back after a start or stop was sent, as
+    _set_function_status_async describes."""
+    want = "Running" if running else "Stopped"
+    deadline = time.monotonic() + FUNCTION_STATUS_SETTLE_S
+    while True:
+        try:
+            reply = await _qlc_request_reply(
+                f"QLC+API|getFunctionStatus|{function_id}",
+                response_marker="getFunctionStatus",
+                timeout=1.0,
+            )
+        except Exception as e:
+            # The command went out; only the read-back failed. Not settled:
+            # a start still counts as taken (QLC+ applies it), a stop stays listed.
+            return False, f"QLC+ didn't confirm the status ({type(e).__name__})"
+        status = reply.rsplit("|", 1)[-1].strip()
+        if status == want:
+            return True, reply
+        if status not in ("Running", "Stopped"):
+            if not running:
+                return True, reply      # QLC+ has no such function: nothing runs to stop
+            raise LookupError(f"QLC+ doesn't have function {function_id} loaded ({status or 'no status'})")
+        if time.monotonic() >= deadline:
+            return False, reply
+        await asyncio.sleep(FUNCTION_STATUS_POLL_S)
+        if not running:
+            # QLC+ ignores a stop for a function that hasn't reached its
+            # first tick yet; a stop is safe to repeat. (A start isn't: a
+            # single-shot chase that already ended would play again.)
+            async with _qlc_ws_lock:
+                await ws.send(f"QLC+API|setFunctionStatus|{function_id}|0")
 
 
 # Chases the server started in QLC+ (function ids) and hasn't stopped since.
@@ -10496,11 +10913,39 @@ def set_function_status(function_id: int, running: bool) -> tuple[bool, str]:
     return ok, raw
 
 
+async def _stop_functions_async(function_ids: list[int]) -> dict[int, bool]:
+    """Send every stop first, then read each status back. One at a time,
+    each confirmed before the next, put the last stop of a blackout seconds
+    late when QLC+ was slow to answer reads. Returns {id: settled}."""
+    ws = await _ensure_qlc_ws()
+    async with _qlc_ws_lock:
+        for fid in function_ids:
+            await ws.send(f"QLC+API|setFunctionStatus|{fid}|0")
+    settled = {}
+    for fid in function_ids:
+        try:
+            settled[fid], _raw = await _confirm_function_status_async(ws, fid, False)
+        except Exception:       # noqa: BLE001 - not confirmed: stays listed
+            settled[fid] = False
+    return settled
+
+
+def _send_function_stops(function_ids: list[int]) -> dict[int, bool]:
+    """Stop several functions at once: {id: QLC+ took the stop}."""
+    if MOCK_DMX:
+        return {fid: _send_function_status(fid, False)[0] for fid in function_ids}
+    try:
+        return _qlc_run(_stop_functions_async(function_ids), timeout=4 + 1.5 * len(function_ids))
+    except Exception as e:      # noqa: BLE001 - nothing confirmed: all stay listed
+        print(f"blackout: QLC+ chase stops not confirmed: {type(e).__name__}: {e}")
+        return {}
+
+
 def _stop_qlc_chases() -> list[int]:
     """Stop every chase the server started in QLC+. Returns the ids QLC+
     didn't take the stop for (they stay listed, so the next blackout tries
     again)."""
-    failed = []
+    chases = {}
     for fid in sorted(_qlc_started_chases):
         chase = _find_function_element(str(fid), function_type="Chaser")
         if chase is None:
@@ -10509,10 +10954,16 @@ def _stop_qlc_chases() -> list[int]:
             # gets no answer must not fail every blackout from now on.
             _qlc_started_chases.discard(fid)
             continue
-        ok, _raw = set_function_status(fid, running=False)
-        if not ok:
+        chases[fid] = chase
+    if not chases:
+        return []
+    settled = _send_function_stops(list(chases))
+    failed = []
+    for fid, chase in chases.items():
+        if not settled.get(fid):
             failed.append(fid)
             continue
+        _qlc_started_chases.discard(fid)
         _emit("chase_stopped", {"chase_id": fid, "chase_name": chase.get("Name")})
     return failed
 
@@ -10527,10 +10978,18 @@ def _send_function_status(function_id: int, running: bool) -> tuple[bool, str]:
         _mock_chase_stop(function_id)
         return True, "QLC+API|setFunctionStatus|OK"
     try:
-        raw = _qlc_run(_set_function_status_async(function_id, running), timeout=4)
-        return True, raw
+        settled, raw = _qlc_run(_set_function_status_async(function_id, running), timeout=4)
+    except LookupError as e:
+        return False, str(e)
     except Exception as e:
         return False, f"{type(e).__name__}: {e}"
+    if not settled and not running:
+        # Still running: keep it listed so the next blackout stops it again.
+        return False, f"QLC+ still reports function {function_id} running"
+    # A start that reads Stopped was taken: a single-shot chase can end
+    # within the settle time. Tracking it is harmless (stopping a stopped
+    # chase does nothing).
+    return True, raw
 
 
 # ---------------------------------------------------------------------------
@@ -11439,6 +11898,7 @@ def _serialize_cue_list(cl: dict, include_runtime: bool = False, include_cues: b
     }
     if include_cues:
         out["cues"] = [_serialize_cue(c) for c in cl.get("cues", [])]
+        out["cues_version"] = _cues_version(cl.get("cues", []))
     if include_runtime:
         out["runtime"] = _cue_list_runtime(_active_cue_lists.get(cl["id"]))
     return out
@@ -11559,11 +12019,21 @@ CUE_LIST_EXTERNAL_HOLD_S = 0.5    # an external clock that goes quiet this long 
 CUE_LIST_EXTERNAL_JUMP_MS = 250   # external time this far from ours is a jump, not drift
 
 
+def _transport_now() -> float:
+    """The clock cue list runs are timed on (the cue_transport anchors, the
+    external-time hold, a stack fade's progress): seconds that only go
+    forward, like _fx_clock. Not the wall clock: the Pi has no RTC, and an
+    NTP step mid-run would fire every remaining cue at once or freeze the
+    list (#411). Wall time is kept only for display ("started_at") and in the
+    saved show state, which outlives a reboot."""
+    return time.monotonic()
+
+
 async def _run_cue_list_async(
     cue_list_id: int,
     cues: list[dict],
     *,
-    now=time.time,
+    now=_transport_now,
     sleep=asyncio.sleep,
     entry: dict | None = None,
 ):
@@ -11590,7 +12060,7 @@ async def _run_cue_list_async(
         entry = _active_cue_lists.setdefault(cue_list_id, {})
     if "clock" not in entry:
         entry["clock"] = cue_transport.new_clock(0, started_at)
-    entry.setdefault("started_at", started_at)
+    entry.setdefault("started_at", time.time())     # wall time, for display only
     entry["cues_fired"] = fired_indexes
 
     # Stable order in case caller passed cues out of timestamp order
@@ -11606,8 +12076,11 @@ async def _run_cue_list_async(
         late = pos - cue["at_ms"] if pos is not None else 0
         # execute_lighting_action is sync and waits on this same loop for
         # its channel writes, so on the loop thread it must run on the hub
-        # instead (deferred, fire-and-forget). Elsewhere it runs inline.
-        _call_on_hub(_fire_cue, cue_list_id, original[i], cue["action"], action_data, cue.get("groups"), late)
+        # instead (deferred, fire-and-forget), on this list's own lane: in
+        # order, without holding up MIDI or other lists (#412). Elsewhere it
+        # runs inline.
+        _call_on_hub_in_order(("cue_list", cue_list_id), _if_still_running, entry, _fire_cue, cue_list_id,
+                              original[i], cue["action"], action_data, cue.get("groups"), late)
         fired_indexes.append(original[i])
 
     gen = None
@@ -11644,7 +12117,8 @@ async def _run_cue_list_async(
                     # the last base cue, so stops before it never fire. Stop
                     # effects this point wouldn't have running (on the hub,
                     # ahead of the replayed cues).
-                    _call_on_hub(_fx_reconcile, cue_transport.effects_at(ordered, pos))
+                    _call_on_hub_in_order(("cue_list", cue_list_id), _if_still_running, entry, _fx_reconcile,
+                                          cue_transport.effects_at(ordered, pos))
                 for i in cue_transport.replay_indexes(ordered, pos):
                     fire(i, pos)
                 nxt = cue_transport.next_index(ordered, pos)
@@ -11679,10 +12153,20 @@ async def _run_cue_list_async(
 SLOW_CUE_ACTIONS = frozenset({"generate_scene"})
 
 
+def _if_still_running(entry: dict, fn, *args) -> None:
+    """Run a cue list's queued hub call unless its run has been stopped since
+    (a stop, the same list started again, a cue stack moving on). A cue can
+    wait on its lane behind a slow QLC+; fired after the stop it would light
+    its look over whatever replaced the run. A run that played to its end is
+    not stopped, so its last cues still fire."""
+    if not entry.get("stopped"):
+        fn(*args)
+
+
 def _fire_cue(cue_list_id, idx, action, action_data, groups, late_ms: float = 0) -> None:
     """Fire one cue. A slow action gets its own greenlet (a thread without
-    eventlet): cues run on the one hub drainer, and a 30 s AI call there would
-    hold back every later cue, MIDI message and event until it returned."""
+    eventlet): a list's cues run in order on its hub lane, and a 30 s AI call
+    there would hold back every later cue of the list until it returned."""
     if action in SLOW_CUE_ACTIONS:
         threading.Thread(
             target=_fire_cue_now, args=(cue_list_id, idx, action, action_data, groups, late_ms),
@@ -11730,12 +12214,12 @@ def _go_cue_list(cue_list: dict, at_ms: float = 0, *, external: bool = False, pa
         existing["stopped"] = True         # a cue stack waiting on the old run lets go
 
     # A fresh registry entry per run, so the old run's cleanup can't remove it.
-    now = time.time()
+    now = _transport_now()
     entry = {
         "clock": cue_transport.new_clock(at_ms, now, paused=paused),
         "external": external,
         "last_ext": now if external else None,
-        "started_at": now,
+        "started_at": time.time(),         # wall time, for display only
         "cues_fired": [],
         "next": 0,
         "end_ms": _cue_list_end_ms(cue_list),
@@ -11757,7 +12241,7 @@ def _cue_list_transport(cl_id: int, op: str, at_ms: float | None = None) -> dict
     entry = _active_cue_lists.get(cl_id)
     if entry is None or "clock" not in entry:
         return None
-    now = time.time()
+    now = _transport_now()
     clock = entry["clock"]
     if op == "pause":
         entry["clock"] = cue_transport.pause(clock, now)
@@ -11777,7 +12261,7 @@ def _cue_list_external_time(cue_list: dict, seconds: float) -> str:
     """Follow another app's playhead (OSC /cue_list/<id>/time). Starts the
     list if needed; jumps when the time moves more than a small drift."""
     pos = seconds * 1000
-    now = time.time()
+    now = _transport_now()
     entry = _active_cue_lists.get(cue_list["id"])
     if entry is None or "clock" not in entry:
         _go_cue_list(cue_list, pos, external=True)
@@ -11795,7 +12279,7 @@ def _cue_list_external_time(cue_list: dict, seconds: float) -> str:
 def _cue_list_runtime(entry: dict | None, now: float | None = None) -> dict:
     if not entry or "clock" not in entry:
         return {"running": False}
-    now = time.time() if now is None else now
+    now = _transport_now() if now is None else now
     pos = int(cue_transport.position(entry["clock"], now))
     return {
         "running": True,
@@ -11920,6 +12404,36 @@ def list_active_cue_lists():
     return jsonify({"active": active})
 
 
+def _cues_version(cues) -> str:
+    """A short hash of a cue list's or a stack's cues as stored. Editors send
+    it back with a save ("base_cues_version"); a different one means someone
+    else (another device, chat, the MCP server) saved the cues meanwhile
+    (#416). Only the cues: a song attached or a rename isn't a conflict for a
+    save that replaces the cues."""
+    raw = json.dumps(cues or [], sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.blake2b(raw.encode(), digest_size=8).hexdigest()
+
+
+def _stale_cues_response(body: dict, stored_cues, kind: str, current):
+    """A 409 with the current copy when *body* replaces the cues from a stale
+    base, a 400 when the base isn't a string, else None. No base: no check
+    (MCP, chat and scripts overwrite, as before). *current* builds the copy
+    to send back, and is only called for a stale save."""
+    if "cues" not in body or body.get("base_cues_version") is None:
+        return None
+    base = body["base_cues_version"]
+    if not isinstance(base, str):
+        return jsonify({"success": False, "error": "base_cues_version must be a string"}), 400
+    if base == _cues_version(stored_cues):
+        return None
+    what = "timeline" if kind == "cue_list" else "cue stack"
+    return jsonify({
+        "success": False, "stale": True,
+        "error": f"This {what} was changed somewhere else since you opened it",
+        kind: current(),
+    }), 409
+
+
 def _cue_list_version(cl: dict) -> str:
     """A short hash of a cue list as stored (its cues, name, length, song
     settings): it changes whenever any of them does, and only then."""
@@ -12039,8 +12553,11 @@ def update_cue_list(cl_id_or_name):
     data, cl = _find_cue_list(cl_id_or_name)
     if cl is None:
         return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
+    stale = _stale_cues_response(body, cl.get("cues", []), "cue_list", lambda: _serialize_cue_list(cl))
+    if stale:
+        return stale
 
-    new_name = (body.get("name") or "").strip()
+    new_name = _text_field(body, "name")          # a non-string answers 400, not 500
     if new_name and new_name.lower() != cl["name"].lower():
         if "/" in new_name:
             return _name_slash_response()
@@ -12049,7 +12566,7 @@ def update_cue_list(cl_id_or_name):
         cl["name"] = new_name
 
     if "description" in body:
-        cl["description"] = (body.get("description") or "").strip()
+        cl["description"] = _text_field(body, "description")
 
     if "audio_offset_ms" in body:
         offset, offset_err = _parse_audio_offset_ms(body.get("audio_offset_ms"))
@@ -12061,7 +12578,7 @@ def update_cue_list(cl_id_or_name):
             cl.pop("audio_offset_ms", None)
 
     if "audio_file" in body:
-        new_audio = (body.get("audio_file") or "").strip() or None
+        new_audio = _text_field(body, "audio_file") or None
         if new_audio != cl.get("audio_file"):
             # A waveform drawn from the old file would now be wrong, and so would its song.
             _waveform_sidecar_path(cl["id"]).unlink(missing_ok=True)
@@ -12156,12 +12673,20 @@ def cue_save_as_scene(cl_id_or_name, index):
         return fail("The cue changed while the scene was being made. Run the check again.", 409)
 
     base = "AI: " + (" ".join(str(params.get("description") or "").split())[:40] or "scene")
-    taken = {s["name"] for s in get_workspace_scenes()}
-    name = next(n for n in (base if i == 1 else f"{base} {i}" for i in range(1, 1000)) if n not in taken)
-    with _WORKSPACE_LOCK:
+    with _WORKSPACE_LOCK:     # the name too: two of these at once must not pick the same one
+        taken = {s["name"] for s in get_workspace_scenes()}
+        name = next(n for n in (base if i == 1 else f"{base} {i}" for i in range(1, 1000)) if n not in taken)
         scene_id = get_next_scene_id()
         if not _inject_scene_into_workspace(_merged_scene_xml(xmls, name), scene_id):
             return fail("Failed to save the scene to the workspace", 500)
+
+    # The workspace write waits in the thread pool, and other requests run
+    # meanwhile: read the cue lists again, or this save would put an older
+    # copy back over whatever they saved.
+    data, cl, cues = find()
+    if cl is None or index >= len(cues) or cues[index] != cue:
+        return fail(f'The cue changed while the scene was being saved. The scene is in the library as "{name}".',
+                    409)
 
     fade = {k: params[k] for k in ("fade_ms", "fade") if k in params}
     cues[index] = {**cue, "action": "activate_scene", "parameters": {"scene": name, **fade}, "groups": None}
@@ -13365,6 +13890,12 @@ def put_cue_list_audio(cl_id_or_name):
                 if written > CUE_AUDIO_MAX_BYTES:
                     raise ValueError(f"The song is larger than {limit_mb} MB (CUE_AUDIO_MAX_MB)")
                 out.write(chunk)
+            if written == length:
+                # On disk before it replaces the old song (a power cut
+                # mid-show must not leave half a file), off the hub: a
+                # 50 MB fsync on the SD card takes seconds.
+                out.flush()
+                _disk_io(os.fsync, out.fileno())
         if written != length:
             raise ValueError("The upload was cut short")
         ext = _sniff_audio(head)
@@ -13375,6 +13906,7 @@ def put_cue_list_audio(cl_id_or_name):
         name = f"cue_list_{int(cl['id'])}.song.{ext}"
         old = _stored_audio_path(cl)
         os.replace(tmp, CUE_AUDIO_DIR / name)
+        _disk_io(atomic_file.fsync_dir, CUE_AUDIO_DIR)
         if old is not None and old.name != name:
             old.unlink(missing_ok=True)
     except ValueError as e:
@@ -13384,6 +13916,12 @@ def put_cue_list_audio(cl_id_or_name):
         tmp.unlink(missing_ok=True)
         log.warning("cue_audio_store_failed", cue_list_id=cl["id"], error=str(e))
         return jsonify({"success": False, "error": f"Couldn't store the song: {e}"}), 500
+    # The upload took a while and other requests ran meanwhile: save onto the
+    # cue lists as they are now, not the copy read before it.
+    data, cl = _find_cue_list(cl["id"])
+    if cl is None:
+        (CUE_AUDIO_DIR / name).unlink(missing_ok=True)
+        return jsonify({"success": False, "error": "The cue list was deleted during the upload"}), 404
     cl["audio_stored"] = name
     _save_cue_lists(data)
     log.info("cue_audio_stored", cue_list_id=cl["id"], bytes=written, format=ext)
@@ -13932,6 +14470,29 @@ _stack_rt: dict = {
 }
 _stack_task = None
 
+# One stack move at a time (#454). A move (GO, Back, jump, release, a follow,
+# a resume's re-attach) reads the position, then stops what the last cue ran
+# and starts the new cue's effects, which wait on QLC+ and so let other hub
+# greenlets run, and only then starts its fade. Two moves that overlapped
+# stepped from the same cue, or left the earlier cue's fade as the live one.
+# Held for the hub side of a move only: the fade, the follow wait and the
+# timeline watch run as tasks on the QLC+ loop, so a GO never waits on a fade.
+# Re-entrant, because moves nest (a follow GOes, a restore releases). Taken
+# on the hub only (request greenlets, deferred calls, MIDI and OSC handlers):
+# the QLC+ loop thread reaches a move through _call_on_hub() and never
+# touches this lock. A blackout and a QLC+ loop restart cancel the fade
+# without it, so neither ever waits behind a move.
+_stack_move_lock = threading.RLock()
+
+
+def _stack_move(fn):
+    """Run *fn* as one whole cue stack move: see _stack_move_lock."""
+    @functools.wraps(fn)
+    def one_at_a_time(*args, **kwargs):
+        with _stack_move_lock:
+            return fn(*args, **kwargs)
+    return one_at_a_time
+
 
 def _load_cue_stacks() -> dict:
     if not CUE_STACKS_FILE.exists():
@@ -14051,6 +14612,7 @@ def _serialize_cue_stack(stack: dict) -> dict:
         "cue_count": len(stack.get("cues", [])),
         "cues": [{**cue_stack.public_cue(c), "look_label": _cue_look_label(c), **_cue_timeline_summary(c)}
                  for c in stack.get("cues", [])],
+        "cues_version": _cues_version(stack.get("cues", [])),
     }
 
 
@@ -14090,7 +14652,7 @@ def _cue_stack_state() -> dict:
     fade = rt["fade"]
     fade_out = None
     if fade:
-        elapsed = max(0, int((time.time() - fade["started_at"]) * 1000))
+        elapsed = max(0, int((_transport_now() - fade["started_at"]) * 1000))
         fade_out = {**{k: v for k, v in fade.items() if k != "started_at"}, "elapsed_ms": elapsed}
     # The stack is the shared read-only view and this state goes out as an
     # event (extensions get the object), so the cues in it are copies.
@@ -14117,7 +14679,7 @@ def _cue_stack_timeline_state() -> dict | None:
         return None
     entry = tl["entry"]
     clock = entry.get("clock")
-    pos = cue_transport.position(clock, time.time()) if clock else 0
+    pos = cue_transport.position(clock, _transport_now()) if clock else 0
     prog = cue_stack.timeline_progress(pos, tl["length_ms"], paused=bool(clock and clock["paused"]),
                                        stopped=bool(entry.get("stopped")))
     return {"cue_id": tl["cue_id"], "cue_list_id": tl["cue_list_id"], "name": tl["name"],
@@ -14168,7 +14730,7 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
     loop = asyncio.get_running_loop()
     try:
         if cue["delay_ms"]:
-            rt["fade"] = {"cue_id": cue["id"], "started_at": time.time(), "duration_ms": 0,
+            rt["fade"] = {"cue_id": cue["id"], "started_at": _transport_now(), "duration_ms": 0,
                           "delay_ms": cue["delay_ms"], "waiting": True}
             _call_on_hub(_emit_cue_stack_state)  # reads the stack file: hub side
             await asyncio.sleep(cue["delay_ms"] / 1000)
@@ -14177,7 +14739,7 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
         start = {ch: live.get(ch, rt["levels"].get(ch, 0)) for ch in target}
         length = cue_stack.fade_length_ms(start, target, cue["fade_ms"], cue["fade_out_ms"])
         t0 = loop.time()
-        rt["fade"] = {"cue_id": cue["id"], "started_at": time.time(), "duration_ms": length,
+        rt["fade"] = {"cue_id": cue["id"], "started_at": _transport_now(), "duration_ms": length,
                       "delay_ms": cue["delay_ms"], "waiting": False}
         _call_on_hub(_emit_cue_stack_state)  # reads the stack file: hub side
         sent: dict = {}
@@ -14219,7 +14781,7 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
             rt["following"] = False
             if rt["run"] == run:
                 # Resolving the next look reads the workspace: do it on the hub.
-                _call_on_hub(_cue_stack_follow, run)
+                _call_on_hub_in_order("cue_stack", _cue_stack_follow, run)
                 return
         _call_on_hub(_emit_cue_stack_state)  # reads the stack file: hub side
     except asyncio.CancelledError:
@@ -14229,8 +14791,10 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
         print(f"[cue-stack] fade error: {type(exc).__name__}: {exc}")
 
 
+@_stack_move
 def _cue_stack_follow(run: int) -> None:
-    """Hub side of a follow: GO the next cue if nothing else happened since."""
+    """Hub side of a follow: GO the next cue if nothing else happened since
+    (checked once any move it arrived during has finished)."""
     if _stack_rt["run"] != run or _stack_rt["stack_id"] is None:
         return
     _cue_stack_go(_stack_rt["stack_id"], "next")
@@ -14257,6 +14821,7 @@ def stack_from_mismatch(expected_from, current_id) -> bool:
     return (None if expected_from is None else str(expected_from)) != (None if current_id is None else str(current_id))
 
 
+@_stack_move
 def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None, *, expect_from=STACK_FROM_ANY,
                   resume_only: bool = False) -> tuple[dict, str | None, int]:
     """GO (direction "next"), Back ("back") or jump (cue_ref given).
@@ -14501,7 +15066,7 @@ def _timeline_played_out(tl: dict) -> bool:
     entry = tl["entry"]
     clock = entry.get("clock")
     length = entry.get("end_ms") or tl["length_ms"]
-    return bool(clock) and bool(length) and cue_transport.position(clock, time.time()) >= length
+    return bool(clock) and bool(length) and cue_transport.position(clock, _transport_now()) >= length
 
 
 def _cue_stack_attach_timeline(cue: dict, cl: dict, entry: dict | None) -> None:
@@ -14555,7 +15120,7 @@ async def _run_cue_stack_timeline_async(run: int, cue: dict, entry: dict, length
             if rt["run"] != run or entry.get("stopped"):
                 return
             clock = entry.get("clock")
-            pos = cue_transport.position(clock, time.time()) if clock else 0
+            pos = cue_transport.position(clock, _transport_now()) if clock else 0
             length_ms = entry.get("end_ms") or length_ms     # a save can move the end
             if pos >= length_ms:
                 break
@@ -14567,7 +15132,12 @@ async def _run_cue_stack_timeline_async(run: int, cue: dict, entry: dict, length
             await asyncio.sleep(cue["follow_ms"] / 1000)
             rt["following"] = False
             if rt["run"] == run:
-                _call_on_hub(_cue_stack_follow, run)
+                # After the timeline's own queued cues, as when one queue
+                # carried both: the follow goes through the list's lane, which
+                # hands it on to the stack's.
+                tl = rt.get("timeline") or {}
+                _call_on_hub_in_order(("cue_list", tl.get("cue_list_id")), _call_on_hub_in_order,
+                                      "cue_stack", _cue_stack_follow, run)
                 return
         _call_on_hub(_emit_cue_stack_state)
     except asyncio.CancelledError:
@@ -14600,6 +15170,7 @@ def _cue_stack_effects(cue: dict) -> None:
             print(f"[cue-stack] cue {cue.get('number')}: audio react: {err}")
 
 
+@_stack_move
 def _cue_stack_release() -> dict:
     """Stop any fade or follow and forget the position. Output stays as it is."""
     _cue_stack_cancel()
@@ -14720,6 +15291,9 @@ def update_cue_stack(stack_ref):
     data, stack = _find_cue_stack(stack_ref)
     if stack is None:
         return jsonify({"success": False, "error": f"Cue stack not found: {stack_ref}"}), 404
+    stale = _stale_cues_response(body, stack.get("cues", []), "cue_stack", lambda: _serialize_cue_stack(stack))
+    if stale:
+        return stale
     err = cue_stack.text_error(body)
     if err:
         return jsonify({"success": False, "error": err}), 400
@@ -14749,8 +15323,9 @@ def delete_cue_stack(stack_ref):
     data, stack = _find_cue_stack(stack_ref)
     if stack is None:
         return jsonify({"success": False, "error": f"Cue stack not found: {stack_ref}"}), 404
-    if _stack_rt["stack_id"] == stack["id"]:
-        _cue_stack_release()
+    with _stack_move_lock:             # the check and the release are one move
+        if _stack_rt["stack_id"] == stack["id"]:
+            _cue_stack_release()
     data["stacks"] = [s for s in data["stacks"] if s["id"] != stack["id"]]
     _save_cue_stacks(data)
     _emit("cue_stack_modified", {"id": stack["id"], "action": "deleted"})
@@ -14847,10 +15422,11 @@ def cue_stack_release(stack_ref):
     _, stack = _find_cue_stack(stack_ref)
     if stack is None:
         return jsonify({"success": False, "error": f"Cue stack not found: {stack_ref}"}), 404
-    if _stack_rt["stack_id"] not in (None, stack["id"]):
-        return jsonify({"success": False, "error": f"{stack['name']} isn't the active cue stack",
-                        "state": _cue_stack_state()}), 409
-    return jsonify({"success": True, "state": _cue_stack_release()})
+    with _stack_move_lock:             # the check and the release are one move
+        if _stack_rt["stack_id"] not in (None, stack["id"]):
+            return jsonify({"success": False, "error": f"{stack['name']} isn't the active cue stack",
+                            "state": _cue_stack_state()}), 409
+        return jsonify({"success": True, "state": _cue_stack_release()})
 
 
 # ---------------------------------------------------------------------------
@@ -15085,7 +15661,7 @@ async def _run_effects_async() -> None:
             for eid, run in faded_out if sent else []:
                 if not run.get("finishing"):
                     run["finishing"] = True
-                    _call_on_hub(_fx_finish_stop, eid, run)
+                    _call_on_hub_in_order("fx", _fx_finish_stop, eid, run)
             await asyncio.sleep(EFFECTS_FRAME_S)
     except asyncio.CancelledError:
         raise
@@ -15500,6 +16076,7 @@ def tap_effect_tempo():
         _fx_tap_bpm = bpm
         # The tap is a beat: effects on tap tempo pulse on the taps.
         _fx_tap_clock.align(now, bpm, now)
+        _emit_tempo()
     return jsonify({"success": True, "taps": len(_fx_taps), **_fx_state()})
 
 
@@ -15536,7 +16113,14 @@ def effects_tempo():
             _fx_tap_clock.set_tempo(bpm, now)
         else:
             _fx_tap_clock.align(now - phase * 60.0 / bpm, bpm, now)
+        _emit_tempo()
     return jsonify({"success": True, **_fx_tempo_state()})
+
+
+def _emit_tempo() -> None:
+    """effects_tempo: the tap tempo changed (tapped, or set in one go)."""
+    state = _fx_state()
+    _emit("effects_tempo", {k: state[k] for k in ("tap_bpm", "audio_bpm", "speed_multiplier")})
 
 
 # ---------------------------------------------------------------------------
@@ -15973,12 +16557,15 @@ _qlc_watch: dict = qlc_watchdog.new_state()
 
 
 def _show_state_now(now: float | None = None) -> dict:
+    """*now*: the wall time the state is stamped with (it outlives a reboot).
+    Positions are read on the transport's own clock."""
     now = time.time() if now is None else now
+    here = _transport_now()
     lists = []
     for cl_id, entry in list(_active_cue_lists.items()):
         clock = entry.get("clock")
         if clock is not None:
-            lists.append({"id": cl_id, "pos_ms": cue_transport.position(clock, now), "paused": clock["paused"]})
+            lists.append({"id": cl_id, "pos_ms": cue_transport.position(clock, here), "paused": clock["paused"]})
     rt = _stack_rt
     return show_state.capture(stack_id=rt["stack_id"], cue_id=rt["cue_id"], blackout=rt.get("blackout", False),
                               effect_ids=list(_fx_running), cue_lists=lists, now=now)
@@ -16100,6 +16687,7 @@ def _show_resume_apply(dismiss: bool = False) -> dict:
     return {"success": not errors, **_show_resume_public()}
 
 
+@_stack_move
 def _show_resume_reattach_timeline(cl: dict) -> None:
     """A stack whose current cue ran this timeline picks it back up (paused,
     as the timeline comes back), so GO on that cue carries it on and its
@@ -16233,6 +16821,17 @@ def _preshow_walk_reset() -> None:
     _preshow_walk["workspace"] = None
 
 
+_preshow_generation = [0]
+
+
+def _preshow_forget() -> None:
+    """The show changed under the pre-show check (a workspace switch, a
+    restore): its walk and its last run no longer describe this rig."""
+    _preshow_generation[0] += 1
+    _preshow_walk_reset()
+    _preshow_last["facts"] = None
+
+
 def _preshow_walk_results() -> dict:
     """The walk for the active workspace (empty after a switch)."""
     if _preshow_walk["results"] and _preshow_walk["workspace"] != _active_workspace_name():
@@ -16246,6 +16845,10 @@ def _preshow_system_facts() -> dict:
 
     facts: dict = {"power": None, "temp_c": None, "disk": None, "services": None, "wifi": None,
                    "power_events": None, "qlc_web": None}
+    try:
+        facts["port"] = int(os.getenv("CONTROL_PORT") or 0) or None    # the port this server listens on
+    except ValueError:
+        pass
     try:
         facts["temp_c"] = HOST.cpu_temp_c()
     except Exception:
@@ -16308,15 +16911,54 @@ def _workspace_fixtures_readable() -> list | None:
         return None
 
 
+# The last pre-show run's facts (all but the walk), so marking a fixture in
+# the walk re-scores that run instead of running every check again.
+_preshow_last: dict = {"facts": None, "workspace": None, "checked_at": None}
+
+
 def _preshow_report() -> dict:
+    generation, workspace = _preshow_generation[0], _active_workspace_name()
+    facts = _preshow_facts()       # yields for seconds
+    checked_at = time.time()
+    # A switch or restore while it ran: these facts describe the old rig, so
+    # answer this caller but keep nothing for later walk marks to re-score.
+    if _preshow_generation[0] == generation and _active_workspace_name() == workspace:
+        _preshow_last.update(facts=facts, workspace=workspace, checked_at=checked_at)
+    return _preshow_result(facts, _preshow_walk_results(), checked_at)
+
+
+def _preshow_result(facts: dict, walk: dict, checked_at: float) -> dict:
+    """The answer for *facts* with *walk* (preshow.evaluate is pure and cheap).
+    Carries the integrity findings and the clock, SD card and snapshot
+    results too, so the page fills those panels without scanning again."""
+    report = preshow.evaluate({**facts, "walk": walk})
+    integrity_report = facts.get("integrity") or {}
+    return {
+        **report,
+        "checked_at": checked_at,
+        "fixtures": [{**f, "walk": walk.get(str(f["id"]))} for f in facts["fixtures"]],
+        "addresses": facts["addresses"],
+        "power_events": facts.get("power_events"),
+        "integrity": {k: integrity_report.get(k) for k in ("status", "summary", "findings")},
+        "system": {k: facts.get(k) for k in ("clock", "storage", "snapshot")},
+    }
+
+
+def _preshow_rescored() -> dict | None:
+    """The last run's report with the walk as it is now, or None when there
+    is no run for the active workspace to re-score."""
+    if _preshow_last["facts"] is None or _preshow_last["workspace"] != _active_workspace_name():
+        return None
+    return _preshow_result(_preshow_last["facts"], _preshow_walk_results(), _preshow_last["checked_at"])
+
+
+def _preshow_facts() -> dict:
     health, _ok = _healthz_status()
     fixtures = [{"id": f["id"], "name": f["name"], "stage_label": f["stage_label"]}
                 for f in stage_names.stage_ordered(_workspace_fixtures_readable() or [], _load_stage_layout())]
-    walk = _preshow_walk_results()
     facts = {
         "health": health,
         "fixtures": fixtures,
-        "walk": walk,
         "addresses": _local_ipv4_addresses(),
         **_preshow_system_facts(),
     }
@@ -16333,17 +16975,10 @@ def _preshow_report() -> dict:
     facts["response_times"] = _response_times()
     facts["clock"] = _clock_check()
     facts["storage"] = _storage_check()
-    facts["snapshot"] = _snapshot_check()
+    facts["snapshot"] = _run_blocking(_snapshot_check)     # reads and unpacks snapshot zips
     facts["ai_cues"] = _ai_cues()
     facts["extensions"] = EXTENSIONS.preshow_lines()
-    report = preshow.evaluate(facts)
-    return {
-        **report,
-        "checked_at": time.time(),
-        "fixtures": [{**f, "walk": walk.get(str(f["id"]))} for f in fixtures],
-        "addresses": facts["addresses"],
-        "power_events": facts.get("power_events"),
-    }
+    return facts
 
 
 # ----------------------------------------------------------------------------
@@ -16428,26 +17063,49 @@ def diagnostics_response_times():
                     **_response_times()})
 
 
-async def _dmx_readback_async(channel: int) -> dict:
+READBACK_STEP_S = 1.5      # one test level: write it, then read until it shows or this runs out
+READBACK_RUN_TIMEOUT_S = 12
+READBACK_FINISH_WAIT_S = 3.0   # after a timeout: how long the next run waits for the old one's restore
+
+
+async def _dmx_readback_async(channel: int, finished=None, claim=None) -> dict:
+    """See _dmx_readback_steps. *finished* (a native threading.Event) is set
+    once the run has really ended, restore included, even if cancelled.
+    *claim* (a dict) settles a race with the caller giving up before this
+    starts: whichever of the two claims it first owns setting *finished*."""
+    if claim is not None and claim.setdefault("by", "loop") != "loop":
+        return {"error": "given up before it started", "steps": [], "restored": True}
+    try:
+        return await _dmx_readback_steps(channel)
+    finally:
+        if finished is not None:
+            finished.set()
+
+
+async def _dmx_readback_steps(channel: int) -> dict:
     """Write two test levels to *channel*, read each back, then restore it.
     QLC+ applies a write on its next tick (~20 ms), so each read retries
-    briefly before giving up."""
-    async def read() -> int | None:
+    briefly before giving up. Each level gets READBACK_STEP_S, so a slow
+    QLC+ ends the test (2 s first read + 3 steps) well inside
+    READBACK_RUN_TIMEOUT_S; and if it is cut short anyway (cancelled, a
+    write failing), the channel's level is put back on the way out."""
+    async def read(timeout: float = 2.0) -> int | None:
         try:
             msg = await _qlc_request_reply(f"QLC+API|getChannelsValues|1|1|{channel}",
-                                           response_marker="getChannelsValues", timeout=2.0)
+                                           response_marker="getChannelsValues", timeout=timeout)
         except Exception:
             return None
         return _parse_channels_values(msg).get(channel)
 
     async def write_and_read(value: int) -> dict:
         t0 = time.perf_counter()
+        deadline = time.monotonic() + READBACK_STEP_S
         await _qlc_send_commands([f"CH|{channel}|{value}"])
         got = None
-        for _ in range(8):
+        while True:
             await asyncio.sleep(0.04)
-            got = await read()
-            if got is None or got == value:
+            got = await read(max(0.1, min(2.0, deadline - time.monotonic())))
+            if got is None or got == value or time.monotonic() >= deadline:
                 break
         return {"wrote": value, "read": got, "ms": round((time.perf_counter() - t0) * 1000, 1)}
 
@@ -16455,31 +17113,94 @@ async def _dmx_readback_async(channel: int) -> dict:
     before = await read()
     if before is None:
         return {"before": None, "steps": [], "restored": None, "error": "QLC+ didn't answer"}
-    steps = []
-    for value in probes.test_values(before):
-        step = await write_and_read(value)
-        steps.append(step)
-        if step["read"] is None:
-            break
-    back = await write_and_read(before)
-    return {"before": before, "steps": steps, "restored": back["read"] == before}
+    steps, restored = [], None
+    try:
+        for value in probes.test_values(before):
+            step = await write_and_read(value)
+            steps.append(step)
+            if step["read"] is None:
+                break
+        back = await write_and_read(before)
+        restored = back["read"] == before
+    finally:
+        if restored is None:        # cut short before the level went back: put it back now
+            with contextlib.suppress(Exception):
+                await _qlc_send_commands([f"CH|{channel}|{before}"])
+    return {"before": before, "steps": steps, "restored": restored}
+
+
+# The read-back running now, if any: {"done": Event, "result": dict | None}.
+# Only the hub touches it. A second caller waits for that run's answer
+# rather than writing the same channel at the same time (two runs read each
+# other's test levels, and the later one "restores" the earlier one's 0x5A).
+_readback_current: list = [None]
 
 
 def _dmx_readback() -> dict:
+    run = _readback_current[0]
+    if run is not None:
+        run["done"].wait(READBACK_RUN_TIMEOUT_S + 3)
+        return dict(run["result"] or {"status": "skip", "channel": None,
+                                      "detail": "Another read-back was running and hasn't finished."})
+    run = {"done": threading.Event(), "result": None}
+    _readback_current[0] = run
+    # Set on the QLC+ loop when the read-back task has really ended. A run
+    # that timed out is cancelled, and its restore may still be on its way:
+    # the next run waits for it rather than writing the channel beside it (#425).
+    finished = _native_threading_module().Event()
+    try:
+        run["result"] = _dmx_readback_run(finished)
+        return dict(run["result"])
+    finally:
+        deadline = time.monotonic() + READBACK_FINISH_WAIT_S
+        while not finished.is_set() and time.monotonic() < deadline:
+            time.sleep(0.05)        # green under eventlet: the hub keeps running
+        _readback_current[0] = None
+        run["done"].set()
+
+
+def _dmx_readback_run(finished=None) -> dict:
+    """One read-back. *finished* is set when nothing more will write the
+    test channel: at once if the test doesn't run, else by the task."""
+    if finished is None:
+        finished = _native_threading_module().Event()
+    claim: dict = {}
+    try:
+        return _dmx_readback_checked(finished, claim)
+    except BaseException:
+        _readback_give_up(finished, claim)   # this request was killed
+        raise
+
+
+def _readback_give_up(finished, claim: dict) -> None:
+    """The caller stopped waiting. If the read-back never started on the QLC+
+    loop it now never will, so nothing of ours writes the channel: say so.
+    If it did start, it sets *finished* itself once its restore is done.
+    (dict.setdefault is atomic, so only one side wins the claim.)"""
+    if claim.setdefault("by", "caller") == "caller":
+        finished.set()
+
+
+def _dmx_readback_checked(finished, claim=None) -> dict:
     fixtures = _workspace_fixtures_readable()
     if fixtures is None:
+        finished.set()
         return {"status": "skip", "channel": None,
                 "detail": "Not run: the workspace file can't be read, so there's no telling which channel is free."}
     channel = probes.pick_test_channel(integrity.patched_channels(fixtures))
     if channel is None:
+        finished.set()
         return {"status": "skip", "detail": "Every channel of universe 1 is patched, so there's none free to test.",
                 "channel": None}
     if not qlc_readable_channel(channel):
+        finished.set()
         return {"status": "skip", "channel": None,
                 "detail": "Not run: QLC+ has no universe 1 to test on."}
+    claim = {} if claim is None else claim
     try:
-        result = _qlc_run(_dmx_readback_async(channel), timeout=12)
+        result = _qlc_run(_dmx_readback_async(channel, finished, claim), timeout=READBACK_RUN_TIMEOUT_S)
     except Exception as e:
+        _readback_give_up(finished, claim)
         return {"status": "fail", "detail": f"QLC+ didn't answer ({type(e).__name__}).", "channel": channel}
     if result.get("error"):
         return {"status": "fail", "detail": "QLC+ didn't answer the read-back. Check the QLC+ link.",
@@ -16581,7 +17302,9 @@ def _clock_check() -> dict:
 
 def _storage_write_test() -> dict:
     """Write, sync, read back and delete a small file in the show's folder."""
-    path = WORKSPACE_DIR / f".selftest-{os.getpid()}.tmp"
+    # Its own file per call: two checks at once (the page and the MCP tool,
+    # say) mustn't overwrite or delete each other's before the read-back.
+    path = WORKSPACE_DIR / f".selftest-{os.getpid()}-{os.urandom(6).hex()}.tmp"
     payload = os.urandom(4096)
     t0 = time.perf_counter()
     try:
@@ -16607,7 +17330,7 @@ def _storage_check() -> dict:
     errors = system_checks.parse_storage_errors(log.get("output") or "") if log.get("success") else None
     mounts = HOST.mounts()
     read_only = system_checks.root_read_only(mounts) if mounts is not None else None
-    write = _storage_write_test()
+    write = _run_blocking(_storage_write_test)      # an fsync: off the hub
     return {**system_checks.storage_verdict(errors, read_only, write),
             "errors": errors, "read_only": read_only, "write_test": write}
 
@@ -16676,7 +17399,7 @@ def diagnostics_system_checks():
     """Clock, SD card and snapshot checks (the card check writes and deletes
     one 4 KB file in ~/.qlcplus)."""
     return jsonify({"success": True, "clock": _clock_check(), "storage": _storage_check(),
-                    "snapshot": _snapshot_check()})
+                    "snapshot": _run_blocking(_snapshot_check)})
 
 
 @app.route("/api/preshow", methods=["GET"])
@@ -16695,7 +17418,7 @@ def preshow_walk():
     body = request.get_json(silent=True) or {}
     if body.get("reset"):
         _preshow_walk_reset()
-        return jsonify({"success": True, "walk": {}})
+        return jsonify({"success": True, "walk": {}, "report": _preshow_rescored()})
     try:
         fixture_id = int(body.get("fixture_id"))
     except (TypeError, ValueError, OverflowError):
@@ -16714,7 +17437,7 @@ def preshow_walk():
         _preshow_walk["workspace"] = _active_workspace_name()
     else:
         return jsonify({"success": False, "error": "result must be \"pass\", \"fail\" or null"}), 400
-    return jsonify({"success": True, "walk": walk})
+    return jsonify({"success": True, "walk": walk, "report": _preshow_rescored()})
 
 
 def _snapshot_paths() -> dict:
@@ -16736,12 +17459,19 @@ def _snapshot_paths() -> dict:
 
 def _snapshot_collect() -> dict:
     files = {}
+    # A restore can remove a member between exists() and the read (this runs
+    # off the hub, beside it): a file that's gone is a file the show lacks.
     for member, path in _snapshot_paths().items():
-        if path.exists():
+        try:
             files[member] = path.read_bytes()
+        except FileNotFoundError:
+            continue
     background = _stage_background_file()
     if background is not None:
-        files[background.name] = background.read_bytes()
+        try:
+            files[background.name] = background.read_bytes()
+        except FileNotFoundError:
+            pass
     if "workspace.qxw" in files:
         files.update(show_snapshot.fixture_members(files["workspace.qxw"], _user_fixture_files()))
     return files
@@ -16809,10 +17539,13 @@ def _snapshot_save(name: str, note: str = "", auto: bool = False) -> dict:
 
 
 def _extension_snapshot(name: str, note: str, keep: bool) -> bytes:
-    """ctx.snapshot(): the zip's bytes; saved in the list only with *keep*."""
-    if keep:
-        return (SNAPSHOT_DIR / _snapshot_save(name, note=note)["file"]).read_bytes()
-    return _snapshot_pack(name, note)[0]
+    """ctx.snapshot(): the zip's bytes; saved in the list only with *keep*.
+    Reading and zipping the show takes a while on a Pi: off the hub."""
+    def pack() -> bytes:
+        if keep:
+            return (SNAPSHOT_DIR / _snapshot_save(name, note=note)["file"]).read_bytes()
+        return _snapshot_pack(name, note)[0]
+    return _run_blocking(pack)
 
 
 def _snapshot_prune_auto() -> None:
@@ -16846,8 +17579,10 @@ def _write_file_atomic(path: Path, data: bytes) -> None:
     """Replace *path* with *data* so a power cut leaves the old file or the
     whole new one (atomic_file.write_bytes: temp file, fsync, rename)."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    same = _show_file_holds(path, data)
     atomic_file.write_bytes(path, data)
-    _note_show_write(path)
+    if not same:
+        _note_show_write(path)
 
 
 def _snapshot_restore(manifest: dict, files: dict, keep_output_patch: bool = True) -> dict:
@@ -16884,13 +17619,17 @@ def _snapshot_restore_files(manifest: dict, files: dict, before: dict, keep_outp
     ws_name = str(manifest.get("workspace_name") or "default")
     if _safe_workspace_name(f"{ws_name}.qxw"):
         _set_active_workspace_name(ws_name)
-    _write_file_atomic(WORKSPACE_PATH, workspace)
-    autostart = WORKSPACE_DIR / "autostart.qxw"
-    if autostart.exists():
-        _write_file_atomic(autostart, workspace)
-    named = WORKSPACE_DIR / f"{ws_name}.qxw"
-    if ws_name != "default" and _safe_workspace_name(named.name) and named != WORKSPACE_PATH:
-        _write_file_atomic(named, workspace)
+    # Under the lock every workspace save holds from its read to its write: a
+    # save still waiting on its fsync would otherwise land the workspace from
+    # before the restore on top of this one.
+    with _WORKSPACE_LOCK:
+        _write_file_atomic(WORKSPACE_PATH, workspace)
+        autostart = WORKSPACE_DIR / "autostart.qxw"
+        if autostart.exists():
+            _write_file_atomic(autostart, workspace)
+        named = WORKSPACE_DIR / f"{ws_name}.qxw"
+        if ws_name != "default" and _safe_workspace_name(named.name) and named != WORKSPACE_PATH:
+            _write_file_atomic(named, workspace)
 
     for member, path in _snapshot_paths().items():   # groups resolve after the pointer moved
         if member == "workspace.qxw":
@@ -16910,13 +17649,17 @@ def _snapshot_restore_files(manifest: dict, files: dict, before: dict, keep_outp
         settings = _load_osc_settings(_osc_config)
         _osc_feedback.configure(settings["mode"], settings["host"], settings["port"])
     _bust_scene_swatch_cache()
-    _preshow_walk_reset()
+    _preshow_forget()
     # Extensions put back files of their own while QLC+ is still down the line.
-    extension_results = EXTENSIONS.run_restore_hooks(files, manifest)
-    can_restart = HOST.can("qlc_restart") and not MOCK_DMX
-    restart = _restart_qlc() if can_restart else {"success": False, "error": "not on the Pi"}
-    _emit("group_modified", {"group_name": None, "action": "restored"})
-    _emit_cue_stack_state()
+    # The files are written by now, so QLC+ restarts whatever a hook does
+    # (run_restore_hooks contains what it can; a killed request is the rest).
+    try:
+        extension_results = EXTENSIONS.run_restore_hooks(files, manifest)
+    finally:
+        can_restart = HOST.can("qlc_restart") and not MOCK_DMX
+        restart = _restart_qlc() if can_restart else {"success": False, "error": "not on the Pi"}
+        _emit("group_modified", {"group_name": None, "action": "restored"})
+        _emit_cue_stack_state()
     return {
         "restored": manifest.get("name"),
         "workspace_name": ws_name,
@@ -17766,9 +18509,9 @@ def _on_midi_message(port_name: str, raw_message: list) -> None:
             _midi_cc_latest[slot] = parsed
             if slot not in _midi_cc_queued:
                 _midi_cc_queued.add(slot)
-                _call_on_hub(_handle_midi_cc, port_name, slot)
+                _call_on_hub_in_order("midi", _handle_midi_cc, port_name, slot)
         else:
-            _call_on_hub(_handle_midi_message, port_name, parsed)
+            _call_on_hub_in_order("midi", _handle_midi_message, port_name, parsed)
     except Exception as exc:
         print(f"[midi-listener] could not queue message: {type(exc).__name__}: {exc}")
 
@@ -18554,14 +19297,20 @@ def handle_chat():
             chain, "No API key configured for any provider in the failover chain")}), 400
 
     # Resolve or create the conversation for persistence.
+    # A history that can't be read or written doesn't stop the turn: it runs
+    # unsaved, and the answer says so (history_saved).
     conv_id = data.get("conversation_id") or None
-    if conv_id and chat_store.conversation_exists(CHAT_DB_PATH, conv_id):
-        existing_count = chat_store.message_count(CHAT_DB_PATH, conv_id)
-    else:
-        conv_id = chat_store.create_conversation(
-            CHAT_DB_PATH, title=_derive_chat_title(incoming_messages)
-        )
-        existing_count = 0
+    history_error = None
+    try:
+        if conv_id and chat_store.conversation_exists(CHAT_DB_PATH, conv_id):
+            existing_count = chat_store.message_count(CHAT_DB_PATH, conv_id)
+        else:
+            conv_id = chat_store.create_conversation(
+                CHAT_DB_PATH, title=_derive_chat_title(incoming_messages)
+            )
+            existing_count = 0
+    except sqlite3.Error as err:
+        history_error, conv_id, existing_count = str(err), None, 0
 
     tools = _build_chat_tools(history=incoming_messages)
     result = _run_chat_with_failover(list(incoming_messages), tools)
@@ -18569,14 +19318,22 @@ def handle_chat():
     served_model = result.get("served_model") or (_provider_config(served_by)[0] if served_by else AI_MODEL)
 
     # Persist the new turns (everything that wasn't already in the DB).
-    new_turns = _chat_turns_to_store(incoming_messages, result, existing_count)
-    if new_turns:
-        chat_store.append_messages(CHAT_DB_PATH, conv_id, new_turns)
+    # The turn's tools have already run by now, so a failed save must not turn
+    # the answer into an error: the caller would retry and run them again.
+    if history_error is None:
+        try:
+            new_turns = _chat_turns_to_store(incoming_messages, result, existing_count)
+            if new_turns:
+                chat_store.append_messages(CHAT_DB_PATH, conv_id, new_turns)
 
-    # Auto-summarise asynchronously when we cross a multiple of CHAT_SUMMARIZE_EVERY.
-    total = chat_store.message_count(CHAT_DB_PATH, conv_id)
-    if total >= CHAT_SUMMARIZE_EVERY and total % CHAT_SUMMARIZE_EVERY == 0:
-        threading.Thread(target=_try_summarize, args=(conv_id,), daemon=True).start()
+            # Auto-summarise asynchronously when we cross a multiple of CHAT_SUMMARIZE_EVERY.
+            total = chat_store.message_count(CHAT_DB_PATH, conv_id)
+            if total >= CHAT_SUMMARIZE_EVERY and total % CHAT_SUMMARIZE_EVERY == 0:
+                threading.Thread(target=_try_summarize, args=(conv_id,), daemon=True).start()
+        except sqlite3.Error as err:
+            history_error = str(err)
+    if history_error is not None:
+        log.error("chat_history_not_saved", error=history_error)
 
     return jsonify({
         "success": result.get("stop_reason") not in ("error",),
@@ -18591,6 +19348,7 @@ def handle_chat():
         "switched": result.get("switched", False),
         "failover_chain": [p.id for p in chain],
         "attempts": result.get("attempts", []),
+        "history_saved": history_error is None,
         **({"error": result["error"]} if result.get("error") else {}),
     })
 
@@ -19010,8 +19768,9 @@ class _OscActions:
 
     def stack_release(self, ref):
         stack = _cue_stack_target_ref(ref)
-        if stack is not None and _stack_rt["stack_id"] in (None, stack["id"]):
-            _cue_stack_release()
+        with _stack_move_lock:         # the check and the release are one move
+            if stack is not None and _stack_rt["stack_id"] in (None, stack["id"]):
+                _cue_stack_release()
 
     def cue_pause(self, ref):
         for cl_id in self._running_cue_list_ids(ref):
@@ -19274,11 +20033,70 @@ def _extension_paths() -> dict:
 
 
 def _run_blocking(fn, *args, **kwargs):
-    """Run a blocking call off the hub (eventlet's thread pool) and wait."""
-    if _eventlet_active():
+    """Run a blocking call off the hub (eventlet's thread pool) and wait.
+    Called off the hub already (the QLC+ loop, a native thread), it just
+    runs: waiting on the pool from there would switch threads."""
+    if _eventlet_active() and not _must_defer_to_hub():
         import eventlet.tpool
         return eventlet.tpool.execute(fn, *args, **kwargs)
     return fn(*args, **kwargs)
+
+
+def _call_all_timed(fns: list, timeout: float) -> list:
+    """Core.call_all (the extensions' pre-show checks): every one of *fns*
+    at once, waiting *timeout* seconds in all. One ("ok", value),
+    ("error", exception) or ("timeout", None) per fn, in order. On the hub
+    each runs in its own greenlet, and one that hasn't answered is killed;
+    elsewhere (tests, a dev server) in threads, left to finish."""
+    deadline = time.monotonic() + timeout
+    if _eventlet_active() and not _must_defer_to_hub():
+        import eventlet
+        from extensions import _must_propagate
+
+        def caught(fn):
+            # An extension's own failure, an eventlet.Timeout it started
+            # included, stays in its greenlet as ("error", e): gt.wait() then
+            # raises only what is aimed at the caller (our timer, or this
+            # request being killed).
+            try:
+                return ("ok", fn())
+            except BaseException as e:
+                if _must_propagate(e):
+                    raise
+                return ("error", e)
+
+        threads = [eventlet.spawn(caught, fn) for fn in fns]
+        out = []
+        try:
+            for gt in threads:
+                timer = eventlet.Timeout(max(0.001, deadline - time.monotonic()))
+                try:
+                    out.append(gt.wait())
+                except eventlet.Timeout as t:
+                    if t is not timer:
+                        raise
+                    gt.kill()
+                    out.append(("timeout", None))
+                finally:
+                    timer.cancel()
+        except BaseException:
+            for gt in threads:      # the caller is going away: so do its checks
+                gt.kill()
+            raise
+        return out
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(fns)), thread_name_prefix="ext-preshow")
+    futures = [pool.submit(fn) for fn in fns]
+    pool.shutdown(wait=False)
+    done, _pending = concurrent.futures.wait(futures, timeout=max(0.0, deadline - time.monotonic()))
+    out = []
+    for f in futures:
+        if f not in done:
+            out.append(("timeout", None))
+        elif f.exception() is not None:
+            out.append(("error", f.exception()))
+        else:
+            out.append(("ok", f.result()))
+    return out
 
 
 EXTENSIONS = extensions.load_all(
@@ -19287,7 +20105,8 @@ EXTENSIONS = extensions.load_all(
                     call_on_hub=_call_on_hub, run_blocking=_run_blocking, log=log, events=EVENT_BUS,
                     ai_messages=_ai_messages, paths=lambda: _extension_paths(),
                     snapshot=lambda name, note, keep: _extension_snapshot(name, note, keep),
-                    clock_status=lambda: _clock_check(), socket_on=socketio.on_event),
+                    clock_status=lambda: _clock_check(), socket_on=socketio.on_event,
+                    call_all=_call_all_timed),
     os.environ,
 )
 
@@ -19339,6 +20158,10 @@ def init_runtime() -> None:
     # Mark the workspace so the grand master dims every fixture evenly.
     _mark_even_master_at_startup()
     _refresh_qlc_universe_limit()
+
+    # Index the fixture library in the background (the scan runs in the
+    # thread pool): lookups that come first wait for it there, off the hub.
+    threading.Thread(target=_warm_fixture_index, daemon=True, name="fixture-index").start()
 
     # Ready the pages now rather than on the first visitor's request.
     try:

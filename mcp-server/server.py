@@ -1104,7 +1104,13 @@ def preshow_check() -> dict:
     the workspace, power (under-voltage), temperature, disk, services, Wi-Fi
     and the fixture walk. Returns "ready", a one-line "summary", "problems"
     (failures first, then warnings) and every check with its status."""
-    return _get("/api/preshow")
+    report = _get("/api/preshow")
+    # The page also gets every integrity finding and the system checks' details
+    # to fill its panels; the "show_data" and other check lines already sum them up.
+    if isinstance(report, dict):
+        report.pop("integrity", None)
+        report.pop("system", None)
+    return report
 
 
 @mcp.tool()
@@ -1112,7 +1118,10 @@ def record_fixture_walk(fixture_id: int, result: str | None) -> dict:
     """Record whether a fixture responded during the pre-show fixture walk:
     result "pass", "fail", or None to clear it. Flash the fixture first with
     identify_fixture so someone can see it."""
-    return _post("/api/preshow/walk", {"fixture_id": fixture_id, "result": result})
+    answer = _post("/api/preshow/walk", {"fixture_id": fixture_id, "result": result})
+    if isinstance(answer, dict):
+        answer.pop("report", None)     # the page's re-scored check; preshow_check gives it
+    return answer
 
 
 @mcp.tool()

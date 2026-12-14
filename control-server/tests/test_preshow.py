@@ -164,3 +164,14 @@ def test_qlc_check_explains_a_wedge_when_the_link_is_down():
     c = ps.check_qlc({"qlc_ws": False}, {"wedged": True})
     assert c["status"] == "fail" and "stopped taking new connections" in c["detail"]
     assert "stopped taking" not in ps.check_qlc({"qlc_ws": False}, {"wedged": False})["detail"]
+
+
+def _detail(report, cid):
+    return next(c["detail"] for c in report["checks"] if c["id"] == cid)
+
+
+def test_network_line_names_the_port_the_server_listens_on():
+    assert "192.168.1.40:5000 on the iPad" in _detail(ps.evaluate(GOOD), "network")
+    assert "192.168.1.40:8443 on the iPad" in _detail(ps.evaluate({**GOOD, "port": 8443}), "network")
+    assert ":8443" in _detail(ps.evaluate({**GOOD, "wifi": None, "port": 8443}), "network")
+

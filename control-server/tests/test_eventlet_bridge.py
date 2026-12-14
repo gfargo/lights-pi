@@ -10,6 +10,7 @@ reference to them) and cannot be undone within a process, so calling it
 would leak into every other test file in this suite.
 """
 import asyncio
+import collections
 import concurrent.futures
 import sys
 import threading
@@ -237,6 +238,41 @@ class TestLoopTask:
 
 
 # ---------------------------------------------------------------------------
+# _off_hub — slow native work (the fixture index scan, #438) off the hub
+# ---------------------------------------------------------------------------
+
+class TestOffHub:
+    def test_runs_inline_without_eventlet(self):
+        assert app._off_hub(threading.get_ident) == threading.get_ident()
+
+    def test_runs_in_the_thread_pool_on_the_hub(self, monkeypatch):
+        monkeypatch.setattr(app, "_eventlet_active", lambda: True)
+        monkeypatch.setattr(app, "_hub_thread_ident", threading.get_ident())
+        assert app._off_hub(threading.get_ident) != threading.get_ident()
+        assert app._off_hub(lambda a, b: a + b, 2, 3) == 5
+
+    def test_runs_inline_off_the_hub(self, monkeypatch):
+        monkeypatch.setattr(app, "_eventlet_active", lambda: True)
+        monkeypatch.setattr(app, "_hub_thread_ident", -1)        # this is not the hub
+        assert app._off_hub(threading.get_ident) == threading.get_ident()
+
+    def test_the_fixture_index_is_built_through_it(self):
+        assert app.fixture_definitions._build_runner is app._off_hub
+
+    def test_warm_up_reports_the_count(self, monkeypatch, capsys):
+        monkeypatch.setattr(app.fixture_definitions, "index_size", lambda: 42)
+        app._warm_fixture_index()
+        assert "42 definitions" in capsys.readouterr().out
+
+    def test_warm_up_failure_is_reported_not_raised(self, monkeypatch, capsys):
+        def boom():
+            raise OSError("no library")
+        monkeypatch.setattr(app.fixture_definitions, "index_size", boom)
+        app._warm_fixture_index()
+        assert "no library" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
 # _qlc_run guard + loop watchdog
 # ---------------------------------------------------------------------------
 
@@ -327,3 +363,109 @@ class TestCallOnHub:
         assert app._drain_hub_pending() == 2
         assert out == ["after"]
         assert "nope" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# _call_on_hub_in_order — per-source lanes off the drainer (#412)
+# ---------------------------------------------------------------------------
+
+class TestHubLanes:
+    @pytest.fixture(autouse=True)
+    def _clean_lanes(self):
+        app._hub_lanes.clear()
+        yield
+        app._hub_lanes.clear()
+
+    def test_runs_inline_off_the_loop_thread(self):
+        out = []
+        app._call_on_hub_in_order("midi", out.append, 1)
+        assert out == [1]
+        assert app._hub_lanes == {}          # an idle lane is retired
+        assert len(app._hub_pending) == 0
+
+    def test_defers_from_the_loop_thread_through_the_drainer(self, _running_qlc_loop):
+        out = []
+        done = threading.Event()
+
+        def record(x):
+            out.append(x)
+            if len(out) == 3:
+                done.set()
+
+        async def _from_loop():
+            for x in range(3):
+                app._call_on_hub_in_order(("cue_list", 1), record, x)
+
+        app._qlc_run(_from_loop(), timeout=2)
+        app._drain_hub_pending()
+        assert done.wait(2)
+        assert out == [0, 1, 2]
+
+    def test_a_slow_call_holds_up_only_its_own_lane(self):
+        release = threading.Event()
+        order = []
+
+        def slow():
+            release.wait(2)
+            order.append("slow")
+
+        # The drainer hands each call to its lane and moves on at once.
+        app._hub_lane_put(("cue_list", 1), slow, (), {}, False)
+        app._hub_lane_put(("cue_list", 1), order.append, ("after slow",), {}, False)
+        app._hub_lane_put("midi", order.append, ("midi",), {}, False)
+        deadline = time.monotonic() + 2
+        while "midi" not in order and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert order == ["midi"]
+        release.set()
+        while len(order) < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert order == ["midi", "slow", "after slow"]
+
+    def test_a_failing_call_does_not_stop_the_lane(self, capsys):
+        out = []
+
+        def bad():
+            raise RuntimeError("boom")
+
+        app._hub_lane_put("midi", bad, (), {}, True)
+        app._call_on_hub_in_order("midi", out.append, "next")
+        assert out == ["next"]
+        assert "boom" in capsys.readouterr().out
+
+    def test_a_deep_lane_keeps_every_call(self, monkeypatch):
+        """A lost note-off or stop is worse than a late one: nothing is dropped."""
+        monkeypatch.setattr(app, "HUB_LANE_DEEP", 3)
+        warned = []
+        monkeypatch.setattr(app.log, "warning", lambda event, **kw: warned.append((event, kw)))
+        state = {"queue": collections.deque()}
+        app._hub_lanes["midi"] = state         # a busy lane: its worker is elsewhere
+        for n in range(7):
+            app._hub_lane_put("midi", print, (n,), {}, False)
+        assert [args[0] for _fn, args, _kw in state["queue"]] == list(range(7))
+        assert [kw["queued"] for event, kw in warned if event == "hub_lane_deep"] == [3, 6]
+
+    def test_a_worker_that_dies_hands_its_lane_on(self):
+        """A BaseException out of a call retires the lane; the calls it still
+        held, and later ones, run on a fresh worker."""
+        out = []
+
+        def dies():
+            raise asyncio.CancelledError()
+
+        state = {"queue": collections.deque([(dies, (), {}), (out.append, ("held",), {})])}
+        app._hub_lanes["midi"] = state
+        with pytest.raises(asyncio.CancelledError):
+            app._hub_lane_run("midi", state)
+        app._call_on_hub_in_order("midi", out.append, "later")
+        deadline = time.monotonic() + 2
+        while len(out) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert out == ["held", "later"]
+        assert "midi" not in app._hub_lanes
+
+    def test_a_stopped_runs_queued_cues_are_skipped(self):
+        fired = []
+        app._if_still_running({}, fired.append, "running")
+        app._if_still_running({"stopped": True}, fired.append, "stopped")
+        assert fired == ["running"]
