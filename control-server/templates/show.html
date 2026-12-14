@@ -1894,7 +1894,11 @@
     // is for iOS; a desktop browser plays it and lets the display sleep all
     // the same, so there the chip must not say the screen stays on.
     let wakeLock = null;
-    const touchDevice = navigator.maxTouchPoints > 0;
+    // Phones and tablets only: a touchscreen laptop or Chromebook also has
+    // touch points, plays the video and sleeps all the same (#483). An iPad
+    // calls itself a Mac, so it is told apart by its touch points.
+    const touchDevice = /iPhone|iPad|iPod|Android/.test(navigator.userAgent) ||
+        (/Mac/.test(navigator.platform || '') && navigator.maxTouchPoints > 1);
     function wakeSay(text, title, warn) {
         const chip = $('wakeChip');
         chip.textContent = text;

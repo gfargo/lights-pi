@@ -125,6 +125,14 @@ class TestRoutes:
         response = client.post("/api/output/reconnect")
         assert response.status_code == 200 and response.get_json() == {"success": True} and restarts == [1]
 
+    def test_a_second_press_during_the_restart_does_not_restart_again(self, client, monkeypatch):
+        restarts = []
+        monkeypatch.setattr(app, "_restart_qlc", lambda: restarts.append(1) or {"success": True})
+        monkeypatch.setattr(app, "_dmx_adapter_state", lambda: {"held": False, "device": "/dev/ttyUSB0"})
+        monkeypatch.setattr(app, "_qlc_restarts_running", 1)
+        response = client.post("/api/output/reconnect")
+        assert response.status_code == 409 and response.get_json()["restarting"] is True and restarts == []
+
     def test_a_restart_that_fails_is_reported(self, client, monkeypatch):
         monkeypatch.setattr(app, "_restart_qlc", lambda: {"success": False, "error": "no"})
         monkeypatch.setattr(app, "_dmx_adapter_state", lambda: {"held": False, "device": "/dev/ttyUSB0"})
@@ -158,6 +166,26 @@ class TestState:
 
     def test_art_net_patch(self, monkeypatch):
         assert self._state(monkeypatch, node="/dev/ttyUSB0", connected_for=900, patched=False)["held"] is None
+
+    def test_two_devices_with_the_adapters_id_is_cant_tell(self, monkeypatch):
+        """A USB-serial cable shares the FT232's id: its node must not read
+        as the adapter having been lost (#483)."""
+        monkeypatch.setattr(app, "_count_usb_devices_sysfs", lambda: 2)
+        assert self._state(monkeypatch, node="/dev/ttyUSB0", connected_for=900) == {
+            "held": None, "device": "/dev/ttyUSB0", "several": 2}
+
+    def test_one_device_is_still_lost(self, monkeypatch):
+        monkeypatch.setattr(app, "_count_usb_devices_sysfs", lambda: 1)
+        assert self._state(monkeypatch, node="/dev/ttyUSB0", connected_for=900)["held"] is False
+
+    def test_counting_devices_by_id(self, tmp_path):
+        for name, ids in (("1-1.2", ("0403", "6001")), ("1-1.3", ("0403", "6001")), ("1-1.4", ("1a86", "7523"))):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "idVendor").write_text(ids[0] + "\n")
+            (tmp_path / name / "idProduct").write_text(ids[1] + "\n")
+        (tmp_path / "1-1.2:1.0").mkdir()                      # an interface: no id files
+        assert app._count_usb_devices_sysfs(str(tmp_path)) == 2
+        assert app._count_usb_devices_sysfs(str(tmp_path / "missing")) == 0
 
     def test_the_answer_is_kept_for_a_few_seconds(self, monkeypatch):
         first = self._state(monkeypatch, node="/dev/ttyUSB0", connected_for=900)
