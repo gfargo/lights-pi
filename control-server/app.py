@@ -18189,6 +18189,11 @@ def _snapshot_restore(manifest: dict, files: dict, keep_output_patch: bool = Tru
     _show_changed_hold[0] += 1
     try:
         return _snapshot_restore_files(manifest, files, before, keep_output_patch)
+    except OSError as e:
+        # Some files are the snapshot's by now and some are not. Nothing is
+        # rolled back (more writes to a disk that just refused one); the
+        # error names the copy saved a moment ago (#476).
+        raise SnapshotRestoreFailed(e, before) from e
     finally:
         _show_changed_hold[0] -= 1
         # Members the snapshot lacks were cleared, so every member changed.
@@ -18197,13 +18202,42 @@ def _snapshot_restore(manifest: dict, files: dict, keep_output_patch: bool = Tru
                           m.startswith(show_snapshot.FIXTURE_PREFIX) for m in files) else []))
 
 
-def _snapshot_restore_files(manifest: dict, files: dict, before: dict, keep_output_patch: bool) -> dict:
-    # Anything running would keep playing the old show.
+class SnapshotRestoreFailed(OSError):
+    """A restore that stopped part-way. *before* is the automatic snapshot of
+    the show as it was."""
+
+    def __init__(self, err: OSError, before: dict):
+        super().__init__(str(err))
+        self.before = before
+
+
+def _snapshot_stop_running() -> dict:
+    """Stop everything that would keep playing the show about to be replaced.
+
+    Effects, audio react and the tempo chases hold their own copy of what
+    they play (an effect's resolved channel plan), so they carried on over
+    the restored show, on the old patch's addresses, with no row left in the
+    UI to stop them from (#476). Nothing is put back underneath them: those
+    levels belong to the old show too, and QLC+ restarts on the new one."""
     _cue_stack_release()
     with _active_cue_lists_lock:
         running = list(_active_cue_lists)
     for cl_id in running:
         _stop_cue_list(cl_id)
+    stopped_effects = _fx_stop(restore=False, fade_ms=0)
+    audio_react = _audio_react is not None
+    _stop_audio_react(restore=False)
+    chases = [c for c in list(_tap_runners) if _stop_tap_runner(c, teardown=False)]
+    with _active_audio_chases_lock:
+        audio_chases = list(_active_audio_chases)
+    chases += [c for c in audio_chases if _stop_audio_chase(c).get("success")]
+    return {"cue_lists": len(running), "effects": stopped_effects, "audio_react": audio_react,
+            "tempo_chases": len(chases)}
+
+
+def _snapshot_restore_files(manifest: dict, files: dict, before: dict, keep_output_patch: bool) -> dict:
+    # Anything running would keep playing the old show.
+    stopped = _snapshot_stop_running()
 
     workspace, patch_kept = files["workspace.qxw"], False
     if keep_output_patch:
@@ -18258,6 +18292,7 @@ def _snapshot_restore_files(manifest: dict, files: dict, before: dict, keep_outp
         "restored": manifest.get("name"),
         "workspace_name": ws_name,
         "before": before,
+        "stopped": stopped,
         "output_patch_kept": patch_kept,
         "fixtures_installed": fixtures_installed,
         "qlc_restarted": bool(restart.get("success")),
@@ -18359,6 +18394,12 @@ def restore_snapshot(file):
     try:
         result = _snapshot_restore(manifest, files,
                                    keep_output_patch=body.get("keep_output_patch") is not False)
+    except SnapshotRestoreFailed as e:
+        saved = (e.before or {}).get("name") or (e.before or {}).get("file")
+        return jsonify({"success": False, "before": e.before, "error": (
+            f"Restore failed part-way: {e}. Some of the show is from the snapshot and some is not, "
+            f"and what was running has been stopped. The show as it was is saved as \"{saved}\": "
+            "restore that to go back.")}), 500
     except OSError as e:
         return jsonify({"success": False, "error": f"Restore failed: {e}"}), 500
     return jsonify({"success": True, **result})
