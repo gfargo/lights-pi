@@ -2598,6 +2598,8 @@
         .qxf-list .qxf-what { flex: 1; min-width: 0; }
         .qxf-list .qxf-sub { display: block; color: var(--paper-60); font-size: var(--fs-small); overflow-wrap: anywhere; }
         .qxf-folder { overflow-wrap: anywhere; }
+        .qxf-list .qxf-gone { color: var(--paper-60); }
+        .qxf-ofl-input { flex: 1; min-width: 10rem; }
         /* Under the confirm and name dialogs, which open from inside it. */
         .modal.qxf-modal { z-index: 190; }
         .qxf-modal .modal-panel { max-width: 860px; height: 90vh; max-height: 90vh; }
@@ -4095,6 +4097,7 @@
                 <div class="tool-actions">
                     <button class="btn-primary btn-tiny" onclick="qxfNew()">New</button>
                     <button class="btn-secondary btn-tiny" onclick="qxfToggleLibrary()">Copy from library…</button>
+                    <button class="btn-secondary btn-tiny" onclick="qxfToggleOfl()">Open Fixture Library…</button>
                     <label class="btn-secondary btn-tiny" title="A .qxf file, such as the Open Fixture Library's QLC+ export">Import .qxf…<input class="tl-file" type="file" accept=".qxf,application/xml,text/xml" onchange="qxfImport(this)"></label>
                     <button class="btn-ghost btn-tiny" onclick="qxfApply()" title="QLC+ reads definitions only when it starts">Restart QLC+</button>
                 </div>
@@ -4103,6 +4106,15 @@
                     <input type="search" id="qxfSearch" class="field-input" placeholder="chauvet slimpar" autocomplete="off" oninput="qxfSearchLibrary()">
                     <ul class="qxf-list" id="qxfResults"></ul>
                 </div>
+                <form id="qxfOfl" hidden onsubmit="event.preventDefault(); qxfSearchOfl()">
+                    <label class="field-label" for="qxfOflSearch">Search the Open Fixture Library</label>
+                    <div class="tool-actions">
+                        <input type="search" id="qxfOflSearch" class="field-input qxf-ofl-input" placeholder="slimpar pro" autocomplete="off" maxlength="100">
+                        <button type="submit" class="btn-primary btn-tiny" id="qxfOflGo">Search</button>
+                    </div>
+                    <p class="field-hint">This server asks open-fixture-library.org when you press Search or Import, so it needs an internet connection. An import is checked and saved like an uploaded .qxf.</p>
+                    <ul class="qxf-list" id="qxfOflResults"></ul>
+                </form>
                 <div id="qxfResult" class="result-bar"></div>
                 <p class="hint qxf-folder" id="qxfFolder"></p>
             </div>
@@ -4566,6 +4578,7 @@
                 try { if (stage.picking) stopStageAimPick(); } catch (e) { /* not set up yet */ }
             }
             if (tabName !== 'midi') stopMidiPolling();
+            if (tabName !== 'tools') fxLiveStop();
             // The mic's event stream (ten level events a second) is only for the Audio tab.
             if (tabName !== 'audio') { try { _closeAudioSocket(); } catch (e) { /* not set up yet */ } }
 
@@ -4580,7 +4593,7 @@
             else if (tabName === 'chases') loadChases();
             else if (tabName === 'audio')  initAudio();
             else if (tabName === 'midi')   initMidi();
-            else if (tabName === 'tools') { populateToolsGroupSelects(); loadEffects(); }
+            else if (tabName === 'tools') { populateToolsGroupSelects(); loadEffects(); fxLiveStart(); }
             // The pre-show check's tiles already carry response times, show data and the
             // system checks: their own tests run when a tile is opened (openPreDetail).
             else if (tabName === 'diag')  {
@@ -5334,18 +5347,31 @@
                 const r = await fetch('/api/preshow');
                 const d = await r.json();
                 if (!r.ok) throw new Error(d.error || r.status);
-                const warns = d.checks.filter(c => c.status === 'warn').length;
-                verdict.className = 'pre-verdict ' + (!d.ready ? 'err' : warns ? 'warn' : 'ok');
-                const first = d.problems && d.problems.length ? `<small>${escHtml(d.problems[0])}${d.problems.length > 1 ? ` (and ${d.problems.length - 1} more)` : ''}</small>` : '';
-                verdict.innerHTML = escHtml(d.summary) + first;
-                renderPreshowTiles(d.checks);
-                renderPreshowWalk(d.fixtures || []);
+                renderPreshow(d);
+                // The check ran the show data scan and the SD card, clock and
+                // snapshot checks too: fill their panels rather than run them again
+                // when a tile is opened.
+                const now = performance.now();
+                if (d.integrity && d.integrity.status) { renderIntegrity(d.integrity); tabLoadedAt['detail:data'] = now; }
+                if (d.system && d.system.clock && d.system.storage && d.system.snapshot) {
+                    renderSystemChecks(d.system); tabLoadedAt['detail:system'] = now;
+                }
             } catch (e) {
                 verdict.className = 'pre-verdict err';
                 verdict.textContent = 'Couldn’t run the check: ' + e.message;
             } finally {
                 preshowLoading = false;
             }
+        }
+
+        function renderPreshow(d) {
+            const verdict = document.getElementById('preshowVerdict');
+            const warns = d.checks.filter(c => c.status === 'warn').length;
+            verdict.className = 'pre-verdict ' + (!d.ready ? 'err' : warns ? 'warn' : 'ok');
+            const first = d.problems && d.problems.length ? `<small>${escHtml(d.problems[0])}${d.problems.length > 1 ? ` (and ${d.problems.length - 1} more)` : ''}</small>` : '';
+            verdict.innerHTML = escHtml(d.summary) + first;
+            renderPreshowTiles(d.checks);
+            renderPreshowWalk(d.fixtures || []);
         }
 
         // Tiles that open a deeper test (the old Self-test panel) below them.
@@ -5470,15 +5496,26 @@
             finally { btn.disabled = false; }
         }
 
-        async function preshowMark(id, result) {
-            await fetch('/api/preshow/walk', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ fixture_id: id, result: result || null }) });
-            loadPreshow();
+        // A walk answer comes back with the last check re-scored (d.report), so
+        // marking a fixture doesn't run every check again; without one (no check
+        // run yet for this workspace) the whole check runs.
+        async function preshowWalkPost(body) {
+            let d = null;
+            try {
+                const r = await fetch('/api/preshow/walk', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body) });
+                d = await r.json();
+            } catch (e) { /* the full check below says what's wrong */ }
+            if (d && d.success && d.report) renderPreshow(d.report);
+            else loadPreshow();
         }
 
-        async function preshowResetWalk() {
-            await fetch('/api/preshow/walk', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"reset": true}' });
-            loadPreshow();
+        function preshowMark(id, result) {
+            return preshowWalkPost({ fixture_id: id, result: result || null });
+        }
+
+        function preshowResetWalk() {
+            return preshowWalkPost({ reset: true });
         }
 
         // ── Show snapshots (#143) ──
@@ -5626,6 +5663,19 @@
             if (d.audio_bpm) parts.push(`Audio: ${Math.round(d.audio_bpm)} BPM`);
             document.getElementById('fxTempo').textContent = parts.join(' · ');
             if (d.speed_multiplier != null) fxShowSpeed(d.speed_multiplier);
+        }
+
+        // While the Tools tab is open, a tempo or speed set anywhere (another
+        // device, Show mode, an agent, an extension) shows here at once.
+        var fxLive = null;      // var: switchTab can run before this line does
+        function fxLiveStart() {
+            if (fxLive || typeof EventSource === 'undefined') return;
+            fxLive = new EventSource('/api/events?filter=effects');
+            fxLive.addEventListener('effects_tempo', e => { try { fxRenderTempo(JSON.parse(e.data)); } catch (err) {} });
+            fxLive.addEventListener('effects_speed', e => { try { fxShowSpeed(JSON.parse(e.data).multiplier); } catch (err) {} });
+        }
+        function fxLiveStop() {
+            if (fxLive) { fxLive.close(); fxLive = null; }
         }
 
         function fxShowSpeed(mult) {
@@ -9052,7 +9102,8 @@
                 try { stkTimelines = ((await fetch('/api/cue_lists?colors=1&summary=1').then(x => x.json())).cue_lists) || []; } catch (e) { stkTimelines = []; }
                 const d = await fetch(`/api/cue_stacks/${id}`).then(r => r.json());
                 if (!d.success) { if (!quiet) uiAlert({ title: 'Not opened', message: d.error || 'Could not open the cue stack' }); return false; }
-                stk = { id: d.cue_stack.id, name: d.cue_stack.name, cues: d.cue_stack.cues.map(c => ({ ...c })), dirty: false, state: d.state };
+                stk = { id: d.cue_stack.id, name: d.cue_stack.name, cues: d.cue_stack.cues.map(c => ({ ...c })), dirty: false, state: d.state,
+                        cuesVersion: d.cue_stack.cues_version || null };   // sent back with a save (#416)
                 stkShowList(false);
                 document.getElementById('stkName').textContent = stk.name;
                 stkSetDirty(false);
@@ -9416,7 +9467,23 @@
             stkRender();
         }
 
+        // One save at a time per stack. A second one sent before the first
+        // is answered (Save, then GO on the unsaved stack) would carry the
+        // same base_cues_version and be refused as "changed somewhere else"
+        // by this editor's own first save. It waits instead, and saves only
+        // what is still unsaved after that.
         async function stkSave() {
+            const ed = stk;
+            if (!ed) return false;
+            while (ed.saving) {
+                try { await ed.saving; } catch (e) { /* its own caller reports it */ }
+                if (stk !== ed) return false;
+                if (!ed.dirty) return true;
+            }
+            const run = ed.saving = stkSaveNow();
+            try { return await run; } finally { if (ed.saving === run) ed.saving = null; }
+        }
+        async function stkSaveNow() {
             if (!stk) return false;
             const status = document.getElementById('stkStatus');
             // As saveTimeline: the answer belongs to the stack and the edits
@@ -9425,15 +9492,34 @@
             // dropped connection says so instead of failing without a word
             // (GO and Back on an unsaved stack wait on this).
             const ed = stk, rev = ed.rev || 0;
-            let d;
+            let d, status409 = false;
             try {
-                const r = await fetch(`/api/cue_stacks/${ed.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cues: ed.cues }) });
+                const r = await fetch(`/api/cue_stacks/${ed.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ cues: ed.cues, base_cues_version: ed.cuesVersion || undefined }) });
                 d = await r.json();
+                status409 = r.status === 409;
             } catch (e) {
                 if (stk === ed) { status.textContent = 'Not saved: no answer from the Pi. Your changes are still here; try again.'; status.classList.add('err'); }
                 return false;
             }
             if (stk !== ed) return false;
+            if (status409 && d.stale) {
+                // Saved somewhere else since this editor loaded it: ask (see tlSaveOverStale).
+                const over = await uiConfirm({
+                    title: 'Changed somewhere else',
+                    message: `Someone saved “${ed.name}” from another device, chat or the MCP server since you opened it. Save your version over theirs?\n\nNot now keeps your edits here, unsaved. Revert loads theirs.`,
+                    confirmLabel: 'Save mine over theirs', cancelLabel: 'Not now', danger: true,
+                });
+                if (stk !== ed) return false;
+                if (!over) {
+                    status.textContent = 'Not saved: it was changed somewhere else. Save again to put yours over it, or Revert to load theirs.';
+                    status.classList.add('err');
+                    return false;
+                }
+                ed.cuesVersion = (d.cue_stack && d.cue_stack.cues_version) || null;
+                return stkSaveNow();
+            }
+            if (d.success) ed.cuesVersion = d.cue_stack.cues_version || null;
             if (d.success && (ed.rev || 0) !== rev) {
                 ed.state = d.state;
                 status.textContent = 'Saved, but you changed it since; save again to keep the newest edits.';
@@ -9481,6 +9567,7 @@
             const status = document.getElementById('stkStatus');
             if (!d.success) { status.textContent = d.error || 'Could not record'; status.classList.add('err'); return; }
             stk.cues = d.cue_stack.cues.map(c => ({ ...c }));
+            stk.cuesVersion = d.cue_stack.cues_version || null;
             status.textContent = ''; status.classList.remove('err');
             toast(`Recorded cue ${d.cue.number_text} in ${stk.name}.`);
             stkRender();
@@ -9508,14 +9595,25 @@
             if (!stk || !stk.cues[i]) return;
             const stackId = stk.id;
             let target = stk.cues[i];
-            if (stk.dirty || !target.id) {
-                const id = target.id;
+            // A save that comes back "Saved, but you changed it since" leaves the
+            // newest edits (and a just-added cue) without ids: save again, a
+            // few times at most, until the cue has one.
+            for (let tries = 0; tries < 3 && stk && stk.id === stackId && (stk.dirty || !target || !target.id); tries++) {
+                const id = target && target.id;
+                const at = stk.cues.indexOf(target);
+                if (at < 0) break;
                 const rank = stk.cues.map((c, j) => j)
                     .sort((a, b) => (parseFloat(stk.cues[a].number) - parseFloat(stk.cues[b].number)) || (a - b))
-                    .indexOf(i);
+                    .indexOf(at);
+                const before = stk.cues;
                 if (!(await stkSave())) return;
                 if (!stk || stk.id !== stackId) return;
-                target = id ? stk.cues.find(c => c.id === id) : stk.cues[rank];
+                // The server's copy comes back in number order, so a new cue
+                // (no id yet) is found by its rank. A save answered "changed
+                // since" keeps the rows as they were: the rank means nothing
+                // there, and the cue itself is still the one to look at.
+                if (id) target = stk.cues.find(c => c.id === id);
+                else if (stk.cues !== before) target = stk.cues[rank];
             }
             if (!target || !target.id) {
                 const status = document.getElementById('stkStatus');
@@ -10064,6 +10162,7 @@
                     errorKeys: new Set(),
                     marks: data.cue_list.marks || [],
                     markActive: null,
+                    cuesVersion: data.cue_list.cues_version || null,   // sent back with a save (#416)
                 };
                 tl.cues = tl.saved.map(c => ({ ...c, parameters: { ...c.parameters } }));
                 tl.hist = UndoHistory.createHistory({ limit: 100 });
@@ -10093,7 +10192,17 @@
         async function timelineToStack() {
             if (!tl) return;
             const asked = tl;
-            if (tl.dirty && !await uiConfirm({ title: 'Unsaved changes', message: 'This timeline has unsaved changes. The cue stack is made from the saved version. Carry on?', confirmLabel: 'Carry on' })) return;
+            // The stack is made from the saved timeline: save first, so the
+            // edits on screen are in it (and nothing is thrown away below).
+            if (tl.dirty) {
+                if (!await uiConfirm({ title: 'Save first?', message: 'This timeline has unsaved changes. Save them and make the cue stack from it?', confirmLabel: 'Save and make' })) return;
+                if (tl !== asked) return;
+                if (!(await saveTimeline()) || tl !== asked) return;
+                if (tl.dirty) {
+                    uiAlert({ title: 'Not made', message: 'You changed the timeline while it was saving. Save again, then make the cue stack.' });
+                    return;
+                }
+            }
             if (tl !== asked) return;
             try {
                 const r = await fetch(`/api/cue_lists/${tl.id}/to_cue_stack`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
@@ -10110,10 +10219,29 @@
                 msg += '\n\nOpen it now?';
                 if (!await uiConfirm({ title: 'Cue stack made', message: msg, confirmLabel: 'Open it', cancelLabel: 'Not now' })) { loadCueStacks(); return; }
                 if (tl !== asked) { loadCueStacks(); return; }   // moved on while asking
-                tl.dirty = false;
-                await closeTimeline({ url: 'none' });
+                // Edited while asking: closeTimeline asks before discarding.
+                if (!(await closeTimeline({ url: 'none' }))) { loadCueStacks(); return; }
                 openCueStack(s.id, { url: 'replace' });
             } catch (e) { uiAlert({ title: 'No answer', message: 'No answer from the server. No cue stack was made.' }); }
+        }
+
+        // The timeline was saved somewhere else (another device, chat, the MCP
+        // server) since this editor loaded it: saving would silently replace
+        // those cues. Ask; only an explicit yes saves over them. "Not now"
+        // keeps the edits here, unsaved.
+        async function tlSaveOverStale(ed, data) {
+            const over = await uiConfirm({
+                title: 'Changed somewhere else',
+                message: `Someone saved “${ed.name}” from another device, chat or the MCP server since you opened it. Save your version over theirs?\n\nNot now keeps your edits here, unsaved. To see theirs instead, close the timeline without saving and open it again.`,
+                confirmLabel: 'Save mine over theirs', cancelLabel: 'Not now', danger: true,
+            });
+            if (tl !== ed) return false;
+            if (!over) {
+                tlSetStatus('Not saved: it was changed somewhere else. Save again to put yours over it.', true);
+                return false;
+            }
+            ed.cuesVersion = (data.cue_list && data.cue_list.cues_version) || null;
+            return saveTimelineNow();
         }
 
         // Resolves false when the user keeps it open (unsaved changes).
@@ -10148,7 +10276,20 @@
             tlSetStatus('Reverted to the last save. ⌘/Ctrl Z brings the changes back.');
         }
 
+        // One save at a time per timeline, as stkSave: a second press of Save
+        // (or ⌘S) before the first is answered waits for it.
         async function saveTimeline() {
+            const ed = tl;
+            if (!ed) return false;
+            while (ed.saving) {
+                try { await ed.saving; } catch (e) { /* its own caller reports it */ }
+                if (tl !== ed) return false;
+                if (!ed.dirty) return true;
+            }
+            const run = ed.saving = saveTimelineNow();
+            try { return await run; } finally { if (ed.saving === run) ed.saving = null; }
+        }
+        async function saveTimelineNow() {
             if (!tl) return false;
             // The editor can change (or close, or open another list) while
             // the PATCH is in flight; only touch the one this save came from.
@@ -10164,10 +10305,11 @@
                 const r = await fetch(`/api/cue_lists/${ed.id}`, {
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ cues: sorted.map(tlToApi) }),
+                    body: JSON.stringify({ cues: sorted.map(tlToApi), base_cues_version: ed.cuesVersion || undefined }),
                 });
                 const data = await r.json();
                 if (tl !== ed) return !!data.success;
+                if (r.status === 409 && data.stale) return tlSaveOverStale(ed, data);
                 if (!data.success) {
                     ed.errorKeys = new Set((data.cue_errors || []).map(e => sorted[e.index] && sorted[e.index].key).filter(Boolean));
                     const first = (data.cue_errors || [])[0];
@@ -10180,6 +10322,7 @@
                     return false;
                 }
                 ed.saved = data.cue_list.cues.map(tlFromServer);
+                ed.cuesVersion = data.cue_list.cues_version || null;
                 ed.errorKeys.clear();
                 ed.saveError = null;
                 tlClearGoError();
@@ -12837,6 +12980,12 @@
         }
 
         /* ── pointer + keyboard wiring (bound once) ── */
+        // Unsaved timeline, cue stack or level-editor edits: the browser asks
+        // before leaving. On the page from the start (not when the timeline
+        // editor first opens), so a stack edited first is covered too.
+        window.addEventListener('beforeunload', (e) => {
+            if ((tl && tl.dirty) || (stk && stk.dirty) || (lookEd && lookEd.dirty())) { e.preventDefault(); e.returnValue = ''; }
+        });
         let tlBound = false;
         function tlBindOnce() {
             if (tlBound) return;
@@ -12946,7 +13095,22 @@
             // drifted far enough to start a drag. Otherwise the cue keeps a moved place that
             // isn't marked as a change (so leaving doesn't warn), and tl.dragging stays set,
             // which blocks undo and auto-follow.
+            // A drag moves the cues on every pointermove but redraws at most
+            // once per frame: a pen or a 120 Hz screen sends moves far faster
+            // than a full lane rebuild (and the ruler, marks and waveform) can keep up.
+            let dragFrame = 0, dragPaint = null;
+            const paintSoon = (fn) => {
+                dragPaint = fn;
+                if (dragFrame) return;
+                dragFrame = requestAnimationFrame(() => {
+                    dragFrame = 0;
+                    const f = dragPaint; dragPaint = null;
+                    if (tl && f) f();
+                });
+            };
+            const paintCancel = () => { if (dragFrame) cancelAnimationFrame(dragFrame); dragFrame = 0; dragPaint = null; };
             const abandonDrag = () => {
+                paintCancel();
                 if (drag && !drag.pending && tl) {
                     if (drag.origParams) { const c = tl.cues.find(x => x.key === drag.key); if (c) c.parameters = drag.origParams; }
                     for (const c of tl.cues) if (drag.orig && drag.orig.has(c.key)) c.at_ms = drag.orig.get(c.key);
@@ -13062,8 +13226,7 @@
                         if (!cue) return;
                         const fade = TimelineEdges.clampFade(tlSnap(drag.origFade + dx / tl.k), drag.lengthMs);
                         cue.parameters = { ...drag.origParams, fade_ms: fade };
-                        tlRender();
-                        showEdge(cue.at_ms + fade, `Fade ${tlFadeText(fade)}`);
+                        paintSoon(() => { tlRender(); showEdge(cue.at_ms + fade, `Fade ${tlFadeText(fade)}`); });
                         tlSetStatus(`Fade → ${tlFadeText(fade)}`);
                         return;
                     }
@@ -13072,10 +13235,9 @@
                     if (ms == null) ms = orig;   // boxed in by its neighbours
                     const cue = tl.cues.find(c => c.key === drag.key);
                     if (cue) cue.at_ms = ms;
-                    tlRender();
+                    paintSoon(() => { tlRender(); showEdge(ms, tlFormat(ms)); });
                     const delta = ms - orig;
                     const sign = delta >= 0 ? '+' : '−';
-                    showEdge(ms, tlFormat(ms));
                     tlSetStatus(`${drag.prevMs == null ? 'Start' : 'Boundary'} → ${tlFormat(ms)} (${sign}${tlFormat(Math.abs(delta))})`);
                     return;
                 }
@@ -13088,13 +13250,17 @@
                 let delta = tlSnap(anchorOrig + dx / tl.k) - anchorOrig;
                 delta = Math.max(delta, -minOrig);
                 for (const c of tl.cues) if (drag.orig.has(c.key)) c.at_ms = drag.orig.get(c.key) + delta;
-                tlRender();
-                const el = lane.querySelector(`[data-key="${drag.key}"]`);
-                if (el) el.classList.add('dragging');
+                const dragKey = drag.key;
+                paintSoon(() => {
+                    tlRender();
+                    const el = lane.querySelector(`[data-key="${dragKey}"]`);
+                    if (el) el.classList.add('dragging');
+                });
                 tlSetStatus(`${drag.orig.size > 1 ? drag.orig.size + ' cues' : 'Cue'} → ${tlFormat(anchorOrig + delta)} (${delta >= 0 ? '+' : '−'}${tlFormat(Math.abs(delta))})`);
             });
             const endDrag = (e) => {
                 if (longPress) { clearTimeout(longPress); longPress = null; }
+                paintCancel();       // the drop renders the final positions itself
                 if (!drag) return;
                 const d = drag; drag = null;
                 if (d.touchTap) { tlSelect(d.key, false); return; }
@@ -13152,7 +13318,6 @@
                 if (!e.target.closest('#tlClusterList, .tl-cluster')) tlCloseCluster();
             });
 
-            window.addEventListener('beforeunload', (e) => { if (tl && tl.dirty) { e.preventDefault(); e.returnValue = ''; } });
         }
 
         /* ── keyboard shortcuts (timeline + virtual rig) ──
@@ -16577,21 +16742,26 @@
 
         async function loadIntegrity() {
             const el = document.getElementById('integrityResult');
-            const list = document.getElementById('integrityFindings');
             stBar(el, 'skip', 'Scanning…');
             try {
                 const d = await (await fetch('/api/diagnostics/integrity')).json();
-                stBar(el, d.status, `${PRE_MARK[d.status] || ''} ${d.summary}`);
+                renderIntegrity(d);
                 setPreTile('show_data', d.status || 'skip', d.summary || '');
-                const order = { fail: 0, warn: 1, info: 2 };
-                const mark = { fail: '✕', warn: '!', info: 'i' };
-                list.innerHTML = (d.findings || []).slice().sort((a, b) => order[a.severity] - order[b.severity]).map(f =>
-                    `<div class="pre-check ${f.severity}"><span class="pc-mark" aria-label="${f.severity}">${mark[f.severity]}</span>` +
-                    `<span class="pc-label">${escHtml(f.area)} · ${escHtml(f.item)}</span><span class="pc-detail">${escHtml(f.message)}</span></div>`).join('');
             } catch (e) {
                 stBar(el, 'fail', '✕ ' + e.message);
-                list.innerHTML = '';
+                document.getElementById('integrityFindings').innerHTML = '';
             }
+        }
+
+        // The scan's panel, from /api/diagnostics/integrity or the pre-show check.
+        function renderIntegrity(d) {
+            stBar(document.getElementById('integrityResult'), d.status, `${PRE_MARK[d.status] || ''} ${d.summary}`);
+            const order = { fail: 0, warn: 1, info: 2 };
+            const mark = { fail: '✕', warn: '!', info: 'i' };
+            document.getElementById('integrityFindings').innerHTML = (d.findings || []).slice()
+                .sort((a, b) => order[a.severity] - order[b.severity]).map(f =>
+                `<div class="pre-check ${f.severity}"><span class="pc-mark" aria-label="${f.severity}">${mark[f.severity]}</span>` +
+                `<span class="pc-label">${escHtml(f.area)} · ${escHtml(f.item)}</span><span class="pc-detail">${escHtml(f.message)}</span></div>`).join('');
         }
 
         function stCheckCard(status, label, detail) {
@@ -16604,13 +16774,18 @@
             el.innerHTML = '<p class="empty-state">Checking…</p>';
             try {
                 const d = await (await fetch('/api/diagnostics/system_checks')).json();
-                el.innerHTML = [['storage', 'SD card'], ['clock', 'Clock'], ['snapshot', 'Snapshot']]
-                    .map(([k, label]) => stCheckCard(d[k].status, label, d[k].detail)).join('');
+                renderSystemChecks(d);
                 [['storage', 'sd_card'], ['clock', 'clock'], ['snapshot', 'snapshot']]
                     .forEach(([k, id]) => setPreTile(id, d[k].status, d[k].detail));
             } catch (e) {
                 el.innerHTML = stCheckCard('fail', 'Check', e.message);
             }
+        }
+
+        // SD card, clock and snapshot cards, from /api/diagnostics/system_checks or the pre-show check.
+        function renderSystemChecks(d) {
+            document.getElementById('systemChecks').innerHTML = [['storage', 'SD card'], ['clock', 'Clock'], ['snapshot', 'Snapshot']]
+                .map(([k, label]) => stCheckCard(d[k].status, label, d[k].detail)).join('');
         }
 
         // The latest release GitHub reported, kept for an hour in this tab
@@ -17148,6 +17323,17 @@
                     err.className = 'chat-error';
                     err.textContent = data.error || 'Chat failed (unknown reason)';
                     document.getElementById('chatMessages').appendChild(err);
+                    // Tools that ran before the error did change the rig:
+                    // say so, or the natural retry runs them again (#471).
+                    const ran = data.ran_before_error || [];
+                    if (ran.length) {
+                        const warn = document.createElement('div');
+                        warn.className = 'chat-error chat-ran-before';
+                        const names = [...new Set(ran.map(t => t.name))].join(', ');
+                        warn.textContent = `Before the error, this already ran: ${names}. ` +
+                            'Its effect stands. Check the rig before sending again.';
+                        document.getElementById('chatMessages').appendChild(warn);
+                    }
                     chatHistory.pop();
                     // The server has started the conversation (it keeps the
                     // message): a retry belongs in it, not in a second one.
@@ -17667,12 +17853,102 @@
                         <span class="qxf-what">${qxfEsc(p.manufacturer)} ${qxfEsc(p.model)}
                             <span class="qxf-sub">${qxfEsc(p.type)} · ${p.modes.map(m => `${qxfEsc(m.name)} (${m.channels} ch)`).join(', ')}${p.patched.length ? ` · patched: ${p.patched.map(qxfEsc).join(', ')}` : ''}</span>
                         </span>
+                        ${qxfRestoreButton(p, 'Restore previous', 'btn-ghost')}
                         <button class="btn-secondary btn-tiny" data-id="${qxfEsc(p.id)}" onclick="qxfEdit(this.dataset.id)">Edit</button>
                     </li>`).join('') + data.unreadable.map(p => `
-                    <li><span class="qxf-what">${qxfEsc(p.id)}<span class="qxf-sub">${qxfEsc(p.error)}</span></span></li>`).join('')
+                    <li><span class="qxf-what">${qxfEsc(p.id)}<span class="qxf-sub">${qxfEsc(p.error)}</span></span>
+                        ${qxfRestoreButton(p, 'Restore previous', 'btn-ghost')}</li>`).join('') + (data.deleted || []).map(p => `
+                    <li class="qxf-gone">
+                        <span class="qxf-what">${p.manufacturer ? `${qxfEsc(p.manufacturer)} ${qxfEsc(p.model)}` : qxfEsc(p.id)}
+                            <span class="qxf-sub">Deleted, can be restored${p.error ? ` · ${qxfEsc(p.error)}` : ` · ${qxfEsc(p.type)} · ${p.modes.map(m => `${qxfEsc(m.name)} (${m.channels} ch)`).join(', ')}`}</span>
+                        </span>
+                        ${p.error ? '' : qxfRestoreButton({ ...p, restorable: true }, 'Restore', 'btn-secondary', true)}
+                    </li>`).join('')
                     || '<li><span class="qxf-what qxf-sub">No profiles of your own yet.</span></li>';
             } catch (e) {
                 list.innerHTML = `<li><span class="qxf-what qxf-sub">Couldn't load profiles: ${qxfEsc(e.message)}</span></li>`;
+            }
+        }
+
+        const qxfRestoreButton = (p, label, style, deleted = false) => p.restorable
+            ? `<button class="${style} btn-tiny" data-id="${qxfEsc(p.id)}" onclick="qxfRestore(this.dataset.id, ${deleted})" title="Swap in the copy kept as ${qxfEsc(p.id)}.bak">${label}</button>`
+            : '';
+
+        async function qxfRestore(id, deleted) {
+            const yes = await askConfirm({
+                title: deleted ? 'Restore this profile?' : 'Restore the previous version?', ok: 'Restore',
+                html: deleted
+                    ? `<p>${qxfEsc(id)} comes back from its .bak file.</p>`
+                    : `<p>The previous version of ${qxfEsc(id)} replaces the one you have now. The one you have now is kept as the .bak, so restoring again swaps them back, until the next save or delete.</p>`,
+            });
+            if (!yes) return;
+            let { ok, status, data, error } = await qxfRequest('/api/fixture_profiles/restore', { method: 'POST', json: { id } });
+            if (!ok && status === 409 && (data.missing_modes || data.issues)) {
+                // Fixable later, but QLC+ may not load it as it is: ask first.
+                const anyway = await askConfirm({
+                    title: 'Restore it anyway?', ok: 'Restore anyway',
+                    html: `<p>${qxfEsc(error)}</p><p>Restore it only if you'll fix that before QLC+ next starts.</p>`,
+                });
+                if (!anyway) return;
+                ({ ok, status, data, error } = await qxfRequest('/api/fixture_profiles/restore', { method: 'POST', json: { id, force: true } }));
+            }
+            if (!ok) { toast(`Restore failed: ${error}`, 'err'); return; }
+            loadFixtureProfiles();
+            const name = `${data.profile.manufacturer} ${data.profile.model}`;
+            if ((data.patch_warnings || []).length) {
+                // A patched fixture uses a mode this version lacks: say so, and
+                // don't offer the restart that would load it.
+                toast(`Restored ${name}, but ${data.patch_warnings.join('; ')}. Patch it again in QLC+, or restore again to undo.`, 'err', { ms: 15000 });
+                return;
+            }
+            if (data.patched.length) {
+                toast(`Restored ${name}`);
+                qxfApply(data.patched);
+            } else {
+                toast(`Restored ${name}. QLC+ reads definitions only when it starts; restart it to use this one.`, 'ok', { ms: 8000 });
+            }
+        }
+
+        function qxfToggleOfl() {
+            const box = document.getElementById('qxfOfl');
+            box.hidden = !box.hidden;
+            if (!box.hidden) document.getElementById('qxfOflSearch').focus();
+        }
+
+        async function qxfSearchOfl() {
+            const q = document.getElementById('qxfOflSearch').value.trim();
+            const results = document.getElementById('qxfOflResults');
+            const go = document.getElementById('qxfOflGo');
+            if (q.length < 2) { results.innerHTML = '<li><span class="qxf-what qxf-sub">Type at least two letters.</span></li>'; return; }
+            go.disabled = true;
+            results.innerHTML = '<li><span class="qxf-what qxf-sub">Asking open-fixture-library.org…</span></li>';
+            try {
+                const { ok, data, error } = await qxfRequest(`/api/fixture_profiles/ofl?q=${encodeURIComponent(q)}`);
+                if (!ok) throw new Error(error);
+                results.innerHTML = data.fixtures.map(f => `
+                    <li>
+                        <span class="qxf-what">${qxfEsc(f.name)}
+                            <span class="qxf-sub"><a href="${qxfEsc(f.url)}" target="_blank" rel="noopener noreferrer">${qxfEsc(f.key)}</a></span>
+                        </span>
+                        <button class="btn-secondary btn-tiny" data-key="${qxfEsc(f.key)}" onclick="qxfImportOfl(this)">Import</button>
+                    </li>`).join('') || '<li><span class="qxf-what qxf-sub">Nothing found.</span></li>';
+            } catch (e) {
+                results.innerHTML = `<li><span class="qxf-what qxf-sub">${qxfEsc(e.message)}</span></li>`;
+            } finally {
+                go.disabled = false;
+            }
+        }
+
+        async function qxfImportOfl(button) {
+            const key = button.dataset.key;
+            button.disabled = true;
+            try {
+                await qxfImportFrom(replace => qxfRequest('/api/fixture_profiles/ofl/import',
+                    { method: 'POST', json: { key, replace } }));
+            } catch (e) {
+                toast(`Import failed: ${e.message}`, 'err');
+            } finally {
+                button.disabled = false;
             }
         }
 
@@ -17718,17 +17994,23 @@
             const file = input.files[0];
             input.value = '';
             if (!file) return;
-            const send = query => {
+            await qxfImportFrom(replace => {
                 const body = new FormData();
                 body.append('file', file);
-                return qxfRequest(`/api/fixture_profiles/import${query}`, { method: 'POST', body });
-            };
-            let result = await send('');
+                return qxfRequest(`/api/fixture_profiles/import${replace ? '?replace=1' : ''}`, { method: 'POST', body });
+            });
+        }
+
+        // An import, from a file or the Open Fixture Library: send(replace)
+        // makes the request; a profile of that name already there is replaced
+        // only when the user says so.
+        async function qxfImportFrom(send) {
+            let result = await send(false);
             if (result.status === 409) {
                 const yes = await askConfirm({ title: 'Replace your profile?', ok: 'Replace',
                     html: `<p>${qxfEsc(result.error)}. The one you have is kept as a .bak file.</p>` });
                 if (!yes) return;
-                result = await send('?replace=1');
+                result = await send(true);
             }
             if (!result.ok) { toast(`Import failed: ${result.error}`, 'err'); return; }
             toast(`Imported ${result.data.profile.manufacturer} ${result.data.profile.model}`);
@@ -18303,8 +18585,17 @@
             modal.addEventListener('change', qxfChange);
             modal.addEventListener('keydown', e => {
                 e.stopPropagation();          // typing here isn't a show shortcut
-                if (e.key === 'Escape') qxfClose();
             });
+            // Escape closes the editor wherever the focus is: releasing the
+            // channel test disables the button that had it, and the focus
+            // falls back to the page, outside this dialog. A dialog on top
+            // (the discard question, a name prompt) takes its own Escape.
+            document.addEventListener('keydown', e => {
+                if (e.key !== 'Escape' || !qxfEd || uiDlg.cur) return;
+                if (document.querySelector('#confirmModal.open, #nameModal.open')) return;
+                e.stopPropagation();
+                qxfClose();
+            }, true);
             // Leaving the page: the server's lease would release it, this is sooner.
             window.addEventListener('pagehide', () => {
                 if (qxfTestOn) fetch('/api/fixture_test', { method: 'DELETE', keepalive: true });

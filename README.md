@@ -116,8 +116,8 @@ See [docs/AUDIO_CUE_SUGGESTIONS.md](docs/AUDIO_CUE_SUGGESTIONS.md) and
   them, each card tinted with the colour its light is putting out.
 - **Fixture profiles.** Write a `.qxf` definition for a light QLC+ doesn't
   know, or fix one it gets wrong, trying each channel on the fixture as you
-  go. Starts from scratch, a library copy or an imported file such as the
-  Open Fixture Library's QLC+ export.
+  go. Starts from scratch, a library copy, an imported `.qxf`, or a search of
+  the Open Fixture Library. A saved-over or deleted profile can be restored.
 - **Grand master.** One fader dims the whole rig, through the dimmer where a
   fixture has one and through its colour where it doesn't.
 - **Scenes and palettes.** Crossfade scenes over their own fade time, save the
@@ -329,6 +329,7 @@ health check. Hard-refresh open browsers afterwards (⌘⇧R or Ctrl⇧R).
 | Branding: name, colour, logo, CSS | [docs/CUSTOMIZATION.md](docs/CUSTOMIZATION.md) |
 | Remote access with Tailscale | [docs/TAILSCALE.md](docs/TAILSCALE.md) |
 | Wi-Fi reliability | [docs/WIFI_RELIABILITY.md](docs/WIFI_RELIABILITY.md) |
+| Show-night power, network and read-only filesystem | [docs/SHOW_NIGHT_HARDWARE.md](docs/SHOW_NIGHT_HARDWARE.md) |
 | Testing on the real rig | [docs/RIG_RUN_SHEET.md](docs/RIG_RUN_SHEET.md) |
 | Building the SD card image (Pi 4 and 5) | [image/README.md](image/README.md) |
 | Control server internals | [docs/CONTROL_SERVER_ARCHITECTURE.md](docs/CONTROL_SERVER_ARCHITECTURE.md) |

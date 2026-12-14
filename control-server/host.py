@@ -36,6 +36,7 @@ PI_UNITS = {
 }
 
 USB_SYSFS_ROOT = "/sys/bus/usb/devices"
+TTY_SYSFS_ROOT = "/sys/class/tty"
 MODEL_PATH = "/proc/device-tree/model"
 SUPPLY_MAX_CURRENT_PATH = "/proc/device-tree/chosen/power/max_current"
 
@@ -151,6 +152,7 @@ class Host:
     units: Mapping[str, str] = {}
     log_sources: Mapping[str, str] = {}
     usb_sysfs_root = ""
+    tty_sysfs_root = ""
     # True when the host starts QLC+ in preview on an unpatched copy of the
     # workspace; otherwise the server unpatches QLC+ over its WebSocket.
     opens_preview_copy = False
@@ -299,6 +301,7 @@ class PiHost(Host):
     units = PI_UNITS
     log_sources = PI_UNITS
     usb_sysfs_root = USB_SYSFS_ROOT
+    tty_sysfs_root = TTY_SYSFS_ROOT
 
     def __init__(self, run: Callable[[str], dict], *, is_local: Callable[[], bool] = lambda: True,
                  lightsctl: Path | str = "lightsctl.sh", service_name: str = QLC_UNIT):

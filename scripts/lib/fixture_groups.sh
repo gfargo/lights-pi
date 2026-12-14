@@ -381,19 +381,28 @@ function groups_export() {
   
   # Deploy if requested
   if [[ "$deploy" == "true" ]]; then
-    echo "Deploying to Pi..." >&2
+    # The control server keeps its own groups (fixture_groups.json) and has no
+    # API that writes groups into a workspace file, so this uploads the result
+    # as a NEW named workspace without switching to it: switch in the UI.
+    # Dated, so a second export doesn't collide with the first (the server
+    # never overwrites a named workspace).
+    local ws_name="groups-export-$(date +%Y%m%d-%H%M%S)"
+    [[ -n "${1:-}" ]] && ws_name="$(basename "$1" .qxw)-groups-$(date +%Y%m%d-%H%M%S)"
+    echo "Uploading the result as a new workspace '${ws_name}' (the active workspace is left alone)..." >&2
     source "${SCRIPT_DIR}/scripts/lib/qlc.sh"
-    qlc_deploy_workspace "$output_file"
+    local deploy_status=0
+    qlc_deploy_workspace "$output_file" "$ws_name" --no-load || deploy_status=$?
   else
     # Output to stdout or save
     cat "$output_file"
   fi
   
-  # Cleanup
+  # Cleanup (also after a failed upload: set -e would otherwise skip it)
   rm -f "$output_file"
   if [[ "$temp_workspace" == true ]]; then
     rm -f "$workspace_file"
   fi
+  return "${deploy_status:-0}"
 }
 
 export -f groups_import

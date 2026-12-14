@@ -1,4 +1,6 @@
 """Tests for chat_store — pure SQLite helpers (no Flask, no AI calls)."""
+import sqlite3
+
 import chat_store
 import pytest
 
@@ -225,3 +227,55 @@ class TestSearch:
         found_ids = {r["conversation_id"] for r in results}
         assert c1 in found_ids
         assert c2 in found_ids
+
+
+# ---------------------------------------------------------------------------
+# open_or_recover: the chat history never stops the server (#470)
+# ---------------------------------------------------------------------------
+
+class TestOpenOrRecover:
+    def test_a_good_or_new_database_is_just_opened(self, tmp_path):
+        path = tmp_path / "chat.db"
+        assert chat_store.open_or_recover(path) == {"ok": True, "error": None, "moved_to": None}
+        conv = chat_store.create_conversation(path, title="kept")
+        assert chat_store.open_or_recover(path)["moved_to"] is None
+        assert chat_store.conversation_exists(path, conv)
+
+    def test_a_file_that_is_not_a_database_is_moved_aside(self, tmp_path):
+        path = tmp_path / "chat.db"
+        path.write_bytes(b"\x07" * 8192)
+        (tmp_path / "chat.db-wal").write_bytes(b"torn")
+        status = chat_store.open_or_recover(path, stamp="T1")
+        assert status["ok"] and "not a database" in status["error"]
+        kept = tmp_path / "chat.db.corrupt-T1"
+        assert status["moved_to"] == str(kept)
+        assert kept.read_bytes() == b"\x07" * 8192
+        assert (tmp_path / "chat.db.corrupt-T1-wal").read_bytes() == b"torn"
+        assert chat_store.list_conversations(path) == []          # a new, usable one
+
+    def test_a_fault_a_new_file_would_not_fix_leaves_the_file_alone(self, tmp_path, monkeypatch):
+        path = tmp_path / "chat.db"
+        chat_store.init_db(path)
+        before = path.read_bytes()
+
+        def read_only(_path):
+            raise sqlite3.OperationalError("attempt to write a readonly database")
+        monkeypatch.setattr(chat_store, "init_db", read_only)
+        status = chat_store.open_or_recover(path)
+        assert status == {"ok": False, "error": "attempt to write a readonly database", "moved_to": None}
+        assert path.read_bytes() == before and list(tmp_path.glob("*.corrupt-*")) == []
+
+    def test_a_folder_that_cannot_be_made_is_reported_not_raised(self, tmp_path):
+        (tmp_path / "file").write_text("x")
+        status = chat_store.open_or_recover(tmp_path / "file" / "chat.db")
+        assert status["ok"] is False and status["error"]
+
+    def test_when_moving_it_aside_fails_too(self, tmp_path, monkeypatch):
+        path = tmp_path / "chat.db"
+        path.write_bytes(b"\x07" * 8192)
+
+        def refuse(*_a):
+            raise PermissionError("no")
+        monkeypatch.setattr(chat_store, "_move_aside", refuse)
+        status = chat_store.open_or_recover(path)
+        assert status["ok"] is False and "not a database" in status["error"] and "no" in status["error"]

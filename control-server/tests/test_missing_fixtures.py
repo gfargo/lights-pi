@@ -127,7 +127,9 @@ class TestSwitchWorkspace:
         (env.ws / "venue.qxw").write_bytes(BAD)
         r = env.client.post("/api/workspaces/venue.qxw/load", json={"force": True})
         assert r.status_code == 200
-        assert (env.ws / "default.qxw").read_bytes() == BAD
+        # The same workspace, with the DOCTYPE QLC+ needs to load it (#434).
+        import workspace_file
+        assert (env.ws / "default.qxw").read_bytes() == workspace_file.with_doctype(BAD)
 
     def test_a_definition_added_since_the_index_was_built_counts(self, env):
         (env.ws / "venue.qxw").write_bytes(BAD)

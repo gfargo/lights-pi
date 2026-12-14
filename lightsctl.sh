@@ -100,7 +100,7 @@ Service:
 QLC+:
   qlc-version                   run qlcplus --version on the Pi
   qlc-headless                  push Qt platform fix (sets QT_QPA_PLATFORM=minimal)
-  deploy-workspace <file.qxw>   upload workspace to Pi and restart service
+  deploy-workspace <file.qxw> [name]  upload via the control server and make it the active workspace
   set-default-workspace <file.qxw>  set workspace to auto-load on boot (all users see same board)
   pull-workspace [output.qxw]   download current workspace from Pi
   list-fixtures                 show installed fixture definitions
@@ -134,13 +134,16 @@ Network / WiFi:
 System:
   lsusb                         show USB devices (ENTTEC should appear)
   backup [--auto]               pull QLC+ config dirs to ${BACKUP_STORAGE}; --auto also pushes to BACKUP_REMOTE
-  restore <backup.tar.gz>       restore QLC+ config from backup (local path or s3://…/rclone:/scp URI)
+  restore <backup.tar.gz> [--yes]  restore QLC+ show data from a backup (local path or s3://…/rclone:/scp URI);
+                                checks the file first and keeps the current data beside it
   backup-timer-install          install daily 04:00 automated backup timer on the Pi
   backup-timer-status           show backup timer status
   backup-timer-logs             show recent backup logs
   backup-timer-uninstall        remove the automated backup timer
   os-version                    show Raspberry Pi OS and kernel version
   drift                         compare repo files + systemd units against what's deployed on the Pi
+  deploy-check [--commit <sha>] [--guards] [--no-preshow]
+                                after a deploy: services, /healthz, deployed commit, pre-show check, logs
   pull-file <remote> [dest]     copy a file from the Pi back into the repo for review/commit
   hdmi-disable                  disable HDMI to save power
   reboot                        reboot the Pi
@@ -165,7 +168,7 @@ AI Scene Generation:
   generate-scene <description> [options]  generate QLC+ scene from natural language
     --style <complete|modular|timeline|reactive>  scene style (default: complete)
     --preview                   show generated XML without deploying
-    --add-to-workspace          add to current workspace and deploy
+    --add-to-workspace          save the scene into the Pi's active workspace
     --output <file>             save scene XML to file
     --variations <n>            generate N variations (default: 1)
     --mock                      use mock generation (no API key needed)
@@ -174,7 +177,7 @@ AI Scene Generation:
   list-templates              list all available scene templates
   generate-from-template <name> [options]  generate scene from pre-defined template
     --preview                   show generated XML without deploying
-    --add-to-workspace          add to current workspace and deploy
+    --add-to-workspace          save the scene into the Pi's active workspace
     --output <file>             save scene XML to file
     --workspace <file>          use specific workspace file
 
@@ -279,6 +282,11 @@ function command_benchmark() {
 function command_drift() {
   source "${SCRIPT_DIR}/scripts/lib/drift.sh"
   deploy_drift
+}
+
+function command_deploy_check() {
+  source "${SCRIPT_DIR}/scripts/lib/deploy_check.sh"
+  deploy_check "$@"
 }
 
 function command_pull_file() {
@@ -981,20 +989,9 @@ function command_generate_scene() {
   fi
   
   if [[ "$add_to_workspace" == true ]]; then
-    echo "Adding scene to workspace..."
-    local modified_workspace
-    modified_workspace=$(mktemp /tmp/qlc-workspace-modified-XXXXXX.qxw)
-    
-    if workspace_inject_scene "$workspace_file" "$scene_xml" "$modified_workspace"; then
-      echo "Deploying to Pi..."
-      source "${SCRIPT_DIR}/scripts/lib/qlc.sh"
-      qlc_deploy_workspace "$modified_workspace"
-      rm -f "$modified_workspace"
-    else
-      echo "Error: Failed to inject scene into workspace" >&2
-      rm -f "$modified_workspace"
-      return 1
-    fi
+    echo "Saving scene to the Pi's active workspace..."
+    source "${SCRIPT_DIR}/scripts/lib/qlc.sh"
+    qlc_save_scene "$scene_xml" || return 1
   fi
   
   if [[ "$preview" == false && -z "$output_file" && "$add_to_workspace" == false ]]; then
@@ -1103,20 +1100,9 @@ function command_generate_from_template() {
   fi
   
   if [[ "$add_to_workspace" == true ]]; then
-    echo "Adding scene to workspace..."
-    local modified_workspace
-    modified_workspace=$(mktemp /tmp/qlc-workspace-modified-XXXXXX.qxw)
-    
-    if workspace_inject_scene "$workspace_file" "$scene_xml" "$modified_workspace"; then
-      echo "Deploying to Pi..."
-      source "${SCRIPT_DIR}/scripts/lib/qlc.sh"
-      qlc_deploy_workspace "$modified_workspace"
-      rm -f "$modified_workspace"
-    else
-      echo "Error: Failed to inject scene into workspace" >&2
-      rm -f "$modified_workspace"
-      return 1
-    fi
+    echo "Saving scene to the Pi's active workspace..."
+    source "${SCRIPT_DIR}/scripts/lib/qlc.sh"
+    qlc_save_scene "$scene_xml" || return 1
   fi
   
   if [[ "$preview" == false && -z "$output_file" && "$add_to_workspace" == false ]]; then
@@ -1295,21 +1281,9 @@ function command_group_scene() {
   fi
   
   if [[ "$add_to_workspace" == true ]]; then
-    echo "Adding scene to workspace..."
-    local workspace_file=$(mktemp /tmp/qlc-workspace-XXXXXX.qxw)
+    echo "Saving scene to the Pi's active workspace..."
     source "${SCRIPT_DIR}/scripts/lib/qlc.sh"
-    qlc_pull_workspace "$workspace_file" >/dev/null
-    
-    local modified_workspace=$(mktemp /tmp/qlc-workspace-modified-XXXXXX.qxw)
-    if workspace_inject_scene "$workspace_file" "$scene_xml" "$modified_workspace"; then
-      echo "Deploying to Pi..."
-      qlc_deploy_workspace "$modified_workspace"
-      rm -f "$modified_workspace" "$workspace_file"
-    else
-      echo "Error: Failed to inject scene" >&2
-      rm -f "$modified_workspace" "$workspace_file"
-      return 1
-    fi
+    qlc_save_scene "$scene_xml" || return 1
   fi
   
   if [[ "$preview" == false && -z "$output_file" && "$add_to_workspace" == false ]]; then
@@ -1364,21 +1338,9 @@ function command_group_template() {
   fi
   
   if [[ "$add_to_workspace" == true ]]; then
-    echo "Adding scene to workspace..."
-    local workspace_file=$(mktemp /tmp/qlc-workspace-XXXXXX.qxw)
+    echo "Saving scene to the Pi's active workspace..."
     source "${SCRIPT_DIR}/scripts/lib/qlc.sh"
-    qlc_pull_workspace "$workspace_file" >/dev/null
-    
-    local modified_workspace=$(mktemp /tmp/qlc-workspace-modified-XXXXXX.qxw)
-    if workspace_inject_scene "$workspace_file" "$scene_xml" "$modified_workspace"; then
-      echo "Deploying to Pi..."
-      qlc_deploy_workspace "$modified_workspace"
-      rm -f "$modified_workspace" "$workspace_file"
-    else
-      echo "Error: Failed to inject scene" >&2
-      rm -f "$modified_workspace" "$workspace_file"
-      return 1
-    fi
+    qlc_save_scene "$scene_xml" || return 1
   fi
   
   if [[ "$preview" == false && -z "$output_file" && "$add_to_workspace" == false ]]; then
@@ -1466,6 +1428,7 @@ case "$1" in
   hdmi-disable) command_hdmi_disable ;;
   os-version) command_os_version ;;
   drift) command_drift ;;
+  deploy-check) shift; command_deploy_check "$@" ;;
   pull-file) shift; command_pull_file "$@" ;;
   setup) command_setup ;;
   harden) command_harden ;;

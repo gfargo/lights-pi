@@ -71,13 +71,28 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:$CONTROL_PORT -c gunicorn.conf.py app:app
 - Cue stack fades (#140) run as one task on the QLC+ loop, like the audio
   effects: each GO cancels the running task and starts a new one that reads
   live levels, writes ~25 frames a second and runs any follow. It hands state
-  publishing and the next cue's GO to the hub with `_call_on_hub()`. The
+  publishing and the next cue's GO to the hub with `_call_on_hub()`. On the
+  hub, a stack move (GO, Back, jump, release, a follow) holds
+  `_stack_move_lock` from reading the position to starting its fade, so two
+  that overlap run one after the other (#454); the fade itself is outside it,
+  and the loop thread never takes it. The
   `stack` scenario in `tests/_eventlet_stress.py` drives it under a real patch.
 - Other native threads follow the same rule. Microphone capture
   (`audio_engine.py`) and rtmidi's callback thread (`midi_engine.py`) only
   hand work to the hub with `_call_on_hub()`. For MIDI, fader messages are
   coalesced on the way: the hub applies the newest value per control, so a
   fader sweep costs one QLC+ write per hub pass rather than one per message.
+- Deferred work that waits on QLC+ goes to a hub lane rather than the drainer
+  (#412): `_call_on_hub_in_order(lane, fn, ...)` runs it on that lane's own
+  greenlet, in order, while the drainer and other lanes carry on. Each timed
+  cue list has a lane for its cues, and MIDI, cue stack follows and effect
+  fade-outs have one each. Before this, one cue waiting on a slow QLC+ held up
+  every MIDI message, event and other list's cue queued behind it. A lane
+  never drops a call (a lost note-off, stop or blackout is worse than a late
+  one); `hub_lane_deep` in the log says one has fallen `HUB_LANE_DEEP` calls
+  behind. A list's queued cues are skipped once its run is stopped, and a
+  stack timeline's follow goes through that list's lane, so it runs after
+  the timeline's last cues. The `slowqlc` stress scenario covers it.
 - Files read on every poll are parsed once per version of the file (its
   path, inode, modification time and size), since the one worker answers
   every Show mode, Console and Stage poll. `_workspace_root()` keeps the
@@ -93,6 +108,13 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:$CONTROL_PORT -c gunicorn.conf.py app:app
   lock: the store views are never reached from the QLC+ loop thread, and the
   workspace caches only swap a module-level tuple, which touches no green
   primitive.
+- The fixture library index (every `.qxf` QLC+ ships: 1,700 files, ~2 s on
+  the Pi 3) is built and reloaded in the thread pool, never on the hub
+  (#438). `fixture_definitions` runs its scans, and anything that waits for
+  the lock a scan holds, through `_off_hub()`, and takes a native lock from
+  `use_threading()`. `init_runtime()` starts the build in the background, so
+  the first cue after a restart finds it ready. The `fixtures` stress
+  scenario covers it.
 - Local dev (`python app.py`) is unaffected — it still runs via
   `socketio.run(...)`, calling the same `init_runtime()` directly instead of
   through a gunicorn hook.
@@ -178,7 +200,7 @@ moves to a free port and the server follows (`port_moved`).
 | QLC+ exits | Started again after 1, 2, 5, then 10 s. The last look is restored and the UI says so. |
 | Five restarts in five minutes | No more tries; the UI says QLC+ keeps stopping. |
 | QLC+ stops answering | The same watchdog as on the Pi, which kills and restarts it. |
-| `restart_qlc()` (workspace switch, snapshot restore) | The workspace is loaded through `/loadProject`, one load at a time. A restart instead if the load fails, if QLC+ stops listening after it, or if the custom fixtures changed (QLC+ reads them only on start). |
+| `restart_qlc()` (workspace switch, snapshot restore) | The workspace is loaded through `/loadProject`, one load at a time. A restart instead if the load fails, if QLC+ stops listening after it, or if the custom fixtures changed (QLC+ reads them only on start). After a load the server resets each simple-desk universe (`sdResetUniverse`), or later channel writes wouldn't reach the output (#420). |
 | The server stops | SIGTERM, then SIGKILL after 3 s. |
 | A QLC+ left by a crashed server | Stopped on the next start (pid file, and its command line must be ours). |
 
@@ -413,6 +435,14 @@ Settings → **Fixture profiles** edits the `.qxf` files in the user folder.
   frequencies or prism faces).
 - `fixture_profiles.py` holds the file rules. A replaced or deleted file is
   kept as `<name>.qxf.bak`; a request can only name a file that is listed.
+  Restoring swaps the `.bak` back in and keeps the file it replaces as the
+  new `.bak`, so a restore can be undone; a deleted profile is listed as
+  deleted until it is restored.
+- `ofl.py` searches the [Open Fixture Library](https://open-fixture-library.org/)
+  (`POST /api/v1/get-search-results`) and fetches a fixture's QLC+ export
+  (`/<manufacturer>/<fixture>.qlcplus_4.12.2`). The server goes out to the
+  internet only when the user searches or imports, with short timeouts and a
+  generic User-Agent; an import then takes the same path as an uploaded file.
 - `static/js/fixture_model.js` keeps modes, heads and aliases in step as
   channels are renamed, removed and reordered, and holds the editor's other
   edits: heads as channel lists ("1–4, 9"), `ActsOn`, a mode's own physical
@@ -551,6 +581,9 @@ Extension routes under `/api/ext/` read their own bodies.
 | GET | `/api/fixture_profiles/gobos[/<name>]` | The gobo images QLC+ ships, by the name a capability's `Res1` uses; one image for the editor's preview |
 | POST | `/api/fixture_profiles/duplicate` | Copy a definition into your folder, optionally renamed |
 | POST | `/api/fixture_profiles/import` | Add an uploaded `.qxf` (`?replace=1` to overwrite) |
+| POST | `/api/fixture_profiles/restore` | Swap a profile's previous version (`.qxf.bak`) back in, deleted ones too: `{"id"}`. The file it replaces becomes the `.bak` |
+| GET | `/api/fixture_profiles/ofl?q=` | Search the Open Fixture Library (goes out to the internet; 502/504 when it can't) |
+| POST | `/api/fixture_profiles/ofl/import` | Download a fixture's QLC+ export from the Open Fixture Library and add it like an upload: `{"key": "chauvet-dj/slimpar-pro-w", "replace"?: true}` |
 | POST | `/api/fixture_profiles/apply` | Restart QLC+ so it reads the definitions |
 | POST, DELETE | `/api/fixture_test` | Drive one channel `{"fixture_id", "channel", "value"}`; release it |
 | POST | `/api/channel` | Set a single fixture channel value (`channel` is 0-based; past the fixture's last channel answers 400) |
@@ -564,8 +597,8 @@ Extension routes under `/api/ext/` read their own bodies.
 | GET | `/api/chases/<id>` | Describe a chase (full step list, scene names, timing) |
 | POST | `/api/chases` | Create a new chase from name + ordered step list |
 | DELETE | `/api/chases/<id>` | Remove a chase from the workspace (a running one is stopped first) |
-| POST | `/api/chases/<id>/start` | Start chase playback (QLC+API setFunctionStatus 1) |
-| POST | `/api/chases/<id>/stop` | Stop chase playback (QLC+API setFunctionStatus 0) |
+| POST | `/api/chases/<id>/start` | Start chase playback (QLC+API setFunctionStatus 1). Once QLC+ reports the chase running, the channels it uses that the server had written are reset in QLC+'s Simple Desk so the chase shows on them (`released_channels`; see QLC_WEBSOCKET_API.md, "Simple Desk overrides") |
+| POST | `/api/chases/<id>/stop` | Stop chase playback (QLC+API setFunctionStatus 0). The chase's fixtures stay dark until the next cue or look: the look that was up before the chase is not written back |
 | GET | `/api/cue_lists` | List saved cue lists + runtime status. `?colors=1` adds each list's swatch colours; `?summary=1` leaves out each list's `cues` (`cue_count` stays), for pickers that only show the lists |
 | GET | `/api/cue_lists/active` | Currently-playing cue lists, with elapsed time |
 | GET | `/api/cue_lists/<id>` | Describe a cue list (full cue array, timing, runtime, song, rehearsal marks) with a `version` that changes whenever the stored list does. `?known_version=<version>` leaves out `cues` (and sets `cues_unchanged`) while it still matches: Show mode polls a running list that way twice a second and gets the cues only after an edit |

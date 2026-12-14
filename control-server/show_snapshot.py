@@ -395,10 +395,11 @@ def keep_output_patch(restored: bytes, local: bytes) -> tuple[bytes, bool]:
 
 
 def _write_workspace(root, original: bytes) -> bytes:
+    """Always with the DOCTYPE: QLC+ loads nothing from a workspace without
+    one (#434), and older versions of the server saved theirs without it."""
     ET.register_namespace("", WORKSPACE_NS)
     body = ET.tostring(root, encoding="unicode")
-    doctype = f"{_DOCTYPE}\n" if _DOCTYPE.encode() in original[:4096] else ""
-    return f'<?xml version="1.0" encoding="UTF-8"?>\n{doctype}{body}\n'.encode()
+    return f'<?xml version="1.0" encoding="UTF-8"?>\n{_DOCTYPE}\n{body}\n'.encode()
 
 
 def _without_output_patch(workspace: bytes) -> bytes | None:

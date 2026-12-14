@@ -40,7 +40,9 @@ scenarios:
            every event in order, only ever on the hub, see every cue fire, and
            get nothing after unload.
   preshow - DMX read-backs alone must never count as DMX output; then
-           read-backs beside hand-set channel writes from hub greenlets.
+           read-backs beside hand-set channel writes from hub greenlets; then
+           whole pre-show checks two at a time, sharing one read-back, with
+           snapshot and SD card checks in the thread pool (hub gaps < 500 ms).
   preview - LIGHTS_OUTPUT=preview against a WebSocket server that keeps
            dropping the connection, as a restarting QLC+ does: every new
            connection must get the unpatch commands first, while an Art-Net
@@ -64,6 +66,14 @@ src, scenario = sys.argv[1], sys.argv[2]
 seconds = float(sys.argv[3]) if len(sys.argv) > 3 else 3.0
 os.environ["MOCK_DMX"] = "1"
 sys.path.insert(0, src)
+if scenario == "preshow":
+    # Its own data folder: it saves snapshots and writes the SD card test file.
+    import shutil  # noqa: E402
+    import tempfile  # noqa: E402
+    _data = tempfile.mkdtemp(prefix="lights-pi-stress-")
+    shutil.copy(os.path.join(src, "tests", "fixtures", "sample.qxw"), os.path.join(_data, "default.qxw"))
+    os.environ["LIGHTS_DATA_DIR"] = _data
+    os.environ["QLC_WORKSPACE"] = os.path.join(_data, "default.qxw")
 
 # The hub prints exceptions raised inside its timers to stderr; capture them.
 captured = io.StringIO()
@@ -89,6 +99,12 @@ app._start_qlc_loop()
 native_time = eventlet.patcher.original("time")
 deadline = time.monotonic() + seconds
 stats = {"ok": 0, "timeout": 0, "other": 0}
+
+
+# A scenario added after the table at the bottom registers itself here, right
+# after its own function, and describes itself in a comment above it. Two
+# branches that each add one then never edit the same lines.
+EXTRA_SCENARIOS = {}
 
 
 def _loop_alive(timeout=3.0):
@@ -282,6 +298,154 @@ def _strobe():
 OSC_PACKETS = 20
 
 
+# slowqlc: QLC+ answers every write 300 ms late while two timed cue lists
+# fire, MIDI notes arrive on a native thread, OSC packets arrive and
+# the loop thread defers calls to the hub (#412). A cue waiting on
+# QLC+ must not hold up the rest: the loop's deferred calls run
+# within 150 ms, MIDI is handled within 250 ms and in order, every
+# list's cues fire in order, and a ticker greenlet's longest gap
+# stays under 120 ms.
+SLOW_QLC_S = 0.3
+SLOWQLC_MAX_HUB_LAG_MS = 150
+SLOWQLC_MAX_MIDI_LAG_MS = 250
+SLOWQLC_MAX_GAP_MS = 120
+
+
+def _slowqlc():
+    """QLC+ answering slowly must only slow the work that waits on it (#412)."""
+    import socket
+
+    import osc_backend
+    from pythonosc.udp_client import SimpleUDPClient
+
+    native_threading = eventlet.patcher.original("threading")
+    real_send = app._qlc_send_raw
+
+    async def slow_send(commands):
+        await asyncio.sleep(SLOW_QLC_S)        # QLC+ answering late; the loop stays free
+        await real_send(commands)
+
+    app._qlc_send_raw = slow_send
+    # The fixture library index is built once, on first use (a scan of every
+    # .qxf, ~0.5 s): a cold start cost, not the per-cue wait measured here.
+    app.fixture_definitions.get_definition("", "")
+
+    stats.update(hub_lag_ms=0, midi_lag_ms=0, max_gap_ms=0, probes=0, midi=0, osc=0,
+                 fires={}, cues_in_order=True, midi_in_order=True, osc_in_order=True)
+    colors = ["red", "blue", "green", "amber", "white", "purple"]
+    lists = {}
+    for cl_id in (901, 902):
+        cues = [{"at_ms": i * 100, "action": "adjust_color",
+                 "parameters": {"color": colors[i % len(colors)], "intensity": "200"}}
+                for i in range(int(seconds * 10))]
+        lists[cl_id] = {"id": cl_id, "name": f"Slow {cl_id}", "cues": cues}
+
+    fired = {cl_id: [] for cl_id in lists}
+    real_fire_now = app._fire_cue_now
+
+    def fire_now(cue_list_id, idx, *a, **k):
+        fired.setdefault(cue_list_id, []).append(idx)
+        return real_fire_now(cue_list_id, idx, *a, **k)
+
+    app._fire_cue_now = fire_now
+
+    midi_seen = []
+    real_midi = app._handle_midi_message
+
+    def handle_midi(port_name, parsed):
+        sent_at = sent_midi.get(parsed["number"])
+        if sent_at is not None:
+            stats["midi_lag_ms"] = max(stats["midi_lag_ms"], round((native_time.monotonic() - sent_at) * 1000))
+        midi_seen.append(parsed["number"])
+        # A mapping that writes channels: waits on the slow QLC+ like a cue.
+        app.set_channel_values([(1, parsed["number"])])
+        return real_midi(port_name, parsed)
+
+    app._handle_midi_message = handle_midi
+    sent_midi = {}
+    midi_done = native_threading.Event()
+
+    def midi_port():                            # rtmidi's own (native) thread
+        for n in range(int(seconds / 0.4)):
+            sent_midi[n] = native_time.monotonic()
+            app._on_midi_message("Stress port", [0x90, n, 100])
+            native_time.sleep(0.4)
+        midi_done.set()
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    osc_seen = []
+
+    class Actions:
+        def __getattr__(self, name):
+            def noop(*a, **k):
+                return None
+            return noop
+
+        def activate_scene(self, name):
+            osc_seen.append(int(name.removeprefix("Slow")))
+
+    server = osc_backend.start_listener(osc_backend.OscConfig(enabled=True, listen_host="127.0.0.1",
+                                                              listen_port=port), Actions())
+    assert server is not None, "OSC listener failed to bind"
+    client = SimpleUDPClient("127.0.0.1", port)
+
+    def hub_probe(sent_at):
+        stats["probes"] += 1
+        stats["hub_lag_ms"] = max(stats["hub_lag_ms"], round((native_time.monotonic() - sent_at) * 1000))
+
+    async def loop_chatter():                   # the loop thread deferring calls, as _emit does
+        # At least a second from its own start: on a loaded machine the
+        # setup above can use up the whole scenario time.
+        stop_at = max(deadline, time.monotonic() + 1.0)
+        while time.monotonic() < stop_at:
+            app._call_on_hub(hub_probe, native_time.monotonic())
+            await asyncio.sleep(0.02)
+
+    def driver():
+        for cl in lists.values():
+            app._go_cue_list(cl)
+        app._qlc_submit(loop_chatter())
+        native_threading.Thread(target=midi_port, daemon=True).start()
+        for i in range(20):
+            client.send_message(f"/scene/Slow{i}", 1)
+            eventlet.sleep(0.05)
+        while time.monotonic() < deadline:
+            eventlet.sleep(0.05)
+        # Let every queued cue, MIDI message and probe finish against the slow QLC+.
+        wait_until = time.monotonic() + 30
+        while time.monotonic() < wait_until and (
+                not midi_done.is_set() or len(midi_seen) < len(sent_midi)
+                or any(len(fired[c]) < len(lists[c]["cues"]) for c in lists)):
+            eventlet.sleep(0.05)
+        eventlet.sleep(0.2)
+        stats["fires"] = {c: len(v) for c, v in fired.items()}
+        stats["cues_in_order"] = all(v == sorted(v) and len(v) == len(lists[c]["cues"]) for c, v in fired.items())
+        stats["midi"] = len(midi_seen)
+        stats["midi_in_order"] = midi_seen == list(range(len(sent_midi))) and len(sent_midi) > 0
+        stats["osc"] = len(osc_seen)
+        stats["osc_in_order"] = osc_seen == list(range(20))
+        stats["ok"] = 1
+        done[0] = True
+
+    done = [False]
+
+    def ticker():
+        last = native_time.monotonic()
+        while not done[0]:
+            eventlet.sleep(0.01)
+            now = native_time.monotonic()
+            stats["max_gap_ms"] = max(stats["max_gap_ms"], round((now - last) * 1000))
+            last = now
+
+    return [eventlet.spawn(driver), eventlet.spawn(ticker)]
+
+
+EXTRA_SCENARIOS["slowqlc"] = _slowqlc
+
+
 def _osc():
     import socket
 
@@ -389,6 +553,68 @@ def _decode():
         stats["ticks"] = len(gaps)
 
     return [eventlet.spawn(attacher), eventlet.spawn(ticker)]
+
+
+# saves: scene renames through the real route while every fsync takes
+# 200 ms, as on a slow SD card (#413): the workspace write and its
+# fsync must run in the thread pool, never on the hub's thread, and a
+# ticker greenlet's longest gap must stay under 120 ms.
+SAVES = 5
+SAVES_MAX_GAP_S = 0.12
+
+
+def _saves():
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    tmp = Path(tempfile.mkdtemp(prefix="saves-stress-"))
+    ws = tmp / "workspace.qxw"
+    shutil.copy(Path(src) / "tests" / "fixtures" / "sample.qxw", ws)
+    app.WORKSPACE_PATH = ws
+
+    hub_thread = eventlet.patcher.original("threading").get_ident()
+    real_fsync = os.fsync
+    stats["fsyncs"] = 0
+    stats["fsync_on_hub"] = 0
+
+    def slow_fsync(fd):
+        stats["fsyncs"] += 1
+        if eventlet.patcher.original("threading").get_ident() == hub_thread:
+            stats["fsync_on_hub"] += 1
+        native_time.sleep(0.2)
+        return real_fsync(fd)
+
+    os.fsync = slow_fsync
+    client = app.app.test_client()
+    done = {"finished": False}
+    gaps = []
+
+    def saver():
+        for i in range(SAVES):
+            r = client.patch("/api/scenes/1", json={"name": f"Stress {i}"})
+            if r.status_code == 200:
+                stats["ok"] += 1
+            else:
+                stats["other"] += 1
+                print("rename failed:", r.status_code, r.get_data(as_text=True)[:200], file=real_stderr)
+        stats["renamed"] = 'Name="Stress 4"' in ws.read_text()
+        done["finished"] = True
+
+    def ticker():
+        last = native_time.monotonic()
+        while not done["finished"]:
+            eventlet.sleep(0.01)
+            now = native_time.monotonic()
+            gaps.append(now - last)
+            last = now
+        stats["max_gap_ms"] = round(max(gaps) * 1000) if gaps else None
+        stats["ticks"] = len(gaps)
+
+    return [eventlet.spawn(saver), eventlet.spawn(ticker)]
+
+
+EXTRA_SCENARIOS["saves"] = _saves
 
 
 def _desktop():
@@ -533,6 +759,87 @@ asyncio.run(main())
 PREVIEW_DROPS = 2
 
 
+# fixtures: a cold fixture library of 2,000 definitions (#438): the startup
+# warm-up builds the index while hub greenlets look modes up and
+# a fixture-profile edit rebuilds it. The scans must run in the
+# thread pool, never on the hub's thread: a ticker greenlet's
+# longest gap stays under 250 ms and every lookup finds its mode.
+FIXTURE_COPIES = 500
+# Parsing 2,000 files in a pool thread still shares the interpreter lock
+# with the hub: the same allowance as decode's CPU-bound pool work.
+FIXTURES_MAX_GAP_MS = 250
+
+
+def _fixtures():
+    """Building the fixture index must never hold up the hub (#438)."""
+    import tempfile
+    from pathlib import Path
+
+    fd = app.fixture_definitions
+    tmp = Path(tempfile.mkdtemp(prefix="fixture-index-"))
+    library, user = tmp / "system", tmp / "user"
+    library.mkdir()
+    user.mkdir()
+    sources = sorted((Path(src) / "tests" / "fixtures" / "qxf").glob("*.qxf"))
+    for path in sources:
+        text = path.read_text()
+        model = text.split("<Model>", 1)[1].split("</Model>", 1)[0]
+        for i in range(FIXTURE_COPIES):
+            (library / f"{path.stem}-{i}.qxf").write_text(
+                text.replace(f"<Model>{model}</Model>", f"<Model>{model} {i}</Model>"))
+    expected = len(sources) * FIXTURE_COPIES
+    fd.SYSTEM_FIXTURE_DIR, fd.USER_FIXTURE_DIR = library, user
+    fd._index_built = False
+
+    hub_thread = eventlet.patcher.original("threading").get_ident()
+    real_scan = fd._scan
+    stats.update(scanned_on_hub=0, lookups=0, misses=0, max_gap_ms=0, indexed=0)
+
+    def scan(base):
+        if eventlet.patcher.original("threading").get_ident() == hub_thread:
+            stats["scanned_on_hub"] += 1
+        return real_scan(base)
+
+    fd._scan = scan
+    done = [False]
+    warm = getattr(app, "_warm_fixture_index", fd.index_size)
+
+    def looker():
+        while time.monotonic() < deadline:
+            i = random.randrange(FIXTURE_COPIES)
+            mode = fd.get_mode("Chauvet", f"SlimPAR 56 {i}", "3-Ch")
+            stats["lookups"] += 1
+            stats["misses"] += mode is None
+            eventlet.sleep(random.uniform(0, 0.02))
+
+    def editor():                               # a fixture profile saved, then a full reload
+        eventlet.sleep(0.2)
+        fd.reload_user_definitions()
+        fd.reload_definitions()
+        stats["indexed"] = fd.index_size()
+
+    def ticker():
+        last = native_time.monotonic()
+        while not done[0]:
+            eventlet.sleep(0.01)
+            now = native_time.monotonic()
+            stats["max_gap_ms"] = max(stats["max_gap_ms"], round((now - last) * 1000))
+            last = now
+
+    workers = [eventlet.spawn(warm), eventlet.spawn(editor)] + [eventlet.spawn(looker) for _ in range(3)]
+
+    def finisher():
+        for w in workers:
+            w.wait()
+        done[0] = True
+        stats["ok"] = 1
+    stats["expected"] = expected
+    return workers + [eventlet.spawn(ticker), eventlet.spawn(finisher)]
+
+
+EXTRA_SCENARIOS["fixtures"] = _fixtures
+
+
 def _preview():
     import json
     import subprocess
@@ -582,9 +889,28 @@ def _preview():
 def _preshow():
     """DMX read-backs through the real bridge: the probe's writes run on the
     loop thread marked as a probe, so alone they never count as DMX output;
-    then read-backs beside hand-set channels, which do."""
-    stats.update(readbacks=0, readback_fails=0, probe_counted=False, writes_counted=False)
+    then read-backs beside hand-set channels, which do. Then whole pre-show
+    checks, two at a time (one read-back between them), whose snapshot and
+    SD card checks run in the thread pool while a ticker watches the hub."""
+    stats.update(readbacks=0, readback_fails=0, probe_counted=False, writes_counted=False,
+                 reports=0, report_readback_fails=0, max_gap_ms=0)
     app._last_dmx_write_ts = None
+    for i in range(3):
+        app._snapshot_save(f"Stress {i}")
+
+    def reporter():
+        report = app._preshow_report()
+        stats["reports"] += 1
+        line = next(c for c in report["checks"] if c["id"] == "dmx_readback")
+        stats["report_readback_fails"] += line["status"] != "ok"
+
+    def ticker(until):
+        last = time.monotonic()
+        while time.monotonic() < until:
+            eventlet.sleep(0.01)
+            now = time.monotonic()
+            stats["max_gap_ms"] = max(stats["max_gap_ms"], round((now - last) * 1000))
+            last = now
 
     def prober():
         while time.monotonic() < deadline - seconds / 2:
@@ -599,7 +925,46 @@ def _preshow():
         for w in writers:
             w.wait()
         stats["writes_counted"] = app._last_dmx_write_ts is not None
+        tick = eventlet.spawn(ticker, time.monotonic() + 1e9)
+        for _ in range(2):
+            pair = [eventlet.spawn(reporter) for _ in range(2)]
+            for r in pair:
+                r.wait()
+        tick.kill()
+        call_all_checks()
         stats["ok"] = 1
+
+    def call_all_checks():
+        # Extension pre-show checks (Core.call_all): an eventlet.Timeout an
+        # extension starts itself is that check's error, never the request's.
+        def own_timeout():
+            with eventlet.Timeout(0.01):
+                eventlet.sleep(1)
+        try:
+            out = app._call_all_timed([own_timeout, eventlet.sleep, lambda: "fine"], 1.0)
+            stats["own_timeout"] = [o for o, _v in out]
+        except BaseException as e:      # noqa: BLE001 - recorded as the failure
+            stats["own_timeout"] = f"raised {type(e).__name__}"
+        t0 = time.monotonic()
+        out = app._call_all_timed([lambda: eventlet.sleep(5), lambda: "x"], 0.3)
+        stats["slow_check"] = [o for o, _v in out]
+        stats["slow_check_s"] = round(time.monotonic() - t0, 2)
+        # A request killed while it waits stops waiting, and takes its checks with it.
+        seen = {}
+        ran = []
+
+        def waiter():
+            try:
+                app._call_all_timed([lambda: (eventlet.sleep(0.3), ran.append(1))], 5.0)
+                seen["how"] = "returned"
+            except BaseException as e:      # noqa: BLE001 - GreenletExit expected
+                seen["how"] = type(e).__name__
+        w = eventlet.spawn(waiter)
+        eventlet.sleep(0.05)
+        w.kill()
+        eventlet.sleep(0.4)
+        stats["killed_waiter"] = seen.get("how")
+        stats["orphan_check_ran"] = bool(ran)
 
     def writer():
         while time.monotonic() < deadline:
@@ -613,7 +978,7 @@ def _preshow():
 SCENARIOS = {"log": _log_from_loop, "emit": _emit_from_loop, "calls": _calls, "wedge": _wedge, "stack": _stack,
              "fx": _fx, "strobe": _strobe, "osc": _osc, "decode": _decode, "desktop": _desktop,
              "events": _events, "preview": _preview, "preshow": _preshow}
-workers = SCENARIOS[scenario]()
+workers = {**SCENARIOS, **EXTRA_SCENARIOS}[scenario]()
 
 watch_end = deadline + 20
 while any(not w.dead for w in workers) and time.monotonic() < watch_end:
@@ -624,6 +989,12 @@ cross_thread = captured.getvalue().count("Cannot switch to a different thread")
 passed = alive and not cross_thread and not stuck
 if scenario == "wedge":
     passed = passed and stats["ok"] == 1 and app._qlc_loop_restarts == 1
+if scenario == "slowqlc":
+    passed = (passed and stats["ok"] == 1 and stats["cues_in_order"] and stats["midi_in_order"]
+              and stats["osc_in_order"] and stats["probes"] > 0
+              and stats["hub_lag_ms"] < SLOWQLC_MAX_HUB_LAG_MS
+              and stats["midi_lag_ms"] < SLOWQLC_MAX_MIDI_LAG_MS
+              and stats["max_gap_ms"] < SLOWQLC_MAX_GAP_MS)
 if scenario == "osc":
     passed = passed and stats["ok"] == OSC_PACKETS
 if scenario == "events":
@@ -631,6 +1002,10 @@ if scenario == "events":
               and stats["fires_seen"] == stats["fires"] and stats["slow"] > 0 and stats["broken"] > 0
               and not stats["off_hub"] and not stats["late"] and not stats["listeners_left"]
               and stats["max_gap_ms"] < 1000)
+if scenario == "fixtures":
+    passed = (passed and stats["ok"] == 1 and not stats["scanned_on_hub"] and stats["lookups"] > 0
+              and not stats["misses"] and stats["indexed"] == stats["expected"]
+              and stats["max_gap_ms"] < FIXTURES_MAX_GAP_MS)
 if scenario == "desktop":
     passed = (passed and stats["ok"] == 1 and stats["reloads"] > 0 and not stats["child_left"]
               and stats["max_gap_ms"] < 1000)
@@ -639,7 +1014,14 @@ if scenario == "preview":
               and stats["unpatched_first"] and stats["max_gap_ms"] < 500)
 if scenario == "preshow":
     passed = (passed and stats["ok"] == 1 and stats["readbacks"] > 0 and not stats["readback_fails"]
-              and not stats["probe_counted"] and stats["writes_counted"])
+              and not stats["probe_counted"] and stats["writes_counted"]
+              and stats["reports"] == 4 and not stats["report_readback_fails"] and stats["max_gap_ms"] < 500
+              and stats["own_timeout"] == ["error", "ok", "ok"]
+              and stats["slow_check"] == ["timeout", "ok"] and stats["slow_check_s"] < 1
+              and stats["killed_waiter"] == "GreenletExit" and not stats["orphan_check_ran"])
+if scenario == "saves":
+    passed = (passed and stats["ok"] == SAVES and stats["renamed"] and stats["fsyncs"] >= SAVES
+              and stats["fsync_on_hub"] == 0 and (stats.get("max_gap_ms") or 1e9) < SAVES_MAX_GAP_S * 1000)
 if scenario == "decode":
     passed = (passed and stats["ok"] == 1 and (stats.get("max_gap_ms") or 1e9) < DECODE_MAX_GAP_S * 1000
               and stats["fed_on_hub"] == 0)

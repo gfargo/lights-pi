@@ -87,12 +87,45 @@ function _fetch_from_remote() {
   echo "$local_file"
 }
 
+# The show-data folders a restore replaces, relative to the Pi user's home.
+RESTORE_DIRS=(".qlcplus" ".config/qlcplus")
+
+# Which of RESTORE_DIRS a backup archive holds, one per line, spelled as the
+# archive spells them ("./.qlcplus" or ".qlcplus"). Fails when the file is not
+# a readable .tar.gz. Reads the listing only: nothing is extracted.
+function _restore_members() {
+  local file="$1" listing dir prefix pattern
+  listing="$(tar -tzf "$file" 2>/dev/null)" || return 1
+  for dir in "${RESTORE_DIRS[@]}"; do
+    for prefix in "" "./"; do
+      pattern="${prefix}${dir}"
+      if grep -q -E "^${pattern//./\\.}(/|\$)" <<<"$listing"; then
+        echo "${prefix}${dir}"
+        break
+      fi
+    done
+  done
+}
+
 # Restore QLC+ configuration from backup
 # Accepts a local path or a remote URI (s3://, rclone:, or user@host:/path/file.tar.gz).
+#
+# Order matters (#473): the archive is checked and uploaded before anything on
+# the Pi is touched; the live folders are moved aside, not deleted, and moved
+# back if the extract fails; and the services are started again however it
+# ends. The Pi-side steps run as one script there, read whole before any of it
+# runs, and it ignores the hang-up and the closed output a dropped connection
+# brings, so a drop can't leave them half done.
 function backup_restore() {
-  local backup_file="${1:-}"
+  local backup_file="" yes=false arg
+  for arg in "$@"; do
+    case "$arg" in
+      --yes|-y) yes=true ;;
+      *) [[ -z "$backup_file" ]] && backup_file="$arg" ;;
+    esac
+  done
   if [[ -z "$backup_file" ]]; then
-    echo "Usage: restore <path/to/backup.tar.gz>" >&2
+    echo "Usage: restore <path/to/backup.tar.gz> [--yes]" >&2
     echo "" >&2
     echo "Available backups in ${BACKUP_STORAGE}:" >&2
     if [[ -d "$BACKUP_STORAGE" ]]; then
@@ -111,42 +144,156 @@ function backup_restore() {
     return 1
   fi
 
+  # 1. Look inside before touching the Pi.
+  local members=() member
+  if ! tar -tzf "$local_file" >/dev/null 2>&1; then
+    echo "Not a readable .tar.gz backup: ${local_file}" >&2
+    echo "Nothing on the Pi was changed. (A show snapshot .zip is restored from the web UI, not here.)" >&2
+    return 1
+  fi
+  while IFS= read -r member; do
+    [[ -n "$member" ]] && members+=("$member")
+  done < <(_restore_members "$local_file")
+  if [[ ${#members[@]} -eq 0 ]]; then
+    echo "This archive holds no QLC+ show data (${RESTORE_DIRS[*]}): ${local_file}" >&2
+    echo "Nothing on the Pi was changed." >&2
+    return 1
+  fi
+
+  local home="${PI_HOME:-/home/${PI_USER}}"
+  echo "This replaces, on ${PI_HOST}:"
+  for member in "${members[@]}"; do
+    echo "  ${home}/${member#./}"
+  done
+  echo "with the copy in $(basename "$local_file"). Anything newer on the Pi (cues, songs, show"
+  echo "snapshots, chat history) is moved aside, not deleted. Only these folders are restored;"
+  echo "anything else in the archive is left out."
+  if [[ "$yes" != true ]]; then
+    if [[ ! -t 0 ]]; then
+      echo "Not run: pass --yes to go ahead without a prompt." >&2
+      return 1
+    fi
+    local answer
+    read -r -p "Type yes to restore: " answer
+    if [[ "$answer" != "yes" ]]; then
+      echo "Not restored."
+      return 1
+    fi
+  fi
+
+  # 2. Upload while everything is still running.
   local remote_tmp="/tmp/qlcplus-restore-$$.tar.gz"
-  local control_service="lighting-control.service"
-
-  echo "Stopping services..."
-  run_sudo systemctl stop "${SERVICE}"
-  run_sudo systemctl stop "${control_service}" 2>/dev/null || true
-
+  local stamp
+  stamp="$(date -u +"%Y%m%dT%H%M%SZ")"
   echo "Uploading backup to Pi..."
-  "${SCP_CMD[@]}" "$local_file" "${PI_USER}@${PI_HOST}:${remote_tmp}"
+  if ! "${SCP_CMD[@]}" "$local_file" "${PI_USER}@${PI_HOST}:${remote_tmp}"; then
+    echo "Upload failed. Nothing on the Pi was changed." >&2
+    return 1
+  fi
 
-  echo "Backing up current config (just in case)..."
-  run_sudo tar -czf "/tmp/qlcplus-pre-restore-backup.tar.gz" -C "/home/${PI_USER}" \
-    ".config/qlcplus" ".qlcplus" 2>/dev/null || true
+  # 3. The swap, as one script on the Pi.
+  local remote
+  IFS= read -r -d '' remote <<'REMOTE' || true
+set -u
+# A dropped connection closes this script's output (there is no terminal, so
+# no HUP is sent): without PIPE ignored, the next echo would kill it between
+# moving the folders aside and starting the services again.
+trap '' HUP PIPE
+{                                # read the whole script before running any of it
+cd "$HOME_DIR" || { echo "No such folder: $HOME_DIR"; exit 1; }
+if ! tar -tzf "$ARCHIVE" >/dev/null 2>&1; then
+  echo "The uploaded file did not arrive whole. Nothing was changed."
+  rm -f "$ARCHIVE"
+  exit 1
+fi
+started=false
+start_services() {
+  $started && return
+  started=true
+  echo "Starting services..."
+  sudo systemctl start "$SERVICE" || echo "WARNING: could not start $SERVICE"
+  sudo systemctl start "$CONTROL_SERVICE" 2>/dev/null || true
+}
+trap start_services EXIT
+echo "Stopping services..."
+sudo systemctl stop "$SERVICE" || true
+sudo systemctl stop "$CONTROL_SERVICE" 2>/dev/null || true
 
-  echo "Removing existing QLC+ config..."
-  run_sudo rm -rf "/home/${PI_USER}/.config/qlcplus" "/home/${PI_USER}/.qlcplus"
+moved=""
+absent=""
+put_back() {
+  echo "Putting the previous show data back..."
+  for m in $MEMBERS; do
+    d="${m#./}"
+    case " $moved " in
+      *" $d "*) sudo rm -rf "$d"; sudo mv "$d.pre-restore-$STAMP" "$d" ;;
+      *) case " $absent " in *" $d "*) sudo rm -rf "$d" ;; esac ;;   # only what the extract made
+    esac
+  done
+}
+for m in $MEMBERS; do
+  d="${m#./}"
+  [ -e "$d" ] || absent="$absent $d"
+done
+for m in $MEMBERS; do
+  d="${m#./}"
+  if [ -e "$d" ]; then
+    if sudo mv "$d" "$d.pre-restore-$STAMP"; then
+      moved="$moved $d"
+    else
+      echo "Could not move $HOME_DIR/$d aside."
+      put_back
+      exit 1
+    fi
+  fi
+done
+echo "Extracting backup..."
+# shellcheck disable=SC2086
+if ! sudo tar -xzf "$ARCHIVE" -C "$HOME_DIR" $MEMBERS; then
+  echo "The backup did not extract."
+  put_back
+  rm -f "$ARCHIVE"
+  exit 1
+fi
+for m in $MEMBERS; do
+  d="${m#./}"
+  sudo chown -R "$OWNER:$OWNER" "$d" 2>/dev/null || true
+done
+rm -f "$ARCHIVE"
+# Keep one earlier copy: this restore's. Older ones go now that this worked.
+for m in $MEMBERS; do
+  d="${m#./}"
+  for old in "$d".pre-restore-*; do
+    [ -e "$old" ] || continue
+    [ "$old" = "$d.pre-restore-$STAMP" ] || sudo rm -rf "$old"
+  done
+done
+for d in $moved; do
+  echo "Previous copy kept at $HOME_DIR/$d.pre-restore-$STAMP"
+done
+exit 0
+}
+REMOTE
 
-  echo "Extracting backup..."
-  run_sudo tar -xzf "${remote_tmp}" -C "/home/${PI_USER}"
-
-  echo "Fixing ownership..."
-  run_sudo chown -R "${PI_USER}:${PI_USER}" "/home/${PI_USER}/.config/qlcplus" "/home/${PI_USER}/.qlcplus" 2>/dev/null || true
-
-  echo "Cleaning up..."
-  run_sudo rm -f "${remote_tmp}"
-
-  echo "Restarting services..."
-  run_sudo systemctl start "${SERVICE}"
-  run_sudo systemctl start "${control_service}" 2>/dev/null || true
+  local status=0
+  printf '%s' "$remote" | run "HOME_DIR='${home}' ARCHIVE='${remote_tmp}' STAMP='${stamp}' OWNER='${PI_USER}' SERVICE='${SERVICE}' CONTROL_SERVICE='lighting-control.service' MEMBERS='${members[*]}' bash -s" || status=$?
+  if [[ $status -eq 255 ]]; then
+    echo "" >&2
+    echo "Lost the connection to ${PI_HOST}. If the restore had started, it carries on there and" >&2
+    echo "starts the services again when it ends; check with ./lightsctl.sh status in a minute." >&2
+    return 1
+  fi
+  if [[ $status -ne 0 ]]; then
+    echo "" >&2
+    echo "Restore failed. The previous show data is back in place and the services were started again." >&2
+    return 1
+  fi
 
   echo ""
-  echo "Restore complete! Pre-restore backup saved on Pi at:"
-  echo "  /tmp/qlcplus-pre-restore-backup.tar.gz"
+  echo "Restore complete."
   echo ""
 
-  run_sudo systemctl status "${SERVICE}" --no-pager
+  run_sudo systemctl status "${SERVICE}" --no-pager || true
 }
 
 # ── Automated backup timer install/manage ────────────────────────────────────
