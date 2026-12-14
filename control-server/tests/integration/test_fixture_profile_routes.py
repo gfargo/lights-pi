@@ -260,3 +260,55 @@ def test_apply_refuses_to_restart_qlc_over_a_missing_definition(editor, monkeypa
     assert restarts == []
     assert editor.post("/api/fixture_profiles/apply", json={"force": True}).status_code == 200
     assert restarts == [{"fresh": True}]
+
+
+def test_an_edit_through_the_api_keeps_the_rest_of_the_file(editor):
+    """Heads, ActsOn, aliases and colours the editor didn't touch come back
+    as they were; the one it did is saved."""
+    data = (SAMPLES / "American-DJ-WiFly-Bar-QA5.qxf").read_bytes()
+    imported = editor.post("/api/fixture_profiles/import", content_type="multipart/form-data",
+                           data={"file": (io.BytesIO(data), "bar.qxf")}).json
+    url = f"/api/fixture_profiles/files/{imported['id']}"
+    profile = editor.get(url).json["profile"]
+    colour = next(c for c in profile["channels"] if c["name"] == "Color Macros")["capabilities"][1]
+    assert (colour["preset"], colour["res1"]) == ("ColorMacro", "#ff0000")
+    colour["res1"] = "#ee0000"
+    saved = editor.put(url, json={"profile": profile})
+    assert saved.status_code == 200, saved.json
+    written = (fixture_definitions.USER_FIXTURE_DIR / imported["id"]).read_bytes()
+    assert written == data.replace(b'Res1="#ff0000">Red<', b'Res1="#ee0000">Red<')
+
+
+def test_options_and_gobos(editor, monkeypatch, tmp_path):
+    options = editor.get("/api/fixture_profiles").json["options"]
+    assert options["resources"]["ColorDoubleMacro"] == {"kind": "colors", "units": None}
+    assert options["resources"]["StrobeFreqRange"] == {"kind": "range", "units": "Hz"}
+
+    (tmp_path / "gobos" / "Others").mkdir(parents=True)
+    (tmp_path / "gobos" / "Others" / "open.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+    monkeypatch.setattr(fixture_definitions, "SYSTEM_FIXTURE_DIR", tmp_path / "fixtures")
+    assert editor.get("/api/fixture_profiles/gobos").json == {"gobos": ["Others/open.svg"]}
+    image = editor.get("/api/fixture_profiles/gobos/Others/open.svg")
+    assert image.status_code == 200 and image.mimetype == "image/svg+xml"
+    assert "default-src 'none'" in image.headers["Content-Security-Policy"]
+    for name in ("Others/missing.svg", "../fixtures/x.qxf", "..%2F..%2Fapp.py"):
+        assert editor.get(f"/api/fixture_profiles/gobos/{name}").status_code == 404
+
+
+def test_import_keeps_a_file_with_faults_so_the_editor_can_fix_them(editor):
+    """A colour QLC+ can't read is an error the editor shows, not a reason
+    to refuse the file: the import is the only way into the editor."""
+    xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE FixtureDefinition>
+<FixtureDefinition xmlns="http://www.qlcplus.org/FixtureDefinition">
+ <Creator><Name>OFL</Name><Version>1</Version><Author>x</Author></Creator>
+ <Manufacturer>Acme</Manufacturer><Model>Macro</Model><Type>Color Changer</Type>
+ <Channel Name="Colour"><Group Byte="0">Colour</Group>
+  <Capability Min="0" Max="255" Preset="ColorMacro" Res1="not-a-colour">Odd</Capability>
+ </Channel>
+ <Mode Name="1ch"><Channel Number="0">Colour</Channel></Mode>
+</FixtureDefinition>"""
+    resp = editor.post("/api/fixture_profiles/import", content_type="multipart/form-data",
+                       data={"file": (io.BytesIO(xml), "export.qxf")})
+    assert resp.status_code == 200, resp.get_json()
+    assert any(i["level"] == "error" for i in resp.json["issues"])
