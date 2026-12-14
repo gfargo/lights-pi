@@ -134,7 +134,8 @@ Network / WiFi:
 System:
   lsusb                         show USB devices (ENTTEC should appear)
   backup [--auto]               pull QLC+ config dirs to ${BACKUP_STORAGE}; --auto also pushes to BACKUP_REMOTE
-  restore <backup.tar.gz>       restore QLC+ config from backup (local path or s3://…/rclone:/scp URI)
+  restore <backup.tar.gz> [--yes]  restore QLC+ show data from a backup (local path or s3://…/rclone:/scp URI);
+                                checks the file first and keeps the current data beside it
   backup-timer-install          install daily 04:00 automated backup timer on the Pi
   backup-timer-status           show backup timer status
   backup-timer-logs             show recent backup logs

@@ -673,7 +673,7 @@ the UI, or install the definition and `./lightsctl.sh restart`.
 # Create backup
 ./lightsctl.sh backup
 
-# Restore from backup
+# Restore from backup (asks first; --yes skips the question)
 ./lightsctl.sh restore backups/qlcplus-backup-20260305T203838Z.tar.gz
 
 # List available backups
@@ -681,6 +681,16 @@ ls -lh backups/
 ```
 
 Backups include `.config/qlcplus` and `.qlcplus` directories from the Pi.
+
+A restore checks the file before it touches the Pi: it must be a readable
+`.tar.gz` holding at least one of those two folders, and only those folders
+are restored (a timer archive's copy of the code is left out). The file is
+uploaded while everything still runs. Then QLC+ and the control server stop,
+the current folders are moved to `<folder>.pre-restore-<time>` beside them,
+and the backup is extracted. If the extract fails the folders are moved back.
+The services are started again however it ends. The moved-aside copy stays
+until the next restore that succeeds; delete it by hand when you are sure.
+A show snapshot (`.zip`) is restored from the web UI, not with this command.
 
 ---
 
