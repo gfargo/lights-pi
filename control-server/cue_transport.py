@@ -4,7 +4,7 @@ follow an external clock.
 Pure helpers. A clock is a small immutable dict:
 
     {"pos_ms": 12000.0,   # position at the anchor
-     "anchor": 1700.25,   # wall time (seconds) the position was taken at
+     "anchor": 1700.25,   # monotonic seconds (app._transport_now) the position was taken at
      "paused": False,
      "gen": 3}            # bumped on every jump (seek, resume): the runner
                           # replays the look for the new position when it sees a new gen

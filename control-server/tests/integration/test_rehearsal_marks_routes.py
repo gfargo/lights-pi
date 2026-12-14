@@ -121,7 +121,7 @@ class TestMarksAndCues:
         import cue_transport
 
         cl_id = _make(client)
-        clock = cue_transport.new_clock(12_345, time.time(), paused=True)
+        clock = cue_transport.new_clock(12_345, time.monotonic(), paused=True)
         app_module._active_cue_lists[cl_id] = {"clock": clock, "cues_fired": []}
         try:
             mark = _ok(client.post(f"/api/cue_lists/{cl_id}/marks", json={"note": "here"}), 201)["mark"]

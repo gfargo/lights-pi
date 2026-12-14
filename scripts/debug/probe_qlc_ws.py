@@ -17,8 +17,8 @@ QLC_WS = "ws://localhost:9999/qlcplusWS"
 
 COMMANDS_TO_TRY = [
     "QLC+API|getChannelsValues|1|1|32",
-    "QLC+API|getChannelsValues|0|1|32",
-    "QLC+API|getChannelsValues|1|0|32",
+    # Never universe 0 or channel 0: QLC+ 4.14 reads them as "past the last
+    # universe" and hangs (a lock it never releases; see #344).
     "QLC+API|getChannelValues",
     "getChannelsValues|1|1|32",
 ]

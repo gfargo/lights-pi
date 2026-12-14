@@ -175,7 +175,12 @@ def export_to_workspace(groups_file, workspace_file, output_file):
     
     # Write output
     try:
-        tree.write(output_file, encoding='utf-8', xml_declaration=True)
+        # With <!DOCTYPE Workspace>: QLC+ loads nothing from a workspace
+        # without it, and ElementTree leaves it out (#434).
+        ET.register_namespace('', 'http://www.qlcplus.org/Workspace')
+        body = ET.tostring(tree.getroot(), encoding='unicode')
+        with open(output_file, 'w', encoding='utf-8') as fh:
+            fh.write('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE Workspace>\n' + body + '\n')
     except Exception as e:
         print(f"Error writing output file: {e}", file=sys.stderr)
         return 0

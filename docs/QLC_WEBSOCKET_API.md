@@ -127,10 +127,24 @@ Example — start scene with ID 42:
 QLC+API|setFunctionStatus|42|1
 ```
 
-On the current Pi/QLC+ 4.14.1 setup, function-list/status probes return empty
-or `Undefined`, so the control server does not depend on this command for
-runtime scene application. It parses the workspace scene's `FixtureVal` entries
-and applies their channel values through `CH|<channel>|<value>` instead.
+QLC+ sends no reply to `setFunctionStatus` (4.14.4 `webaccess.cpp` returns
+without one), so a caller that waits for one only times out. Read the result
+with `getFunctionStatus` instead:
+
+```
+QLC+API|getFunctionStatus|<function_id>
+→ QLC+API|getFunctionStatus|Running     (or Stopped; Undefined if QLC+ has no such function)
+```
+
+A start or stop takes effect on QLC+'s next master-timer tick (about 20 ms),
+so the first read can still show the old status. The control server re-reads
+for up to 0.5 s (`_set_function_status_async`). QLC+ also ignores a stop for a
+function that hasn't reached its first tick, so the server repeats the stop.
+
+The control server doesn't use this command to apply scenes. It parses the
+workspace scene's `FixtureVal` entries and applies their channel values through
+`CH|<channel>|<value>` instead. QLC+ only knows the workspace's functions if it
+loaded the workspace file; see #434.
 
 ---
 
@@ -339,9 +353,14 @@ The `-o` / `--open` flag is documented and valid for QLC+ 4.x:
 qlcplus --nogui --web --web-port 9999 --open ~/.qlcplus/default.qxw
 ```
 
-However, in practice on Raspberry Pi with `--nogui`, this flag is sometimes
-silently ignored (likely a Qt platform initialization ordering issue). The
-`autostart.qxw` symlink approach is more reliable and should be used instead.
+QLC+ loads the file only if it starts with `<!DOCTYPE Workspace>` (after the
+XML declaration). `App::loadXML` reads up to the DTD and drops any file whose
+DTD isn't named Workspace, without an error on the console. This is what
+used to look like `--open` being "silently ignored" on the Pi: the control
+server wrote its workspace without the line (Python's ElementTree drops it),
+so QLC+ started with no fixtures or functions (#434). The server now writes
+the line on every save. At startup it also adds it to any `.qxw` in its data
+folder that lost it, and QLC+ loads the fixed file from its next start.
 
 ---
 
@@ -362,6 +381,34 @@ Then verify:
 journalctl -u qlcplus-web.service -n 30
 # Look for lines mentioning your workspace file being loaded
 ```
+
+### QLC+ has no functions or fixtures (`getFunctionsNumber` answers 0)
+
+The workspace file has no `<!DOCTYPE Workspace>` line, so QLC+ ignored it
+(see `--open` above). Check with `head -3 ~/.qlcplus/default.qxw`. Restarting
+the control server adds the line; then restart `qlcplus-web`.
+
+### Channel writes stop reaching the output after a project load
+
+After QLC+ loads a project into a running instance (`/loadProject`, or
+loading a project from QLC+'s own web page), its simple desk keeps writing
+through the faders of the universes the load deleted. The `CH|` writes stop
+reaching the output, while `getChannelsValues` still reads them back, since
+it reads the simple desk's own cache (#420). This is QLC+ 4.14.4's
+`SimpleDeskEngine`, which keeps `m_fadersMap` across `clearContents()`.
+
+It only happens if something was written before the load. Fix it with
+`QLC+API|sdResetUniverse|<n>` for each universe, or by restarting QLC+. The
+control server sends the resets itself after each load it makes (the desktop
+host's `restart_qlc()`). Each reset is answered with a
+`QLC+API|getChannelsValues|...` message.
+
+Never ask for a universe QLC+ doesn't have, with `sdResetUniverse` or
+`getChannelsValues`. In 4.14.4, `SimpleDesk::getAbsoluteChannelValue`
+returns early for one without releasing the universes lock, which stops the
+output and the web server until QLC+ is restarted. A load replaces the
+universes with the ones in the file's `InputOutputMap`, so the studio
+workspace has only universe 1.
 
 ### Virtual Console shows all zeros despite active scene
 
