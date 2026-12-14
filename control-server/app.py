@@ -3154,6 +3154,9 @@ async def _fetch_channel_values(max_ch):
         # fade's starting levels, it would read as "everything else is 0".
         print(f"channel_values fetch error: reply covers {len(values)} of {max_ch} channels")
         return {}
+    sink = _channel_flags_sink.get()
+    if sink is not None:
+        sink.update(_parse_channel_flags(msg))
     return values
 
 
@@ -3167,6 +3170,45 @@ def _channels_reply_covers(values: dict, max_ch) -> bool:
     except (TypeError, ValueError):
         return True
     return wanted <= 1 or len(values) * 2 >= wanted
+
+
+def _parse_channel_flags(msg: str) -> dict[int, tuple[str, bool]]:
+    """{abs channel: (type, overridden)} from a getChannelsValues reply. Pure.
+
+    *type* is QLC+'s channel group, "0.#RRGGBB" for an intensity channel and
+    "" for a channel no fixture is patched on. *overridden* is the Simple
+    Desk override flag: True for a level written with CH|<abs>|<value> and
+    not reset since. QLC+ 4.14.1 doesn't send the flag, so its replies give
+    {} (nothing is known to be overridden)."""
+    fields = (msg or "").split("|")[2:]
+    if _channels_values_stride(fields) != 4:
+        return {}
+    flags = {}
+    for i in range(0, len(fields) - 3, 4):
+        try:
+            flags[int(fields[i])] = (fields[i + 2], fields[i + 3].strip() == "1")
+        except ValueError:
+            continue
+    return flags
+
+
+# Set to a dict by a task that also wants each channel's type and override
+# flag from its own _fetch_channel_values() read (_parse_channel_flags). A
+# context variable, so every read of levels and flags goes through that one
+# function and whatever limits it puts on a read.
+_channel_flags_sink: contextvars.ContextVar = contextvars.ContextVar("channel_flags_sink", default=None)
+
+
+async def _fetch_channel_flags(max_ch) -> tuple[dict, dict]:
+    """(levels, flags) for channels 1..max_ch from one read. Both are {} when
+    the read failed."""
+    flags: dict = {}
+    token = _channel_flags_sink.set(flags)
+    try:
+        values = await _fetch_channel_values(max_ch)
+    finally:
+        _channel_flags_sink.reset(token)
+    return values, flags
 
 
 def get_current_channel_values(max_ch=None):
@@ -5068,7 +5110,8 @@ def fade_brightness_live(target, duration, target_groups=None, *, wait=True):
 
     # A new fade takes over from one still running (they'd fight otherwise).
     global _bright_fade
-    state = _bright_fade = {"overridden": set(), "fading": True}
+    state = _bright_fade = {"overridden": set(), "fading": True,
+                            "channels": frozenset(ch for ch, _level in channels)}
 
     if not wait:
         _qlc_submit(_fade_brightness_async(channels, target_value, seconds, steps, state))
@@ -7371,6 +7414,52 @@ async def _flash_under_async(channel: int) -> int | None:
     return _flash.under(channel) if channel in _flash.held_channels() else None
 
 
+def _qlc_owns_channel(flag: tuple | None) -> bool:
+    """Whether a channel's level is QLC+'s own to give back: an intensity
+    channel (type "0.#RRGGBB") that is not a Simple Desk override. Pure.
+
+    Its level is then a running function's, or 0. A reset returns it to
+    exactly that, where writing the old level back would pin the channel
+    against QLC+'s functions (#447). Other channels are written back as
+    before: a reset moves a non-intensity channel to its default, which is
+    not always the level it had (a stopped scene leaves its own behind)."""
+    if not flag:
+        return False
+    kind, overridden = flag
+    return not overridden and str(kind).split(".")[0] == "0"
+
+
+async def _channel_test_qlc_owned_async(channel: int) -> bool:
+    if channel in _flash.held_channels():
+        return False            # the server holds it: its level is written back
+    _values, flags = await _fetch_channel_flags(channel)
+    return _qlc_owns_channel(flags.get(channel))
+
+
+def _channel_test_qlc_owned(channel: int) -> bool:
+    """Whether to give *channel* back with a reset when a test on it ends
+    (_qlc_owns_channel). False whenever QLC+ can't say."""
+    if MOCK_DMX:
+        return False
+    try:
+        return bool(_qlc_run(_channel_test_qlc_owned_async(channel), timeout=4))
+    except Exception as e:
+        print(f"channel test read failed: {type(e).__name__}: {e}")
+        return False
+
+
+def _channel_test_reset(channel: int) -> bool:
+    """Give *channel* back to QLC+ (sdResetChannel): its output goes to the
+    level a running function has for it, or to 0."""
+    try:
+        _qlc_run(_qlc_request_reply(_reset_channel_commands([channel])[0], "getChannelsValues", timeout=2.0),
+                 timeout=4)
+    except Exception as e:
+        print(f"channel test reset failed: {type(e).__name__}: {e}")
+        return False
+    return True
+
+
 def _channel_test_level(channel: int) -> int | None:
     """The level *channel* is at, looking under a held flash: QLC+ would give
     the flash's level, and putting that back would leave it on."""
@@ -7415,9 +7504,14 @@ def _channel_test_release(only_channel: int | None = None) -> bool:
             return True
         current = _channel_test_level(hold["channel"])
         level = fixture_profiles.release_level(hold["value"], hold["previous"], current)
-        if level is not None and not _channel_test_send(hold["channel"], level):
-            _channel_test_arm(hold)
-            return False
+        if level is not None:
+            # The level was QLC+'s own before the test: hand the channel back
+            # instead of pinning it at that level (#447).
+            done = (_channel_test_reset(hold["channel"]) if hold.get("qlc_owned")
+                    else _channel_test_send(hold["channel"], level))
+            if not done:
+                _channel_test_arm(hold)
+                return False
         _channel_test_drop()
         return True
 
@@ -7462,7 +7556,8 @@ def start_channel_test():
             previous = _channel_test_level(channel)
             if previous is None:   # nothing to put back later, so don't touch it
                 return _profile_error("Couldn't read that channel's level from QLC+", 503)
-            _channel_test = {"channel": channel, "previous": int(previous), "value": value, "timer": None}
+            _channel_test = {"channel": channel, "previous": int(previous), "value": value, "timer": None,
+                             "qlc_owned": _channel_test_qlc_owned(channel)}
         _channel_test["value"] = value
         _channel_test_arm(_channel_test)
         if not _channel_test_send(channel, value):
@@ -11563,12 +11658,192 @@ def delete_chase(chase_id):
         return jsonify({"success": False, "error": str(e)}), 500
 
 
+# ---------------------------------------------------------------------------
+# Handing channels over to a chase QLC+ runs (#447)
+# ---------------------------------------------------------------------------
+# Every level the server writes (CH|<abs>|<value>) is a Simple Desk override
+# in QLC+, and an override wins over QLC+'s own functions until
+# sdResetChannel lets go of it. A chase started with setFunctionStatus would
+# never show on a channel the server has written since QLC+ started.
+#
+# Measured in QLC+ 4.14.4 (docs/QLC_WEBSOCKET_API.md, "Simple Desk overrides"):
+#   - a reset while a running function holds the channel puts the output
+#     straight on the function's level, a fade included, with no frame of
+#     anything else;
+#   - a reset with no function on the channel drops it to 0 (to its default
+#     for a non-intensity channel), and so does a reset of a channel that
+#     was never overridden but still shows a level a stopped function left.
+# So the order is: start the chase, see that QLC+ reports it running, and
+# only then reset the channels that QLC+ itself says are overridden.
+
+
+def _chase_channels(chase_element) -> set[int]:
+    """Absolute channels (1-based) the chase's step scenes set."""
+    channels = set()
+    for scene_id in _chase_step_scene_ids(chase_element):
+        scene = _find_scene_element(scene_id)
+        if scene is None:
+            continue
+        channels.update(int(ch) for ch, _val in scene_to_channel_values(scene) if int(ch) > 0)
+    return channels
+
+
+def _handover_channels(function_channels, flags: dict, driven) -> list[int]:
+    """Channels to reset so a running QLC+ function shows on them. Pure.
+
+    Only those the function uses, that QLC+ reports as overridden (*flags*,
+    from _parse_channel_flags) and that nothing in the server is driving
+    right now (*driven*): a running effect or fade would write its next
+    frame and take the channel straight back, which shows as a flicker."""
+    driven = set(driven)
+    return sorted(ch for ch in set(function_channels)
+                  if ch not in driven and flags.get(ch, ("", False))[1])
+
+
+def _reset_channel_commands(channels) -> list[str]:
+    """sdResetChannel takes the same absolute, 1-based number as CH. Pure."""
+    return [f"QLC+API|sdResetChannel|{int(ch)}" for ch in channels]
+
+
+def _server_driven_channels() -> set[int]:
+    """Channels something in the server keeps writing: under a running
+    effect or audio-react, in a look, cue stack or brightness fade, in the
+    flash strobe or a tap chase, or under the fixture editor's channel test.
+    Hub side. (Held flashes are added on the QLC+ loop, where the flash
+    layer lives.)"""
+    driven = set(_fx_base)
+    stack_fade = _stack_rt.get("fade")
+    if stack_fade:      # also while it waits out the cue's delay
+        driven.update(set(stack_fade.get("channels", ())) - _stack_rt["overridden"])
+    bright = _bright_fade
+    if bright.get("fading"):
+        driven.update(set(bright.get("channels", ())) - bright["overridden"])
+    driven.update(_flash_strobe["levels"])
+    react = _audio_react
+    if react:
+        driven.update(react.get("base") or ())
+    look = _look_state
+    if look.get("fading"):
+        driven.update(look.get("target", set()) - look["overridden"])
+    for state in list(_tap_runners.values()):
+        for scene_id in state.get("scene_ids") or ():
+            scene = _find_scene_element(scene_id)
+            if scene is not None:
+                driven.update(int(ch) for ch, _val in scene_to_channel_values(scene))
+    hold = _channel_test
+    if hold:
+        driven.add(hold["channel"])
+    return driven
+
+
+# QLC+ reports a function it has just started as Stopped for a while: asked
+# right after the start it said Stopped 300 times of 300, and Running after
+# 54 ms (75 ms at most), in QLC+ 4.14.4. So Stopped is asked again, this long.
+HANDOVER_RUNNING_WAIT_S = 0.6
+HANDOVER_RUNNING_POLL_S = 0.03
+
+
+async def _function_running_async(function_id: int) -> bool:
+    """Whether QLC+ reports the function running, waiting out the moment
+    after a start in which it still says Stopped."""
+    deadline = asyncio.get_running_loop().time() + HANDOVER_RUNNING_WAIT_S
+    while True:
+        reply = await _qlc_request_reply(f"QLC+API|getFunctionStatus|{int(function_id)}",
+                                         "getFunctionStatus", timeout=1.0)
+        status = reply.rsplit("|", 1)[-1].strip()
+        if status == "Running":
+            return True
+        if status != "Stopped" or asyncio.get_running_loop().time() >= deadline:
+            return False        # no such function in QLC+, or it never started (or has ended)
+        await asyncio.sleep(HANDOVER_RUNNING_POLL_S)
+
+
+async def _hand_over_to_function_async(function_id: int, channels: set, driven: set,
+                                       blackouts: int | None = None) -> list[int] | None:
+    """Reset the overridden channels among *channels*, once QLC+ reports the
+    function running. Returns the channels reset, or None when nothing was
+    handed over: the function isn't running (a reset would then drop its
+    channels to 0), a full blackout has come in since the start
+    (*blackouts* is _fade_gen as it was then), or the levels couldn't be read."""
+    _values, flags = await _fetch_channel_flags(max(channels))
+    if not flags:
+        return None
+    if not _handover_channels(channels, flags, ()):
+        return []       # nothing of the chase's is pinned
+    # Asked last, right before the resets: a single-shot chase can end at
+    # any time, and its channels then belong to the look again.
+    if not await _function_running_async(function_id):
+        return None
+    if blackouts is not None and _fade_gen != blackouts:    # a plain int read: loop-thread safe
+        return None
+    resets = _handover_channels(channels, flags, set(driven) | _flash.held_channels())
+    if not resets:
+        return []
+    # QLC+ answers each reset with a getChannelsValues message, so each goes
+    # out as a request for it. All at once: one by one, the chase would take
+    # the rig over a channel at a time.
+    answers = await asyncio.gather(
+        *[_qlc_request_reply(cmd, "getChannelsValues", timeout=2.0) for cmd in _reset_channel_commands(resets)],
+        return_exceptions=True)
+    failed = [ch for ch, answer in zip(resets, answers, strict=True) if isinstance(answer, BaseException)]
+    if failed:
+        print(f"chase {function_id}: QLC+ didn't answer the reset of channel(s) {failed}")
+    return resets
+
+
+def _hand_over_to_chase(chase_element, function_id: int, blackouts: int | None = None) -> list[int]:
+    """Let a chase QLC+ has just started show on the channels the server has
+    written. Never raises: a chase left pinned is no worse than before."""
+    if MOCK_DMX:
+        return []       # the mock stepper writes the bus itself
+    try:
+        channels = _chase_channels(chase_element)
+        if not channels:
+            return []
+        released = _qlc_run(
+            _hand_over_to_function_async(int(function_id), channels, _server_driven_channels(), blackouts),
+            timeout=4)
+    except Exception as e:      # noqa: BLE001 - the chase runs either way
+        print(f"chase {function_id}: channels not handed over to QLC+: {type(e).__name__}: {e}")
+        return []
+    if released is None:
+        return []
+    with _channel_test_lock:
+        hold = _channel_test
+        if hold is not None and hold["channel"] in channels:
+            # The chase owns the channel under test from now on: the test's
+            # release gives it to the chase, not back to the old look.
+            hold["qlc_owned"] = True
+    return released
+
+
+def _chase_start_met_blackout(function_id: int, name, released: list) -> tuple[dict, int]:
+    """A full blackout came in while the chase was starting. It may have
+    looked for chases to stop before this one was listed, so the chase is
+    stopped here, anything handed to it goes back to 0, and show mode keeps
+    saying BLACKOUT."""
+    stopped, raw = set_function_status(int(function_id), running=False)
+    if released:
+        set_channel_values([(ch, 0) for ch in released])
+    error = "A blackout came in while the chase was starting, so the chase was stopped"
+    if not stopped:
+        error = f"A blackout came in while the chase was starting, and QLC+ didn't take its stop: {raw}"
+    return {
+        "success": False,
+        "chase": {"id": int(function_id), "name": name},
+        "response": raw,
+        "error": error,
+        "released_channels": [],
+    }, 200
+
+
 def _start_chase_by_ref(chase_id):
     """Start chase playback. Returns (result_dict, http_status).
 
     For tap-source chases the server drives the step loop so that BPM changes
     take effect immediately without touching QLC+'s in-memory timing.
-    Fixed/audio chases delegate to QLC+ via setFunctionStatus as before.
+    Fixed/audio chases delegate to QLC+ via setFunctionStatus, and QLC+ is
+    then given the chase's channels the server had written (#447).
     """
     chase = _find_function_element(chase_id, function_type="Chaser")
     if chase is None:
@@ -11598,8 +11873,17 @@ def _start_chase_by_ref(chase_id):
             "error": "",
         }, 200
 
+    blackouts = _fade_gen       # a full blackout bumps it
     ok, raw = set_function_status(int(fid), running=True)
+    released = []
+    if ok and _fade_gen != blackouts:
+        return _chase_start_met_blackout(int(fid), name, released)
     if ok:
+        # After the start, never before: a reset ahead of it showed a dark
+        # frame in 2 of 300 hand-overs (#447).
+        released = _hand_over_to_chase(chase, int(fid), blackouts)
+        if _fade_gen != blackouts:
+            return _chase_start_met_blackout(int(fid), name, released)
         _clear_blackout_flag()
         _emit("chase_started", {"chase_id": int(fid), "chase_name": name})
     return {
@@ -11607,6 +11891,7 @@ def _start_chase_by_ref(chase_id):
         "chase": {"id": int(fid), "name": name},
         "response": raw,
         "error": "" if ok else raw,
+        "released_channels": released,
     }, 200
 
 
@@ -14884,7 +15169,7 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
     try:
         if cue["delay_ms"]:
             rt["fade"] = {"cue_id": cue["id"], "started_at": _transport_now(), "duration_ms": 0,
-                          "delay_ms": cue["delay_ms"], "waiting": True}
+                          "delay_ms": cue["delay_ms"], "waiting": True, "channels": frozenset(target)}
             _call_on_hub(_emit_cue_stack_state)  # reads the stack file: hub side
             await asyncio.sleep(cue["delay_ms"] / 1000)
         rt["overridden"] = set()
@@ -14893,7 +15178,7 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
         length = cue_stack.fade_length_ms(start, target, cue["fade_ms"], cue["fade_out_ms"])
         t0 = loop.time()
         rt["fade"] = {"cue_id": cue["id"], "started_at": _transport_now(), "duration_ms": length,
-                      "delay_ms": cue["delay_ms"], "waiting": False}
+                      "delay_ms": cue["delay_ms"], "waiting": False, "channels": frozenset(target)}
         _call_on_hub(_emit_cue_stack_state)  # reads the stack file: hub side
         sent: dict = {}
         write_fails = _WriteFailures("cue-stack")
