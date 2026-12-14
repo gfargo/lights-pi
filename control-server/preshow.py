@@ -15,6 +15,7 @@ DISK_WARN_PCT = 90.0
 DISK_FAIL_PCT = 97.0
 WIFI_WARN = 45          # nmcli signal, 0-100
 WIFI_FAIL = 25
+DEFAULT_PORT = 5000     # what the Network line names when the server didn't say
 
 # Units that must be running for a show. lighting-mcp is optional: only
 # agents need it, so "not installed" is fine and "stopped" is a warning.
@@ -182,8 +183,8 @@ def check_services(services: dict | None) -> dict:
     return _check("services", "Services", "ok", "All running")
 
 
-def check_wifi(wifi: dict | None, addresses: list) -> dict:
-    where = f"Open {addresses[0]}:5000 on the iPad" if addresses else ""
+def check_wifi(wifi: dict | None, addresses: list, port: int | None = None) -> dict:
+    where = f"Open {addresses[0]}:{port or DEFAULT_PORT} on the iPad" if addresses else ""
     if not wifi:
         return _check("network", "Network", "skip", where or "Not measurable here")
     signal, ssid = wifi.get("signal"), wifi.get("ssid") or "Wi-Fi"
@@ -292,7 +293,7 @@ def evaluate(facts: dict) -> dict:
         *([check_verdict("sd_card", "SD card", facts["storage"])] if "storage" in facts else []),
         *([check_verdict("clock", "Clock", facts["clock"])] if "clock" in facts else []),
         check_services(facts.get("services")),
-        check_wifi(facts.get("wifi"), facts.get("addresses") or []),
+        check_wifi(facts.get("wifi"), facts.get("addresses") or [], facts.get("port")),
         *([check_verdict("snapshot", "Snapshot", facts["snapshot"])] if "snapshot" in facts else []),
         *([check_ai_cues(facts["ai_cues"])] if facts.get("ai_cues") else []),
         *[extension_line(c) for c in facts.get("extensions") or []],
