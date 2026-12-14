@@ -714,6 +714,17 @@ def _chat_history_unavailable(err):
     return jsonify({"success": False, "error": f"Chat history is unavailable: {err}"}), 503
 
 
+@app.errorhandler(404)
+@app.errorhandler(405)
+def _api_error_as_json(err):
+    """An unknown or wrong-method /api/ path answers in JSON, so a script or an
+    MCP tool reads an error instead of Werkzeug's HTML page (#469)."""
+    if request.path.startswith("/api/"):
+        message = "No such API path" if err.code == 404 else "Method not allowed for this API path"
+        return jsonify({"success": False, "error": f"{message}: {request.method} {request.path}"}), err.code
+    return err
+
+
 @app.errorhandler(413)
 def _request_too_large(_err):
     """Say what the limit is instead of Werkzeug's HTML page, for API callers."""
@@ -6748,7 +6759,7 @@ def list_scenes():
         return jsonify({"error": str(e), "scenes": []}), 500
 
 
-@app.route("/api/scenes/<scene_id>/activate", methods=["POST"])
+@app.route("/api/scenes/<path:scene_id>/activate", methods=["POST"])
 def activate_scene(scene_id):
     """Apply an existing workspace scene live.
 
@@ -9056,7 +9067,7 @@ def _get_scene_colors(scene_id: int, scene_elem, workspace_mtime: float, fixture
     return _scene_swatch_cache[key]
 
 
-@app.route("/api/scenes/<scene_id>", methods=["GET"])
+@app.route("/api/scenes/<path:scene_id>", methods=["GET"])
 def describe_scene(scene_id):
     """Return the contents of a saved scene: fixture/channel/value breakdown."""
     scene = _find_scene_element(scene_id)
@@ -9073,7 +9084,7 @@ def describe_scene(scene_id):
     })
 
 
-@app.route("/api/scenes/<scene_id>", methods=["DELETE"])
+@app.route("/api/scenes/<path:scene_id>", methods=["DELETE"])
 def delete_scene(scene_id):
     """Delete a saved scene from the workspace permanently."""
     try:
@@ -9106,7 +9117,7 @@ def delete_scene(scene_id):
         return jsonify({"success": False, "error": str(e)}), 500
 
 
-@app.route("/api/scenes/<scene_id>", methods=["PATCH"])
+@app.route("/api/scenes/<path:scene_id>", methods=["PATCH"])
 def rename_scene(scene_id):
     """Rename a scene or set its fade-in.
 
@@ -9185,7 +9196,7 @@ def _find_scene_function(engine, scene_id):
     return None
 
 
-@app.route("/api/scenes/<scene_id>/record", methods=["POST"])
+@app.route("/api/scenes/<path:scene_id>/record", methods=["POST"])
 def record_scene(scene_id):
     """Update a scene from the rig: its levels become the current output.
 
@@ -9229,7 +9240,7 @@ def record_scene(scene_id):
         return jsonify({"success": False, "error": str(e)}), 500
 
 
-@app.route("/api/scenes/<scene_id>/duplicate", methods=["POST"])
+@app.route("/api/scenes/<path:scene_id>/duplicate", methods=["POST"])
 def duplicate_scene(scene_id):
     """Duplicate an existing scene under a new name. Body: { "name": "..." }"""
     data = request.get_json(silent=True) or {}
@@ -11656,7 +11667,7 @@ def list_chases():
         return jsonify({"error": str(e), "chases": []}), 500
 
 
-@app.route("/api/chases/<chase_id>", methods=["GET"])
+@app.route("/api/chases/<path:chase_id>", methods=["GET"])
 def describe_chase(chase_id):
     """Return the full chase definition, including resolved per-step scene names."""
     chase = _find_function_element(chase_id, function_type="Chaser")
@@ -11773,7 +11784,7 @@ def create_chase():
     })
 
 
-@app.route("/api/chases/<chase_id>", methods=["DELETE"])
+@app.route("/api/chases/<path:chase_id>", methods=["DELETE"])
 def delete_chase(chase_id):
     """Remove a chase from the workspace. A running one is stopped first:
     once it's gone from the workspace nothing can find it to stop it."""
@@ -12075,21 +12086,21 @@ def _stop_chase_by_ref(chase_id):
     }, 200
 
 
-@app.route("/api/chases/<chase_id>/start", methods=["POST"])
+@app.route("/api/chases/<path:chase_id>/start", methods=["POST"])
 def start_chase(chase_id):
     """Start chase playback."""
     result, status = _start_chase_by_ref(chase_id)
     return jsonify(result), status
 
 
-@app.route("/api/chases/<chase_id>/stop", methods=["POST"])
+@app.route("/api/chases/<path:chase_id>/stop", methods=["POST"])
 def stop_chase(chase_id):
     """Stop chase playback."""
     result, status = _stop_chase_by_ref(chase_id)
     return jsonify(result), status
 
 
-@app.route("/api/chases/<chase_id>/tempo", methods=["POST"])
+@app.route("/api/chases/<path:chase_id>/tempo", methods=["POST"])
 def set_chase_tempo(chase_id):
     """Rewrite step Hold times for a chase from a tap-tempo BPM value.
 
@@ -17096,7 +17107,7 @@ def _write_scene_levels(scene_ref, levels: dict) -> tuple[int, str | None, int]:
     return len(pairs), None, 200
 
 
-@app.route("/api/scenes/<scene_id>/levels", methods=["PUT"])
+@app.route("/api/scenes/<path:scene_id>/levels", methods=["PUT"])
 def put_scene_levels(scene_id):
     """Set a scene's levels from the look editor: {"values": {"channel": level}}.
     Fixtures with no channel in *values* drop out of the scene."""
