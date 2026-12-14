@@ -119,8 +119,11 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:$CONTROL_PORT -c gunicorn.conf.py app:app
   green timer that hands each pass to the thread pool (`_run_blocking`). In
   the pool, commands go through `_execute_command_native`, which uses the
   unpatched `subprocess` (the green one waits on a hub that a pool thread
-  doesn't run), via `HOST.with_runner()`; the pass touches no green
-  primitive and returns its errors as data for the hub to log. Services are
+  doesn't run), via `HOST.with_runner()`. The pass doesn't log, queue or
+  take the app's locks, and returns its errors as data for the hub to log
+  (the unpatched `subprocess` still calls the patched `time.sleep` and
+  `threading.Lock` internally, which from a pool thread just block that
+  thread). Services are
   one `systemctl show` for every unit (`HOST.unit_states()`). The route only
   reads the last result, so polling it costs nothing extra. The `summary`
   stress scenario runs every command for 100 ms and checks none runs on the

@@ -479,7 +479,9 @@ class PiHost(Host):
         return self._run("timedatectl show")
 
     def wifi_status(self) -> dict:
-        return self._run("nmcli -t -f ACTIVE,SSID,SIGNAL dev wifi")
+        # The cached list: the default (--rescan auto) can start a scan, and a
+        # scan on the Pi 3's radio stalls traffic for a moment.
+        return self._run("nmcli -t -f ACTIVE,SSID,SIGNAL dev wifi list --rescan no")
 
     def wifi_scan(self) -> dict:
         return self._run("sudo -n iw dev wlan0 scan 2>/dev/null")

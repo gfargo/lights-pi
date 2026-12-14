@@ -5162,7 +5162,9 @@ def _native_subprocess():
     """The unpatched subprocess module under eventlet (the green one waits on
     the hub, which a real OS thread such as a thread-pool worker doesn't run).
     Call it on the hub first: eventlet.patcher.original() swaps sys.modules
-    entries while it imports."""
+    entries while it imports. Its own internals still use the patched
+    time.sleep and threading.Lock; from a pool thread those fall back to
+    blocking that thread, which is what a pool thread is for."""
     global _native_subprocess_module
     if _native_subprocess_module is None:
         if _eventlet_active():

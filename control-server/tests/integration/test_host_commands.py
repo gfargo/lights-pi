@@ -113,7 +113,7 @@ def test_preshow_system_facts(pi, monkeypatch):
         'journalctl -k -b --no-pager -o short-unix --since "-24 hours" '
         '-g "Undervoltage detected|Voltage normalised"',
         *_unit_state_commands("qlcplus-web", "lighting-control", "lighting-mcp"),
-        "nmcli -t -f ACTIVE,SSID,SIGNAL dev wifi",
+        "nmcli -t -f ACTIVE,SSID,SIGNAL dev wifi list --rescan no",
     ]
     assert facts["qlc_web"] is not None
 

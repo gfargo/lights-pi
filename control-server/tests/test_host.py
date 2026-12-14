@@ -43,7 +43,7 @@ def recorder(output="", success=True):
         " | grep -iE 'orphan cleanup|recovering journal|not properly unmounted'"]),
     ("storage_log", (), ["journalctl -k -b --no-pager -o short-unix -p warning"]),
     ("clock_status", (), ["timedatectl show"]),
-    ("wifi_status", (), ["nmcli -t -f ACTIVE,SSID,SIGNAL dev wifi"]),
+    ("wifi_status", (), ["nmcli -t -f ACTIVE,SSID,SIGNAL dev wifi list --rescan no"]),
     ("wifi_scan", (), ["sudo -n iw dev wlan0 scan 2>/dev/null"]),
 ])
 def test_pi_commands(method, args, expected):
