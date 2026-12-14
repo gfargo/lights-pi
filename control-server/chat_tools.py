@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import json
 import re
 import sys
 import types
@@ -421,6 +422,49 @@ def _delete(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
     return _transport("DELETE", path, payload, None)
 
 '''
+
+
+# ---------------------------------------------------------------------------
+# A turn that failed after tools ran (#471)
+# ---------------------------------------------------------------------------
+
+_READ_PREFIXES = ("list_", "describe_", "get_")
+_READ_TOOLS = frozenset({"preshow_check"})
+
+
+def tool_changes_things(name: str) -> bool:
+    """Whether a tool can change the rig or the show data. Anything not
+    plainly a read counts, so a new tool is reported until it is listed."""
+    name = str(name or "")
+    return not (name.startswith(_READ_PREFIXES) or name in _READ_TOOLS)
+
+
+def ran_before_error(tool_calls: list) -> list[dict]:
+    """The calls of a failed turn whose effect stands: [{name, input, ok}].
+    Reads are left out. ok is False when the tool itself reported a failure
+    (it may still have done part of its work)."""
+    ran = []
+    for call in tool_calls or []:
+        name = call.get("name")
+        if not tool_changes_things(name):
+            continue
+        out = call.get("output")
+        ok = not (isinstance(out, dict) and (out.get("success") is False or "error" in out))
+        ran.append({"name": name, "input": call.get("input") or {}, "ok": ok})
+    return ran
+
+
+def retry_note(ran: list[dict]) -> str:
+    """What to tell the model on the turn after one that failed part-way."""
+    if not ran:
+        return ""
+    lines = [f"- {c['name']}({json.dumps(c['input'], sort_keys=True)[:300]})"
+             f"{'' if c['ok'] else ' (it reported an error)'}" for c in ran]
+    return ("The previous attempt at the user's last request stopped on an AI provider error after "
+            "these tool calls had ALREADY RUN on the rig. Their effect stands:\n" + "\n".join(lines) +
+            "\nThe user may be sending the same request again without knowing that. Do not run these "
+            "again. Read the current state first, tell the user what had already happened, and only "
+            "do what is still missing.")
 
 
 def mcp_tool_names(source: str) -> list[str]:

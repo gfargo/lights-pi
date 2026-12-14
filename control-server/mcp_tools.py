@@ -349,18 +349,25 @@ def delete_cue_list(cue_list: str) -> dict:
     return _delete(f"/api/cue_lists/{_q(cue_list)}")
 
 
-def go_cue_list(cue_list: str, at: str | None = None) -> dict:
+def go_cue_list(cue_list: str, at: str | None = None, restart: bool = False) -> dict:
     """GO — start the cue list playing, from the top or from a point.
+    Only when the user asked for it: during a show this starts a song's cues.
 
     ``at`` starts part-way through ("2:30", "150s" or milliseconds): the
     look for that moment is applied first, then later cues fire on time.
     The server doesn't play audio itself — start your audio source at the
     same point.
 
-    If the cue list is already running, the old run is cancelled and a
-    fresh run starts (matches "press GO twice = restart").
+    A cue list that is already running is left alone: the call comes back
+    with ``already_running`` and where the list has got to, so a call sent
+    twice (a retry, a lost answer) can't start a song's cues again from the
+    top. Pass ``restart=True`` only when the user wants it started again;
+    use seek_cue_list to move a running list.
     """
-    return _post(f"/api/cue_lists/{_q(cue_list)}/go", {"at": at} if at not in (None, "") else {})
+    payload: dict = {"at": at} if at not in (None, "") else {}
+    if not restart:
+        payload["if_stopped"] = True
+    return _post(f"/api/cue_lists/{_q(cue_list)}/go", payload)
 
 
 def pause_cue_list(cue_list: str) -> dict:
@@ -534,22 +541,40 @@ def record_cue(cue_stack: str, number: float | None = None, label: str = "", fad
     return _post(f"/api/cue_stacks/{_q(cue_stack)}/record", payload)
 
 
-def cue_stack_go(cue_stack: str, cue: str | None = None) -> dict:
+def cue_stack_go(cue_stack: str, cue: str | None = None, from_cue: str | None = None) -> dict:
     """GO: fade to the next cue in the stack (the first one if it isn't
-    running yet). Give cue (a number like "12" or a cue id) to jump straight
+    running yet). Only when the user asked for it: this moves the show.
+    Give cue (a number like "12" or a cue id) to jump straight
     to it instead. A GO during a fade starts the next fade from wherever the
     lights have got to. A cue that runs a timeline starts it from the top;
     jumping to the current timeline cue while its timeline is paused (after
-    a blackout or a resume) carries it on instead."""
+    a blackout or a resume) carries it on instead.
+
+    Pass from_cue when stepping a show that is running: the cue the stack is
+    on now (its number or id, from describe_cue_stack or the last GO's
+    state.current; "none" before the first cue). If the stack is no longer
+    on that cue, nothing moves and the call comes back with status_code 409
+    and the state, so a GO sent twice can't skip a cue. After an answer that
+    timed out or failed, read the state before pressing again."""
     payload: dict = {}
     if cue not in (None, ""):
         payload["cue"] = cue
+    if from_cue not in (None, ""):
+        payload["from_cue"] = from_cue
     return _post(f"/api/cue_stacks/{_q(cue_stack)}/go", payload)
 
 
-def cue_stack_back(cue_stack: str) -> dict:
-    """Back: fade to the previous cue, using that cue's own fade time."""
-    return _post(f"/api/cue_stacks/{_q(cue_stack)}/back", {})
+def cue_stack_back(cue_stack: str, from_cue: str | None = None) -> dict:
+    """Back: fade to the previous cue, using that cue's own fade time.
+    Only when the user asked for it: this moves the show.
+
+    Pass from_cue (the number or id of the cue the stack is on now) so a
+    Back sent twice, or after someone else already pressed Back, is refused
+    with status_code 409 and the state instead of going back two cues."""
+    payload: dict = {}
+    if from_cue not in (None, ""):
+        payload["from_cue"] = from_cue
+    return _post(f"/api/cue_stacks/{_q(cue_stack)}/back", payload)
 
 
 def cue_stack_release(cue_stack: str) -> dict:

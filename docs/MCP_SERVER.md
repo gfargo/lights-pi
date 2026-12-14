@@ -172,7 +172,7 @@ cue at its time. Sync-mode only: the user runs their audio in OBS / Logic
 | `update_cue_list`     | Rename, change description, or replace the cues array         |
 | `suggest_cue_edit`    | Ask the AI to change one cue (`cue` from 1, `prompt`): the proposed cue and what changed; saves nothing |
 | `delete_cue_list`     | Remove (stops playback first if running)                      |
-| `go_cue_list`         | GO — start playback from the top, or from `at` ("2:30")      |
+| `go_cue_list`         | GO — start playback from the top, or from `at` ("2:30"). A running list is left alone (`already_running`) unless `restart=True` |
 | `pause_cue_list`      | Pause: the look and the elapsed time hold                     |
 | `resume_cue_list`     | Carry on from the paused time; re-applies the current look    |
 | `seek_cue_list`       | Jump a running list to `at`, keeping it playing or paused     |
@@ -227,8 +227,8 @@ with GO, each fading in over its own time. See [CUE_STACKS.md](CUE_STACKS.md).
 | `update_cue_stack`    | Rename, or replace the cues array (keep cue ids)              |
 | `delete_cue_stack`    | Remove (releases it first if active)                          |
 | `record_cue`          | Save the current output as a cue (new, or over a number)      |
-| `cue_stack_go`        | GO to the next cue, or jump with `cue`                        |
-| `cue_stack_back`      | Fade back to the previous cue                                 |
+| `cue_stack_go`        | GO to the next cue, or jump with `cue`. With `from_cue` (the cue it is on now) a repeated GO is refused with 409 |
+| `cue_stack_back`      | Fade back to the previous cue. `from_cue` as for `cue_stack_go` |
 | `cue_stack_release`   | Stop fades/follows and clear the position                     |
 
 Effects (#146) run on top of the look. See [EFFECTS.md](EFFECTS.md).
