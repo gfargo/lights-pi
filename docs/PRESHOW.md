@@ -133,7 +133,17 @@ A snapshot is one `.zip` holding the whole show:
 - fixture groups,
 - MIDI bindings and OSC settings,
 - the stage plan and its floor-plan image,
-- audio chases, palettes and effects.
+- audio chases, palettes and effects,
+- rehearsal marks and the timelines' waveforms.
+
+**Songs are not in a snapshot** (one can be 100 MB, and a snapshot is kept
+small enough to download and upload). The snapshot records each stored
+song's name, size and checksum instead. After a restore, the answer names
+every timeline whose song is missing on this device or is not the one the
+show was saved with; attach the right song again before running it.
+`./lightsctl.sh backup` and the timer backup do include the songs. Show
+mode settings, the grand master and the audio-react settings belong to the
+device and stay as they are.
 
 **Save snapshot** stores one on the Pi (in `~/.qlcplus/snapshots/`), named
 and timestamped. **Restore** asks first, then:
@@ -142,7 +152,8 @@ and timestamped. **Restore** asks first, then:
    so a restore can be undone (the last 10 automatic ones are kept);
 2. stops any cue stack or cue list that's running;
 3. writes every piece back; anything the snapshot doesn't have is cleared,
-   so the result is exactly the saved show;
+   so the result is exactly the saved show (a snapshot from before rehearsal
+   marks and waveforms were included leaves those as they are);
 4. restarts QLC+ so it loads the restored workspace. Give it a few seconds.
 
 **Download** keeps a copy off the Pi; **Upload** adds one from another Pi

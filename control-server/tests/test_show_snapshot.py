@@ -216,3 +216,88 @@ def test_auto_flag_in_the_manifest():
 ])
 def test_is_auto(manifest, auto):
     assert ss.is_auto(manifest) is auto
+
+
+# -- rehearsal marks, waveforms and songs (#475) ----------------------------------
+
+WAVE = "audio/cue_list_3.peaks.json"
+
+
+def test_marks_and_waveforms_round_trip_and_songs_are_recorded():
+    song = {"file": "cue_list_3.song.mp3", "bytes": 10, "sha256": "aa"}
+    files = _files(**{"rehearsal_marks.json": b'{"next_id": 1, "by_list": {}}', WAVE: b'{"peaks": [1]}'})
+    data = ss.pack("x", files, created=1, workspace_name="d", songs={3: song})
+    manifest, unpacked, err = ss.unpack(data)
+    assert err is None and unpacked == files
+    assert ss.recorded_songs(manifest) == {"3": song}
+    assert ss.covers(manifest) == frozenset([*ss.MEMBERS, ss.WAVEFORM_PREFIX])
+    contents = ss.describe(manifest, "f.zip", len(data))["contents"]
+    assert "Rehearsal marks" in contents and contents.count(ss.WAVEFORM_LABEL) == 1
+
+
+@pytest.mark.parametrize("name", [
+    "audio/cue_list_3.song.mp3", "audio/../cue_lists.json", "audio/cue_list_x.peaks.json",
+    "audio/sub/cue_list_3.peaks.json", "cue_list_3.peaks.json"])
+def test_only_waveforms_are_taken_from_the_audio_folder(name):
+    assert not ss.allowed_member(name)
+    with pytest.raises(ValueError):
+        ss.pack("x", _files(**{name: b"{}"}), created=1, workspace_name="d")
+
+
+def test_a_damaged_waveform_is_refused():
+    data = _zip({ss.MANIFEST: _manifest(), "workspace.qxw": WS, WAVE: b"\xff not json"})
+    assert ss.unpack(data)[2] == f"{WAVE} in the snapshot is damaged"
+
+
+def test_an_older_snapshot_does_not_cover_the_new_kinds():
+    legacy = json.loads(_manifest())
+    assert "rehearsal_marks.json" not in ss.covers(legacy) and ss.WAVEFORM_PREFIX not in ss.covers(legacy)
+    assert "cue_lists.json" in ss.covers(legacy)
+    assert ss.recorded_songs(legacy) is None
+
+
+def test_comparable_leaves_out_what_the_snapshot_could_not_hold_and_the_marks():
+    saved = _files()
+    current = _files(**{"rehearsal_marks.json": b'{"a": 1}', WAVE: b"[1]"})
+    assert ss.comparable(current, saved, ss.LEGACY_COVERS)[0] == ss.comparable(current, saved, ss.LEGACY_COVERS)[1]
+    # A snapshot that covers waveforms: a new one is a change, a mark isn't.
+    full = frozenset([*ss.MEMBERS, ss.WAVEFORM_PREFIX])
+    ours, theirs = ss.comparable(current, saved, full)
+    assert set(ours) - set(theirs) == {ss.WAVEFORM_PREFIX}
+    ours, theirs = ss.comparable({**saved, "rehearsal_marks.json": b"{}"}, saved, full)
+    assert ours == theirs
+    # The same waveform under another list's name is a change.
+    a, b = ss.comparable({**saved, WAVE: b"[1]"}, {**saved, "audio/cue_list_4.peaks.json": b"[1]"}, full)
+    assert a != b
+
+
+class TestSongProblems:
+    LISTS = [{"id": 1, "name": "Opening", "audio_stored": "cue_list_1.song.mp3", "audio_file": "a.mp3"},
+             {"id": 2, "name": "Water", "audio_stored": "cue_list_2.song.wav"},
+             {"id": 3, "name": "No song"}]
+
+    @staticmethod
+    def song(digest):
+        return {"file": "f", "bytes": 1, "sha256": digest}
+
+    def test_every_song_as_saved(self):
+        songs = {"1": self.song("a"), "2": self.song("b")}
+        assert ss.song_problems(self.LISTS, songs, dict(songs)) == []
+        assert ss.song_problem_text([]) == ""
+
+    def test_a_different_and_a_missing_song(self):
+        recorded = {"1": self.song("a"), "2": self.song("b")}
+        problems = ss.song_problems(self.LISTS, recorded, {"1": self.song("zz")})
+        assert problems == [
+            {"id": 1, "name": "Opening", "problem": "different", "song": "a.mp3"},
+            {"id": 2, "name": "Water", "problem": "missing", "song": "cue_list_2.song.wav"}]
+        text = ss.song_problem_text(problems)
+        assert "“Opening” now has a different song" in text and "the song for “Water” isn't on this device" in text
+
+    def test_a_snapshot_with_no_record_can_only_tell_missing(self):
+        problems = ss.song_problems(self.LISTS, None, {"1": self.song("zz")})
+        assert [(p["id"], p["problem"]) for p in problems] == [(2, "missing")]
+
+    def test_odd_input_is_no_problem(self):
+        assert ss.song_problems(None, None, {}) == []
+        assert ss.song_problems(["x", {"name": "n"}], {}, {}) == []

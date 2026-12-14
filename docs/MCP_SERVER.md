@@ -272,7 +272,7 @@ Before doors (#143): the pre-show check and show snapshots. See [PRESHOW.md](PRE
 | `record_fixture_walk`   | Mark a fixture pass / fail (flash it with `identify_fixture`) |
 | `resume_show`           | After a restart: `check` what was interrupted, then `resume` (effects, cue lists paused where they were) or `dismiss` |
 | `list_show_snapshots`   | Saved snapshots, newest first                               |
-| `save_show_snapshot`    | Save the whole show as one snapshot                         |
+| `save_show_snapshot`    | Save the show as one snapshot (songs are recorded, not included) |
 | `restore_show_snapshot` | Replace the show with a snapshot (`confirm=True`; saves the current show first) |
 
 Each cue accepts a timestamp (`at_ms` or human-readable `at` like `"0:32.500"`,

@@ -17970,6 +17970,7 @@ def _snapshot_check(now: float | None = None) -> dict:
     current = _snapshot_collect()
     labels = {m: label for m, (label, _json) in show_snapshot.MEMBERS.items()}
     labels[show_snapshot.FIXTURE_PREFIX] = show_snapshot.FIXTURE_LABEL
+    labels[show_snapshot.WAVEFORM_PREFIX] = show_snapshot.WAVEFORM_LABEL
     newest = matched = None
     changed: list = []
     for file in names[:SNAPSHOT_MATCH_LOOKBACK]:
@@ -17981,7 +17982,8 @@ def _snapshot_check(now: float | None = None) -> dict:
             continue
         info = {"file": file, "name": manifest.get("name"), "created": manifest.get("created"),
                 "note": manifest.get("note")}
-        diff = system_checks.changed_members(*show_snapshot.comparable(current, files), labels)
+        diff = system_checks.changed_members(
+            *show_snapshot.comparable(current, files, show_snapshot.covers(manifest)), labels)
         if newest is None:
             newest, changed = info, diff
         if not diff:
@@ -18079,7 +18081,56 @@ def _snapshot_paths() -> dict:
         "effects.json": EFFECTS_FILE,
         "palettes.json": PALETTES_FILE,
         "chat_tools.json": CHAT_TOOLS_FILE,
+        "rehearsal_marks.json": REHEARSAL_MARKS_FILE,
     }
+
+
+_song_hashes: dict = {}     # (path, size, mtime_ns) → sha256
+
+
+def _song_identity(path: Path) -> dict | None:
+    """{"file", "bytes", "sha256"} of a stored song, or None when it can't
+    be read. A song can be 100 MB, so it is hashed off the hub and once per
+    version of the file."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    digest = _song_hashes.get(key)
+    if digest is None:
+        def work() -> str:
+            h = hashlib.sha256()
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            return h.hexdigest()
+        try:
+            digest = _run_blocking(work)
+        except OSError:
+            return None
+        for old in [k for k in _song_hashes if k[0] == key[0]]:
+            _song_hashes.pop(old, None)
+        _song_hashes[key] = digest
+    return {"file": path.name, "bytes": st.st_size, "sha256": digest}
+
+
+def _songs_on_disk(cue_lists: list) -> dict:
+    """{cue list id as text: _song_identity} for the lists whose stored song is there."""
+    songs = {}
+    for cl in cue_lists if isinstance(cue_lists, list) else []:
+        try:
+            path = _stored_audio_path(cl)
+        except (KeyError, TypeError, ValueError):
+            continue
+        identity = _song_identity(path) if path is not None else None
+        if identity is not None:
+            songs[str(cl["id"])] = identity
+    return songs
+
+
+def _waveform_files() -> list:
+    return sorted(CUE_AUDIO_DIR.glob("cue_list_*.peaks.json")) if CUE_AUDIO_DIR.is_dir() else []
 
 
 def _snapshot_collect() -> dict:
@@ -18097,6 +18148,13 @@ def _snapshot_collect() -> dict:
             files[background.name] = background.read_bytes()
         except FileNotFoundError:
             pass
+    for path in _waveform_files():
+        member = show_snapshot.WAVEFORM_PREFIX + path.name
+        try:
+            if show_snapshot.is_waveform_member(member) and path.stat().st_size <= show_snapshot.MAX_MEMBER_BYTES:
+                files[member] = path.read_bytes()
+        except OSError:
+            continue
     if "workspace.qxw" in files:
         files.update(show_snapshot.fixture_members(files["workspace.qxw"], _user_fixture_files()))
     return files
@@ -18134,8 +18192,13 @@ def _snapshot_pack(name: str, note: str = "", auto: bool = False) -> tuple[bytes
     if "workspace.qxw" not in files:
         raise FileNotFoundError("There is no workspace to snapshot")
     created = time.time()
+    try:
+        cue_lists = json.loads(files.get("cue_lists.json") or b"{}").get("cue_lists")
+    except (ValueError, AttributeError):
+        cue_lists = []
     data = show_snapshot.pack(name, files, created=created, workspace_name=_active_workspace_name(),
-                              note=("auto" if auto else note), auto=auto)
+                              note=("auto" if auto else note), auto=auto,
+                              songs=_songs_on_disk(cue_lists))
     return data, created
 
 
@@ -18292,13 +18355,27 @@ def _snapshot_restore_files(manifest: dict, files: dict, before: dict, keep_outp
         if ws_name != "default" and _safe_workspace_name(named.name) and named != WORKSPACE_PATH:
             _write_file_atomic(named, workspace)
 
+    # A kind of member the snapshot couldn't hold (it is older than that
+    # kind) is left as it is: the snapshot doesn't say the show had none.
+    covered = show_snapshot.covers(manifest)
     for member, path in _snapshot_paths().items():   # groups resolve after the pointer moved
         if member == "workspace.qxw":
             continue
         if member in files:
             _write_file_atomic(path, files[member])
-        else:
+        elif member in covered:
             path.unlink(missing_ok=True)
+    _store_view_drop(REHEARSAL_MARKS_FILE)
+    if show_snapshot.WAVEFORM_PREFIX in covered:
+        kept = set()
+        for member, content in files.items():
+            if show_snapshot.is_waveform_member(member):
+                name = member[len(show_snapshot.WAVEFORM_PREFIX):]
+                _write_file_atomic(CUE_AUDIO_DIR / name, content)
+                kept.add(name)
+        for path in _waveform_files():
+            if path.name not in kept:
+                path.unlink(missing_ok=True)
     old_bg = _stage_background_file()
     if old_bg is not None:
         old_bg.unlink(missing_ok=True)
@@ -18321,11 +18398,21 @@ def _snapshot_restore_files(manifest: dict, files: dict, before: dict, keep_outp
         restart = _restart_qlc() if can_restart else {"success": False, "error": "not on the Pi"}
         _emit("group_modified", {"group_name": None, "action": "restored"})
         _emit_cue_stack_state()
+    # Songs are not in a snapshot. Say which timelines don't have the one
+    # they were saved with, instead of playing another song under their cues.
+    try:
+        cue_lists = json.loads(files.get("cue_lists.json") or b"{}").get("cue_lists")
+    except (ValueError, AttributeError):
+        cue_lists = []
+    songs = show_snapshot.song_problems(cue_lists, show_snapshot.recorded_songs(manifest),
+                                        _songs_on_disk(cue_lists))
     return {
         "restored": manifest.get("name"),
         "workspace_name": ws_name,
         "before": before,
         "stopped": stopped,
+        "songs": songs,
+        "songs_note": show_snapshot.song_problem_text(songs),
         "output_patch_kept": patch_kept,
         "fixtures_installed": fixtures_installed,
         "qlc_restarted": bool(restart.get("success")),
