@@ -13962,6 +13962,29 @@ _stack_rt: dict = {
 }
 _stack_task = None
 
+# One stack move at a time (#454). A move (GO, Back, jump, release, a follow,
+# a resume's re-attach) reads the position, then stops what the last cue ran
+# and starts the new cue's effects, which wait on QLC+ and so let other hub
+# greenlets run, and only then starts its fade. Two moves that overlapped
+# stepped from the same cue, or left the earlier cue's fade as the live one.
+# Held for the hub side of a move only: the fade, the follow wait and the
+# timeline watch run as tasks on the QLC+ loop, so a GO never waits on a fade.
+# Re-entrant, because moves nest (a follow GOes, a restore releases). Taken
+# on the hub only (request greenlets, deferred calls, MIDI and OSC handlers):
+# the QLC+ loop thread reaches a move through _call_on_hub() and never
+# touches this lock. A blackout and a QLC+ loop restart cancel the fade
+# without it, so neither ever waits behind a move.
+_stack_move_lock = threading.RLock()
+
+
+def _stack_move(fn):
+    """Run *fn* as one whole cue stack move: see _stack_move_lock."""
+    @functools.wraps(fn)
+    def one_at_a_time(*args, **kwargs):
+        with _stack_move_lock:
+            return fn(*args, **kwargs)
+    return one_at_a_time
+
 
 def _load_cue_stacks() -> dict:
     if not CUE_STACKS_FILE.exists():
@@ -14260,8 +14283,10 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
         print(f"[cue-stack] fade error: {type(exc).__name__}: {exc}")
 
 
+@_stack_move
 def _cue_stack_follow(run: int) -> None:
-    """Hub side of a follow: GO the next cue if nothing else happened since."""
+    """Hub side of a follow: GO the next cue if nothing else happened since
+    (checked once any move it arrived during has finished)."""
     if _stack_rt["run"] != run or _stack_rt["stack_id"] is None:
         return
     _cue_stack_go(_stack_rt["stack_id"], "next")
@@ -14288,6 +14313,7 @@ def stack_from_mismatch(expected_from, current_id) -> bool:
     return (None if expected_from is None else str(expected_from)) != (None if current_id is None else str(current_id))
 
 
+@_stack_move
 def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None, *, expect_from=STACK_FROM_ANY,
                   resume_only: bool = False) -> tuple[dict, str | None, int]:
     """GO (direction "next"), Back ("back") or jump (cue_ref given).
@@ -14631,6 +14657,7 @@ def _cue_stack_effects(cue: dict) -> None:
             print(f"[cue-stack] cue {cue.get('number')}: audio react: {err}")
 
 
+@_stack_move
 def _cue_stack_release() -> dict:
     """Stop any fade or follow and forget the position. Output stays as it is."""
     _cue_stack_cancel()
@@ -14783,8 +14810,9 @@ def delete_cue_stack(stack_ref):
     data, stack = _find_cue_stack(stack_ref)
     if stack is None:
         return jsonify({"success": False, "error": f"Cue stack not found: {stack_ref}"}), 404
-    if _stack_rt["stack_id"] == stack["id"]:
-        _cue_stack_release()
+    with _stack_move_lock:             # the check and the release are one move
+        if _stack_rt["stack_id"] == stack["id"]:
+            _cue_stack_release()
     data["stacks"] = [s for s in data["stacks"] if s["id"] != stack["id"]]
     _save_cue_stacks(data)
     _emit("cue_stack_modified", {"id": stack["id"], "action": "deleted"})
@@ -14881,10 +14909,11 @@ def cue_stack_release(stack_ref):
     _, stack = _find_cue_stack(stack_ref)
     if stack is None:
         return jsonify({"success": False, "error": f"Cue stack not found: {stack_ref}"}), 404
-    if _stack_rt["stack_id"] not in (None, stack["id"]):
-        return jsonify({"success": False, "error": f"{stack['name']} isn't the active cue stack",
-                        "state": _cue_stack_state()}), 409
-    return jsonify({"success": True, "state": _cue_stack_release()})
+    with _stack_move_lock:             # the check and the release are one move
+        if _stack_rt["stack_id"] not in (None, stack["id"]):
+            return jsonify({"success": False, "error": f"{stack['name']} isn't the active cue stack",
+                            "state": _cue_stack_state()}), 409
+        return jsonify({"success": True, "state": _cue_stack_release()})
 
 
 # ---------------------------------------------------------------------------
@@ -16137,6 +16166,7 @@ def _show_resume_apply(dismiss: bool = False) -> dict:
     return {"success": not errors, **_show_resume_public()}
 
 
+@_stack_move
 def _show_resume_reattach_timeline(cl: dict) -> None:
     """A stack whose current cue ran this timeline picks it back up (paused,
     as the timeline comes back), so GO on that cue carries it on and its
@@ -19053,8 +19083,9 @@ class _OscActions:
 
     def stack_release(self, ref):
         stack = _cue_stack_target_ref(ref)
-        if stack is not None and _stack_rt["stack_id"] in (None, stack["id"]):
-            _cue_stack_release()
+        with _stack_move_lock:         # the check and the release are one move
+            if stack is not None and _stack_rt["stack_id"] in (None, stack["id"]):
+                _cue_stack_release()
 
     def cue_pause(self, ref):
         for cl_id in self._running_cue_list_ids(ref):
