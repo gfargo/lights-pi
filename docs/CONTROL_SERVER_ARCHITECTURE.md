@@ -115,6 +115,16 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:$CONTROL_PORT -c gunicorn.conf.py app:app
   `use_threading()`. `init_runtime()` starts the build in the background, so
   the first cue after a restart finds it ready. The `fixtures` stress
   scenario covers it.
+- The diagnostics summary's gatherer (`GET /api/diagnostics/summary`) is a
+  green timer that hands each pass to the thread pool (`_run_blocking`). In
+  the pool, commands go through `_execute_command_native`, which uses the
+  unpatched `subprocess` (the green one waits on a hub that a pool thread
+  doesn't run), via `HOST.with_runner()`; the pass touches no green
+  primitive and returns its errors as data for the hub to log. Services are
+  one `systemctl show` for every unit (`HOST.unit_states()`). The route only
+  reads the last result, so polling it costs nothing extra. The `summary`
+  stress scenario runs every command for 100 ms and checks none runs on the
+  hub's thread.
 - Local dev (`python app.py`) is unaffected — it still runs via
   `socketio.run(...)`, calling the same `init_runtime()` directly instead of
   through a gunicorn hook.
@@ -648,6 +658,7 @@ Extension routes under `/api/ext/` read their own bodies.
 | GET | `/api/diagnostics/system_checks` | SD card (kernel log, read-only root, a 4 KB save test), clock (`timedatectl`) and snapshot freshness (`system_checks.py`) |
 | GET | `/api/diagnostics/version` | What `deploy.sh` deployed (`.deployed.json`); `?latest=vX.Y.Z` compares it with a release |
 | GET | `/api/diagnostics/integrity` | Broken references and unreadable files across the show's stores (`integrity.py`, read-only) |
+| GET | `/api/diagnostics/summary` | The cheap pre-show checks as compact data for anything that polls (`diag_summary.py`): `v`, `seq` (status changes since start), `status`, `boot_id`, `uptime_s`, `clock_synced`, `app_version`, `checked_at` per tier, `signals` as `[status, value, since]`, and `show`. Answers from the background gatherer's last pass (fast checks every minute, disk, Wi-Fi, SD card and clock every 5, show data every 15); no DMX read-back, no QLC+ request. `?detail=1` adds each signal's sentence and the last pass's cost. 503 until the first pass |
 | GET/POST | `/api/snapshots` | List / save show snapshots (`name`, `note`) |
 | POST | `/api/snapshots/upload` | Add a snapshot file (multipart `file`, up to 40 MB) |
 | GET/DELETE | `/api/snapshots/<file>` | Download / delete a snapshot |

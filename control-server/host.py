@@ -20,6 +20,7 @@ shape of app.py's ``execute_command``. This module has no Flask, eventlet or
 app.py import.
 """
 import base64
+import copy
 import glob
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -39,6 +40,7 @@ USB_SYSFS_ROOT = "/sys/bus/usb/devices"
 TTY_SYSFS_ROOT = "/sys/class/tty"
 MODEL_PATH = "/proc/device-tree/model"
 SUPPLY_MAX_CURRENT_PATH = "/proc/device-tree/chosen/power/max_current"
+BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
 
 # Brown-outs: no match makes journalctl exit 1 with nothing on stderr.
 POWER_LOG_CMD = ('journalctl -k -b --no-pager -o short-unix --since "-24 hours" '
@@ -124,6 +126,36 @@ def systemd_unit_state(unit: str, exec_fn: Callable[[str], dict]) -> str:
         return "masked"
     active = (exec_fn(f"systemctl is-active {unit}").get("output") or "").strip()
     return active or "unknown"
+
+
+def parse_systemd_units(output: str) -> dict:
+    """`systemctl show -p Id -p LoadState -p ActiveState a b c` output (one
+    block per unit, blank lines between) -> {unit: {property: value}}. Pure."""
+    units: dict = {}
+    current: dict = {}
+    for line in (output or "").splitlines() + [""]:
+        line = line.strip()
+        if not line:
+            if current.get("Id"):
+                units[current["Id"]] = current
+            current = {}
+            continue
+        key, sep, value = line.partition("=")
+        if sep:
+            current[key] = value.strip()
+    return units
+
+
+def unit_state_from_show(props: dict | None) -> str:
+    """The state systemd_unit_state() would give, from one unit's
+    `systemctl show` properties."""
+    if not props:
+        return "unknown"
+    if props.get("LoadState") == "not-found":
+        return "not_installed"
+    if props.get("LoadState") == "masked":
+        return "masked"
+    return props.get("ActiveState") or "unknown"
 
 
 def _unavailable(what: str) -> dict:
@@ -214,8 +246,19 @@ class Host:
 
     # ── Services and logs ──
 
+    def with_runner(self, run: Callable[[str], dict]) -> "Host":
+        """This host, running its commands through *run* instead (a caller
+        off the eventlet hub passes one that uses the unpatched subprocess).
+        A host that runs no commands returns itself."""
+        return self
+
     def unit_state(self, unit: str) -> str:
         return "unknown"
+
+    def unit_states(self, units: Mapping[str, str]) -> dict:
+        """{API name: state} for *units* ({API name: unit}), as unit_state()
+        gives them."""
+        return {label: self.unit_state(unit) for label, unit in units.items()}
 
     def read_log(self, source: str, lines: int) -> dict:
         """The last *lines* lines of the *source* (a key of log_sources)."""
@@ -224,6 +267,10 @@ class Host:
     # ── Machine health ──
 
     def uptime_s(self) -> float | None:
+        return None
+
+    def boot_id(self) -> str | None:
+        """The kernel's id for this boot; a new one means the machine restarted."""
         return None
 
     def boot_age_s(self) -> float | None:
@@ -341,8 +388,21 @@ class PiHost(Host):
     def qlc_package_version(self) -> dict:
         return self._run("dpkg-query -W -f='${Version}' qlcplus")
 
+    def with_runner(self, run: Callable[[str], dict]) -> "PiHost":
+        other = copy.copy(self)
+        other._run = run
+        return other
+
     def unit_state(self, unit: str) -> str:
         return systemd_unit_state(unit, self._run)
+
+    def unit_states(self, units: Mapping[str, str]) -> dict:
+        """One `systemctl show` for every unit, rather than two commands each."""
+        if not units:
+            return {}
+        result = self._run("systemctl show -p Id -p LoadState -p ActiveState " + " ".join(units.values()))
+        found = parse_systemd_units(result.get("output") or "") if result.get("success") else {}
+        return {label: unit_state_from_show(found.get(unit)) for label, unit in units.items()}
 
     def read_log(self, source: str, lines: int) -> dict:
         unit = self.log_sources[source]
@@ -353,6 +413,9 @@ class PiHost(Host):
             return float(_read_first_line("/proc/uptime").split()[0])
         except Exception:
             return None
+
+    def boot_id(self) -> str | None:
+        return _read_first_line(BOOT_ID_PATH) or None
 
     def cpu_temp_c(self) -> float | None:
         millic = _read_first_line("/sys/class/thermal/thermal_zone0/temp")
