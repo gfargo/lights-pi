@@ -17299,6 +17299,7 @@
             input.style.height = '';
 
             appendChatMessage({ role: 'user', content: text });
+            let reloadAfter = null;
 
             const pendingEl = document.createElement('div');
             pendingEl.className = 'chat-msg assistant pending';
@@ -17347,6 +17348,9 @@
 
                 const oldLen = chatHistory.length;
                 chatHistory = data.messages || chatHistory;
+                // The stored conversation isn't what this page sent (another
+                // device added to it): show it as stored once this is done.
+                reloadAfter = !!data.history_reload && data.conversation_id;
 
                 // Persist/update conversation ID
                 if (data.conversation_id) {
@@ -17410,6 +17414,19 @@
                 sendBtn.disabled = false;
                 input.focus();
             }
+            if (reloadAfter) reloadChatHistory(reloadAfter);
+        }
+
+        /* Replace the open conversation's messages with the stored ones. */
+        async function reloadChatHistory(convId) {
+            try {
+                const r = await fetch(`/api/conversations/${convId}`);
+                if (!r.ok) return;
+                const data = await r.json();
+                if (chatBusy || currentConversationId !== convId) return;
+                chatHistory = data.messages || [];
+                renderChatHistory();
+            } catch (e) {}
         }
 
         /* Wire up textarea keybindings: Enter to send, Shift+Enter for newline */

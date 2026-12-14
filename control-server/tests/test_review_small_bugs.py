@@ -53,7 +53,7 @@ class TestFailedChatTurn:
         # The message is already stored (count 1); the browser sends it again.
         answer = {"role": "assistant", "content": "done"}
         good = {"stop_reason": "end_turn", "messages": [self.USER, *self.HALF, answer]}
-        assert app_module._chat_turns_to_store([self.USER], good, 1) == [*self.HALF, answer]
+        assert app_module._chat_turns_to_store([self.USER], good, 1, self.USER) == [*self.HALF, answer]
 
     def test_a_good_turn_stores_everything_new(self):
         earlier = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]

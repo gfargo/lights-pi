@@ -19928,7 +19928,10 @@ def fork_conversation_route(conv_id):
         return jsonify({"error": "not found"}), 404
     data = request.get_json(silent=True) or {}
     upto = data.get("upto_index")
-    new_id = chat_store.fork_conversation(CHAT_DB_PATH, conv_id, upto_index=upto)
+    try:
+        new_id = chat_store.fork_conversation(CHAT_DB_PATH, conv_id, upto_index=upto)
+    except ValueError as err:
+        return jsonify({"error": str(err)}), 400
     return jsonify({"id": new_id}), 201
 
 
@@ -19943,16 +19946,43 @@ def _no_ai_error(chain: list, builtin_message: str) -> str:
 # /api/chat endpoint
 # ----------------------------------------------------------------------------
 
-def _chat_turns_to_store(incoming: list, result: dict, existing_count: int) -> list:
+def _same_chat_message(a, b) -> bool:
+    return isinstance(a, dict) and isinstance(b, dict) and \
+        a.get("role") == b.get("role") and a.get("content") == b.get("content")
+
+
+def _chat_history_behind(incoming: list, existing_count: int, last_stored) -> bool:
+    """True when the conversation holds messages the browser didn't send: it
+    was added to from another device, or by a message sent after a failed
+    one. The same message sent again after a failure is not that. Pure."""
+    return existing_count >= len(incoming) and not (
+        existing_count == len(incoming) and _same_chat_message(last_stored, incoming[-1]))
+
+
+def _chat_turns_to_store(incoming: list, result: dict, existing_count: int,
+                         last_stored=None, sent_count: int | None = None) -> list:
     """The messages of this turn that aren't in the conversation yet. Pure.
+
+    What the turn produced is everything after the *sent_count* messages the
+    model was given (all of *incoming* unless some were left out), so it is
+    stored whole: slicing by the stored count instead cut a turn in half
+    when the browser's copy was older than the stored one, leaving a tool
+    result without its tool call (#472). What the browser sent is stored
+    from the stored count on; when the conversation is already longer than
+    that, only its newest message is new, unless that is the stored one sent
+    again after a failure (*last_stored*).
 
     A turn that failed keeps what the user sent and nothing of the half
     answer: the browser shows the error, drops that half, and sends the same
     message again on retry. The stored history then matches what it sends,
-    so the retry's answer is saved whole (stored half-turns pushed the count
-    past it, and the answer was cut off or lost)."""
-    messages = incoming if result.get("stop_reason") == "error" else result.get("messages", [])
-    return list(messages[existing_count:])
+    so the retry's answer is saved whole."""
+    sent = len(incoming) if sent_count is None else sent_count
+    produced = [] if result.get("stop_reason") == "error" else list(result.get("messages", [])[sent:])
+    if existing_count < len(incoming):
+        return [*incoming[existing_count:], *produced]
+    if incoming and _same_chat_message(last_stored, incoming[-1]):
+        return produced
+    return [*incoming[-1:], *produced]
 
 
 @app.route("/api/chat", methods=["POST"])
@@ -19976,6 +20006,8 @@ def handle_chat():
           "stop_reason": "end_turn" | "max_iters" | "error",
           "provider": "anthropic",
           "model": "...",
+          "history_reload": true,   # only when the stored conversation is
+                                    # not what was sent: fetch it again
         }
     """
     data = request.get_json(silent=True) or {}
@@ -20001,9 +20033,11 @@ def handle_chat():
     # unsaved, and the answer says so (history_saved).
     conv_id = data.get("conversation_id") or None
     history_error = None
+    last_stored = None
     try:
         if conv_id and chat_store.conversation_exists(CHAT_DB_PATH, conv_id):
             existing_count = chat_store.message_count(CHAT_DB_PATH, conv_id)
+            last_stored = chat_store.last_message(CHAT_DB_PATH, conv_id)
         else:
             conv_id = chat_store.create_conversation(
                 CHAT_DB_PATH, title=_derive_chat_title(incoming_messages)
@@ -20014,7 +20048,12 @@ def handle_chat():
 
     tools = _build_chat_tools(history=incoming_messages)
     note = chat_tools.retry_note(_chat_half_turns.get(conv_id) or [])
-    result = _run_chat_with_failover(list(incoming_messages), tools,
+    # A history with a tool result and no tool call is refused outright; one
+    # stored before #472 was fixed is sent without it.
+    sent_messages = chat_tools.without_orphan_tool_results(incoming_messages)
+    reload_history = sent_messages is not incoming_messages or \
+        _chat_history_behind(incoming_messages, existing_count, last_stored)
+    result = _run_chat_with_failover(list(sent_messages), tools,
                                      **({"system": f"{_CHAT_SYSTEM_PROMPT}\n\n{note}"} if note else {}))
     failed = result.get("stop_reason") == "error"
     ran_before = chat_tools.ran_before_error(result.get("tool_calls")) if failed else []
@@ -20031,7 +20070,8 @@ def handle_chat():
     # the answer into an error: the caller would retry and run them again.
     if history_error is None:
         try:
-            new_turns = _chat_turns_to_store(incoming_messages, result, existing_count)
+            new_turns = _chat_turns_to_store(incoming_messages, result, existing_count,
+                                             last_stored, len(sent_messages))
             if new_turns:
                 chat_store.append_messages(CHAT_DB_PATH, conv_id, new_turns)
 
@@ -20058,6 +20098,7 @@ def handle_chat():
         "failover_chain": [p.id for p in chain],
         "attempts": result.get("attempts", []),
         "history_saved": history_error is None,
+        **({"history_reload": True} if reload_history and history_error is None else {}),
         **({"error": result["error"]} if result.get("error") else {}),
         **({"ran_before_error": ran_before} if ran_before else {}),
     })

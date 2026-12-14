@@ -288,6 +288,28 @@ def get_messages(db_path, conv_id: str) -> list:
     return [{"role": r["role"], "content": _decode(r["content"])} for r in rows]
 
 
+def last_message(db_path, conv_id: str) -> dict | None:
+    """The newest stored message of a conversation, or None when it has none."""
+    conn = _connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT role, content FROM messages"
+            " WHERE conversation_id=? ORDER BY id DESC LIMIT 1",
+            (conv_id,),
+        ).fetchone()
+    finally:
+        conn.close()
+    return {"role": row["role"], "content": _decode(row["content"])} if row else None
+
+
+def has_tool_result(message) -> bool:
+    """True for a message that answers tool calls: it only makes sense right
+    after the assistant message that made them. Pure."""
+    content = message.get("content") if isinstance(message, dict) else None
+    return isinstance(content, list) and any(
+        isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
+
+
 def message_count(db_path, conv_id: str) -> int:
     """Return the number of stored messages for a conversation."""
     conn = _connect(db_path)
@@ -371,8 +393,13 @@ def fork_conversation(db_path, conv_id: str, upto_index: int | None = None) -> s
     """Create a new conversation that copies messages up to upto_index (exclusive).
 
     If upto_index is None, all messages are copied.
-    Returns the new conversation ID.
+    Returns the new conversation ID. Raises ValueError for an index that
+    isn't a whole number from 0 up, or that would cut between a tool call
+    and its result: no provider accepts a history that ends there (#472).
     """
+    if upto_index is not None and (
+            isinstance(upto_index, bool) or not isinstance(upto_index, int) or upto_index < 0):
+        raise ValueError("upto_index must be a whole number, 0 or more")
     conn = _connect(db_path)
     try:
         rows = conn.execute(
@@ -387,6 +414,11 @@ def fork_conversation(db_path, conv_id: str, upto_index: int | None = None) -> s
         conn.close()
 
     if upto_index is not None:
+        if upto_index < len(rows) and has_tool_result(
+                {"content": _decode(rows[upto_index]["content"])}):
+            raise ValueError(
+                f"upto_index {upto_index} is between a tool call and its result;"
+                f" use {upto_index - 1} or {upto_index + 1}")
         rows = rows[:upto_index]
     parent_title = (parent["title"] if parent else "") + " (fork)"
 
