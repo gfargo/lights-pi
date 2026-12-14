@@ -137,6 +137,21 @@ class TestChatTurnThatFailsAfterATool:
     @pytest.fixture
     def show(self, rig, monkeypatch):
         app_module = rig["app"]
+
+        class _Handle:
+            """The cue's fade is not what these tests are about, and letting it
+            run tries a real QLC+ connection whose back-off outlives the test."""
+            def __init__(self, coro):
+                coro.close()
+
+            def done(self):
+                return False
+
+            def cancel(self):
+                return True
+
+        monkeypatch.setattr(app_module, "_qlc_submit", lambda coro: _Handle(coro))
+        monkeypatch.setattr(app_module, "get_current_channel_values", lambda max_ch=None: {})
         monkeypatch.setattr(app_module, "_ANTHROPIC_API_KEY", "")        # one provider, as usual
         monkeypatch.setattr(app_module, "_chat_half_turns", {})
         made = _ok(rig["client"].post("/api/cue_stacks", json={
