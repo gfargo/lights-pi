@@ -1376,6 +1376,7 @@ _qlc_loop: asyncio.AbstractEventLoop = None  # type: ignore
 _qlc_loop_thread: threading.Thread = None  # type: ignore
 _qlc_loop_thread_ident: int = None  # type: ignore  # OS thread id of the loop thread
 _qlc_ws = None  # the actual websocket connection (lives on _qlc_loop)
+_qlc_ws_connected_at = None  # time.monotonic() of the last connect; a plain float, safe from either thread
 # Preview on a host that doesn't start QLC+ itself: sent on every new
 # connection, ahead of anything else, to unpatch the outputs QLC+ loaded.
 # Built on the hub (it reads the workspace), only read on the loop.
@@ -1886,7 +1887,7 @@ def _forget_loop_work() -> None:
 
 async def _ensure_qlc_ws():
     """Open the persistent WebSocket if needed. Lock-protected."""
-    global _qlc_ws, _ws_reconnect_count
+    global _qlc_ws, _ws_reconnect_count, _qlc_ws_connected_at
     # In mock mode, return a MockQLCWebSocket immediately (no real connection).
     if MOCK_DMX:
         if _qlc_ws is None:
@@ -1926,6 +1927,7 @@ async def _ensure_qlc_ws():
                     max_size=2 ** 20,
                     **({"additional_headers": basic_auth_headers(*QLC_AUTH)} if QLC_AUTH else {}),
                 )
+                _qlc_ws_connected_at = time.monotonic()
                 # Start a background reader so QLC+ pushes don't fill the recv buffer
                 asyncio.create_task(_qlc_reader(_qlc_ws))
                 for command in _preview_unpatch:
@@ -6005,6 +6007,74 @@ def _find_usb_device_sysfs(sysfs_root=_USB_SYSFS_ROOT, ids=DMX_USB_IDS):
     return None
 
 
+def _tty_usb_id(dev, tty_sysfs_root=None):
+    """ "vvvv:pppp" of the USB device behind a serial node such as
+    /dev/ttyUSB0, or None. Walks up from the tty's sysfs device to the first
+    folder that has idVendor / idProduct."""
+    tty_sysfs_root = tty_sysfs_root or HOST.tty_sysfs_root
+    if not tty_sysfs_root:
+        return None
+    try:
+        base = os.path.realpath(os.path.join(tty_sysfs_root, os.path.basename(dev), "device"))
+    except OSError:
+        return None
+    for _ in range(6):
+        try:
+            with open(os.path.join(base, "idVendor")) as fh:
+                vid = fh.read().strip().lower()
+            with open(os.path.join(base, "idProduct")) as fh:
+                pid = fh.read().strip().lower()
+            return f"{vid}:{pid}"
+        except OSError:
+            parent = os.path.dirname(base)
+            if parent == base:
+                return None
+            base = parent
+    return None
+
+
+def _dmx_serial_node(devices=None, usb_id_fn=_tty_usb_id, ids=DMX_USB_IDS):
+    """The /dev node of a USB DMX adapter the kernel's serial driver holds,
+    or None. Other serial devices (a MIDI or Arduino board) don't count."""
+    wanted = {f"{v.lower()}:{p.lower()}" for v, p in ids}
+    for dev in (HOST.dmx_tty_devices() if devices is None else devices):
+        if usb_id_fn(dev) in wanted:
+            return dev
+    return None
+
+
+_dmx_adapter_cache = {"at": 0.0, "state": None}
+DMX_ADAPTER_CACHE_S = 5.0
+
+
+def _dmx_adapter_state(now=None) -> dict:
+    """{"held": True | False | None, "device": node or None}: whether QLC+
+    still holds the USB DMX adapter (output_patch.adapter_held). Kept for a
+    few seconds: Show mode asks on a timer."""
+    now = time.monotonic() if now is None else now
+    cached = _dmx_adapter_cache["state"]
+    if cached is not None and now - _dmx_adapter_cache["at"] < DMX_ADAPTER_CACHE_S:
+        return cached
+    state = {"held": None, "device": None}
+    try:
+        if not MOCK_DMX and not OUTPUT_PREVIEW and HOST.can("qlc_restart"):
+            try:
+                workspace = WORKSPACE_PATH.read_bytes()
+            except OSError:
+                workspace = None
+            connected = _qlc_ws is not None and not getattr(_qlc_ws, "closed", False)
+            since = _qlc_ws_connected_at
+            node = _dmx_serial_node()
+            state = {"device": node, "held": output_patch.adapter_held(
+                patched=output_patch.uses_usb_adapter(output_patch.read_universes(workspace)),
+                qlc_connected_s=(now - since) if connected and since is not None else None,
+                serial_node=node)}
+    except Exception as e:
+        log.warning("dmx_adapter_check_failed", error=f"{type(e).__name__}: {e}")
+    _dmx_adapter_cache.update(at=now, state=state)
+    return state
+
+
 _LSUSB_ID_RE = re.compile(r"\bID\s+([0-9a-fA-F]{4}):([0-9a-fA-F]{4})\b")
 
 
@@ -6033,6 +6103,7 @@ def _healthz_status(
     usb_sysfs_root=None,
     qlc_timeouts=None,
     qlc_loop_restarts=None,
+    dmx_adapter=None,
 ):
     """Aggregate health of all subsystems. Returns (payload_dict, all_critical_ok).
 
@@ -6109,6 +6180,9 @@ def _healthz_status(
         "qlc_consecutive_timeouts": qlc_timeouts,
         "qlc_loop_restarts": qlc_loop_restarts,
         "dmx_device": dmx_device or False,
+        # False: QLC+ lost the adapter to a replug and sends to nothing (#478).
+        # Not part of the 200/503 verdict: a deploy must not fail on a cable.
+        "dmx_adapter_held": (_dmx_adapter_state() if dmx_adapter is None else dmx_adapter)["held"],
         "last_dmx_write_age_s": dmx_age,
         "workspace_loaded": workspace_ok,
     }
@@ -7653,7 +7727,26 @@ def get_output():
         workspace = WORKSPACE_PATH.read_bytes()
     except OSError:
         workspace = None
-    return jsonify({"success": True, "output": OUTPUT, "universes": output_patch.read_universes(workspace)})
+    return jsonify({"success": True, "output": OUTPUT, "universes": output_patch.read_universes(workspace),
+                    "adapter": _dmx_adapter_state()})
+
+
+@app.route("/api/output/reconnect", methods=["POST"])
+def reconnect_output():
+    """Restart QLC+ so it opens the USB DMX adapter again after a replug. The
+    look comes back on its own (see _restore_after_qlc_restart). Only when
+    QLC+ has lost the adapter: 409 otherwise, so a stray press can't drop a
+    working output."""
+    _dmx_adapter_cache.update(state=None)
+    state = _dmx_adapter_state()
+    if state["held"] is not False:
+        return jsonify({"success": False, "error": "QLC+ has not lost the DMX adapter", "adapter": state}), 409
+    log.warning("dmx_adapter_reconnect", device=state["device"])
+    result = _restart_qlc()
+    _dmx_adapter_cache.update(state=None)
+    if not result.get("success"):
+        return jsonify({"success": False, "error": result.get("error") or "QLC+ didn't restart"}), 502
+    return jsonify({"success": True})
 
 
 @app.route("/api/output/lines", methods=["GET"])

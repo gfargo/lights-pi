@@ -30,6 +30,11 @@ def _check(cid, label, status, detail):
 
 def check_dmx(health: dict) -> dict:
     device = health.get("dmx_device")
+    if device and health.get("dmx_adapter_held") is False:
+        return _check("dmx_interface", "DMX interface", "fail",
+                      f"QLC+ has lost the DMX adapter ({device}): it was unplugged and plugged back in, "
+                      "and the lights get nothing until QLC+ restarts. Hold Reconnect in Show mode, "
+                      "or restart QLC+.")
     if device:
         return _check("dmx_interface", "DMX interface", "ok", f"Found ({device})")
     return _check("dmx_interface", "DMX interface", "fail",
