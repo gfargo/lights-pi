@@ -141,6 +141,8 @@ System:
   backup-timer-uninstall        remove the automated backup timer
   os-version                    show Raspberry Pi OS and kernel version
   drift                         compare repo files + systemd units against what's deployed on the Pi
+  deploy-check [--commit <sha>] [--guards] [--no-preshow]
+                                after a deploy: services, /healthz, deployed commit, pre-show check, logs
   pull-file <remote> [dest]     copy a file from the Pi back into the repo for review/commit
   hdmi-disable                  disable HDMI to save power
   reboot                        reboot the Pi
@@ -279,6 +281,11 @@ function command_benchmark() {
 function command_drift() {
   source "${SCRIPT_DIR}/scripts/lib/drift.sh"
   deploy_drift
+}
+
+function command_deploy_check() {
+  source "${SCRIPT_DIR}/scripts/lib/deploy_check.sh"
+  deploy_check "$@"
 }
 
 function command_pull_file() {
@@ -1466,6 +1473,7 @@ case "$1" in
   hdmi-disable) command_hdmi_disable ;;
   os-version) command_os_version ;;
   drift) command_drift ;;
+  deploy-check) shift; command_deploy_check "$@" ;;
   pull-file) shift; command_pull_file "$@" ;;
   setup) command_setup ;;
   harden) command_harden ;;

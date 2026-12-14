@@ -278,6 +278,9 @@ def test_resume_offer_expires(rig, monkeypatch):
 def test_osc_listener_survives_a_socket_error(monkeypatch):
     import osc_backend
     monkeypatch.setattr(osc_backend.time, "sleep", lambda _s: None)
+    # The fake socket's descriptor is a made-up number. A real select() on it
+    # asks about whatever this process has open there: nothing more is waiting.
+    monkeypatch.setattr(osc_backend.select, "select", lambda r, _w, _x, _t=None: ([], [], []))
     events = [OSError("network changed"), (b"/x", ("1.2.3.4", 9)), "close"]
     handled = []
 
