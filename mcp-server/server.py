@@ -84,7 +84,9 @@ def _http() -> httpx.Client:
 
 def _q(name: Any) -> str:
     """URL-quote a name (scene, group, cue list, palette...) for one path
-    segment, so '?', '#' or '/' in it can't break the route (#172)."""
+    segment, so '?' or '#' in it can't break the route (#172). A '/' still
+    arrives decoded; the scene and chase routes take the rest of the path as
+    the name for that reason (#469)."""
     return quote(str(name), safe="")
 
 
