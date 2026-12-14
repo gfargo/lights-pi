@@ -13,6 +13,7 @@ import concurrent.futures
 import contextlib
 import contextvars
 import copy
+import filecmp
 import functools
 import gzip
 import hashlib
@@ -1040,8 +1041,9 @@ def _disk_io(fn, *args):
     return fn(*args)
 
 
-def _write_tree_file(tree: ET.ElementTree) -> None:
-    """The file half of _atomic_write_tree: plain file I/O only (see _disk_io)."""
+def _write_tree_file(tree: ET.ElementTree) -> bool:
+    """The file half of _atomic_write_tree: plain file I/O only (see _disk_io).
+    Returns whether the file already held these bytes."""
     d = WORKSPACE_PATH.parent
     fd, tmp = tempfile.mkstemp(prefix=".qlc-ws-", suffix=".qxw", dir=str(d))
     try:
@@ -1051,12 +1053,17 @@ def _write_tree_file(tree: ET.ElementTree) -> None:
             os.fsync(fh.fileno())       # on disk before it replaces the old one
         with contextlib.suppress(OSError):
             shutil.copymode(WORKSPACE_PATH, tmp)  # mkstemp defaults to 0600; keep the original mode
+        try:
+            same = filecmp.cmp(tmp, str(WORKSPACE_PATH), shallow=False)
+        except OSError:
+            same = False
         os.replace(tmp, str(WORKSPACE_PATH))
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
     atomic_file.fsync_dir(d)            # the rename itself, after a power cut
+    return same
 
 
 def _atomic_write_tree(tree: ET.ElementTree) -> None:
@@ -1066,9 +1073,10 @@ def _atomic_write_tree(tree: ET.ElementTree) -> None:
     directory and replacing it keeps concurrent readers from ever observing
     a torn/truncated .qxw. The write and its fsync run off the hub (_disk_io):
     tap tempo and scene saves land here, and an SD card fsync is slow.
+    Saving the same bytes again sends no show_changed.
     """
-    _disk_io(_write_tree_file, tree)
-    _show_changed("workspace.qxw")
+    if not _disk_io(_write_tree_file, tree):
+        _show_changed("workspace.qxw")
 
 
 # show_changed: published whenever a file a show snapshot carries is written
@@ -1086,6 +1094,22 @@ def _show_changed(*members) -> None:
 
 
 _SHOW_FILE_SUFFIXES = (".json", ".qxw", *(f".{ext}" for ext in show_snapshot.IMAGE_TYPES))
+
+
+def _show_file_holds(path, data: bytes) -> bool:
+    """Does the show file *path* already hold exactly *data*? Saving the same
+    bytes again isn't a change, so it sends no show_changed (a backup
+    extension would otherwise upload the show again for nothing). Files no
+    snapshot carries aren't read."""
+    if Path(path).suffix not in _SHOW_FILE_SUFFIXES:
+        return False
+    try:
+        if os.stat(path).st_size != len(data):
+            return False
+        with open(path, "rb") as f:
+            return f.read() == data
+    except OSError:
+        return False
 
 
 def _note_show_write(path) -> None:
@@ -2908,6 +2932,7 @@ def _atomic_write_text(path, text: str) -> None:
     one, never half of one (#168): temp file in the same directory, fsync,
     then rename over the original."""
     path = Path(path)
+    same = _show_file_holds(path, text.encode())
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w") as f:
@@ -2919,7 +2944,8 @@ def _atomic_write_text(path, text: str) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
-    _note_show_write(path)
+    if not same:
+        _note_show_write(path)
 
 
 def _quarantine_corrupt(path) -> None:
@@ -7792,7 +7818,7 @@ def load_workspace(name):
     _show_changed("workspace.qxw", "fixture_groups.json")
 
     _qlc_started_chases.clear()     # the old workspace's chase ids mean nothing now
-    _preshow_walk_reset()           # and nor do its fixture ids
+    _preshow_forget()               # and nor do its fixture ids
     restart_result = _restart_qlc()
     return jsonify({
         "success": True,
@@ -15672,6 +15698,7 @@ def tap_effect_tempo():
         _fx_tap_bpm = bpm
         # The tap is a beat: effects on tap tempo pulse on the taps.
         _fx_tap_clock.align(now, bpm, now)
+        _emit_tempo()
     return jsonify({"success": True, "taps": len(_fx_taps), **_fx_state()})
 
 
@@ -15708,7 +15735,14 @@ def effects_tempo():
             _fx_tap_clock.set_tempo(bpm, now)
         else:
             _fx_tap_clock.align(now - phase * 60.0 / bpm, bpm, now)
+        _emit_tempo()
     return jsonify({"success": True, **_fx_tempo_state()})
+
+
+def _emit_tempo() -> None:
+    """effects_tempo: the tap tempo changed (tapped, or set in one go)."""
+    state = _fx_state()
+    _emit("effects_tempo", {k: state[k] for k in ("tap_bpm", "audio_bpm", "speed_multiplier")})
 
 
 # ---------------------------------------------------------------------------
@@ -16409,6 +16443,17 @@ def _preshow_walk_reset() -> None:
     _preshow_walk["workspace"] = None
 
 
+_preshow_generation = [0]
+
+
+def _preshow_forget() -> None:
+    """The show changed under the pre-show check (a workspace switch, a
+    restore): its walk and its last run no longer describe this rig."""
+    _preshow_generation[0] += 1
+    _preshow_walk_reset()
+    _preshow_last["facts"] = None
+
+
 def _preshow_walk_results() -> dict:
     """The walk for the active workspace (empty after a switch)."""
     if _preshow_walk["results"] and _preshow_walk["workspace"] != _active_workspace_name():
@@ -16484,15 +16529,54 @@ def _workspace_fixtures_readable() -> list | None:
         return None
 
 
+# The last pre-show run's facts (all but the walk), so marking a fixture in
+# the walk re-scores that run instead of running every check again.
+_preshow_last: dict = {"facts": None, "workspace": None, "checked_at": None}
+
+
 def _preshow_report() -> dict:
+    generation, workspace = _preshow_generation[0], _active_workspace_name()
+    facts = _preshow_facts()       # yields for seconds
+    checked_at = time.time()
+    # A switch or restore while it ran: these facts describe the old rig, so
+    # answer this caller but keep nothing for later walk marks to re-score.
+    if _preshow_generation[0] == generation and _active_workspace_name() == workspace:
+        _preshow_last.update(facts=facts, workspace=workspace, checked_at=checked_at)
+    return _preshow_result(facts, _preshow_walk_results(), checked_at)
+
+
+def _preshow_result(facts: dict, walk: dict, checked_at: float) -> dict:
+    """The answer for *facts* with *walk* (preshow.evaluate is pure and cheap).
+    Carries the integrity findings and the clock, SD card and snapshot
+    results too, so the page fills those panels without scanning again."""
+    report = preshow.evaluate({**facts, "walk": walk})
+    integrity_report = facts.get("integrity") or {}
+    return {
+        **report,
+        "checked_at": checked_at,
+        "fixtures": [{**f, "walk": walk.get(str(f["id"]))} for f in facts["fixtures"]],
+        "addresses": facts["addresses"],
+        "power_events": facts.get("power_events"),
+        "integrity": {k: integrity_report.get(k) for k in ("status", "summary", "findings")},
+        "system": {k: facts.get(k) for k in ("clock", "storage", "snapshot")},
+    }
+
+
+def _preshow_rescored() -> dict | None:
+    """The last run's report with the walk as it is now, or None when there
+    is no run for the active workspace to re-score."""
+    if _preshow_last["facts"] is None or _preshow_last["workspace"] != _active_workspace_name():
+        return None
+    return _preshow_result(_preshow_last["facts"], _preshow_walk_results(), _preshow_last["checked_at"])
+
+
+def _preshow_facts() -> dict:
     health, _ok = _healthz_status()
     fixtures = [{"id": f["id"], "name": f["name"], "stage_label": f["stage_label"]}
                 for f in stage_names.stage_ordered(_workspace_fixtures_readable() or [], _load_stage_layout())]
-    walk = _preshow_walk_results()
     facts = {
         "health": health,
         "fixtures": fixtures,
-        "walk": walk,
         "addresses": _local_ipv4_addresses(),
         **_preshow_system_facts(),
     }
@@ -16509,17 +16593,10 @@ def _preshow_report() -> dict:
     facts["response_times"] = _response_times()
     facts["clock"] = _clock_check()
     facts["storage"] = _storage_check()
-    facts["snapshot"] = _snapshot_check()
+    facts["snapshot"] = _run_blocking(_snapshot_check)     # reads and unpacks snapshot zips
     facts["ai_cues"] = _ai_cues()
     facts["extensions"] = EXTENSIONS.preshow_lines()
-    report = preshow.evaluate(facts)
-    return {
-        **report,
-        "checked_at": time.time(),
-        "fixtures": [{**f, "walk": walk.get(str(f["id"]))} for f in fixtures],
-        "addresses": facts["addresses"],
-        "power_events": facts.get("power_events"),
-    }
+    return facts
 
 
 # ----------------------------------------------------------------------------
@@ -16594,26 +16671,34 @@ def diagnostics_response_times():
                     **_response_times()})
 
 
+READBACK_STEP_S = 1.5      # one test level: write it, then read until it shows or this runs out
+READBACK_RUN_TIMEOUT_S = 12
+
+
 async def _dmx_readback_async(channel: int) -> dict:
     """Write two test levels to *channel*, read each back, then restore it.
     QLC+ applies a write on its next tick (~20 ms), so each read retries
-    briefly before giving up."""
-    async def read() -> int | None:
+    briefly before giving up. Each level gets READBACK_STEP_S, so a slow
+    QLC+ ends the test (2 s first read + 3 steps) well inside
+    READBACK_RUN_TIMEOUT_S; and if it is cut short anyway (cancelled, a
+    write failing), the channel's level is put back on the way out."""
+    async def read(timeout: float = 2.0) -> int | None:
         try:
             msg = await _qlc_request_reply(f"QLC+API|getChannelsValues|1|1|{channel}",
-                                           response_marker="getChannelsValues", timeout=2.0)
+                                           response_marker="getChannelsValues", timeout=timeout)
         except Exception:
             return None
         return _parse_channels_values(msg).get(channel)
 
     async def write_and_read(value: int) -> dict:
         t0 = time.perf_counter()
+        deadline = time.monotonic() + READBACK_STEP_S
         await _qlc_send_commands([f"CH|{channel}|{value}"])
         got = None
-        for _ in range(8):
+        while True:
             await asyncio.sleep(0.04)
-            got = await read()
-            if got is None or got == value:
+            got = await read(max(0.1, min(2.0, deadline - time.monotonic())))
+            if got is None or got == value or time.monotonic() >= deadline:
                 break
         return {"wrote": value, "read": got, "ms": round((time.perf_counter() - t0) * 1000, 1)}
 
@@ -16621,17 +16706,46 @@ async def _dmx_readback_async(channel: int) -> dict:
     before = await read()
     if before is None:
         return {"before": None, "steps": [], "restored": None, "error": "QLC+ didn't answer"}
-    steps = []
-    for value in probes.test_values(before):
-        step = await write_and_read(value)
-        steps.append(step)
-        if step["read"] is None:
-            break
-    back = await write_and_read(before)
-    return {"before": before, "steps": steps, "restored": back["read"] == before}
+    steps, restored = [], None
+    try:
+        for value in probes.test_values(before):
+            step = await write_and_read(value)
+            steps.append(step)
+            if step["read"] is None:
+                break
+        back = await write_and_read(before)
+        restored = back["read"] == before
+    finally:
+        if restored is None:        # cut short before the level went back: put it back now
+            with contextlib.suppress(Exception):
+                await _qlc_send_commands([f"CH|{channel}|{before}"])
+    return {"before": before, "steps": steps, "restored": restored}
+
+
+# The read-back running now, if any: {"done": Event, "result": dict | None}.
+# Only the hub touches it. A second caller waits for that run's answer
+# rather than writing the same channel at the same time (two runs read each
+# other's test levels, and the later one "restores" the earlier one's 0x5A).
+_readback_current: list = [None]
 
 
 def _dmx_readback() -> dict:
+    run = _readback_current[0]
+    if run is not None:
+        run["done"].wait(READBACK_RUN_TIMEOUT_S + 3)
+        return dict(run["result"] or {"status": "skip", "channel": None,
+                                      "detail": "Another read-back was running and hasn't finished."})
+    run = {"done": threading.Event(), "result": None}
+    _readback_current[0] = run
+    try:
+        run["result"] = _dmx_readback_run()
+        return dict(run["result"])
+    finally:
+        _readback_current[0] = None
+        run["done"].set()
+
+
+def _dmx_readback_run() -> dict:
     fixtures = _workspace_fixtures_readable()
     if fixtures is None:
         return {"status": "skip", "channel": None,
@@ -16641,7 +16755,7 @@ def _dmx_readback() -> dict:
         return {"status": "skip", "detail": "Every channel of universe 1 is patched, so there's none free to test.",
                 "channel": None}
     try:
-        result = _qlc_run(_dmx_readback_async(channel), timeout=12)
+        result = _qlc_run(_dmx_readback_async(channel), timeout=READBACK_RUN_TIMEOUT_S)
     except Exception as e:
         return {"status": "fail", "detail": f"QLC+ didn't answer ({type(e).__name__}).", "channel": channel}
     if result.get("error"):
@@ -16744,7 +16858,9 @@ def _clock_check() -> dict:
 
 def _storage_write_test() -> dict:
     """Write, sync, read back and delete a small file in the show's folder."""
-    path = WORKSPACE_DIR / f".selftest-{os.getpid()}.tmp"
+    # Its own file per call: two checks at once (the page and the MCP tool,
+    # say) mustn't overwrite or delete each other's before the read-back.
+    path = WORKSPACE_DIR / f".selftest-{os.getpid()}-{os.urandom(6).hex()}.tmp"
     payload = os.urandom(4096)
     t0 = time.perf_counter()
     try:
@@ -16770,7 +16886,7 @@ def _storage_check() -> dict:
     errors = system_checks.parse_storage_errors(log.get("output") or "") if log.get("success") else None
     mounts = HOST.mounts()
     read_only = system_checks.root_read_only(mounts) if mounts is not None else None
-    write = _storage_write_test()
+    write = _run_blocking(_storage_write_test)      # an fsync: off the hub
     return {**system_checks.storage_verdict(errors, read_only, write),
             "errors": errors, "read_only": read_only, "write_test": write}
 
@@ -16839,7 +16955,7 @@ def diagnostics_system_checks():
     """Clock, SD card and snapshot checks (the card check writes and deletes
     one 4 KB file in ~/.qlcplus)."""
     return jsonify({"success": True, "clock": _clock_check(), "storage": _storage_check(),
-                    "snapshot": _snapshot_check()})
+                    "snapshot": _run_blocking(_snapshot_check)})
 
 
 @app.route("/api/preshow", methods=["GET"])
@@ -16858,7 +16974,7 @@ def preshow_walk():
     body = request.get_json(silent=True) or {}
     if body.get("reset"):
         _preshow_walk_reset()
-        return jsonify({"success": True, "walk": {}})
+        return jsonify({"success": True, "walk": {}, "report": _preshow_rescored()})
     try:
         fixture_id = int(body.get("fixture_id"))
     except (TypeError, ValueError, OverflowError):
@@ -16877,7 +16993,7 @@ def preshow_walk():
         _preshow_walk["workspace"] = _active_workspace_name()
     else:
         return jsonify({"success": False, "error": "result must be \"pass\", \"fail\" or null"}), 400
-    return jsonify({"success": True, "walk": walk})
+    return jsonify({"success": True, "walk": walk, "report": _preshow_rescored()})
 
 
 def _snapshot_paths() -> dict:
@@ -16899,12 +17015,19 @@ def _snapshot_paths() -> dict:
 
 def _snapshot_collect() -> dict:
     files = {}
+    # A restore can remove a member between exists() and the read (this runs
+    # off the hub, beside it): a file that's gone is a file the show lacks.
     for member, path in _snapshot_paths().items():
-        if path.exists():
+        try:
             files[member] = path.read_bytes()
+        except FileNotFoundError:
+            continue
     background = _stage_background_file()
     if background is not None:
-        files[background.name] = background.read_bytes()
+        try:
+            files[background.name] = background.read_bytes()
+        except FileNotFoundError:
+            pass
     if "workspace.qxw" in files:
         files.update(show_snapshot.fixture_members(files["workspace.qxw"], _user_fixture_files()))
     return files
@@ -16972,10 +17095,13 @@ def _snapshot_save(name: str, note: str = "", auto: bool = False) -> dict:
 
 
 def _extension_snapshot(name: str, note: str, keep: bool) -> bytes:
-    """ctx.snapshot(): the zip's bytes; saved in the list only with *keep*."""
-    if keep:
-        return (SNAPSHOT_DIR / _snapshot_save(name, note=note)["file"]).read_bytes()
-    return _snapshot_pack(name, note)[0]
+    """ctx.snapshot(): the zip's bytes; saved in the list only with *keep*.
+    Reading and zipping the show takes a while on a Pi: off the hub."""
+    def pack() -> bytes:
+        if keep:
+            return (SNAPSHOT_DIR / _snapshot_save(name, note=note)["file"]).read_bytes()
+        return _snapshot_pack(name, note)[0]
+    return _run_blocking(pack)
 
 
 def _snapshot_prune_auto() -> None:
@@ -17009,8 +17135,10 @@ def _write_file_atomic(path: Path, data: bytes) -> None:
     """Replace *path* with *data* so a power cut leaves the old file or the
     whole new one (atomic_file.write_bytes: temp file, fsync, rename)."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    same = _show_file_holds(path, data)
     atomic_file.write_bytes(path, data)
-    _note_show_write(path)
+    if not same:
+        _note_show_write(path)
 
 
 def _snapshot_restore(manifest: dict, files: dict, keep_output_patch: bool = True) -> dict:
@@ -17077,13 +17205,17 @@ def _snapshot_restore_files(manifest: dict, files: dict, before: dict, keep_outp
         settings = _load_osc_settings(_osc_config)
         _osc_feedback.configure(settings["mode"], settings["host"], settings["port"])
     _bust_scene_swatch_cache()
-    _preshow_walk_reset()
+    _preshow_forget()
     # Extensions put back files of their own while QLC+ is still down the line.
-    extension_results = EXTENSIONS.run_restore_hooks(files, manifest)
-    can_restart = HOST.can("qlc_restart") and not MOCK_DMX
-    restart = _restart_qlc() if can_restart else {"success": False, "error": "not on the Pi"}
-    _emit("group_modified", {"group_name": None, "action": "restored"})
-    _emit_cue_stack_state()
+    # The files are written by now, so QLC+ restarts whatever a hook does
+    # (run_restore_hooks contains what it can; a killed request is the rest).
+    try:
+        extension_results = EXTENSIONS.run_restore_hooks(files, manifest)
+    finally:
+        can_restart = HOST.can("qlc_restart") and not MOCK_DMX
+        restart = _restart_qlc() if can_restart else {"success": False, "error": "not on the Pi"}
+        _emit("group_modified", {"group_name": None, "action": "restored"})
+        _emit_cue_stack_state()
     return {
         "restored": manifest.get("name"),
         "workspace_name": ws_name,
@@ -19457,11 +19589,70 @@ def _extension_paths() -> dict:
 
 
 def _run_blocking(fn, *args, **kwargs):
-    """Run a blocking call off the hub (eventlet's thread pool) and wait."""
-    if _eventlet_active():
+    """Run a blocking call off the hub (eventlet's thread pool) and wait.
+    Called off the hub already (the QLC+ loop, a native thread), it just
+    runs: waiting on the pool from there would switch threads."""
+    if _eventlet_active() and not _must_defer_to_hub():
         import eventlet.tpool
         return eventlet.tpool.execute(fn, *args, **kwargs)
     return fn(*args, **kwargs)
+
+
+def _call_all_timed(fns: list, timeout: float) -> list:
+    """Core.call_all (the extensions' pre-show checks): every one of *fns*
+    at once, waiting *timeout* seconds in all. One ("ok", value),
+    ("error", exception) or ("timeout", None) per fn, in order. On the hub
+    each runs in its own greenlet, and one that hasn't answered is killed;
+    elsewhere (tests, a dev server) in threads, left to finish."""
+    deadline = time.monotonic() + timeout
+    if _eventlet_active() and not _must_defer_to_hub():
+        import eventlet
+        from extensions import _must_propagate
+
+        def caught(fn):
+            # An extension's own failure, an eventlet.Timeout it started
+            # included, stays in its greenlet as ("error", e): gt.wait() then
+            # raises only what is aimed at the caller (our timer, or this
+            # request being killed).
+            try:
+                return ("ok", fn())
+            except BaseException as e:
+                if _must_propagate(e):
+                    raise
+                return ("error", e)
+
+        threads = [eventlet.spawn(caught, fn) for fn in fns]
+        out = []
+        try:
+            for gt in threads:
+                timer = eventlet.Timeout(max(0.001, deadline - time.monotonic()))
+                try:
+                    out.append(gt.wait())
+                except eventlet.Timeout as t:
+                    if t is not timer:
+                        raise
+                    gt.kill()
+                    out.append(("timeout", None))
+                finally:
+                    timer.cancel()
+        except BaseException:
+            for gt in threads:      # the caller is going away: so do its checks
+                gt.kill()
+            raise
+        return out
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(fns)), thread_name_prefix="ext-preshow")
+    futures = [pool.submit(fn) for fn in fns]
+    pool.shutdown(wait=False)
+    done, _pending = concurrent.futures.wait(futures, timeout=max(0.0, deadline - time.monotonic()))
+    out = []
+    for f in futures:
+        if f not in done:
+            out.append(("timeout", None))
+        elif f.exception() is not None:
+            out.append(("error", f.exception()))
+        else:
+            out.append(("ok", f.result()))
+    return out
 
 
 EXTENSIONS = extensions.load_all(
@@ -19470,7 +19661,8 @@ EXTENSIONS = extensions.load_all(
                     call_on_hub=_call_on_hub, run_blocking=_run_blocking, log=log, events=EVENT_BUS,
                     ai_messages=_ai_messages, paths=lambda: _extension_paths(),
                     snapshot=lambda name, note, keep: _extension_snapshot(name, note, keep),
-                    clock_status=lambda: _clock_check(), socket_on=socketio.on_event),
+                    clock_status=lambda: _clock_check(), socket_on=socketio.on_event,
+                    call_all=_call_all_timed),
     os.environ,
 )
 
