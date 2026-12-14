@@ -171,12 +171,45 @@ def test_a_timer_archive_restores_only_the_show_data(pi):
     assert _live(pi) == "last week" and not (pi.home / "control-server").exists()
 
 
-def test_an_earlier_kept_copy_goes_once_a_new_restore_works(pi):
-    (pi.home / ".qlcplus.pre-restore-20250101T000000Z").mkdir()
+def test_the_newest_three_earlier_copies_are_kept(pi):
+    """Restoring a second backup to undo a wrong one must not delete the copy
+    of what was live before the first (#483)."""
+    for day in ("01", "02", "03", "04"):
+        (pi.home / f".qlcplus.pre-restore-202501{day}T000000Z").mkdir()
     backup = _archive(pi.tmp, {".qlcplus/cue_stacks.json": "last week"})
     result, _calls = pi.restore(backup, "--yes")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert len(_aside(pi)) == 1 and "20250101" not in _aside(pi)[0]
+    kept = _aside(pi)
+    assert len(kept) == 3 and kept[:2] == [".qlcplus.pre-restore-20250103T000000Z",
+                                           ".qlcplus.pre-restore-20250104T000000Z"]
+    assert (pi.home / kept[2] / "cue_stacks.json").read_text() == "tonight"
+
+
+def test_a_download_that_fails_is_not_replaced_by_an_old_file(pi):
+    """The scp stub fails, as a dropped connection would (#474)."""
+    result, calls = pi.restore("backup@nas.test:/backups/lights-pi-backup-2026-12-13.tar.gz", "--yes",
+                               SCP_FAILS="1")
+    assert result.returncode == 1 and "Could not download" in result.stderr
+    assert calls == [] and _live(pi) == "tonight"
+
+
+def _backup(pi, **extra):
+    env = {"PATH": f"{pi.tmp / 'bin'}:/usr/bin:/bin", "HOME": str(pi.tmp), "STUB_LOG": str(pi.tmp / "log"),
+           "PI_HOST": "pi.test", "PI_USER": "nobody", "BACKUP_STORAGE": str(pi.tmp / "backups"), **extra}
+    return subprocess.run([BASH, str(LIGHTSCTL), "backup"], cwd=pi.tmp / "work", env=env,
+                          capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+
+
+def test_backup_says_so_when_the_pi_cant_be_reached(pi):
+    result = _backup(pi, SSH_FAILS="1")
+    assert result.returncode == 1 and "Can't reach" in result.stderr
+    assert not (pi.tmp / "backups").exists() or not list((pi.tmp / "backups").iterdir())
+
+
+def test_backup_with_nothing_to_back_up_is_not_a_success(pi):
+    # /home/nobody has no QLC+ folders on the machine the stub ssh runs on.
+    result = _backup(pi)
+    assert result.returncode == 1 and "No backup was made" in result.stderr
 
 
 def test_without_yes_and_without_a_terminal_it_does_not_run(pi):

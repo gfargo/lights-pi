@@ -47,6 +47,36 @@ def _stub_bin(tmp_path, name, script_body):
     return bin_dir
 
 
+class TestAFailedSnapshotIsAFailedRun:
+    """Through main, as the timer runs it: there the snapshot step sits in a
+    $(...), where bash ignores set -e (#474)."""
+
+    def _run(self, tmp_path, stub_name, stub_body):
+        home = _make_home(tmp_path)
+        backup_dir = tmp_path / "backups"
+        backup_dir.mkdir()
+        earlier = backup_dir / "lights-pi-backup-2026-01-01.tar.gz"
+        earlier.write_bytes(b"an earlier good one")
+        stubs = _stub_bin(tmp_path, stub_name, stub_body)
+        _stub_bin(tmp_path, "logger", "exit 0")
+        result = subprocess.run(["bash", str(SNAPSHOT_SCRIPT)], capture_output=True, text=True, timeout=60,
+                                env={"HOME": str(home), "BACKUP_DIR": str(backup_dir),
+                                     "PATH": f"{stubs}:/usr/bin:/bin"})
+        return result, sorted(p.name for p in backup_dir.iterdir())
+
+    def test_a_tar_that_fails(self, tmp_path):
+        # Writes a cut-off archive and fails, as a full disk does.
+        result, files = self._run(tmp_path, "tar", 'printf "\\037\\213cut off" > "$2"; exit 2')
+        assert result.returncode == 1, result.stderr
+        assert "backup failed" in result.stderr and "snapshot created" not in result.stderr
+        assert files == ["lights-pi-backup-2026-01-01.tar.gz"]          # nothing new, nothing pruned
+
+    def test_an_archive_that_does_not_read_back(self, tmp_path):
+        result, files = self._run(tmp_path, "gzip", "exit 1")
+        assert result.returncode == 1, result.stderr
+        assert files == ["lights-pi-backup-2026-01-01.tar.gz"]
+
+
 class TestAtomicSnapshot:
     def test_success_leaves_no_tmp_and_passes_gzip_test(self, tmp_path):
         home = _make_home(tmp_path)
