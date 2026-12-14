@@ -2079,7 +2079,8 @@ async def _qlc_request_reply(command, response_marker, timeout=2.0):
             except (ValueError, IndexError):
                 max_ch = 512
             return _mock_dmx.serialize_get_channels_values(max_ch)
-        # setFunctionStatus — mock simply acknowledges
+        # Nothing else asks for a reply in mock mode: chases run on the
+        # mock stepper (_send_function_status).
         return f"QLC+API|{response_marker}|OK"
     ws = await _ensure_qlc_ws()
     fut = asyncio.get_running_loop().create_future()
@@ -10614,14 +10615,61 @@ def _inject_chase_into_workspace(chase_xml: str) -> bool:
         return False
 
 
-async def _set_function_status_async(function_id: int, running: bool) -> str:
-    """Tell QLC+ to start or stop a function via the persistent WebSocket."""
+# QLC+ applies a start or stop on its master timer's next tick (about 20 ms),
+# so the status read after it is retried until it matches, for this long.
+FUNCTION_STATUS_SETTLE_S = 0.5
+FUNCTION_STATUS_POLL_S = 0.04
+
+
+async def _set_function_status_async(function_id: int, running: bool) -> tuple[bool, str]:
+    """Tell QLC+ to start or stop a function, then read its status back.
+
+    QLC+ never answers setFunctionStatus (webaccess.cpp returns without a
+    reply), so waiting for an answer only ever timed out (#424). It does
+    answer getFunctionStatus: Running, Stopped, or Undefined for an id it
+    doesn't have. Returns (settled, last status reply): settled is False if
+    the status still didn't match after FUNCTION_STATUS_SETTLE_S. A start
+    raises LookupError if QLC+ has no such function; a stop counts that as
+    stopped."""
     flag = "1" if running else "0"
-    return await _qlc_request_reply(
-        f"QLC+API|setFunctionStatus|{function_id}|{flag}",
-        response_marker="setFunctionStatus",
-        timeout=2.0,
-    )
+    ws = await _ensure_qlc_ws()
+    async with _qlc_ws_lock:
+        await ws.send(f"QLC+API|setFunctionStatus|{function_id}|{flag}")
+    return await _confirm_function_status_async(ws, function_id, running)
+
+
+async def _confirm_function_status_async(ws, function_id: int, running: bool) -> tuple[bool, str]:
+    """Read a function's status back after a start or stop was sent, as
+    _set_function_status_async describes."""
+    want = "Running" if running else "Stopped"
+    deadline = time.monotonic() + FUNCTION_STATUS_SETTLE_S
+    while True:
+        try:
+            reply = await _qlc_request_reply(
+                f"QLC+API|getFunctionStatus|{function_id}",
+                response_marker="getFunctionStatus",
+                timeout=1.0,
+            )
+        except Exception as e:
+            # The command went out; only the read-back failed. Not settled:
+            # a start still counts as taken (QLC+ applies it), a stop stays listed.
+            return False, f"QLC+ didn't confirm the status ({type(e).__name__})"
+        status = reply.rsplit("|", 1)[-1].strip()
+        if status == want:
+            return True, reply
+        if status not in ("Running", "Stopped"):
+            if not running:
+                return True, reply      # QLC+ has no such function: nothing runs to stop
+            raise LookupError(f"QLC+ doesn't have function {function_id} loaded ({status or 'no status'})")
+        if time.monotonic() >= deadline:
+            return False, reply
+        await asyncio.sleep(FUNCTION_STATUS_POLL_S)
+        if not running:
+            # QLC+ ignores a stop for a function that hasn't reached its
+            # first tick yet; a stop is safe to repeat. (A start isn't: a
+            # single-shot chase that already ended would play again.)
+            async with _qlc_ws_lock:
+                await ws.send(f"QLC+API|setFunctionStatus|{function_id}|0")
 
 
 # Chases the server started in QLC+ (function ids) and hasn't stopped since.
@@ -10640,11 +10688,39 @@ def set_function_status(function_id: int, running: bool) -> tuple[bool, str]:
     return ok, raw
 
 
+async def _stop_functions_async(function_ids: list[int]) -> dict[int, bool]:
+    """Send every stop first, then read each status back. One at a time,
+    each confirmed before the next, put the last stop of a blackout seconds
+    late when QLC+ was slow to answer reads. Returns {id: settled}."""
+    ws = await _ensure_qlc_ws()
+    async with _qlc_ws_lock:
+        for fid in function_ids:
+            await ws.send(f"QLC+API|setFunctionStatus|{fid}|0")
+    settled = {}
+    for fid in function_ids:
+        try:
+            settled[fid], _raw = await _confirm_function_status_async(ws, fid, False)
+        except Exception:       # noqa: BLE001 - not confirmed: stays listed
+            settled[fid] = False
+    return settled
+
+
+def _send_function_stops(function_ids: list[int]) -> dict[int, bool]:
+    """Stop several functions at once: {id: QLC+ took the stop}."""
+    if MOCK_DMX:
+        return {fid: _send_function_status(fid, False)[0] for fid in function_ids}
+    try:
+        return _qlc_run(_stop_functions_async(function_ids), timeout=4 + 1.5 * len(function_ids))
+    except Exception as e:      # noqa: BLE001 - nothing confirmed: all stay listed
+        print(f"blackout: QLC+ chase stops not confirmed: {type(e).__name__}: {e}")
+        return {}
+
+
 def _stop_qlc_chases() -> list[int]:
     """Stop every chase the server started in QLC+. Returns the ids QLC+
     didn't take the stop for (they stay listed, so the next blackout tries
     again)."""
-    failed = []
+    chases = {}
     for fid in sorted(_qlc_started_chases):
         chase = _find_function_element(str(fid), function_type="Chaser")
         if chase is None:
@@ -10653,10 +10729,16 @@ def _stop_qlc_chases() -> list[int]:
             # gets no answer must not fail every blackout from now on.
             _qlc_started_chases.discard(fid)
             continue
-        ok, _raw = set_function_status(fid, running=False)
-        if not ok:
+        chases[fid] = chase
+    if not chases:
+        return []
+    settled = _send_function_stops(list(chases))
+    failed = []
+    for fid, chase in chases.items():
+        if not settled.get(fid):
             failed.append(fid)
             continue
+        _qlc_started_chases.discard(fid)
         _emit("chase_stopped", {"chase_id": fid, "chase_name": chase.get("Name")})
     return failed
 
@@ -10671,10 +10753,18 @@ def _send_function_status(function_id: int, running: bool) -> tuple[bool, str]:
         _mock_chase_stop(function_id)
         return True, "QLC+API|setFunctionStatus|OK"
     try:
-        raw = _qlc_run(_set_function_status_async(function_id, running), timeout=4)
-        return True, raw
+        settled, raw = _qlc_run(_set_function_status_async(function_id, running), timeout=4)
+    except LookupError as e:
+        return False, str(e)
     except Exception as e:
         return False, f"{type(e).__name__}: {e}"
+    if not settled and not running:
+        # Still running: keep it listed so the next blackout stops it again.
+        return False, f"QLC+ still reports function {function_id} running"
+    # A start that reads Stopped was taken: a single-shot chase can end
+    # within the settle time. Tracking it is harmless (stopping a stopped
+    # chase does nothing).
+    return True, raw
 
 
 # ---------------------------------------------------------------------------
