@@ -178,13 +178,7 @@ def test_two_waiters_on_one_marker_both_get_replies(monkeypatch):
         assert isinstance(waiters, collections.deque) and len(waiters) == 2
         # QLC+ answers in order; the reader hands each reply to the oldest waiter.
         for reply in ("QLC+API|getChannelsValues|first", "QLC+API|getChannelsValues|second"):
-            for key, ws_waiters in list(app_module._qlc_pending_responses.items()):
-                if key in reply:
-                    while ws_waiters:
-                        fut = ws_waiters.popleft()
-                        if not fut.done():
-                            fut.set_result(reply)
-                            break
+            assert app_module._qlc_dispatch_reply(ws, reply)
         return await a, await b
 
     first, second = asyncio.run(run())
