@@ -382,6 +382,21 @@ WIFI2_SSID="StudioNet" WIFI2_PSK="studio-pass" \
 > and restarts `lighting-control.service`. Without it, the Pi keeps running
 > whatever code was last deployed.
 
+After a deploy, check the Pi in one command:
+
+```bash
+./lightsctl.sh deploy-check
+```
+
+It reads the services, `/healthz`, the deployed commit (against this
+checkout's `HEAD`, or `--commit <sha>`), the pre-show check and the warnings
+logged since the restart, prints one line per check, and exits 1 if any
+failed. The pre-show check writes a test level to one unused DMX channel and
+puts it back, as "Run check" on the page does; `--no-preshow` leaves it out.
+`--guards` also presses GO and Back on the active cue stack naming a cue that
+doesn't exist: the server must refuse both and stay where it is. Only use it
+on a server newer than v2.48.0: an older one has no such guard and would move a cue.
+
 A few related gotchas worth knowing:
 
 - **MCP server installs separately.** `./lightsctl.sh mcp-install` is not

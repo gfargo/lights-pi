@@ -8,6 +8,7 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="{{ brand.short_name }} show">
     <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+    <link rel="icon" type="image/svg+xml" href="/show-icon.svg">
     <title>Show · {{ brand.name }}</title>
     <style>
         /* Show mode (#141): one screen for running a cue stack in the dark.
@@ -83,6 +84,7 @@
             font-size: 0.8125rem; color: var(--text-60); padding: 6px 10px;
             border: 1px solid var(--rule); white-space: nowrap;
         }
+        .chip.warn { color: var(--amber-tungsten); border-color: var(--amber-tungsten); }
         .chip .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--text-40); vertical-align: 1px; }
         .chip.ok .dot { background: var(--signal-green); }
         .chip.bad { color: var(--signal-red); border-color: var(--signal-red); }
@@ -279,7 +281,7 @@
             .go { min-height: clamp(160px, 24vh, 280px); }
         }
         @media (max-width: 520px) {
-            .chip.wake { display: none; }
+            .chip.wake:not(.warn) { display: none; }
             .bar { flex-wrap: wrap; row-gap: 8px; }
             .bar-title { flex-basis: 100%; }
             .hold-pre { display: none; }
@@ -325,6 +327,7 @@
         <label class="chip glow" id="glowChip" title="Show GO as an outline instead of a lit panel, so the screen throws less light in a dark booth. This browser remembers it.">
             <input type="checkbox" id="glowToggle" aria-describedby="glowChip"> <span>Low glow</span></label>
         <span class="chip wake" id="wakeChip" title="">Screen</span>
+        <button class="hold hold-btn" id="httpsBtn" hidden title="This address is not HTTPS, so the browser will not keep the screen on. The same page over HTTPS can."><span class="hold-pre">Hold for </span><span class="hold-word">HTTPS</span></button>
         <span class="chip" id="connChip"><span class="dot"></span><span id="connText">Connecting…</span></span>
         <button class="hold hold-btn" id="changeBtn" hidden><span class="hold-pre">Hold to </span><span class="hold-word">change stack</span></button>
         <button class="hold hold-btn" id="exitBtn"><span class="hold-pre">Hold to </span><span class="hold-word">exit</span></button>
@@ -579,9 +582,15 @@
         pollResume();
     }
 
+    // Stack state answers (polls and presses) and list answers, each shown
+    // in the order they were asked for: a late poll can't undo a GO.
+    const stackOrder = SU.answerOrder();
+    const listOrder = SU.answerOrder();
+
     async function poll() {
         try {
             const sent = performance.now();
+            const ticket = stackOrder.ticket();
             const r = await api('/api/cue_stacks/active');
             const rtt = performance.now() - sent;
             if (r.ok) {
@@ -589,7 +598,7 @@
                 setConnected(true);
                 if (resumePolls++ % 20 === 0) pollResume();
                 if (isList()) await pollList();
-                apply(r.body, rtt);
+                if (stackOrder.fresh(ticket)) apply(r.body, rtt);
                 // The running timeline's cues and song, if that fetch has not been answered yet.
                 const tl = curTimeline();
                 if (tl && !tlRun) loadTimelineCues(tl.cue_list_id);
@@ -615,11 +624,13 @@
     async function pollList() {
         const id = chosen.id;
         const sent = performance.now();
+        const ticket = listOrder.ticket();
         const r = await api(`/api/cue_lists/${encodeURIComponent(id)}` + SU.listPollQuery(listState, id));
         const rtt = performance.now() - sent;
         if (!isList() || chosen.id !== id) return;
         if (r.status === 404) { chosen = null; store.set(null); listState = null; render(); return; }
         if (!r.ok) return;
+        if (!listOrder.fresh(ticket)) return;    // a later answer (after a press) is already shown
         const cl = r.body.cue_list;
         const cues = SU.listCues(cl, listState);
         if (!cues) return;           // left out for cues this page no longer holds: the next poll asks for them
@@ -640,8 +651,10 @@
         renderWave();
     }
 
+    // The version changes with any edit to the list, so an edited cue (a new
+    // time or look, same count) redraws the rows while the list runs.
     const listSig = () => listState ? JSON.stringify([listState.runtime.running, listState.runtime.paused,
-        listState.cues.length, listIndex(listElapsed())]) : '';
+        listState.cues.length, listIndex(listElapsed()), listState.version]) : '';
 
     function listElapsed() {
         if (!listState || !listState.runtime.running) return 0;
@@ -739,7 +752,7 @@
             setProgress(dur ? Math.min(100, ms / dur * 100) : 0);
             const nxt = ls.runtime.running ? ls.cues[listIndex(ms) + 1] : null;
             const status = !ls.runtime.running ? 'Stopped' : ls.runtime.paused ? 'Paused' : (nxt ? `next in ${clock(nxt.at_ms - ms)}` : 'Last cue');
-            $('fadeLabel').textContent = `${clock(ms)} / ${clock(dur)} · ${status}${ls.runtime.external ? ' · following OSC time' : ''}`;
+            setText($('fadeLabel'), `${clock(ms)} / ${clock(dur)} · ${status}${ls.runtime.external ? ' · following OSC time' : ''}`);
             setCountdown(nxt ? SU.countdown(nxt.at_ms - ms) : '');
             setWaveNext(nxt ? nxt.at_ms : null, dur, nxt ? `next ${SU.countdown(nxt.at_ms - ms)}` : '');
             renderMarkHere(ms);
@@ -1505,11 +1518,22 @@
 
     // The bar's fill, and the waveform's lit part with it (percent).
     let progressPct = 0;
+    // The per-frame loops below run 60 times a second while a song plays.
+    // Writing the same text or width again still costs a style pass on a
+    // phone, so these only touch the page when the value changes.
+    function setText(el, text) {
+        if (el && el.textContent !== text) el.textContent = text;
+    }
+    function setWidth(el, w) {
+        if (el && el.style.width !== w) el.style.width = w;
+    }
+
     function setProgress(pct) {
         progressPct = pct;
-        const w = pct + '%';
-        $('fadeFill').style.width = w;
-        if (!$('wave').hidden) $('waveLitClip').style.width = w;
+        // A tenth of a percent is under a pixel on any screen this runs on.
+        const w = (Math.round(pct * 10) / 10) + '%';
+        setWidth($('fadeFill'), w);
+        if (!$('wave').hidden) setWidth($('waveLitClip'), w);
     }
 
     // The next cue's flag on the waveform: where it falls in the song, and its
@@ -1553,7 +1577,7 @@
                 const status = t.ended ? (state.following ? 'Ended · following on by itself…' : 'Ended · GO for the next cue')
                     : t.stopped ? 'Stopped' : t.paused ? 'Paused · GO carries on'
                     : nxt ? `next ${SU.countdown(nxt.at_ms - ms)}` : 'Last cue';
-                label.textContent = `${clock(ms)} / ${clock(dur)} · ${status}`;
+                setText(label, `${clock(ms)} / ${clock(dur)} · ${status}`);
                 const now = $('tlNow');
                 const cur = cues && idx >= 0 ? cues[idx] : null;
                 const nowText = cur ? ` · now ${SU.listCueLabel(cur)}` : '';
@@ -1573,9 +1597,9 @@
             const t0 = performance.now() - fade.elapsed_ms;
             const tick = () => {
                 const done = Math.min(1, (performance.now() - t0) / fade.duration_ms);
-                fill.style.width = (done * 100) + '%';
+                setWidth(fill, (Math.round(done * 1000) / 10) + '%');
                 const left = Math.max(0, fade.duration_ms - (performance.now() - t0));
-                label.textContent = `Fading · ${sec(Math.ceil(left / 100) * 100)} s left`;
+                setText(label, `Fading · ${sec(Math.ceil(left / 100) * 100)} s left`);
                 if (done < 1) raf = requestAnimationFrame(tick);
             };
             tick();
@@ -1626,6 +1650,9 @@
             const path = isList() ? `/api/cue_lists/${encodeURIComponent(chosen.id)}/${action}`
                 : `/api/cue_stacks/${encodeURIComponent(chosen.id)}/${action}`;
             const r = await api(path, { method: 'POST', body: JSON.stringify(body || {}) }, 3000);
+            // The Pi's answer to a press is the newest word there is: polls
+            // still on their way back, sent before or after it, are older.
+            if (r.status) { stackOrder.settled(); listOrder.settled(); }
             if (r.body && r.body.state) apply(r.body.state);
             // 409 with already_running: this GO was a second press on a list
             // the Pi had already started (the first answer got lost). Nothing
@@ -1674,6 +1701,10 @@
             listState.runtime = { ...rt0, paused: false };
             listState.at = performance.now();
             listState.resumedAt = listState.at;
+            // Draw it now: the answer and the polls will agree with this
+            // state, so nothing later would take "Paused" down or start
+            // the clock again.
+            render();
         }
         if (isList()) musicKick(); else musicUnlock();
         if (isList()) {
@@ -1836,30 +1867,62 @@
     holdable($('changeBtn'), 1500, () => { pickedHere = true; chosen = null; listState = null; store.set(null); lastSig = ''; closeNoteSheet(); renderMarks(); renderControls(); showPicker(); });
 
     // ── Keep the screen on ──
+    // Only the Screen Wake Lock API is a promise the screen stays on, and a
+    // browser offers it only over HTTPS (or on localhost). The silent video
+    // is for iOS; a desktop browser plays it and lets the display sleep all
+    // the same, so there the chip must not say the screen stays on.
     let wakeLock = null;
-    async function keepAwake() {
+    const touchDevice = navigator.maxTouchPoints > 0;
+    function wakeSay(text, title, warn) {
         const chip = $('wakeChip');
+        chip.textContent = text;
+        chip.title = title;
+        chip.classList.toggle('warn', !!warn);
+    }
+    async function keepAwake() {
         if ('wakeLock' in navigator) {
             try {
                 if (!wakeLock) {
                     wakeLock = await navigator.wakeLock.request('screen');
                     wakeLock.addEventListener('release', () => { wakeLock = null; });
                 }
-                chip.textContent = 'Screen stays on';
-                chip.title = '';
+                wakeSay('Screen stays on', '');
                 return;
             } catch { /* not allowed yet (needs a tap) or not over HTTPS */ }
         }
+        const why = window.isSecureContext ? 'The browser refused to keep the screen on.'
+            : 'This address is not HTTPS, so the browser will not keep the screen on.';
         // Fallback: a silent looping video keeps iOS from dimming.
         const v = $('keepAwake');
         try {
             await v.play();
-            chip.textContent = 'Screen stays on';
-            chip.title = 'Using a silent video to keep the screen on';
+            if (touchDevice) wakeSay('Screen stays on', 'Using a silent video to keep the screen on');
+            else wakeSay('Screen may sleep', `${why} Open show mode at its https:// address, or turn off display sleep on this computer.`, true);
         } catch {
-            chip.textContent = 'Tap to keep screen on';
-            chip.title = 'Or set Auto-Lock to Never in Settings';
+            if (touchDevice) wakeSay('Tap to keep screen on', 'Or set Auto-Lock to Never in Settings', true);
+            else wakeSay('Screen may sleep', `${why} Open show mode at its https:// address, or turn off display sleep on this computer.`, true);
         }
+        offerHttps();
+    }
+
+    // The same page over HTTPS, when this server answers there (lightsctl
+    // tailscale-https puts the control server on :5443). Asked once.
+    const HTTPS_PORT = 5443;
+    let httpsAsked = false;
+    async function offerHttps() {
+        if (httpsAsked || window.isSecureContext || location.protocol !== 'http:') return;
+        httpsAsked = true;
+        const base = `https://${location.hostname}:${HTTPS_PORT}`;
+        const stop = new AbortController();
+        const timer = setTimeout(() => stop.abort(), 4000);
+        try {
+            // no-cors: the answer is opaque, but it only resolves when the
+            // certificate is trusted and something answered.
+            await fetch(`${base}/healthz`, { mode: 'no-cors', cache: 'no-store', signal: stop.signal });
+        } catch { return; } finally { clearTimeout(timer); }
+        const btn = $('httpsBtn');
+        btn.hidden = false;
+        holdable(btn, 1500, () => { location.href = base + location.pathname + location.search; });
     }
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
     document.addEventListener('pointerdown', () => { if (!wakeLock && $('keepAwake').paused) keepAwake(); }, { passive: true });

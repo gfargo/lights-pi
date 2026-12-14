@@ -329,6 +329,7 @@ health check. Hard-refresh open browsers afterwards (⌘⇧R or Ctrl⇧R).
 | Branding: name, colour, logo, CSS | [docs/CUSTOMIZATION.md](docs/CUSTOMIZATION.md) |
 | Remote access with Tailscale | [docs/TAILSCALE.md](docs/TAILSCALE.md) |
 | Wi-Fi reliability | [docs/WIFI_RELIABILITY.md](docs/WIFI_RELIABILITY.md) |
+| Show-night power, network and read-only filesystem | [docs/SHOW_NIGHT_HARDWARE.md](docs/SHOW_NIGHT_HARDWARE.md) |
 | Testing on the real rig | [docs/RIG_RUN_SHEET.md](docs/RIG_RUN_SHEET.md) |
 | Building the SD card image (Pi 4 and 5) | [image/README.md](image/README.md) |
 | Control server internals | [docs/CONTROL_SERVER_ARCHITECTURE.md](docs/CONTROL_SERVER_ARCHITECTURE.md) |

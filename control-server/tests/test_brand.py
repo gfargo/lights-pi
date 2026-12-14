@@ -158,3 +158,25 @@ class TestExtensionAccent:
         monkeypatch.setattr(app_module, "LIGHTS_PASSWORD", "secret")
         html = self.client.get("/login").get_data(as_text=True)
         assert "--amber-tungsten: #a862ea" in html
+
+
+class TestShowIcon:
+    def test_it_is_the_accent_block_with_a_triangle(self):
+        from app import _show_icon_svg
+        svg = _show_icon_svg(64, "#ff6a1f")
+        assert svg.count("<rect") == 1 and svg.count("<path") == 1 and 'fill="#ff6a1f"' in svg
+
+    def test_an_odd_accent_cannot_break_out_of_the_attribute(self):
+        from app import _show_icon_svg
+        assert '"><script' not in _show_icon_svg(64, '"><script>')
+
+    def test_route_uses_the_brand_accent_and_needs_no_login(self, monkeypatch):
+        monkeypatch.setattr(app_module, "BRAND", {**app_module.BRAND, "accent": "#123456"})
+        r = app_module.app.test_client().get("/show-icon.svg")
+        assert r.status_code == 200 and r.mimetype == "image/svg+xml" and "#123456" in r.get_data(as_text=True)
+        assert app_module._is_auth_exempt("/show-icon.svg")
+
+    def test_show_mode_links_it_and_the_main_page_does_not(self):
+        client = app_module.app.test_client()
+        assert 'href="/show-icon.svg"' in client.get("/show").get_data(as_text=True)
+        assert 'href="/show-icon.svg"' not in client.get("/").get_data(as_text=True)
