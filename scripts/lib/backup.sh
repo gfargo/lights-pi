@@ -113,8 +113,9 @@ function _restore_members() {
 # Order matters (#473): the archive is checked and uploaded before anything on
 # the Pi is touched; the live folders are moved aside, not deleted, and moved
 # back if the extract fails; and the services are started again however it
-# ends. The Pi-side steps run as one script there, so a dropped connection
-# can't leave them half done.
+# ends. The Pi-side steps run as one script there, read whole before any of it
+# runs, and it ignores the hang-up and the closed output a dropped connection
+# brings, so a drop can't leave them half done.
 function backup_restore() {
   local backup_file="" yes=false arg
   for arg in "$@"; do
@@ -194,7 +195,11 @@ function backup_restore() {
   local remote
   IFS= read -r -d '' remote <<'REMOTE' || true
 set -u
-trap '' HUP                      # finish even if the connection drops
+# A dropped connection closes this script's output (there is no terminal, so
+# no HUP is sent): without PIPE ignored, the next echo would kill it between
+# moving the folders aside and starting the services again.
+trap '' HUP PIPE
+{                                # read the whole script before running any of it
 cd "$HOME_DIR" || { echo "No such folder: $HOME_DIR"; exit 1; }
 if ! tar -tzf "$ARCHIVE" >/dev/null 2>&1; then
   echo "The uploaded file did not arrive whole. Nothing was changed."
@@ -215,14 +220,21 @@ sudo systemctl stop "$SERVICE" || true
 sudo systemctl stop "$CONTROL_SERVICE" 2>/dev/null || true
 
 moved=""
+absent=""
 put_back() {
   echo "Putting the previous show data back..."
   for m in $MEMBERS; do
     d="${m#./}"
-    sudo rm -rf "$d"
-    case " $moved " in *" $d "*) sudo mv "$d.pre-restore-$STAMP" "$d" ;; esac
+    case " $moved " in
+      *" $d "*) sudo rm -rf "$d"; sudo mv "$d.pre-restore-$STAMP" "$d" ;;
+      *) case " $absent " in *" $d "*) sudo rm -rf "$d" ;; esac ;;   # only what the extract made
+    esac
   done
 }
+for m in $MEMBERS; do
+  d="${m#./}"
+  [ -e "$d" ] || absent="$absent $d"
+done
 for m in $MEMBERS; do
   d="${m#./}"
   if [ -e "$d" ]; then
@@ -260,10 +272,17 @@ for d in $moved; do
   echo "Previous copy kept at $HOME_DIR/$d.pre-restore-$STAMP"
 done
 exit 0
+}
 REMOTE
 
   local status=0
   printf '%s' "$remote" | run "HOME_DIR='${home}' ARCHIVE='${remote_tmp}' STAMP='${stamp}' OWNER='${PI_USER}' SERVICE='${SERVICE}' CONTROL_SERVICE='lighting-control.service' MEMBERS='${members[*]}' bash -s" || status=$?
+  if [[ $status -eq 255 ]]; then
+    echo "" >&2
+    echo "Lost the connection to ${PI_HOST}. If the restore had started, it carries on there and" >&2
+    echo "starts the services again when it ends; check with ./lightsctl.sh status in a minute." >&2
+    return 1
+  fi
   if [[ $status -ne 0 ]]; then
     echo "" >&2
     echo "Restore failed. The previous show data is back in place and the services were started again." >&2

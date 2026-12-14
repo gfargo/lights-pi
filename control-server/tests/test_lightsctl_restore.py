@@ -28,6 +28,8 @@ pytestmark = pytest.mark.skipif(not _bash_is_new_enough(), reason="lightsctl.sh 
 SSH = """#!/bin/sh
 while [ $# -gt 0 ]; do case "$1" in *@*) shift; break ;; esac; shift; done
 [ -n "${SSH_FAILS:-}" ] && exit 255
+# A dropped connection: the far end's output is closed after its first line.
+[ -n "${SSH_DROPS:-}" ] && { sh -c "$*" | { IFS= read -r line; echo "$line"; }; exit 255; }
 exec sh -c "$*"
 """
 # scp <options> <src> user@host:<dest>
@@ -183,3 +185,27 @@ def test_without_yes_and_without_a_terminal_it_does_not_run(pi):
     assert result.returncode == 1 and "--yes" in result.stderr
     assert "This replaces" in result.stdout
     assert calls == [] and _live(pi) == "tonight"
+
+
+def test_a_connection_dropped_mid_restore_still_finishes_and_restarts(pi):
+    backup = _archive(pi.tmp, {".qlcplus/cue_stacks.json": "last week"})
+    result, calls = pi.restore(backup, "--yes", SSH_DROPS="1")
+    assert result.returncode == 1 and "Lost the connection" in result.stderr
+    assert "previous show data is back" not in result.stderr
+    assert _live(pi) == "last week"                 # the restore ran to its end on the Pi
+    [kept] = _aside(pi)
+    assert (pi.home / kept / "cue_stacks.json").read_text() == "tonight"
+    assert calls[:4] == STOPS + STARTS
+
+
+def test_a_folder_that_could_not_be_moved_aside_is_left_alone(pi):
+    backup = _archive(pi.tmp, {".qlcplus/cue_stacks.json": "last week", ".config/qlcplus/qlcplus.conf": "old conf"})
+    mv = pi.tmp / "bin" / "mv"
+    # Moving .config/qlcplus aside fails (after .qlcplus moved, or before it).
+    mv.write_text('#!/bin/sh\ncase "$1" in .config/qlcplus) echo "mv: busy" >&2; exit 1 ;; esac\nexec /bin/mv "$@"\n')
+    mv.chmod(0o755)
+    result, calls = pi.restore(backup, "--yes")
+    assert result.returncode == 1
+    assert _live(pi) == "tonight" and _aside(pi) == []
+    assert (pi.home / ".config" / "qlcplus" / "qlcplus.conf").read_text() == "live conf"
+    assert calls[:4] == STOPS + STARTS
