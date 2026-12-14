@@ -1028,13 +1028,20 @@ CHAT_SUMMARIZE_EVERY = int(os.getenv("CHAT_SUMMARIZE_EVERY", "20"))
 _WORKSPACE_LOCK = threading.RLock()
 
 
-def _atomic_write_tree(tree: ET.ElementTree) -> None:
-    """Write an ElementTree to WORKSPACE_PATH atomically (tmp file + os.replace).
+def _disk_io(fn, *args):
+    """Run file work that can stall on the SD card (an fsync can take hundreds
+    of ms on the Pi) off the hub when called on it, so the hub keeps serving
+    meanwhile; the caller waits for it either way. On any other thread (the
+    QLC+ loop, a pool worker, a native thread, or before the hub is known)
+    it runs inline: those must not hand work to eventlet's pool. *fn* must
+    not touch green primitives (locks, queues, logging)."""
+    if _hub_thread_ident is not None and _native_ident() == _hub_thread_ident and _eventlet_active():
+        return _run_blocking(fn, *args)
+    return fn(*args)
 
-    Callers must hold _WORKSPACE_LOCK. Writing to a temp file in the same
-    directory and replacing it keeps concurrent readers from ever observing
-    a torn/truncated .qxw.
-    """
+
+def _write_tree_file(tree: ET.ElementTree) -> None:
+    """The file half of _atomic_write_tree: plain file I/O only (see _disk_io)."""
     d = WORKSPACE_PATH.parent
     fd, tmp = tempfile.mkstemp(prefix=".qlc-ws-", suffix=".qxw", dir=str(d))
     try:
@@ -1049,6 +1056,18 @@ def _atomic_write_tree(tree: ET.ElementTree) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+    atomic_file.fsync_dir(d)            # the rename itself, after a power cut
+
+
+def _atomic_write_tree(tree: ET.ElementTree) -> None:
+    """Write an ElementTree to WORKSPACE_PATH atomically (tmp file + os.replace).
+
+    Callers must hold _WORKSPACE_LOCK. Writing to a temp file in the same
+    directory and replacing it keeps concurrent readers from ever observing
+    a torn/truncated .qxw. The write and its fsync run off the hub (_disk_io):
+    tap tempo and scene saves land here, and an SD card fsync is slow.
+    """
+    _disk_io(_write_tree_file, tree)
     _show_changed("workspace.qxw")
 
 
@@ -12118,12 +12137,20 @@ def cue_save_as_scene(cl_id_or_name, index):
         return fail("The cue changed while the scene was being made. Run the check again.", 409)
 
     base = "AI: " + (" ".join(str(params.get("description") or "").split())[:40] or "scene")
-    taken = {s["name"] for s in get_workspace_scenes()}
-    name = next(n for n in (base if i == 1 else f"{base} {i}" for i in range(1, 1000)) if n not in taken)
-    with _WORKSPACE_LOCK:
+    with _WORKSPACE_LOCK:     # the name too: two of these at once must not pick the same one
+        taken = {s["name"] for s in get_workspace_scenes()}
+        name = next(n for n in (base if i == 1 else f"{base} {i}" for i in range(1, 1000)) if n not in taken)
         scene_id = get_next_scene_id()
         if not _inject_scene_into_workspace(_merged_scene_xml(xmls, name), scene_id):
             return fail("Failed to save the scene to the workspace", 500)
+
+    # The workspace write waits in the thread pool, and other requests run
+    # meanwhile: read the cue lists again, or this save would put an older
+    # copy back over whatever they saved.
+    data, cl, cues = find()
+    if cl is None or index >= len(cues) or cues[index] != cue:
+        return fail(f'The cue changed while the scene was being saved. The scene is in the library as "{name}".',
+                    409)
 
     fade = {k: params[k] for k in ("fade_ms", "fade") if k in params}
     cues[index] = {**cue, "action": "activate_scene", "parameters": {"scene": name, **fade}, "groups": None}
@@ -13327,6 +13354,12 @@ def put_cue_list_audio(cl_id_or_name):
                 if written > CUE_AUDIO_MAX_BYTES:
                     raise ValueError(f"The song is larger than {limit_mb} MB (CUE_AUDIO_MAX_MB)")
                 out.write(chunk)
+            if written == length:
+                # On disk before it replaces the old song (a power cut
+                # mid-show must not leave half a file), off the hub: a
+                # 50 MB fsync on the SD card takes seconds.
+                out.flush()
+                _disk_io(os.fsync, out.fileno())
         if written != length:
             raise ValueError("The upload was cut short")
         ext = _sniff_audio(head)
@@ -13337,6 +13370,7 @@ def put_cue_list_audio(cl_id_or_name):
         name = f"cue_list_{int(cl['id'])}.song.{ext}"
         old = _stored_audio_path(cl)
         os.replace(tmp, CUE_AUDIO_DIR / name)
+        _disk_io(atomic_file.fsync_dir, CUE_AUDIO_DIR)
         if old is not None and old.name != name:
             old.unlink(missing_ok=True)
     except ValueError as e:
@@ -13346,6 +13380,12 @@ def put_cue_list_audio(cl_id_or_name):
         tmp.unlink(missing_ok=True)
         log.warning("cue_audio_store_failed", cue_list_id=cl["id"], error=str(e))
         return jsonify({"success": False, "error": f"Couldn't store the song: {e}"}), 500
+    # The upload took a while and other requests ran meanwhile: save onto the
+    # cue lists as they are now, not the copy read before it.
+    data, cl = _find_cue_list(cl["id"])
+    if cl is None:
+        (CUE_AUDIO_DIR / name).unlink(missing_ok=True)
+        return jsonify({"success": False, "error": "The cue list was deleted during the upload"}), 404
     cl["audio_stored"] = name
     _save_cue_lists(data)
     log.info("cue_audio_stored", cue_list_id=cl["id"], bytes=written, format=ext)
@@ -16840,13 +16880,17 @@ def _snapshot_restore_files(manifest: dict, files: dict, before: dict, keep_outp
     ws_name = str(manifest.get("workspace_name") or "default")
     if _safe_workspace_name(f"{ws_name}.qxw"):
         _set_active_workspace_name(ws_name)
-    _write_file_atomic(WORKSPACE_PATH, workspace)
-    autostart = WORKSPACE_DIR / "autostart.qxw"
-    if autostart.exists():
-        _write_file_atomic(autostart, workspace)
-    named = WORKSPACE_DIR / f"{ws_name}.qxw"
-    if ws_name != "default" and _safe_workspace_name(named.name) and named != WORKSPACE_PATH:
-        _write_file_atomic(named, workspace)
+    # Under the lock every workspace save holds from its read to its write: a
+    # save still waiting on its fsync would otherwise land the workspace from
+    # before the restore on top of this one.
+    with _WORKSPACE_LOCK:
+        _write_file_atomic(WORKSPACE_PATH, workspace)
+        autostart = WORKSPACE_DIR / "autostart.qxw"
+        if autostart.exists():
+            _write_file_atomic(autostart, workspace)
+        named = WORKSPACE_DIR / f"{ws_name}.qxw"
+        if ws_name != "default" and _safe_workspace_name(named.name) and named != WORKSPACE_PATH:
+            _write_file_atomic(named, workspace)
 
     for member, path in _snapshot_paths().items():   # groups resolve after the pointer moved
         if member == "workspace.qxw":

@@ -132,6 +132,24 @@ class TestSnapshots:
         _ok(client.post(f"/api/snapshots/{auto['file']}/restore", json={"confirm": True}))
         assert "Added later" in _state(client)["scenes"]
 
+    def test_restore_writes_the_workspace_under_the_save_lock(self, client, monkeypatch):
+        """A save still waiting on its fsync (#413) must not land the old
+        workspace on top of a restore: restore takes the lock saves hold."""
+        import app as app_module
+
+        snap = _ok(client.post("/api/snapshots", json={"name": "Opening night"}))["snapshot"]
+        write = app_module._write_file_atomic
+        held = []
+
+        def recording(path, data):
+            if str(path).endswith(".qxw"):
+                held.append(app_module._WORKSPACE_LOCK._is_owned())
+            return write(path, data)
+
+        monkeypatch.setattr(app_module, "_write_file_atomic", recording)
+        _ok(client.post(f"/api/snapshots/{snap['file']}/restore", json={"confirm": True}))
+        assert held and all(held)
+
     def test_restore_keeps_this_devices_output_patch(self, client):
         import app as app_module
         ws = app_module.WORKSPACE_PATH
