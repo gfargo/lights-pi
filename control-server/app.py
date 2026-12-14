@@ -6268,6 +6268,29 @@ def _find_usb_device_sysfs(sysfs_root=_USB_SYSFS_ROOT, ids=DMX_USB_IDS):
     return None
 
 
+def _count_usb_devices_sysfs(sysfs_root=None, ids=DMX_USB_IDS) -> int:
+    """How many enumerated USB devices match *ids*. The ENTTEC's id is the
+    stock FT232's, which USB-serial cables and Arduino clones share (#483)."""
+    wanted = {(v.lower(), p.lower()) for v, p in ids}
+    sysfs_root = sysfs_root or _USB_SYSFS_ROOT
+    try:
+        entries = os.listdir(sysfs_root)
+    except OSError:
+        return 0
+    count = 0
+    for name in entries:
+        base = os.path.join(sysfs_root, name)
+        try:
+            with open(os.path.join(base, "idVendor")) as fh:
+                vid = fh.read().strip().lower()
+            with open(os.path.join(base, "idProduct")) as fh:
+                pid = fh.read().strip().lower()
+        except OSError:
+            continue
+        count += (vid, pid) in wanted
+    return count
+
+
 def _tty_usb_id(dev, tty_sysfs_root=None):
     """ "vvvv:pppp" of the USB device behind a serial node such as
     /dev/ttyUSB0, or None. Walks up from the tty's sysfs device to the first
@@ -6330,6 +6353,13 @@ def _dmx_adapter_state(now=None) -> dict:
                 patched=output_patch.uses_usb_adapter(output_patch.read_universes(workspace)),
                 qlc_connected_s=(now - since) if connected and since is not None else None,
                 serial_node=node)}
+            # With two devices of that id, the serial node may be the other
+            # one's (a USB-serial cable, a second adapter) while QLC+ holds
+            # the real adapter: "lost" would be a false alarm, and Reconnect
+            # would restart a working QLC+. Say "can't tell" (#483).
+            several = _count_usb_devices_sysfs()
+            if state["held"] is False and several > 1:
+                state = {"device": node, "held": None, "several": several}
     except Exception as e:
         log.warning("dmx_adapter_check_failed", error=f"{type(e).__name__}: {e}")
     _dmx_adapter_cache.update(at=now, state=state)
@@ -8188,6 +8218,9 @@ def reconnect_output():
     state = _dmx_adapter_state()
     if state["held"] is not False:
         return jsonify({"success": False, "error": "QLC+ has not lost the DMX adapter", "adapter": state}), 409
+    if _qlc_restarts_running:
+        # A second show device pressing inside the restart: one is enough.
+        return jsonify({"success": False, "restarting": True, "error": "QLC+ is already restarting"}), 409
     log.warning("dmx_adapter_reconnect", device=state["device"])
     result = _restart_qlc()
     _dmx_adapter_cache.update(state=None)
