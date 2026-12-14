@@ -37,6 +37,12 @@ def _result_line(proc: subprocess.CompletedProcess) -> str:
     return lines[-1] if lines else f"(no RESULT line)\n{proc.stderr[-2000:]}"
 
 
+def test_fixture_index_builds_off_the_hub():
+    """The fixture library index is scanned in the thread pool, never on the hub (#438)."""
+    proc = _run("fixtures")
+    assert proc.returncode == 0, _result_line(proc)
+
+
 @pytest.mark.parametrize("scenario", ["log", "emit", "calls", "stack", "fx", "strobe", "osc", "decode",
                                       "desktop", "events", "preview", "preshow"])
 def test_loop_thread_never_wedges(scenario):

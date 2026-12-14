@@ -93,6 +93,13 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:$CONTROL_PORT -c gunicorn.conf.py app:app
   lock: the store views are never reached from the QLC+ loop thread, and the
   workspace caches only swap a module-level tuple, which touches no green
   primitive.
+- The fixture library index (every `.qxf` QLC+ ships: 1,700 files, ~2 s on
+  the Pi 3) is built and reloaded in the thread pool, never on the hub
+  (#438). `fixture_definitions` runs its scans, and anything that waits for
+  the lock a scan holds, through `_off_hub()`, and takes a native lock from
+  `use_threading()`. `init_runtime()` starts the build in the background, so
+  the first cue after a restart finds it ready. The `fixtures` stress
+  scenario covers it.
 - Local dev (`python app.py`) is unaffected — it still runs via
   `socketio.run(...)`, calling the same `init_runtime()` directly instead of
   through a gunicorn hook.
