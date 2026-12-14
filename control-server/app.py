@@ -17,6 +17,7 @@ import functools
 import gzip
 import hashlib
 import hmac
+import html
 import inspect
 import ipaddress
 import json
@@ -247,7 +248,8 @@ _LOGIN_MAX_ATTEMPTS = 5
 _LOGIN_LOCKOUT_S = 60
 _LOGIN_ATTEMPTS: dict[str, list[float]] = {}
 
-_AUTH_EXEMPT_PATHS = {"/login", "/healthz", "/manifest.json", "/icon.svg", "/sw.js", "/logo", "/theme.css"}
+_AUTH_EXEMPT_PATHS = {"/login", "/healthz", "/manifest.json", "/icon.svg", "/show-icon.svg", "/sw.js", "/logo",
+                      "/theme.css"}
 
 # 5. Per-install branding. BRAND_NAME names the install in the header, the
 # tab title and the installed app; BRAND_ACCENT sets the one action colour.
@@ -5506,6 +5508,27 @@ def pwa_icon():
     response = app.response_class(svg, mimetype="image/svg+xml")
     response.headers["Cache-Control"] = "public, max-age=86400"
     return response
+
+
+@app.route("/show-icon.svg", methods=["GET"])
+def show_icon():
+    """Show mode's own tab icon, so its tab stands out from the main page's."""
+    response = app.response_class(_show_icon_svg(64, BRAND["accent"]), mimetype="image/svg+xml")
+    response.headers["Cache-Control"] = "public, max-age=86400"
+    return response
+
+
+def _show_icon_svg(size: int, accent: str) -> str:
+    """Show mode's mark: the GO panel, a block of the brand accent with a
+    play triangle cut out of it. Plain shapes, so it reads at 16 px."""
+    r = size * 0.19
+    a, b, c = size * 0.36, size * 0.26, size * 0.74
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}">'
+        f'<rect width="{size}" height="{size}" rx="{r:.1f}" fill="{html.escape(accent, quote=True)}"/>'
+        f'<path d="M{a:.1f} {b:.1f} L{c + size * 0.02:.1f} {size / 2:.1f} L{a:.1f} {c:.1f} Z" fill="#0a0a0a"/></svg>'
+    )
 
 
 def _swatch_icon_svg(size: int) -> str:
