@@ -1497,6 +1497,96 @@ def _drain_hub_pending(limit: int = 1000) -> int:
     return ran
 
 
+# Ordered lanes (#412). Deferred work that waits on QLC+ (a cue's channel
+# writes, a MIDI mapping, a cue stack follow) must not run on the drainer
+# itself: the drainer is one greenlet, so a cue waiting 300 ms on a slow
+# QLC+ held up every later MIDI message, event, log line and other list's
+# cue behind it. Such work goes to a lane instead: one worker greenlet per
+# source (a cue list, MIDI, the cue stack), so a source's calls run in order
+# while the drainer and every other lane carry on. The QLC+ waits themselves
+# already leave the hub (_qlc_run -> _native_wait -> tpool).
+#
+# Lanes live on the hub only: the drainer, lane workers and hub greenlets
+# touch them; a non-hub thread (the loop, rtmidi) reaches one through
+# _hub_pending like any other deferred call. So the lock below is only ever
+# taken by hub greenlets (or, without eventlet, by plain threads).
+# A lane never drops a call. Most are edges, not levels: a note-off that
+# releases a flash, a stop or blackout cue, the token that lets a fader queue
+# its next value. Losing one leaves a flash on or a fader dead for good,
+# where a late one only arrives late. (The queue they came through,
+# _hub_pending, has no limit either.) A deep lane is logged instead.
+HUB_LANE_DEEP = 256  # queued calls on one lane worth a warning
+_hub_lanes: dict = {}  # lane key -> {"queue": deque}
+_hub_lanes_lock = threading.Lock()
+
+
+def _call_on_hub_in_order(lane, fn, *args, **kwargs) -> None:
+    """_call_on_hub() for work that may wait on QLC+: runs on *lane*'s worker,
+    after every earlier call for the same lane, without holding up the
+    drainer or other lanes. Fire-and-forget, like _call_on_hub()."""
+    if _must_defer_to_hub():
+        _hub_pending.append((_hub_lane_put, (lane, fn, args, kwargs, False), {}))
+    else:
+        _hub_lane_put(lane, fn, args, kwargs, True)
+
+
+def _hub_lane_put(lane, fn, args, kwargs, inline: bool) -> None:
+    """Queue a call on *lane* (hub side) and make sure a worker runs it. With
+    *inline* and the lane idle, the caller becomes the worker and runs it
+    now, as _call_on_hub() does off the loop thread."""
+    with _hub_lanes_lock:
+        state = _hub_lanes.get(lane)
+        start = state is None
+        if start:
+            state = _hub_lanes[lane] = {"queue": collections.deque()}
+        q = state["queue"]
+        q.append((fn, args, kwargs))
+        depth = len(q)
+    if depth >= HUB_LANE_DEEP and depth % HUB_LANE_DEEP == 0:
+        log.warning("hub_lane_deep", lane=str(lane), queued=depth)
+    if not start:
+        return
+    if inline:
+        _hub_lane_run(lane, state)
+    else:
+        threading.Thread(target=_hub_lane_run, args=(lane, state), daemon=True,
+                         name=f"hub-lane-{lane}").start()
+
+
+def _hub_lane_run(lane, state) -> None:
+    """A lane's worker: run its calls in order until it is empty, then retire
+    the lane (the next call starts a fresh worker)."""
+    q = state["queue"]
+    retired = False
+    try:
+        while True:
+            with _hub_lanes_lock:
+                if not q:
+                    if _hub_lanes.get(lane) is state:
+                        del _hub_lanes[lane]
+                    retired = True
+                    return
+                fn, args, kwargs = q.popleft()
+            try:
+                fn(*args, **kwargs)
+            except Exception as e:
+                print(f"hub lane {lane} call {getattr(fn, '__name__', fn)} failed: "
+                      f"{type(e).__name__}: {e}")
+    finally:
+        # Out through something no call should raise (a CancelledError, a
+        # killed greenlet): a lane left registered with no worker would queue
+        # every later call and run none. Retire it; what it still held goes
+        # to a fresh worker.
+        if not retired:
+            with _hub_lanes_lock:
+                left = list(q)
+                q.clear()
+                if _hub_lanes.get(lane) is state:
+                    del _hub_lanes[lane]
+            for fn, args, kwargs in left:
+                _hub_lane_put(lane, fn, args, kwargs, False)
+
+
 def _start_hub_drainer() -> None:
     """Start the greenlet (plain thread without eventlet) that runs deferred
     hub calls. Must be called from the hub thread; idempotent."""
@@ -11582,8 +11672,11 @@ async def _run_cue_list_async(
         late = pos - cue["at_ms"] if pos is not None else 0
         # execute_lighting_action is sync and waits on this same loop for
         # its channel writes, so on the loop thread it must run on the hub
-        # instead (deferred, fire-and-forget). Elsewhere it runs inline.
-        _call_on_hub(_fire_cue, cue_list_id, original[i], cue["action"], action_data, cue.get("groups"), late)
+        # instead (deferred, fire-and-forget), on this list's own lane: in
+        # order, without holding up MIDI or other lists (#412). Elsewhere it
+        # runs inline.
+        _call_on_hub_in_order(("cue_list", cue_list_id), _if_still_running, entry, _fire_cue, cue_list_id,
+                              original[i], cue["action"], action_data, cue.get("groups"), late)
         fired_indexes.append(original[i])
 
     gen = None
@@ -11620,7 +11713,8 @@ async def _run_cue_list_async(
                     # the last base cue, so stops before it never fire. Stop
                     # effects this point wouldn't have running (on the hub,
                     # ahead of the replayed cues).
-                    _call_on_hub(_fx_reconcile, cue_transport.effects_at(ordered, pos))
+                    _call_on_hub_in_order(("cue_list", cue_list_id), _if_still_running, entry, _fx_reconcile,
+                                          cue_transport.effects_at(ordered, pos))
                 for i in cue_transport.replay_indexes(ordered, pos):
                     fire(i, pos)
                 nxt = cue_transport.next_index(ordered, pos)
@@ -11655,10 +11749,20 @@ async def _run_cue_list_async(
 SLOW_CUE_ACTIONS = frozenset({"generate_scene"})
 
 
+def _if_still_running(entry: dict, fn, *args) -> None:
+    """Run a cue list's queued hub call unless its run has been stopped since
+    (a stop, the same list started again, a cue stack moving on). A cue can
+    wait on its lane behind a slow QLC+; fired after the stop it would light
+    its look over whatever replaced the run. A run that played to its end is
+    not stopped, so its last cues still fire."""
+    if not entry.get("stopped"):
+        fn(*args)
+
+
 def _fire_cue(cue_list_id, idx, action, action_data, groups, late_ms: float = 0) -> None:
     """Fire one cue. A slow action gets its own greenlet (a thread without
-    eventlet): cues run on the one hub drainer, and a 30 s AI call there would
-    hold back every later cue, MIDI message and event until it returned."""
+    eventlet): a list's cues run in order on its hub lane, and a 30 s AI call
+    there would hold back every later cue of the list until it returned."""
     if action in SLOW_CUE_ACTIONS:
         threading.Thread(
             target=_fire_cue_now, args=(cue_list_id, idx, action, action_data, groups, late_ms),
@@ -14273,7 +14377,7 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
             rt["following"] = False
             if rt["run"] == run:
                 # Resolving the next look reads the workspace: do it on the hub.
-                _call_on_hub(_cue_stack_follow, run)
+                _call_on_hub_in_order("cue_stack", _cue_stack_follow, run)
                 return
         _call_on_hub(_emit_cue_stack_state)  # reads the stack file: hub side
     except asyncio.CancelledError:
@@ -14624,7 +14728,12 @@ async def _run_cue_stack_timeline_async(run: int, cue: dict, entry: dict, length
             await asyncio.sleep(cue["follow_ms"] / 1000)
             rt["following"] = False
             if rt["run"] == run:
-                _call_on_hub(_cue_stack_follow, run)
+                # After the timeline's own queued cues, as when one queue
+                # carried both: the follow goes through the list's lane, which
+                # hands it on to the stack's.
+                tl = rt.get("timeline") or {}
+                _call_on_hub_in_order(("cue_list", tl.get("cue_list_id")), _call_on_hub_in_order,
+                                      "cue_stack", _cue_stack_follow, run)
                 return
         _call_on_hub(_emit_cue_stack_state)
     except asyncio.CancelledError:
@@ -15148,7 +15257,7 @@ async def _run_effects_async() -> None:
             for eid, run in faded_out if sent else []:
                 if not run.get("finishing"):
                     run["finishing"] = True
-                    _call_on_hub(_fx_finish_stop, eid, run)
+                    _call_on_hub_in_order("fx", _fx_finish_stop, eid, run)
             await asyncio.sleep(EFFECTS_FRAME_S)
     except asyncio.CancelledError:
         raise
@@ -17824,9 +17933,9 @@ def _on_midi_message(port_name: str, raw_message: list) -> None:
             _midi_cc_latest[slot] = parsed
             if slot not in _midi_cc_queued:
                 _midi_cc_queued.add(slot)
-                _call_on_hub(_handle_midi_cc, port_name, slot)
+                _call_on_hub_in_order("midi", _handle_midi_cc, port_name, slot)
         else:
-            _call_on_hub(_handle_midi_message, port_name, parsed)
+            _call_on_hub_in_order("midi", _handle_midi_message, port_name, parsed)
     except Exception as exc:
         print(f"[midi-listener] could not queue message: {type(exc).__name__}: {exc}")
 
