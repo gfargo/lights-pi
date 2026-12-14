@@ -62,14 +62,15 @@ def test_a_fast_tool_returns_while_a_slow_one_is_waiting(monkeypatch):
 
 def test_tools_are_listed_as_they_were_written():
     """Same name, description and input schema as plain FastMCP gives them."""
-    plain = FastMCP(name="plain")
-    for name in ("fade", "blackout", "activate_scene", "create_cue_list", "get_status"):
-        plain.tool()(getattr(mcp_server, name))
-
     async def listed(server):
         return {t.name: t for t in await server.list_tools()}
 
-    ours, theirs = asyncio.run(listed(mcp_server.mcp)), asyncio.run(listed(plain))
+    ours = asyncio.run(listed(mcp_server.mcp))
+    plain = FastMCP(name="plain")
+    for name in ours:
+        plain.tool()(getattr(mcp_server, name))
+    theirs = asyncio.run(listed(plain))
+    assert len(theirs) == len(ours) > 90
     for name, tool in theirs.items():
         assert ours[name].description == tool.description
         assert ours[name].inputSchema == tool.inputSchema
