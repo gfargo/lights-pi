@@ -18156,8 +18156,17 @@
             modal.addEventListener('change', qxfChange);
             modal.addEventListener('keydown', e => {
                 e.stopPropagation();          // typing here isn't a show shortcut
-                if (e.key === 'Escape') qxfClose();
             });
+            // Escape closes the editor wherever the focus is: releasing the
+            // channel test disables the button that had it, and the focus
+            // falls back to the page, outside this dialog. A dialog on top
+            // (the discard question, a name prompt) takes its own Escape.
+            document.addEventListener('keydown', e => {
+                if (e.key !== 'Escape' || !qxfEd || uiDlg.cur) return;
+                if (document.querySelector('#confirmModal.open, #nameModal.open')) return;
+                e.stopPropagation();
+                qxfClose();
+            }, true);
             // Leaving the page: the server's lease would release it, this is sooner.
             window.addEventListener('pagehide', () => {
                 if (qxfTestOn) fetch('/api/fixture_test', { method: 'DELETE', keepalive: true });
