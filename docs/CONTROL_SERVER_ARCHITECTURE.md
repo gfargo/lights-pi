@@ -71,13 +71,28 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:$CONTROL_PORT -c gunicorn.conf.py app:app
 - Cue stack fades (#140) run as one task on the QLC+ loop, like the audio
   effects: each GO cancels the running task and starts a new one that reads
   live levels, writes ~25 frames a second and runs any follow. It hands state
-  publishing and the next cue's GO to the hub with `_call_on_hub()`. The
+  publishing and the next cue's GO to the hub with `_call_on_hub()`. On the
+  hub, a stack move (GO, Back, jump, release, a follow) holds
+  `_stack_move_lock` from reading the position to starting its fade, so two
+  that overlap run one after the other (#454); the fade itself is outside it,
+  and the loop thread never takes it. The
   `stack` scenario in `tests/_eventlet_stress.py` drives it under a real patch.
 - Other native threads follow the same rule. Microphone capture
   (`audio_engine.py`) and rtmidi's callback thread (`midi_engine.py`) only
   hand work to the hub with `_call_on_hub()`. For MIDI, fader messages are
   coalesced on the way: the hub applies the newest value per control, so a
   fader sweep costs one QLC+ write per hub pass rather than one per message.
+- Deferred work that waits on QLC+ goes to a hub lane rather than the drainer
+  (#412): `_call_on_hub_in_order(lane, fn, ...)` runs it on that lane's own
+  greenlet, in order, while the drainer and other lanes carry on. Each timed
+  cue list has a lane for its cues, and MIDI, cue stack follows and effect
+  fade-outs have one each. Before this, one cue waiting on a slow QLC+ held up
+  every MIDI message, event and other list's cue queued behind it. A lane
+  never drops a call (a lost note-off, stop or blackout is worse than a late
+  one); `hub_lane_deep` in the log says one has fallen `HUB_LANE_DEEP` calls
+  behind. A list's queued cues are skipped once its run is stopped, and a
+  stack timeline's follow goes through that list's lane, so it runs after
+  the timeline's last cues. The `slowqlc` stress scenario covers it.
 - Files read on every poll are parsed once per version of the file (its
   path, inode, modification time and size), since the one worker answers
   every Show mode, Console and Stage poll. `_workspace_root()` keeps the
@@ -93,6 +108,13 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:$CONTROL_PORT -c gunicorn.conf.py app:app
   lock: the store views are never reached from the QLC+ loop thread, and the
   workspace caches only swap a module-level tuple, which touches no green
   primitive.
+- The fixture library index (every `.qxf` QLC+ ships: 1,700 files, ~2 s on
+  the Pi 3) is built and reloaded in the thread pool, never on the hub
+  (#438). `fixture_definitions` runs its scans, and anything that waits for
+  the lock a scan holds, through `_off_hub()`, and takes a native lock from
+  `use_threading()`. `init_runtime()` starts the build in the background, so
+  the first cue after a restart finds it ready. The `fixtures` stress
+  scenario covers it.
 - Local dev (`python app.py`) is unaffected — it still runs via
   `socketio.run(...)`, calling the same `init_runtime()` directly instead of
   through a gunicorn hook.

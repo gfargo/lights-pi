@@ -292,6 +292,36 @@ def _describe(output) -> dict:
             "parameters": dict(parameters.attrib) if parameters is not None else {}}
 
 
+def uses_usb_adapter(universes: list) -> bool:
+    """True when a universe of the saved patch goes out through "DMX USB"."""
+    return any(o.get("plugin") == USB_PLUGIN for u in universes or [] for o in u.get("outputs") or [])
+
+
+# How long after it connects QLC+ may take to open the adapter.
+ADAPTER_GRACE_S = 45.0
+
+
+def adapter_held(*, patched: bool, qlc_connected_s: float | None, serial_node: str | None,
+                 grace_s: float = ADAPTER_GRACE_S) -> bool | None:
+    """Does QLC+ hold the USB DMX adapter? True, False, or None for "can't say".
+
+    QLC+ opens the adapter through libusb, which takes it from the kernel's
+    serial driver: while QLC+ holds it there is no /dev/ttyUSB* node for it.
+    When the adapter is unplugged and plugged back in (or its hub is), the
+    kernel driver gets the new device and the node appears, and QLC+ keeps
+    sending to the old one without an error. So a node for the adapter while
+    QLC+ has been up for a while means the lights get nothing (#478).
+
+    *patched*: the workspace sends a universe to "DMX USB". *qlc_connected_s*:
+    how long this server has been connected to QLC+ (None: it isn't).
+    *serial_node*: the adapter's /dev node if it has one."""
+    if not patched or qlc_connected_s is None:
+        return None
+    if not serial_node:
+        return True
+    return None if qlc_connected_s < grace_s else False
+
+
 def read_universes(workspace: bytes | None) -> list:
     """The saved patch: [{"universe", "name", "outputs": [...]}]; [] when the
     file can't be read or has no InputOutputMap."""

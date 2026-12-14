@@ -80,6 +80,39 @@ SETTING_TYPES = ("string", "bool", "number")
 # can't make the core's check say the show isn't ready.
 PRESHOW_STATUSES = ("ok", "warn", "fail", "skip")
 MAX_PRESHOW_DETAIL = 200
+# How long the pre-show check waits for an extension's lines, all together.
+PRESHOW_CHECK_TIMEOUT_S = 1.0
+# How long a snapshot restore waits for each extension's restore hook. One
+# that hangs mustn't keep QLC+ from restarting on the restored show.
+RESTORE_HOOK_TIMEOUT_S = 10.0
+
+try:
+    from greenlet import GreenletExit as _GreenletExit
+except ImportError:     # pragma: no cover - greenlet comes with eventlet
+    class _GreenletExit(BaseException):
+        pass
+
+
+def _must_propagate(exc: BaseException) -> bool:
+    """What a guard around extension code lets through: Ctrl-C and a
+    greenlet being killed, which stop the process or the request on purpose.
+    Anything else an extension raises (SystemExit, an eventlet.Timeout it
+    started itself) is that extension's failure, and the core carries on."""
+    return isinstance(exc, (KeyboardInterrupt, _GreenletExit))
+
+
+def _call_all_direct(fns: list, timeout: float) -> list:
+    """Core.call_all where nothing can run alongside: one after another,
+    with no time limit. [("ok", value) or ("error", exception)]."""
+    out = []
+    for fn in fns:
+        try:
+            out.append(("ok", fn()))
+        except BaseException as e:
+            if _must_propagate(e):
+                raise
+            out.append(("error", e))
+    return out
 SOCKET_PREFIX = "ext"
 MAX_STRING_SETTING = 500
 
@@ -278,7 +311,8 @@ class Core:
     bus the server publishes on, for ``on_event``. ``paths`` returns where
     the show's files live now; ``snapshot(name, note, keep)`` packs one;
     ``clock_status`` is the clock check's verdict; ``socket_on(event, fn)``
-    adds a Socket.IO handler.
+    adds a Socket.IO handler; ``call_all`` runs the pre-show checks with a
+    time limit.
     """
     data_dir: Path
     call_core: Callable[[str, str, dict | None], dict] = lambda method, path, body=None: {}
@@ -293,6 +327,9 @@ class Core:
     snapshot: Callable[[str, str, bool], bytes] | None = None
     clock_status: Callable[[], dict] | None = None
     socket_on: Callable[[str, Callable[..., Any]], None] | None = None
+    # call_all(fns, timeout): run them side by side and wait *timeout* s in
+    # all; one ("ok", value), ("error", exc) or ("timeout", None) per fn.
+    call_all: Callable[[list, float], list] = _call_all_direct
 
 
 @dataclass(frozen=True)
@@ -651,8 +688,9 @@ class ExtensionContext:
         message)``, status one of ok, warn, fail or skip. It is shown as a
         warning at most: "fail" counts as "warn", so an extension never makes
         the check say the show isn't ready. It runs on the hub each time the
-        check runs: answer from memory or quickly. Raising shows as a
-        warning."""
+        check runs, beside the other extensions' checks: answer from memory
+        or quickly. One that hasn't answered within a second shows as a
+        warning ("Didn't answer within 1 s"), and so does raising."""
         if not callable(fn):
             raise ExtensionError("add_preshow_check() needs a function")
         label = " ".join(str(label or self.name).split())[:40] or self.name
@@ -681,7 +719,9 @@ class ExtensionContext:
                 return {"success": False, "error": f"extension {self.name} is unloaded"}
             try:
                 return fn(args[0] if args else None)
-            except Exception as e:
+            except BaseException as e:
+                if _must_propagate(e):
+                    raise
                 _log(self._core, "error", "extension_socket_failed", extension=self.name,
                      socket_event=event, error=_describe(e))
                 return {"success": False, "error": _describe(e)}
@@ -978,7 +1018,9 @@ class Registry:
                 continue
             try:
                 colour = normalise(provider())
-            except Exception as e:
+            except BaseException as e:
+                if _must_propagate(e):
+                    raise
                 if rec.name not in self._accent_failed:
                     self._accent_failed.add(rec.name)
                     _log(self.core, "warning", "extension_accent_failed",
@@ -994,7 +1036,9 @@ class Registry:
             for flag, value in rec.context.flags.items():
                 try:
                     out[f"{rec.name}.{flag}"] = bool(value() if callable(value) else value)
-                except Exception:
+                except BaseException as e:
+                    if _must_propagate(e):
+                        raise
                     out[f"{rec.name}.{flag}"] = False
         return out
 
@@ -1010,34 +1054,51 @@ class Registry:
             "flags": self.flags(),
         }
 
-    def run_restore_hooks(self, members: Mapping[str, bytes], manifest: Mapping[str, Any]) -> list[dict]:
+    def run_restore_hooks(self, members: Mapping[str, bytes], manifest: Mapping[str, Any],
+                          timeout: float = RESTORE_HOOK_TIMEOUT_S) -> list[dict]:
         """Call every loaded extension's restore hooks, in load order. Each
-        gets a read-only view of *members* and its own copy of *manifest*.
-        Returns one ``{"extension", "ok", "error"}`` per hook; never raises."""
+        gets a read-only view of *members* and its own copy of *manifest*,
+        and *timeout* seconds (Core.call_all: on the Pi one that hasn't
+        answered is stopped). Returns one ``{"extension", "ok", "error"}``
+        per hook; never raises."""
         view = types.MappingProxyType(dict(members))
         out = []
         for rec in self.loaded:
             for fn in rec.context.restore_hooks:
-                try:
-                    fn(view, json.loads(json.dumps(manifest, default=str)))
+                copy = json.loads(json.dumps(manifest, default=str))
+                result = list(self.core.call_all([lambda fn=fn, copy=copy: fn(view, copy)], timeout))
+                outcome, value = (result or [("timeout", None)])[0]
+                if outcome == "ok":
                     out.append({"extension": rec.name, "ok": True, "error": None})
-                except Exception as e:
-                    out.append({"extension": rec.name, "ok": False, "error": _describe(e)})
-                    _log(self.core, "error", "extension_restore_hook_failed",
-                         extension=rec.name, error=_describe(e))
+                    continue
+                error = (f"Didn't finish within {timeout:g} s" if outcome == "timeout"
+                         else _describe(value))
+                out.append({"extension": rec.name, "ok": False, "error": error})
+                _log(self.core, "error", "extension_restore_hook_failed",
+                     extension=rec.name, error=error)
         return out
 
-    def preshow_lines(self) -> list[dict]:
-        """The pre-show check's lines from loaded extensions; never raises."""
+    def preshow_lines(self, timeout: float = PRESHOW_CHECK_TIMEOUT_S) -> list[dict]:
+        """The pre-show check's lines from loaded extensions; never raises.
+        The checks run side by side (Core.call_all), and one that hasn't
+        answered within *timeout* seconds is a warning that says so."""
+        checks = [check for rec in self.loaded for check in rec.context.preshow_checks]
+        if not checks:
+            return []
+        results = list(self.core.call_all([check.fn for check in checks], timeout))
+        results = (results + [("timeout", None)] * len(checks))[:len(checks)]   # a short answer: no reply
         lines = []
-        for rec in self.loaded:
-            for check in rec.context.preshow_checks:
+        for check, (outcome, value) in zip(checks, results, strict=True):
+            if outcome == "ok":
                 try:
-                    lines.append(preshow_line(check, check.fn()))
-                except Exception as e:
-                    lines.append({"id": check.id, "label": check.label, "status": "warn",
-                                  "detail": f"The check failed: {_describe(e)}"[:MAX_PRESHOW_DETAIL],
-                                  "extension": check.extension})
+                    lines.append(preshow_line(check, value))
+                    continue
+                except Exception as e:   # noqa: BLE001 - str() of what it returned raised
+                    outcome, value = "error", e
+            detail = (f"Didn't answer within {timeout:g} s" if outcome == "timeout"
+                      else f"The check failed: {_describe(value)}")
+            lines.append({"id": check.id, "label": check.label, "status": "warn",
+                          "detail": detail[:MAX_PRESHOW_DETAIL], "extension": check.extension})
         return lines
 
     def settings(self, name: str) -> tuple[list[Setting], dict[str, Any]] | None:

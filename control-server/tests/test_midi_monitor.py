@@ -128,10 +128,15 @@ def app_module(tmp_path, monkeypatch):
 
 @pytest.fixture
 def hub(app_module, monkeypatch):
-    """Capture _call_on_hub hand-offs instead of running them, the way a
-    native rtmidi thread would see it under eventlet."""
+    """Capture hub hand-offs instead of running them, the way a native rtmidi
+    thread would see it under eventlet. MIDI goes on its own hub lane (#412)."""
     queued = []
     monkeypatch.setattr(app_module, "_call_on_hub", lambda fn, *a, **k: queued.append((fn, a, k)))
+
+    def in_order(lane, fn, *a, **k):
+        assert lane == "midi"
+        queued.append((fn, a, k))
+    monkeypatch.setattr(app_module, "_call_on_hub_in_order", in_order)
     return queued
 
 

@@ -127,10 +127,24 @@ Example — start scene with ID 42:
 QLC+API|setFunctionStatus|42|1
 ```
 
-On the current Pi/QLC+ 4.14.1 setup, function-list/status probes return empty
-or `Undefined`, so the control server does not depend on this command for
-runtime scene application. It parses the workspace scene's `FixtureVal` entries
-and applies their channel values through `CH|<channel>|<value>` instead.
+QLC+ sends no reply to `setFunctionStatus` (4.14.4 `webaccess.cpp` returns
+without one), so a caller that waits for one only times out. Read the result
+with `getFunctionStatus` instead:
+
+```
+QLC+API|getFunctionStatus|<function_id>
+→ QLC+API|getFunctionStatus|Running     (or Stopped; Undefined if QLC+ has no such function)
+```
+
+A start or stop takes effect on QLC+'s next master-timer tick (about 20 ms),
+so the first read can still show the old status. The control server re-reads
+for up to 0.5 s (`_set_function_status_async`). QLC+ also ignores a stop for a
+function that hasn't reached its first tick, so the server repeats the stop.
+
+The control server doesn't use this command to apply scenes. It parses the
+workspace scene's `FixtureVal` entries and applies their channel values through
+`CH|<channel>|<value>` instead. QLC+ only knows the workspace's functions if it
+loaded the workspace file; see #434.
 
 ---
 

@@ -175,6 +175,35 @@ class TestChat:
         assert _ok(_chat(rig))["provider"] == "acme.gateway"
 
 
+class TestChatWithoutItsHistory:
+    """The turn's tools have run by the time it is saved: a history that can't
+    be written must not turn the answer into an error to retry (#470)."""
+
+    def test_a_damaged_database_still_gets_an_answer(self, rig, monkeypatch, tmp_path):
+        bad = tmp_path / "bad.db"
+        bad.write_bytes(b"\x07" * 8192)
+        monkeypatch.setattr(rig["app"], "CHAT_DB_PATH", bad)
+        rig["script"]["gateway"] = [_says("still here")]
+        body = _ok(_chat(rig))
+        assert body["success"] is True and body["history_saved"] is False
+        assert body["conversation_id"] is None
+        assert body["messages"][-1]["content"][0]["text"] == "still here"
+
+    def test_a_save_that_fails_after_the_turn(self, rig, monkeypatch):
+        import sqlite3
+
+        def full(*_a, **_k):
+            raise sqlite3.OperationalError("database or disk is full")
+        monkeypatch.setattr(rig["app"].chat_store, "append_messages", full)
+        rig["script"]["gateway"] = [_says("done")]
+        body = _ok(_chat(rig))
+        assert body["success"] is True and body["history_saved"] is False and body["conversation_id"]
+
+    def test_a_saved_turn_says_so(self, rig):
+        rig["script"]["gateway"] = [_says("done")]
+        assert _ok(_chat(rig))["history_saved"] is True
+
+
 def _cue_list(client):
     cues = [{"at_ms": 0, "action": "blackout"}, {"at_ms": 5000, "action": "blackout"}]
     return _ok(client.post("/api/cue_lists", json={"name": "Show", "cues": cues}))["cue_list"]["id"]
@@ -481,6 +510,46 @@ class TestPreshowAiCues:
         _ok(rig["client"].post(f"/api/cue_lists/{cl}/cues/0/save_as_scene"), status=409)
         cue = _ok(rig["client"].get(f"/api/cue_lists/{cl}"))["cue_list"]["cues"][1]
         assert cue["action"] == "generate_scene"
+
+    def test_the_fix_keeps_an_edit_saved_while_the_scene_was_written(self, rig, monkeypatch):
+        """The workspace write waits off the hub (#413), so another request can
+        save the cue lists meanwhile: the fix must not put its older copy back."""
+        app = rig["app"]
+        monkeypatch.setattr(app, "IS_LOCAL", True)
+        cl = self._show(rig)
+        other = _ok(rig["client"].post("/api/cue_lists", json={"name": "Other", "cues": [{"at_ms": 0, "action": "blackout"}]}))["cue_list"]["id"]
+        inject = app._inject_scene_into_workspace
+
+        def inject_while_another_request_saves(xml, scene_id):
+            data, found = app._find_cue_list(other)
+            found["name"] = "Renamed meanwhile"
+            app._save_cue_lists(data)
+            return inject(xml, scene_id)
+
+        monkeypatch.setattr(app, "_inject_scene_into_workspace", inject_while_another_request_saves)
+        rig["script"]["gateway"].append(_says(XML))
+        _ok(rig["client"].post(f"/api/cue_lists/{cl}/cues/1/save_as_scene"))
+        assert _ok(rig["client"].get(f"/api/cue_lists/{other}"))["cue_list"]["name"] == "Renamed meanwhile"
+        assert _ok(rig["client"].get(f"/api/cue_lists/{cl}"))["cue_list"]["cues"][1]["action"] == "activate_scene"
+
+    def test_the_fix_gives_way_when_its_cue_changed_meanwhile(self, rig, monkeypatch):
+        app = rig["app"]
+        monkeypatch.setattr(app, "IS_LOCAL", True)
+        cl = self._show(rig)
+        inject = app._inject_scene_into_workspace
+
+        def inject_while_the_cue_is_edited(xml, scene_id):
+            data, found = app._find_cue_list(cl)
+            found["cues"][1]["parameters"] = {"description": "dawn"}
+            app._save_cue_lists(data)
+            return inject(xml, scene_id)
+
+        monkeypatch.setattr(app, "_inject_scene_into_workspace", inject_while_the_cue_is_edited)
+        rig["script"]["gateway"].append(_says(XML))
+        body = _ok(rig["client"].post(f"/api/cue_lists/{cl}/cues/1/save_as_scene"), status=409)
+        assert "AI: dusk" in body["error"]
+        cue = _ok(rig["client"].get(f"/api/cue_lists/{cl}"))["cue_list"]["cues"][1]
+        assert cue["action"] == "generate_scene" and cue["parameters"] == {"description": "dawn"}
 
 
 class TestRegistration:

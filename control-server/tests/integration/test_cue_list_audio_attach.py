@@ -128,6 +128,51 @@ class TestAttach:
         assert r["audio"]["name"] == "Track 5.wav"
         assert r["audio"]["duration_ms"] == 2000
 
+    def test_an_upload_keeps_an_edit_saved_while_it_was_stored(self, flask_client, songs, monkeypatch):
+        """Storing a song takes seconds on the Pi and other requests run
+        meanwhile: the upload must not save its older copy of the cue lists."""
+        client, _ = flask_client
+        import app as app_module
+
+        cl_id = _make(client)
+        other = _make(client, "Other")
+        disk_io = app_module._disk_io
+        edits = []
+
+        def disk_io_while_another_request_saves(fn, *args):
+            if not edits:
+                data, found = app_module._find_cue_list(other)
+                found["name"] = "Renamed meanwhile"
+                app_module._save_cue_lists(data)
+                edits.append(1)
+            return disk_io(fn, *args)
+
+        monkeypatch.setattr(app_module, "_disk_io", disk_io_while_another_request_saves)
+        _ok(client.put(f"/api/cue_lists/{cl_id}/audio", data=b"ID3" + b"\x00" * 100,
+                       headers={"Content-Type": "application/octet-stream"}))
+        assert edits
+        assert _ok(client.get(f"/api/cue_lists/{other}"))["cue_list"]["name"] == "Renamed meanwhile"
+        assert (app_module.CUE_AUDIO_DIR / f"cue_list_{cl_id}.song.mp3").exists()
+        assert app_module._find_cue_list(cl_id)[1]["audio_stored"] == f"cue_list_{cl_id}.song.mp3"
+
+    def test_an_upload_for_a_list_deleted_meanwhile_leaves_no_file(self, flask_client, songs, monkeypatch):
+        client, _ = flask_client
+        import app as app_module
+
+        cl_id = _make(client)
+        disk_io = app_module._disk_io
+
+        def disk_io_while_the_list_is_deleted(fn, *args):
+            data = app_module._load_cue_lists()
+            data["cue_lists"] = [c for c in data["cue_lists"] if c["id"] != cl_id]
+            app_module._save_cue_lists(data)
+            return disk_io(fn, *args)
+
+        monkeypatch.setattr(app_module, "_disk_io", disk_io_while_the_list_is_deleted)
+        _ok(client.put(f"/api/cue_lists/{cl_id}/audio", data=b"ID3" + b"\x00" * 100,
+                       headers={"Content-Type": "application/octet-stream"}), status=404)
+        assert not list(app_module.CUE_AUDIO_DIR.glob(f"cue_list_{cl_id}.song.*"))
+
     def test_replacing_a_song_drops_the_old_file(self, flask_client, songs):
         client, _ = flask_client
         import app as app_module

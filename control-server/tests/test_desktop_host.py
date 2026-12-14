@@ -368,9 +368,11 @@ def test_a_taken_port_is_moved_before_start(fake):
 def test_another_process_on_the_port_after_start_moves_it(fake):
     answers = iter([False])     # not ours the first time, ours after that
     fake.mark("taken")
-    host = fake.started(listens=lambda pid, port: next(answers, True))
-    first_port, first_pid = host.qlc_port, host.supervisor.pid
-    wait_for(lambda: host.qlc_port != first_port and host.supervisor.pid not in (None, first_pid))
+    host = fake.host(listens=lambda pid, port: next(answers, True))
+    first_port = host.qlc_port      # read before the watcher runs: it can move the port at once
+    host.start(spawn)
+    wait_for(lambda: host.qlc_port != first_port and host.supervisor.starts >= 2
+             and host.supervisor.pid is not None)
     fake.wait_until_listening(host)
     assert fake.events.count("port_moved") == 1
     assert fake.argv()[fake.argv().index("--web-port") + 1] == str(host.qlc_port)
