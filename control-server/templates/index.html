@@ -17290,6 +17290,17 @@
                     err.className = 'chat-error';
                     err.textContent = data.error || 'Chat failed (unknown reason)';
                     document.getElementById('chatMessages').appendChild(err);
+                    // Tools that ran before the error did change the rig:
+                    // say so, or the natural retry runs them again (#471).
+                    const ran = data.ran_before_error || [];
+                    if (ran.length) {
+                        const warn = document.createElement('div');
+                        warn.className = 'chat-error chat-ran-before';
+                        const names = [...new Set(ran.map(t => t.name))].join(', ');
+                        warn.textContent = `Before the error, this already ran: ${names}. ` +
+                            'Its effect stands. Check the rig before sending again.';
+                        document.getElementById('chatMessages').appendChild(warn);
+                    }
                     chatHistory.pop();
                     // The server has started the conversation (it keeps the
                     // message): a retry belongs in it, not in a second one.

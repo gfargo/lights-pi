@@ -14965,6 +14965,30 @@ def _cue_stack_cancel() -> None:
 STACK_FROM_ANY = object()       # _cue_stack_go(expect_from=...): the caller didn't say
 
 
+def stack_expect_from(body: dict, cues: list | None):
+    """Which cue a GO or Back says it was pressed on. Returns
+    (expected, error): expected is a cue id, None for "not on a cue", or
+    STACK_FROM_ANY when the caller didn't say. Pure.
+
+    ``from`` is Show mode's: a cue id, null before the first cue.
+    ``from_cue`` is the agents' (#468): a cue number or id as they read it
+    in the stack, or "none". *cues* is None for a stack that doesn't exist:
+    that is the GO's own 404 to give."""
+    if "from" in body:
+        return body["from"], None
+    ref = body.get("from_cue")
+    if ref is None or str(ref).strip() == "":
+        return STACK_FROM_ANY, None
+    if str(ref).strip().lower() == "none":
+        return None, None
+    if cues is None:
+        return STACK_FROM_ANY, None
+    index = cue_stack.find_cue_index(cues, ref)
+    if index is None:
+        return STACK_FROM_ANY, f"from_cue: no cue {ref} in this stack"
+    return cues[index]["id"], None
+
+
 def stack_from_mismatch(expected_from, current_id) -> bool:
     """Whether a GO or Back that says which cue it was pressed on
     (*expected_from*: a cue id, or None for "before the first cue") no longer
@@ -15549,8 +15573,11 @@ def cue_stack_go(stack_ref):
     body = request.get_json(silent=True) or {}
     body = body if isinstance(body, dict) else {}
     cue_ref = body.get("cue")
+    expect_from, bad_from = stack_expect_from(body, (_find_cue_stack(stack_ref)[1] or {}).get("cues"))
+    if bad_from:
+        return jsonify({"success": False, "error": bad_from, "state": _cue_stack_state()}), 400
     state, err, status = _cue_stack_go(stack_ref, "next", cue_ref=cue_ref if cue_ref not in (None, "") else None,
-                                       expect_from=body["from"] if "from" in body else STACK_FROM_ANY,
+                                       expect_from=expect_from,
                                        resume_only=body.get("resume") is True)
     if err:
         return jsonify({"success": False, "error": err, "state": state}), status
@@ -15562,8 +15589,10 @@ def cue_stack_back(stack_ref):
     """Back: fade to the previous cue, using that cue's fade time."""
     body = request.get_json(silent=True) if request.data else None
     body = body if isinstance(body, dict) else {}
-    state, err, status = _cue_stack_go(stack_ref, "back",
-                                       expect_from=body["from"] if "from" in body else STACK_FROM_ANY)
+    expect_from, bad_from = stack_expect_from(body, (_find_cue_stack(stack_ref)[1] or {}).get("cues"))
+    if bad_from:
+        return jsonify({"success": False, "error": bad_from, "state": _cue_stack_state()}), 400
+    state, err, status = _cue_stack_go(stack_ref, "back", expect_from=expect_from)
     if err:
         return jsonify({"success": False, "error": err, "state": state}), status
     return jsonify({"success": True, "state": state})
@@ -19263,6 +19292,7 @@ def _run_chat_with_failover(incoming_messages: list, tools: list, purpose: str =
     (max_iters, system, tool_choice, stop_when).
     """
     messages_to_try = list(incoming_messages)
+    ran: list = []      # every tool call of this turn, whichever provider asked for it
 
     def attempt(provider):
         nonlocal messages_to_try
@@ -19271,6 +19301,7 @@ def _run_chat_with_failover(incoming_messages: list, tools: list, purpose: str =
         loop = _anthropic_chat_loop if provider.wire == ai_providers.ANTHROPIC_WIRE else _openai_chat_loop
         result = loop(list(messages_to_try), tools, model, key, provider=provider, purpose=purpose,
                       **loop_kwargs)
+        ran.extend(result.get("tool_calls") or [])
         if result.get("stop_reason") == "error":
             # Forward messages at the clean turn boundary to the next provider.
             messages_to_try = result.get("messages", messages_to_try)
@@ -19280,8 +19311,27 @@ def _run_chat_with_failover(incoming_messages: list, tools: list, purpose: str =
 
     result = _run_ai_chain(_ai_chain(purpose, need_tools=True), attempt)
     if result["served_by"] is None:
-        result.update(messages=incoming_messages, tool_calls=[])
+        result.update(messages=incoming_messages)
+    # A turn that failed keeps the calls that ran (#471): their effect on the
+    # rig is real, and hiding them made a retry run them a second time.
+    result["tool_calls"] = ran
     return result
+
+
+# Turns that failed after tools had run, by conversation: the next turn there
+# is told, so a resent "next cue" doesn't press GO again (#471). In memory
+# only: after a restart the page's warning is all there is.
+_chat_half_turns: dict[str, list] = {}
+_CHAT_HALF_TURNS_MAX = 64
+
+
+def _chat_remember_half_turn(conv_id, ran: list) -> None:
+    _chat_half_turns.pop(conv_id, None)
+    if not conv_id or not ran:
+        return
+    _chat_half_turns[conv_id] = ran
+    while len(_chat_half_turns) > _CHAT_HALF_TURNS_MAX:
+        _chat_half_turns.pop(next(iter(_chat_half_turns)))
 
 
 # ----------------------------------------------------------------------------
@@ -19468,7 +19518,16 @@ def handle_chat():
         history_error, conv_id, existing_count = str(err), None, 0
 
     tools = _build_chat_tools(history=incoming_messages)
-    result = _run_chat_with_failover(list(incoming_messages), tools)
+    note = chat_tools.retry_note(_chat_half_turns.get(conv_id) or [])
+    result = _run_chat_with_failover(list(incoming_messages), tools,
+                                     **({"system": f"{_CHAT_SYSTEM_PROMPT}\n\n{note}"} if note else {}))
+    failed = result.get("stop_reason") == "error"
+    ran_before = chat_tools.ran_before_error(result.get("tool_calls")) if failed else []
+    if failed:
+        # A second failure keeps what the first one ran as well.
+        _chat_remember_half_turn(conv_id, [*(_chat_half_turns.get(conv_id) or []), *ran_before])
+    else:
+        _chat_remember_half_turn(conv_id, [])
     served_by = result.get("served_by") or AI_PROVIDER
     served_model = result.get("served_model") or (_provider_config(served_by)[0] if served_by else AI_MODEL)
 
@@ -19505,6 +19564,7 @@ def handle_chat():
         "attempts": result.get("attempts", []),
         "history_saved": history_error is None,
         **({"error": result["error"]} if result.get("error") else {}),
+        **({"ran_before_error": ran_before} if ran_before else {}),
     })
 
 
