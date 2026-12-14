@@ -238,6 +238,22 @@ class TestTransport:
         app_module.set_channel_values([(2, 7)])                          # someone moves channel 2
         assert 2 in app_module._stack_rt["overridden"]
 
+    @pytest.mark.parametrize("waiting", [True, False])
+    def test_the_state_answers_mid_fade(self, rig, waiting):
+        """The fade record carries the channels it drives as a frozenset (#456);
+        the state, its event and /active must still serialise."""
+        client, *_ = rig
+        import app as app_module
+        sid = _make(client, LOOKS)["id"]
+        _ok(client.post(f"/api/cue_stacks/{sid}/go"))
+        app_module._stack_rt["fade"] = {"cue_id": "x", "started_at": app_module._transport_now(),
+                                        "duration_ms": 0 if waiting else 2000, "delay_ms": 500 if waiting else 0,
+                                        "waiting": waiting, "channels": frozenset({1, 2})}
+        state = _ok(client.get("/api/cue_stacks/active"))
+        assert state["fade"]["waiting"] is waiting and "channels" not in state["fade"]
+        app_module._emit_cue_stack_state()                               # the event says the same
+        app_module._stack_rt["fade"] = None
+
 
 class TestRecord:
     def test_record_appends_then_replaces_by_number(self, rig, monkeypatch):

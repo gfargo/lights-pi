@@ -15213,7 +15213,10 @@ def _cue_stack_state() -> dict:
     fade_out = None
     if fade:
         elapsed = max(0, int((_transport_now() - fade["started_at"]) * 1000))
-        fade_out = {**{k: v for k, v in fade.items() if k != "started_at"}, "elapsed_ms": elapsed}
+        # "channels" is the server's own note of what the fade drives (a
+        # frozenset, for _server_driven_channels): not for the reply.
+        fade_out = {**{k: v for k, v in fade.items() if k not in ("started_at", "channels")},
+                    "elapsed_ms": elapsed}
     # The stack is the shared read-only view and this state goes out as an
     # event (extensions get the object), so the cues in it are copies.
     current = cues[idx] if idx is not None and idx < len(cues) else None
