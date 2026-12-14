@@ -1698,6 +1698,10 @@
             listState.runtime = { ...rt0, paused: false };
             listState.at = performance.now();
             listState.resumedAt = listState.at;
+            // Draw it now: the answer and the polls will agree with this
+            // state, so nothing later would take "Paused" down or start
+            // the clock again.
+            render();
         }
         if (isList()) musicKick(); else musicUnlock();
         if (isList()) {
