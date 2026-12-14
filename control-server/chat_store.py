@@ -39,6 +39,47 @@ def _connect(db_path) -> sqlite3.Connection:
     return conn
 
 
+def _is_damaged(err: Exception) -> bool:
+    """True when the file itself is bad, not merely locked, read-only or missing.
+
+    OperationalError is a DatabaseError too, and covers the faults a new file
+    would not fix (permissions, a full disk, a lock), so it never counts."""
+    return isinstance(err, sqlite3.DatabaseError) and not isinstance(err, sqlite3.OperationalError)
+
+
+def _move_aside(db_path, stamp: str) -> Path:
+    """Rename a damaged database and its -wal/-shm files, keeping them for a look."""
+    db_path = Path(db_path)
+    kept = db_path.with_name(f"{db_path.name}.corrupt-{stamp}")
+    db_path.rename(kept)
+    for suffix in ("-wal", "-shm"):
+        side = db_path.with_name(db_path.name + suffix)
+        if side.exists():
+            side.rename(kept.with_name(kept.name + suffix))
+    return kept
+
+
+def open_or_recover(db_path, stamp: str | None = None) -> dict:
+    """init_db that never raises: the chat history must not stop the server.
+
+    A file that is not a database (a torn write after a power cut) is moved
+    aside and a new one started. Any other fault leaves the file alone and
+    reports chat history as unavailable. Returns
+    {"ok", "error", "moved_to"}: ok is whether the database can be used."""
+    try:
+        init_db(db_path)
+        return {"ok": True, "error": None, "moved_to": None}
+    except (sqlite3.Error, OSError) as first:
+        if not _is_damaged(first):
+            return {"ok": False, "error": str(first), "moved_to": None}
+        try:
+            kept = _move_aside(db_path, stamp or datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ"))
+            init_db(db_path)
+        except (sqlite3.Error, OSError) as second:
+            return {"ok": False, "error": f"{first}; then {second}", "moved_to": None}
+        return {"ok": True, "error": str(first), "moved_to": str(kept)}
+
+
 def init_db(db_path) -> None:
     """Create tables, indexes, and FTS5 virtual table if they do not exist."""
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)

@@ -29,6 +29,7 @@ import random
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -703,6 +704,13 @@ def _bad_field(err):
     return jsonify({"success": False, "error": str(err)}), 400
 
 
+@app.errorhandler(sqlite3.Error)
+def _chat_history_unavailable(err):
+    """Only the chat history is in SQLite: say so instead of a bare 500."""
+    log.error("chat_db_error", error=str(err), path=request.path)
+    return jsonify({"success": False, "error": f"Chat history is unavailable: {err}"}), 503
+
+
 @app.errorhandler(413)
 def _request_too_large(_err):
     """Say what the limit is instead of Werkzeug's HTML page, for API callers."""
@@ -1182,8 +1190,15 @@ SERVICE_NAME = os.getenv("SERVICE", "qlcplus-web.service")
 # A LIGHTS_DATA_DIR that doesn't exist yet is made here, before anything saves.
 data_dir().mkdir(parents=True, exist_ok=True)
 
-# Initialise the chat history database on startup (idempotent).
-chat_store.init_db(CHAT_DB_PATH)
+# Initialise the chat history database on startup (idempotent). Nothing a show
+# needs is in it, so a damaged or unwritable file must not stop the server:
+# a damaged one is moved aside and a new one started, anything else leaves
+# chat history off and the rest running (#470).
+CHAT_DB_STATUS = chat_store.open_or_recover(CHAT_DB_PATH)
+if CHAT_DB_STATUS["moved_to"]:
+    log.warning("chat_db_replaced", error=CHAT_DB_STATUS["error"], moved_to=CHAT_DB_STATUS["moved_to"])
+elif not CHAT_DB_STATUS["ok"]:
+    log.error("chat_db_unavailable", error=CHAT_DB_STATUS["error"], path=str(CHAT_DB_PATH))
 
 
 def _is_local():
@@ -18482,14 +18497,20 @@ def handle_chat():
             chain, "No API key configured for any provider in the failover chain")}), 400
 
     # Resolve or create the conversation for persistence.
+    # A history that can't be read or written doesn't stop the turn: it runs
+    # unsaved, and the answer says so (history_saved).
     conv_id = data.get("conversation_id") or None
-    if conv_id and chat_store.conversation_exists(CHAT_DB_PATH, conv_id):
-        existing_count = chat_store.message_count(CHAT_DB_PATH, conv_id)
-    else:
-        conv_id = chat_store.create_conversation(
-            CHAT_DB_PATH, title=_derive_chat_title(incoming_messages)
-        )
-        existing_count = 0
+    history_error = None
+    try:
+        if conv_id and chat_store.conversation_exists(CHAT_DB_PATH, conv_id):
+            existing_count = chat_store.message_count(CHAT_DB_PATH, conv_id)
+        else:
+            conv_id = chat_store.create_conversation(
+                CHAT_DB_PATH, title=_derive_chat_title(incoming_messages)
+            )
+            existing_count = 0
+    except sqlite3.Error as err:
+        history_error, conv_id, existing_count = str(err), None, 0
 
     tools = _build_chat_tools(history=incoming_messages)
     result = _run_chat_with_failover(list(incoming_messages), tools)
@@ -18497,14 +18518,22 @@ def handle_chat():
     served_model = result.get("served_model") or (_provider_config(served_by)[0] if served_by else AI_MODEL)
 
     # Persist the new turns (everything that wasn't already in the DB).
-    new_turns = _chat_turns_to_store(incoming_messages, result, existing_count)
-    if new_turns:
-        chat_store.append_messages(CHAT_DB_PATH, conv_id, new_turns)
+    # The turn's tools have already run by now, so a failed save must not turn
+    # the answer into an error: the caller would retry and run them again.
+    if history_error is None:
+        try:
+            new_turns = _chat_turns_to_store(incoming_messages, result, existing_count)
+            if new_turns:
+                chat_store.append_messages(CHAT_DB_PATH, conv_id, new_turns)
 
-    # Auto-summarise asynchronously when we cross a multiple of CHAT_SUMMARIZE_EVERY.
-    total = chat_store.message_count(CHAT_DB_PATH, conv_id)
-    if total >= CHAT_SUMMARIZE_EVERY and total % CHAT_SUMMARIZE_EVERY == 0:
-        threading.Thread(target=_try_summarize, args=(conv_id,), daemon=True).start()
+            # Auto-summarise asynchronously when we cross a multiple of CHAT_SUMMARIZE_EVERY.
+            total = chat_store.message_count(CHAT_DB_PATH, conv_id)
+            if total >= CHAT_SUMMARIZE_EVERY and total % CHAT_SUMMARIZE_EVERY == 0:
+                threading.Thread(target=_try_summarize, args=(conv_id,), daemon=True).start()
+        except sqlite3.Error as err:
+            history_error = str(err)
+    if history_error is not None:
+        log.error("chat_history_not_saved", error=history_error)
 
     return jsonify({
         "success": result.get("stop_reason") not in ("error",),
@@ -18519,6 +18548,7 @@ def handle_chat():
         "switched": result.get("switched", False),
         "failover_chain": [p.id for p in chain],
         "attempts": result.get("attempts", []),
+        "history_saved": history_error is None,
         **({"error": result["error"]} if result.get("error") else {}),
     })
 
