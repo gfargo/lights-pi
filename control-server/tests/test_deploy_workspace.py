@@ -97,6 +97,14 @@ def test_password_goes_on_stdin_not_in_the_command(tmp_path):
     assert all("s3cret" not in line for line in remote.splitlines() if not line.startswith("STDIN:"))
 
 
+def test_the_cli_names_itself_so_its_wrong_passwords_are_counted_apart(tmp_path):
+    """The control server keys the login lockout by X-Lights-Client for
+    loopback callers, so the CLI can't lock the MCP server out (#453)."""
+    result, remote = _deploy(tmp_path, password="s3cret")
+    assert result.returncode == 0, result.stderr
+    assert 'header = "X-Lights-Client: lightsctl"' in remote
+
+
 def test_unauthorized_hints_at_the_password(tmp_path):
     result, _ = _deploy(tmp_path, import_reply='401|{"error": "unauthorized"}')
     assert result.returncode != 0

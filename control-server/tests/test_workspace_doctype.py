@@ -346,3 +346,49 @@ def test_a_save_doesnt_reindex_the_fixture_library(ws, monkeypatch):
                         lambda data, **k: seen.append(k.get("reload")) or [])
     app_module._atomic_write_tree(ET.ElementTree(ET.fromstring(path.read_bytes())))
     assert seen == [False]
+
+
+# ── #453: large workspaces, names with spaces, an existing name ──
+
+def _import(app_module, data: bytes, filename: str, name: str | None = None):
+    import io
+    app_module.app.config["TESTING"] = True
+    form = {"workspace": (io.BytesIO(data), filename)}
+    if name is not None:
+        form["name"] = name
+    resp = app_module.app.test_client().post("/api/workspaces/import", data=form,
+                                             content_type="multipart/form-data")
+    if resp.status_code == 503:
+        pytest.skip("workspace import needs a local host")
+    return resp
+
+
+def test_import_takes_a_workspace_over_the_one_megabyte_request_limit(ws):
+    pytest.importorskip("flask")
+    app_module, path = ws
+    big = BARE.replace(b"</Workspace>", b"<!--" + b"x" * (2 * 1024 * 1024) + b"--></Workspace>")
+    assert len(big) > app_module.app.config["MAX_CONTENT_LENGTH"]
+    resp = _import(app_module, big, "big.qxw")
+    assert resp.status_code == 201, resp.get_data(as_text=True)[:300]
+    assert (path.parent / "big.qxw").stat().st_size >= len(big)
+
+
+def test_import_says_why_a_name_with_spaces_is_refused(ws):
+    pytest.importorskip("flask")
+    app_module, path = ws
+    resp = _import(app_module, BARE, "gig.qxw", name="My Show")
+    assert resp.status_code == 400
+    error = resp.get_json()["error"]
+    assert "My Show" in error and "spaces" in error
+    assert not list(path.parent.glob("My*"))
+
+
+def test_import_never_replaces_a_workspace_and_leaves_no_temp_file(ws):
+    pytest.importorskip("flask")
+    app_module, path = ws
+    assert _import(app_module, BARE, "gig.qxw").status_code == 201
+    first = (path.parent / "gig.qxw").read_bytes()
+    again = _import(app_module, BARE.replace(b"</Workspace>", b"<!--2--></Workspace>"), "gig.qxw")
+    assert again.status_code == 409
+    assert (path.parent / "gig.qxw").read_bytes() == first
+    assert sorted(p.name for p in path.parent.iterdir() if "gig" in p.name) == ["gig.qxw"]

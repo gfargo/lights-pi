@@ -201,6 +201,9 @@ function _qlc_control_curl() {
     pw="${pw//\"/\\\"}"
     cfg+="header = \"Authorization: Bearer ${pw}\""$'\n'
   fi
+  # Named, so wrong passwords from here are counted apart from the MCP
+  # server's, which calls from the same address (#453).
+  cfg+='header = "X-Lights-Client: lightsctl"'$'\n'
   if [[ -n "$json" ]]; then
     json="${json//\\/\\\\}"
     json="${json//\"/\\\"}"

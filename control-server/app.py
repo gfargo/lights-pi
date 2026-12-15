@@ -356,7 +356,12 @@ def _login_rate_check(state: dict, ip: str, now: float) -> tuple[bool, int]:
     return True, 0
 
 
-def _rate_limit_key(remote_addr: str | None, forwarded_for: str | None) -> str:
+# Local tools that say who they are (X-Lights-Client) get a lockout bucket of
+# their own, so wrong passwords typed into one can't lock the others out.
+_LOCAL_CLIENT_BUCKETS = frozenset({"lightsctl"})
+
+
+def _rate_limit_key(remote_addr: str | None, forwarded_for: str | None, client: str | None = None) -> str:
     """Whose failed attempts a request counts against.
 
     `tailscale serve` (HTTPS on :5443) proxies to 127.0.0.1:5000, so every
@@ -367,7 +372,13 @@ def _rate_limit_key(remote_addr: str | None, forwarded_for: str | None) -> str:
     X-Forwarded-For entry; earlier entries are client-supplied), and a
     loopback request with no X-Forwarded-For is a local process such as the
     MCP server. X-Forwarded-For from a non-loopback peer is ignored: only
-    the local proxy is trusted to set it."""
+    the local proxy is trusted to set it.
+
+    lightsctl.sh also calls from the Pi's own loopback, with a password the
+    operator typed on the workstation: five wrong ones locked the MCP server
+    out for a minute (#453). It names itself in *client* (X-Lights-Client)
+    and is counted apart. Only for a direct loopback caller and a known
+    name, so the header buys a remote visitor nothing."""
     addr = (remote_addr or "").strip()
     try:
         loopback = ipaddress.ip_address(addr).is_loopback
@@ -378,7 +389,8 @@ def _rate_limit_key(remote_addr: str | None, forwarded_for: str | None) -> str:
     hops = [h.strip() for h in (forwarded_for or "").split(",") if h.strip()]
     if hops:
         return f"fwd:{hops[-1]}"
-    return "local"
+    name = (client or "").strip().lower()
+    return f"local:{name}" if name in _LOCAL_CLIENT_BUCKETS else "local"
 
 
 def _is_auth_exempt(path: str) -> bool:
@@ -632,7 +644,8 @@ def _require_auth():
         else:
             # Same per-IP lockout as the login form. Checked before the
             # compare, so a locked-out IP can't keep guessing.
-            ip = _rate_limit_key(request.remote_addr, request.headers.get("X-Forwarded-For"))
+            ip = _rate_limit_key(request.remote_addr, request.headers.get("X-Forwarded-For"),
+                                 request.headers.get("X-Lights-Client"))
             now = time.time()
             allowed, retry_after = _login_rate_check(_LOGIN_ATTEMPTS, ip, now)
             if not allowed:
@@ -8556,6 +8569,8 @@ def import_workspace():
     Multipart form: file field 'workspace', optional 'name' field (derived
     from filename when absent).
     """
+    # A show workspace with many scenes passes the app-wide 1 MB (#453).
+    request.max_content_length = WORKSPACE_IMPORT_MAX_BYTES + _MULTIPART_OVERHEAD_BYTES
     if not HOST.is_local:
         return jsonify({"success": False, "error": "workspace ops require local mode"}), 503
 
@@ -8576,7 +8591,10 @@ def import_workspace():
 
     safe = _safe_workspace_name(filename)
     if not safe:
-        return jsonify({"success": False, "error": "invalid workspace name"}), 400
+        shown = filename[:-len(".qxw")][:60]
+        return jsonify({"success": False, "error":
+                        f"Workspace name {shown!r} can't be used: letters, digits, '.', '-' and '_' only, "
+                        "with no spaces"}), 400
 
     dest = WORKSPACE_DIR / safe
     if dest.exists():
@@ -8592,10 +8610,15 @@ def import_workspace():
         return jsonify({"success": False, "error": "file is not a valid QLC+ workspace XML"}), 422
 
     raw = tmp_path.read_bytes()
+    tmp_path.unlink(missing_ok=True)
     fixed = workspace_file.with_doctype(raw)        # QLC+ loads nothing without it (#434)
-    if fixed != raw:
-        tmp_path.write_bytes(fixed)
-    shutil.move(str(tmp_path), dest)
+    # Whole and on disk before it is listed (temp file, fsync, rename), and
+    # with the other workspace writers, so two uploads of one name can't
+    # both pass the check above (#453).
+    with _WORKSPACE_LOCK:
+        if dest.exists():
+            return jsonify({"success": False, "error": f"Workspace '{safe}' already exists"}), 409
+        _disk_io(atomic_file.write_bytes, dest, fixed)
     return jsonify({
         "success": True,
         # Imported anyway: the definitions can be added before switching to it.
@@ -8805,6 +8828,7 @@ def _normalize_aim(value):
 STAGE_BACKGROUND_MAX_BYTES = 8 * 1024 * 1024
 # Room for the multipart boundary and headers around the image itself.
 _MULTIPART_OVERHEAD_BYTES = 64 * 1024
+WORKSPACE_IMPORT_MAX_BYTES = 16 * 1024 * 1024
 _STAGE_BACKGROUND_TYPES = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
 
 
