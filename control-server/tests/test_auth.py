@@ -111,6 +111,19 @@ class TestRateLimitKey:
         # A client can prepend anything; the proxy appends the real address.
         assert _rate_limit_key("127.0.0.1", "6.6.6.6, 100.64.0.9") == "fwd:100.64.0.9"
 
+    def test_lightsctl_is_counted_apart_from_other_local_callers(self):
+        """Both call from the Pi's loopback: wrong passwords typed into the
+        CLI must not lock the MCP server out (#453)."""
+        assert _rate_limit_key("127.0.0.1", None, "lightsctl") == "local:lightsctl"
+        assert _rate_limit_key("127.0.0.1", None, " LightsCtl ") == "local:lightsctl"
+        assert _rate_limit_key("127.0.0.1", None, None) == "local"
+
+    def test_the_client_name_buys_nothing_else(self):
+        # An unknown name, a remote peer and a proxied visitor keep their own key.
+        assert _rate_limit_key("127.0.0.1", None, "anything-else") == "local"
+        assert _rate_limit_key("10.0.0.5", None, "lightsctl") == "10.0.0.5"
+        assert _rate_limit_key("127.0.0.1", "100.64.0.9", "lightsctl") == "fwd:100.64.0.9"
+
     def test_garbage_address(self):
         assert _rate_limit_key(None, None) == "unknown"
         assert _rate_limit_key("not-an-ip", "1.2.3.4") == "not-an-ip"
