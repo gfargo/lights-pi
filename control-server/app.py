@@ -9429,10 +9429,16 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
     on the fixture (not just brightness-role channels), so any active strobe,
     macro, or color state is also cleared. Use for "kill it all" moments.
     """
-    global _fade_gen
+    global _fade_gen, _blackout_seq
     fixtures = _target_fixtures(target_groups)
     stopped_taps: list[str] = []
     if target_groups is None:
+        if pause_cue_lists:
+            # First, and with no wait before it: a cue stack move that is
+            # part-way through, or queued behind one, sees this and leaves
+            # the rig dark (#457). Not for a timeline's own blackout cue,
+            # which is part of the show the move is starting.
+            _blackout_seq += 1
         # A full blackout stops everything that could bring the rig back up a
         # moment later (#161): a cue stack fade or follow, effects, look and
         # brightness fades, audio-reactive lighting, tap and audio chases, and
@@ -9442,6 +9448,8 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
             # A stack cue's timeline keeps its watch: it pauses with the
             # timeline (or the blackout is one of the timeline's own cues).
             _cue_stack_cancel()
+            # A follow already handed to the hub checks the run before it GOes.
+            _stack_rt["run"] += 1
         _fx_stop(None, restore=False)
         _look_cancel()
         _fade_gen += 1
@@ -15122,8 +15130,15 @@ _stack_task = None
 # on the hub only (request greenlets, deferred calls, MIDI and OSC handlers):
 # the QLC+ loop thread reaches a move through _call_on_hub() and never
 # touches this lock. A blackout and a QLC+ loop restart cancel the fade
-# without it, so neither ever waits behind a move.
+# without it, so neither ever waits behind a move; a move looks at
+# _blackout_seq instead.
 _stack_move_lock = threading.RLock()
+
+# Counts full blackouts (#457). Blackout never takes the move lock, so a move
+# compares this instead: a GO that was waiting for the lock when a blackout
+# came in is dropped, and a move that was part-way through (waiting on QLC+
+# for its effects) skips its fade and goes dark again.
+_blackout_seq = 0
 
 
 def _stack_move(fn):
@@ -15489,11 +15504,34 @@ def stack_from_mismatch(expected_from, current_id) -> bool:
     return (None if expected_from is None else str(expected_from)) != (None if current_id is None else str(current_id))
 
 
-@_stack_move
 def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None, *, expect_from=STACK_FROM_ANY,
                   resume_only: bool = False) -> tuple[dict, str | None, int]:
     """GO (direction "next"), Back ("back") or jump (cue_ref given).
-    Returns (state, error, http_status).
+    Returns (state, error, http_status). One move at a time (#454).
+
+    A press that waited behind another move while a blackout came in is
+    dropped with 409: the blackout is the later word, and a GO pressed after
+    it (which sees the blackout already) still runs (#457)."""
+    seen = _blackout_seq
+    with _stack_move_lock:
+        if _blackout_seq != seen:
+            return _cue_stack_state(), "A blackout came in before this move ran: nothing moved", 409
+        return _cue_stack_go_locked(stack_ref, direction, cue_ref, expect_from=expect_from,
+                                    resume_only=resume_only, blackout_seen=seen)
+
+
+def _cue_stack_stay_dark(blackout_seen: int) -> bool:
+    """Whether a blackout landed while this move waited on QLC+. If so the
+    blackout runs again, over whatever the move started since (an effect,
+    audio react, a timeline), and the move must not start its fade (#457)."""
+    if _blackout_seq == blackout_seen:
+        return False
+    _do_blackout(None)
+    return True
+
+
+def _cue_stack_go_locked(stack_ref, direction, cue_ref, *, expect_from, resume_only, blackout_seen):
+    """The move itself, under _stack_move_lock. See _cue_stack_go.
 
     GO and Back step from wherever the stack is, so the same press arriving
     twice (the first answer lost, the operator pressing again) moved two
@@ -15536,7 +15574,8 @@ def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None, *, expect_fr
         # its song) again from the top, even from a page loaded before Restore
         # said so itself (#423).
         return _cue_stack_go_timeline(stack, index, cue, resume=on_current,
-                                      resume_only=resume_only or (on_current and expect_from is not STACK_FROM_ANY))
+                                      resume_only=resume_only or (on_current and expect_from is not STACK_FROM_ANY),
+                                      blackout_seen=blackout_seen)
     target = _cue_look_values(cue)
     if not target:
         number = cue_stack.format_cue_number(cue["number"])
@@ -15548,6 +15587,10 @@ def _cue_stack_go(stack_ref, direction: str = "next", cue_ref=None, *, expect_fr
     rt["run"] += 1
     rt.update(stack_id=stack["id"], index=index, cue_id=cue["id"], blackout=False, fired=rt.get("fired", 0) + 1)
     _cue_stack_effects(cue)
+    if _cue_stack_stay_dark(blackout_seen):
+        # The stack is on the new cue with nothing running, as a blackout
+        # just after the move would have left it.
+        return _cue_stack_state(), None, 200
     _stack_task = _qlc_submit(_run_cue_stack_fade_async(rt["run"], cue, target))
     _emit_cue_stack_state()
     return _cue_stack_state(), None, 200
@@ -15681,7 +15724,8 @@ def _late_action(action_data: dict, late_ms: float, scene_fade=None) -> dict:
     return {**action_data, "parameters": params}
 
 
-def _cue_stack_go_timeline(stack: dict, index: int, cue: dict, *, resume: bool = False, resume_only: bool = False):
+def _cue_stack_go_timeline(stack: dict, index: int, cue: dict, *, resume: bool = False, resume_only: bool = False,
+                           blackout_seen: int | None = None):
     """GO on a cue that runs a timeline: start it from the top (its own
     timing, effects and song), and follow on when it ends if the cue says so.
     A jump to the current cue while its timeline is paused (a blackout, a
@@ -15722,8 +15766,12 @@ def _cue_stack_go_timeline(stack: dict, index: int, cue: dict, *, resume: bool =
     rt["run"] += 1
     rt.update(stack_id=stack["id"], index=index, cue_id=cue["id"], blackout=False, fired=rt.get("fired", 0) + 1)
     _cue_stack_effects(cue)
+    if blackout_seen is not None and _cue_stack_stay_dark(blackout_seen):
+        return _cue_stack_state(), None, 200        # on the cue, its timeline not started
     _go_cue_list(cl, 0)
     _cue_stack_attach_timeline(cue, cl, _active_cue_lists.get(cl["id"]))
+    if blackout_seen is not None and _cue_stack_stay_dark(blackout_seen):
+        return _cue_stack_state(), None, 200        # started, and paused dark by the blackout
     _emit_cue_stack_state()
     return _cue_stack_state(), None, 200
 

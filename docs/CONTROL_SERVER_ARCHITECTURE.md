@@ -75,7 +75,10 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:$CONTROL_PORT -c gunicorn.conf.py app:app
   hub, a stack move (GO, Back, jump, release, a follow) holds
   `_stack_move_lock` from reading the position to starting its fade, so two
   that overlap run one after the other (#454); the fade itself is outside it,
-  and the loop thread never takes it. The
+  and the loop thread never takes it. A full blackout doesn't take it either
+  (it must never wait): it bumps `_blackout_seq`, and a move that sees the
+  count change skips its fade and blacks out again, while a GO that was
+  waiting for the lock is dropped with 409 (#457). The
   `stack` scenario in `tests/_eventlet_stress.py` drives it under a real patch.
 - Other native threads follow the same rule. Microphone capture
   (`audio_engine.py`) and rtmidi's callback thread (`midi_engine.py`) only
