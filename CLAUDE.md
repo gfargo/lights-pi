@@ -72,6 +72,7 @@ control-server/         Flask app — the single writer to QLC+.
   app.py                ~all routes, AI integration, chat agent loop.
   chat_store.py         SQLite chat history (/api/conversations).
   event_bus.py          SSE event stream.
+  route_capabilities.py What each route does to the show; a new route needs a tag.
   audio_engine.py, midi_engine.py, osc_backend.py
                         Audio-reactive, MIDI and OSC inputs.
   gunicorn.conf.py      Production run config (one eventlet worker).
