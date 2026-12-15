@@ -181,64 +181,52 @@
         .tap-pulse { animation: tap-pulse 0.35s ease-out forwards; }
         .bpm-bump  { animation: bpm-bump  0.4s  ease-out forwards; }
 
-        /* ── Health widget (in the header) ── */
-        .health-widget {
-            position: relative;
-            flex: 0 1 auto; min-width: 0;
-        }
+        /* ── Service status (in the header): one lamp per service, always in the
+           same order. Lit is a filled dot, out is a hollow red ring, so a fault
+           shows without colour too. The label appears only when something is down.
+           Hover shows the panel; click, tap or Enter keeps it open. ── */
+        .health-widget { position: relative; flex: 0 1 auto; min-width: var(--hit); }
         .health-summary {
-            display: flex; align-items: center; gap: 0.75rem;
-            min-height: var(--hit); padding: 0 0.75rem;
-            border: 1px solid var(--rule-strong); background: var(--ink-1);
-            cursor: pointer; user-select: none; transition: background 0.15s, border-color 0.15s;
+            display: flex; align-items: center; justify-content: center; gap: 0.7rem;
+            width: 100%; min-width: var(--hit); min-height: var(--hit); padding: 0 10px;
+            border: 1px solid var(--rule-strong); border-radius: 0; background: var(--ink-1);
+            color: var(--paper); font-family: var(--font-sans);
+            cursor: pointer; transition: background 0.15s, border-color 0.15s;
         }
         .health-summary:hover { background: var(--ink-2); border-color: var(--paper-30); }
         .health-widget.expanded .health-summary { border-color: var(--paper-40); }
-        .health-left { display: flex; align-items: center; gap: 0.6rem; min-width: 0; }
-        .health-dot {
-            width: 10px; height: 10px; border-radius: 50%;
-            background: var(--paper-40); flex-shrink: 0;
-        }
-        .health-dot.ok   { background: var(--signal-green); }
-        .health-dot.warn { background: var(--signal-amber); }
-        .health-dot.err  { background: var(--signal-red); }
+        .health-lamps { display: grid; grid-template-columns: repeat(2, 8px); gap: 5px; flex: none; }
+        .health-lamps:has(> :only-child) { grid-template-columns: 8px; }
+        .health-lamp { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--paper-40); }
+        .health-lamp.ok { background: var(--signal-green); }
+        .health-lamp.err { background: transparent; border: 2px solid var(--signal-red); }
         .health-label {
-            font-size: var(--fs-small); color: var(--paper-80);
+            max-width: 15rem; font-size: var(--fs-small); font-weight: 500;
             white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
         }
-        .health-right { display: flex; align-items: center; gap: 0.75rem; }
-        .health-pills { display: flex; gap: 0.75rem; flex-wrap: nowrap; }
-        .health-pill {
-            display: flex; align-items: center; gap: 0.35rem;
-            font-size: var(--fs-meta); color: var(--paper-60); white-space: nowrap;
-        }
-        .health-pill .dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
-        .health-pill .dot.ok  { background: var(--signal-green); }
-        .health-pill .dot.err { background: var(--signal-red); }
-        .health-chevron { font-size: var(--fs-meta); color: var(--paper-50); transition: transform 0.2s; }
-        .health-widget.expanded .health-chevron { transform: rotate(180deg); }
-        /* Details drop down over the page instead of pushing it. */
+        /* The panel drops over the page instead of pushing it. */
         .health-details {
-            position: absolute; top: calc(100% + 6px); left: 0; z-index: 60;
-            width: max(100%, 420px); max-width: calc(100vw - 2 * var(--gutter));
+            position: absolute; top: calc(100% + 6px); right: 0; z-index: 60;
+            width: 460px; max-width: calc(100vw - 2 * var(--gutter));
             background: var(--ink-1); border: 1px solid var(--rule-strong);
-            max-height: 0; overflow: hidden; visibility: hidden;
-            transition: max-height 0.25s ease, visibility 0s linear 0.25s;
+            opacity: 0; visibility: hidden;
+            transition: opacity 0.12s ease, visibility 0s linear 0.12s;
         }
-        .health-widget.expanded .health-details {
-            max-height: 420px; visibility: visible; transition-delay: 0s;
+        .health-widget.expanded .health-details { opacity: 1; visibility: visible; transition-delay: 0s; }
+        .health-details-head {
+            display: flex; justify-content: space-between; gap: 1rem;
+            padding: 0.75rem 1rem; border-bottom: 1px solid var(--rule);
+            font-size: var(--fs-small); font-weight: 600; color: var(--paper);
         }
+        .health-details-head span:last-child { font-weight: 400; color: var(--paper-60); }
         .health-detail-list { padding: 0.35rem 0; }
         .health-row {
             display: flex; align-items: center; gap: 0.75rem;
             padding: 0.6rem 1rem; font-size: var(--fs-small);
         }
         .health-row + .health-row { border-top: 1px solid var(--rule); }
-        .health-row .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
-        .health-row .dot.ok { background: var(--signal-green); }
-        .health-row .dot.err { background: var(--signal-red); }
         .health-row-name { min-width: 120px; color: var(--paper); font-weight: 500; }
-        .health-row-detail { color: var(--paper-60); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .health-row-detail { color: var(--paper-60); flex: 1; min-width: 0; overflow-wrap: anywhere; }
         .health-row-badge {
             font-family: var(--font-mono); font-size: var(--fs-meta); color: var(--paper-60);
             border: 1px solid var(--rule-strong); padding: 0.05rem 0.4rem; white-space: nowrap;
@@ -1700,12 +1688,12 @@
             .panel-grid { grid-template-columns: 1fr 1fr; }
             .panel-grid > .tool-panel.span-2 { grid-column: 1 / -1; }
         }
-        @media (max-width: 1100px) {
-            .health-pills { display: none; }
-        }
         @media (max-width: 860px) {
             :root { --gutter: 16px; }
-            .health-label { max-width: 14rem; }
+            .health-label { max-width: 11rem; }
+            /* Too narrow to hang the panel off the button: use the header's edge. */
+            .health-widget { position: static; }
+            .health-details { top: 100%; }
             .groups-toggle-btn .gt-text { display: none; }
         }
 
@@ -1720,7 +1708,7 @@
                 padding: 0 var(--gutter) calc(var(--tabbar-h) + var(--blackout-h) + env(safe-area-inset-bottom) + 1.5rem);
             }
 
-            /* Header: mark · name · status dot. Sticky so the dot stays in view. */
+            /* Header: mark · name · status lamps. Sticky so the lamps stay in view. */
             .header {
                 position: sticky; top: 0; z-index: 70;
                 margin: 0 calc(-1 * var(--gutter)); padding: env(safe-area-inset-top) var(--gutter) 0;
@@ -1734,18 +1722,17 @@
             .ext-badges { margin-left: auto; }
             .ext-badge { max-width: 7rem; }
             .ext-badges + .health-widget { margin-left: 0; }
-            .health-summary { border: none; background: transparent; padding: 0; width: var(--hit); justify-content: center; }
+            .health-summary { border: none; background: transparent; padding: 0; width: var(--hit); }
             .health-summary:hover { background: transparent; }
-            .health-label, .health-right { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
-            .health-dot { width: 12px; height: 12px; }
-            .health-widget.expanded .health-dot { outline: 2px solid var(--paper-40); outline-offset: 4px; }
+            .health-label { display: none; }
+            .health-widget.expanded .health-lamps { outline: 1px solid var(--paper-40); outline-offset: 6px; }
             .health-details {
                 top: 100%; left: 0; right: 0; width: auto; max-width: none;
                 border-left: none; border-right: none;
             }
             .health-row { flex-wrap: wrap; row-gap: 0.25rem; }
             .health-row-name { min-width: 0; }
-            .health-row-detail { flex-basis: 100%; order: 3; padding-left: 1.25rem; white-space: normal; }
+            .health-row-detail { flex-basis: 100%; order: 3; padding-left: 1.25rem; }
             .groups-toggle-btn { display: none; }   /* Groups lives in the More sheet */
             .header-spacer { display: none; }
 
@@ -2751,21 +2738,15 @@
             </div>
             <span class="header-spacer"></span>
 
-            <!-- Service health: a status strip on desktop, a dot on the phone.
-                 Click to drop down the per-service detail. -->
+            <!-- Service status: a lamp per service. Hover, click or tap for the detail. -->
             <div class="health-widget" id="healthWidget">
-                <div class="health-summary" onclick="toggleHealth()" role="button" tabindex="0" aria-label="Service status"
-                     onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleHealth();}">
-                    <div class="health-left">
-                        <div class="health-dot" id="healthDot"></div>
-                        <span class="health-label" id="healthLabel">Checking services…</span>
-                    </div>
-                    <div class="health-right">
-                        <div class="health-pills" id="healthPills"></div>
-                        <span class="health-chevron" id="healthChevron" aria-hidden="true">▼</span>
-                    </div>
-                </div>
-                <div class="health-details">
+                <button type="button" class="health-summary" id="healthBtn" onclick="toggleHealth()"
+                        aria-label="Service status: checking" aria-expanded="false" aria-controls="healthDetails">
+                    <span class="health-lamps" id="healthLamps" aria-hidden="true"><span class="health-lamp"></span><span class="health-lamp"></span><span class="health-lamp"></span><span class="health-lamp"></span></span>
+                    <span class="health-label" id="healthLabel" hidden></span>
+                </button>
+                <div class="health-details" id="healthDetails">
+                    <div class="health-details-head"><span id="healthSummary">Checking services…</span><span id="healthMode"></span></div>
                     <div class="health-detail-list" id="healthDetailList"></div>
                 </div>
             </div>
@@ -4387,36 +4368,63 @@
         /* ══════════════════════════════════════
            Health Widget
            ══════════════════════════════════════ */
-        let healthExpanded = false;
+        // Pinned by a click, tap or Enter; peeked at while a mouse is over it.
+        let healthPinned = false, healthPeek = false, healthTimer = null;
+        function syncHealth() {
+            const open = healthPinned || healthPeek;
+            document.getElementById('healthWidget').classList.toggle('expanded', open);
+            document.getElementById('healthBtn').setAttribute('aria-expanded', String(open));
+        }
         function toggleHealth() {
-            healthExpanded = !healthExpanded;
-            document.getElementById('healthWidget').classList.toggle('expanded', healthExpanded);
+            healthPinned = !healthPinned;
+            if (!healthPinned) closeHealth(); else syncHealth();
+        }
+        function closeHealth() {
+            clearTimeout(healthTimer);
+            healthPinned = healthPeek = false;
+            syncHealth();
+        }
+        {
+            const widget = document.getElementById('healthWidget');
+            // A short wait, so crossing the header on the way to Blackout opens nothing.
+            const peek = (on, ms) => (e) => {
+                if (e.pointerType !== 'mouse') return;
+                clearTimeout(healthTimer);
+                healthTimer = setTimeout(() => { healthPeek = on; syncHealth(); }, ms);
+            };
+            widget.addEventListener('pointerenter', peek(true, 150));
+            widget.addEventListener('pointerleave', peek(false, 200));
+            document.addEventListener('pointerdown', (e) => {
+                if ((healthPinned || healthPeek) && !widget.contains(e.target)) closeHealth();
+            });
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && (healthPinned || healthPeek)) closeHealth();
+            });
         }
 
         function renderHealth(data) {
-            const dot = document.getElementById('healthDot');
-            const label = document.getElementById('healthLabel');
-            const pills = document.getElementById('healthPills');
             const detailList = document.getElementById('healthDetailList');
             const services = data.services || {};
             const keys = Object.keys(services);
-            const allOk = keys.every(k => services[k].ok);
-            const anyOk = keys.some(k => services[k].ok);
-            dot.className = 'health-dot ' + (allOk ? 'ok' : anyOk ? 'warn' : 'err');
-            const okCount = keys.filter(k => services[k].ok).length;
-            const modeTag = data.is_local ? 'local' : 'remote';
-            label.textContent = allOk ? `All systems operational (${modeTag})` : `${okCount}/${keys.length} services up (${modeTag})`;
-            pills.innerHTML = keys.map(k => {
-                const s = services[k];
-                return `<span class="health-pill"><span class="dot ${s.ok?'ok':'err'}"></span>${escHtml(s.name)}</span>`;
-            }).join('');
+            const lamp = k => `<span class="health-lamp ${services[k].ok ? 'ok' : 'err'}"></span>`;
+            const down = keys.filter(k => !services[k].ok).map(k => services[k].name);
+            const fault = !down.length ? '' : down.length === 1 ? `${down[0]} down` : `${down.length} services down`;
+            document.getElementById('healthLamps').innerHTML = keys.map(lamp).join('');
+            const label = document.getElementById('healthLabel');
+            label.textContent = fault;
+            label.hidden = !fault;
+            document.getElementById('healthSummary').textContent = fault || 'All systems operational';
+            document.getElementById('healthMode').textContent = data.is_local == null ? '' : data.is_local ? 'Local' : 'Remote';
+            document.getElementById('healthBtn').setAttribute('aria-label',
+                `Service status: ${down.length ? `${down.join(', ')} down` : 'all systems operational'}`);
             detailList.innerHTML = keys.map(k => {
                 const s = services[k];
                 let badges = '';
                 if (s.model) badges += `<span class="health-row-badge">${escHtml(s.model)}</span>`;
                 if (s.latency_ms != null) badges += `<span class="health-row-badge">${s.latency_ms}ms</span>`;
-                if (s.url) badges += `<span class="health-row-badge">${escHtml(s.url)}</span>`;
-                return `<div class="health-row"><span class="dot ${s.ok?'ok':'err'}"></span><span class="health-row-name">${escHtml(s.name)}</span><span class="health-row-detail">${escHtml(s.detail)}</span>${badges}</div>`;
+                // The address goes in the text, where it can wrap: "connected at ws://…" has it already.
+                const detail = s.url?.includes('://') && !s.detail.includes(s.url) ? `${s.detail}: ${s.url}` : s.detail;
+                return `<div class="health-row">${lamp(k)}<span class="health-row-name">${escHtml(s.name)}</span><span class="health-row-detail">${escHtml(detail)}</span>${badges}</div>`;
             }).join('');
         }
 
