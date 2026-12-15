@@ -101,6 +101,28 @@ def test_count_restarts():
     assert ds.count_restarts([1000.0], 7, 7, 1000.0 + 3601) == []  # an hour on, forgotten
 
 
+# ── The wall clock being set ──
+
+def test_clock_step():
+    assert ds.clock_step(None, 5000.0, 100.0) == (0.0, 4900.0)          # the first pass only takes the offset
+    assert ds.clock_step(4900.0, 5060.0, 160.0) == (0.0, 4900.0)        # no jump
+    assert ds.clock_step(4900.0, 5060.0 + 8e6, 160.0) == (8e6, 4900.0 + 8e6)
+    assert ds.clock_step(4900.0, 5057.0, 160.0) == (-3.0, 4897.0)       # a small step back
+    # NTP slewing is left until it adds up to CLOCK_JUMP_S, then corrected once.
+    assert ds.clock_step(4900.0, 5060.6, 160.0) == (0.0, 4900.0)
+    jump, offset = ds.clock_step(4900.0, 5121.2, 220.0)
+    assert jump == pytest.approx(1.2) and offset == pytest.approx(4901.2)
+
+
+def test_restamp_moves_the_wall_times_only():
+    signals = {"disk": ["ok", 40.0, 1000], "power": ["warn", None, 1060]}
+    moved, checked = ds.restamp(signals, {"fast": 1060.5, "slow": 1000.5}, 5000.0)
+    assert moved == {"disk": ["ok", 40.0, 6000], "power": ["warn", None, 6060]}
+    assert checked == {"fast": 6060.5, "slow": 6000.5}
+    assert signals["disk"] == ["ok", 40.0, 1000]                        # not changed in place
+    assert ds.restamp(signals, {}, 0.0) == (signals, {})
+
+
 # ── Since and seq ──
 
 def test_since_holds_while_the_status_holds():
@@ -129,7 +151,7 @@ def test_worst():
 def test_payload_shape_and_size():
     signals, _ = ds.advance({}, ds.signals_from_facts({**FAST, **SLOW, **SCAN}), 1733650000)
     state = {"seq": 13, "boot_id": "6c1e", "app_version": "v2.42.0", "signals": signals,
-             "last": {"fast": 1733650000.5, "slow": 1733650000.5, "scan": 1733650000.5},
+             "checked_at": {"fast": 1733650000.5, "slow": 1733650000.5, "scan": 1733650000.5},
              "details": {"temperature": "52 °C"}}
     show = ds.show_block({"running": True, "cue_stack": {"name": "Sunday service", "cue": "4"}, "cue_lists": []},
                          False, 100)
@@ -173,7 +195,7 @@ def test_route_is_503_until_the_first_pass(fresh):
 
 
 def test_route_answers_from_the_last_pass(fresh):
-    app._diag_summary_refresh(1000.0, gather=_gather({**FAST, **SLOW, **SCAN, "boot_id": "b1", "uptime_s": 500.0,
+    app._diag_summary_refresh(1000.0, 1000.0, gather=_gather({**FAST, **SLOW, **SCAN, "boot_id": "b1", "uptime_s": 500.0,
                                                       "app_version": "v9.9.9"}))
     r = fresh.get("/api/diagnostics/summary")
     assert r.status_code == 200 and r.headers["Cache-Control"] == "no-store"
@@ -197,32 +219,32 @@ def test_only_due_tiers_are_gathered_and_seq_counts_changes(fresh):
             return {**facts, "_errors": {}}
         return run
 
-    state = app._diag_summary_refresh(1000.0, gather=gather({**FAST, **SLOW, **SCAN}))
+    state = app._diag_summary_refresh(1000.0, 1000.0, gather=gather({**FAST, **SLOW, **SCAN}))
     seq0 = state["seq"]
     assert seq0 == len(state["signals"])          # every signal is new on the first pass
     # A minute later, only the fast tier: the slow and scan signals are kept.
-    state = app._diag_summary_refresh(1060.0, gather=gather({**FAST, "temp_c": 72.0}))
+    state = app._diag_summary_refresh(1060.0, 1060.0, gather=gather({**FAST, "temp_c": 72.0}))
     assert state["last"]["fast"] == 1060.0 and state["last"]["slow"] == 1000.0
     assert state["signals"]["temperature"] == ["warn", 72.0, 1060] and state["seq"] == seq0 + 1
     assert state["signals"]["disk"] == ["ok", 40.0, 1000]
     # Too soon: nothing is gathered and nothing changes.
-    assert app._diag_summary_refresh(1061.0, gather=gather(FAST)) is state
+    assert app._diag_summary_refresh(1061.0, 1061.0, gather=gather(FAST)) is state
     assert len(calls) == 2
 
 
 def test_gather_errors_are_logged_on_the_hub_not_raised(fresh, monkeypatch):
     logged = []
     monkeypatch.setattr(app.log, "warning", lambda event, **kw: logged.append((event, kw)))
-    app._diag_summary_refresh(1000.0, gather=lambda: {**FAST, "_errors": {"temperature": "OSError: nope"}})
+    app._diag_summary_refresh(1000.0, 1000.0, gather=lambda: {**FAST, "_errors": {"temperature": "OSError: nope"}})
     assert logged == [("diag_summary_gather_failed", {"part": "temperature", "error": "OSError: nope"})]
 
 
 def test_qlc_restarts_come_from_the_watchdog_and_the_link(fresh, monkeypatch):
     monkeypatch.setattr(app, "_qlc_watch", {**app._qlc_watch, "restarts": 1})
     monkeypatch.setattr(app, "_qlc_loop_restarts", 0)
-    app._diag_summary_refresh(1000.0, gather=_gather(FAST))
+    app._diag_summary_refresh(1000.0, 1000.0, gather=_gather(FAST))
     monkeypatch.setattr(app, "_qlc_loop_restarts", 1)
-    state = app._diag_summary_refresh(1060.0, gather=_gather(FAST))
+    state = app._diag_summary_refresh(1060.0, 1060.0, gather=_gather(FAST))
     assert state["signals"]["qlc_restarts"][:2] == ["warn", {"last_hour": 1, "total": 2}]
 
 
@@ -275,7 +297,7 @@ def test_real_gather_on_a_pi_host(fresh, monkeypatch, tmp_path):
     monkeypatch.setattr(app, "WORKSPACE_DIR", tmp_path)
     monkeypatch.setattr(app, "_qlc_run", lambda *a, **k: pytest.fail("the summary talked to QLC+"))
     dmx_before = app._last_dmx_write_ts
-    state = app._diag_summary_refresh(1000.0)
+    state = app._diag_summary_refresh(1000.0, 1000.0)
     sig = {k: v[0] for k, v in state["signals"].items()}
     assert sig["services"] == "ok" and state["signals"]["services"][1]["lighting-mcp"] == "not_installed"
     assert sig["power"] == "warn"                       # under-voltage since boot
@@ -288,7 +310,7 @@ def test_real_gather_on_a_pi_host(fresh, monkeypatch, tmp_path):
     assert not list(tmp_path.glob(".selftest-*"))        # the SD card test cleans up after itself
     # A minute later only the fast tier runs: no Wi-Fi, clock or journal reads.
     commands.clear()
-    app._diag_summary_refresh(1060.0)
+    app._diag_summary_refresh(1060.0, 1060.0)
     assert not any(c.startswith(("nmcli", "timedatectl", "journalctl")) for c in commands)
     assert any(c.startswith("vcgencmd") for c in commands)
 
@@ -303,7 +325,66 @@ def test_mock_host_gathers_without_running_commands(fresh, monkeypatch, tmp_path
         ran.append(command)
         return {"success": False, "output": "", "error": ""}
     monkeypatch.setattr(app, "_execute_command_native", run)
-    state = app._diag_summary_refresh(1000.0)
+    state = app._diag_summary_refresh(1000.0, 1000.0)
     assert all(c.startswith("git ") for c in ran)
     assert state["ready"] and state["signals"]["services"][0] == "skip"
     assert state["signals"]["power"][0] == "skip" and state["signals"]["network"][0] == "skip"
+
+
+def _boot_then_minutes(wall, restarts=0):
+    """A first full pass at monotonic 100 with the wall clock at *wall*."""
+    return app._diag_summary_refresh(wall, 100.0, gather=_gather({**FAST, **SLOW, **SCAN, "qlc_restarts": restarts}))
+
+
+def test_a_clock_set_months_forward_restamps_and_keeps_the_schedule(fresh):
+    boot_wall, jump = 1_700_000_000.0, 90 * 86400.0
+    first = _boot_then_minutes(boot_wall)
+    # A minute later NTP has set the clock: only the fast tier is due, not every tier at once.
+    state = app._diag_summary_refresh(boot_wall + jump + 60, 160.0, gather=_gather(FAST))
+    assert state["last"] == {"fast": 160.0, "slow": 100.0, "scan": 100.0}
+    assert state["signals"]["disk"] == ["ok", 40.0, int(boot_wall + jump)]        # carried over, restamped
+    assert state["signals"]["temperature"][2] == int(boot_wall + jump)            # re-scored, same status
+    assert state["checked_at"] == {"fast": boot_wall + jump + 60, "slow": boot_wall + jump,
+                                   "scan": boot_wall + jump}
+    assert state["seq"] == first["seq"]                                           # not a status change
+    body = fresh.get("/api/diagnostics/summary").get_json()
+    assert body["checked_at"]["scan"] == int(boot_wall + jump)
+    # Corrected once: the next pass leaves the stamps where they are.
+    state = app._diag_summary_refresh(boot_wall + jump + 120, 220.0, gather=_gather(FAST))
+    assert state["signals"]["disk"][2] == int(boot_wall + jump)
+
+
+def test_a_small_step_back_moves_the_stamps_and_skips_nothing(fresh):
+    wall = 1_800_000_000.0
+    _boot_then_minutes(wall)
+    state = app._diag_summary_refresh(wall + 60 - 5, 160.0, gather=_gather({**FAST, "temp_c": 72.0}))
+    assert state["last"]["fast"] == 160.0                       # still gathered a minute on
+    assert state["signals"]["disk"][2] == int(wall) - 5
+    assert state["signals"]["temperature"] == ["warn", 72.0, int(wall) + 55]     # new status, new clock
+
+
+def test_stamps_hold_when_the_clock_does(fresh):
+    wall = 1_800_000_000.0
+    _boot_then_minutes(wall)
+    state = app._diag_summary_refresh(wall + 60.02, 160.0, gather=_gather(FAST))
+    assert state["signals"]["disk"][2] == int(wall) and state["signals"]["temperature"][2] == int(wall)
+    assert state["checked_at"]["slow"] == wall
+
+
+@pytest.mark.parametrize("jump", [90 * 86400.0, -7200.0])
+def test_the_restart_window_is_an_hour_whatever_the_clock_does(fresh, monkeypatch, jump):
+    monkeypatch.setattr(app, "_qlc_watch", {**app._qlc_watch, "restarts": 0})
+    monkeypatch.setattr(app, "_qlc_loop_restarts", 0)
+    wall = 1_800_000_000.0
+    _boot_then_minutes(wall)
+    monkeypatch.setattr(app, "_qlc_loop_restarts", 1)
+    app._diag_summary_refresh(wall + 60, 160.0, gather=_gather(FAST))
+    later = app._diag_summary_refresh(wall + 120 + jump, 220.0, gather=_gather(FAST))
+    assert later["signals"]["qlc_restarts"][1]["last_hour"] == 1
+    past = app._diag_summary_refresh(wall + 3761 + jump, 160.0 + 3601, gather=_gather(FAST))
+    assert past["signals"]["qlc_restarts"][1]["last_hour"] == 0
+
+
+def test_the_summary_clock_only_goes_forward():
+    first = app._diag_summary_clock()
+    assert app._diag_summary_clock() >= first

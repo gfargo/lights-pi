@@ -18149,9 +18149,11 @@ DIAG_SUMMARY_FIRST_DELAY_S = 5.0     # let startup settle before the first pass
 
 
 def _diag_summary_empty() -> dict:
-    return {"ready": False, "facts": {}, "last": {}, "signals": {}, "details": {}, "seq": 0,
-            "restart_times": [], "restart_total": None, "boot_id": None, "app_version": None,
-            "uptime": None, "gather": None}
+    # "last" and "restart_times" are monotonic; "checked_at" and each signal's since are wall
+    # time, and "clock_offset" is wall minus monotonic as those were stamped.
+    return {"ready": False, "facts": {}, "last": {}, "checked_at": {}, "signals": {}, "details": {},
+            "seq": 0, "restart_times": [], "restart_total": None, "clock_offset": None,
+            "boot_id": None, "app_version": None, "uptime": None, "gather": None}
 
 
 _diag_summary: dict = _diag_summary_empty()
@@ -18207,14 +18209,26 @@ def _diag_summary_gather(tiers: list, host, run, want_version: bool, now: float)
     return facts
 
 
-def _diag_summary_refresh(now: float | None = None, *, gather=None) -> dict:
+def _diag_summary_clock() -> float:
+    """A monotonic clock for the summary: setting the time doesn't move it, and
+    it counts time asleep. time.monotonic() stops during sleep on Linux and
+    macOS, which would read as the wall clock jumping forward on wake."""
+    clock_id = getattr(time, "CLOCK_BOOTTIME", None)      # Linux
+    if clock_id is None and sys.platform == "darwin":
+        clock_id = time.CLOCK_MONOTONIC
+    return time.monotonic() if clock_id is None else time.clock_gettime(clock_id)
+
+
+def _diag_summary_refresh(now: float | None = None, mono: float | None = None, *, gather=None) -> dict:
     """One pass: gather the tiers that are due (in the pool), score them on
-    the hub, and swap in the new summary. *gather* replaces the pool step in
+    the hub, and swap in the new summary. *now* is wall time and *mono* the
+    monotonic clock the schedule runs on; *gather* replaces the pool step in
     tests. Returns the new state."""
     global _diag_summary
     now = time.time() if now is None else now
+    mono = _diag_summary_clock() if mono is None else mono
     prev = _diag_summary
-    tiers = diag_summary.due_tiers(prev["last"], now, DIAG_SUMMARY_INTERVAL_S)
+    tiers = diag_summary.due_tiers(prev["last"], mono, DIAG_SUMMARY_INTERVAL_S)
     if not tiers:
         return prev
     _native_subprocess()            # on the hub: original() swaps sys.modules while it imports
@@ -18237,15 +18251,21 @@ def _diag_summary_refresh(now: float | None = None, *, gather=None) -> dict:
     facts = {**prev["facts"], **found}
     restart_times, restart_total = prev["restart_times"], prev["restart_total"]
     if "qlc_restarts" in found:
-        restart_times = diag_summary.count_restarts(restart_times, found["qlc_restarts"], restart_total, now)
+        restart_times = diag_summary.count_restarts(restart_times, found["qlc_restarts"], restart_total, mono)
         restart_total = found["qlc_restarts"]
     scored = diag_summary.signals_from_facts(facts, restarts_last_hour=len(restart_times))
-    signals, changed = diag_summary.advance(prev["signals"], scored, now)
+    # The clock may have been set (NTP, after a boot with no real-time clock): move the older stamps.
+    jump, offset = diag_summary.clock_step(prev["clock_offset"], now, mono)
+    if jump:
+        log.info("diag_summary_clock_set", seconds=round(jump))
+    signals, checked_at = diag_summary.restamp(prev["signals"], prev["checked_at"], jump)
+    signals, changed = diag_summary.advance(signals, scored, now)
     uptime = prev["uptime"]
     if found.get("uptime_s") is not None:
         uptime = (found["uptime_s"], time.monotonic())
     state = {
-        "ready": True, "facts": facts, "last": {**prev["last"], **dict.fromkeys(tiers, now)},
+        "ready": True, "facts": facts, "last": {**prev["last"], **dict.fromkeys(tiers, mono)},
+        "checked_at": {**checked_at, **dict.fromkeys(tiers, now)}, "clock_offset": offset,
         "signals": signals, "details": {sid: detail for sid, (_s, _v, detail) in scored.items()},
         "seq": prev["seq"] + changed, "restart_times": restart_times, "restart_total": restart_total,
         "boot_id": found.get("boot_id") or prev["boot_id"],
