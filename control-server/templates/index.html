@@ -340,6 +340,12 @@
         .drawer-group-actions {
             display: flex; gap: 0.4rem; padding: 0.6rem 1rem; border-top: 1px solid var(--rule);
         }
+        /* Icon only: square, and both outlined like the looks above them. */
+        .drawer-group-actions .btn-tiny { width: 40px; min-height: 40px; padding: 0; border-color: var(--rule-strong); }
+        .drawer-group-actions .btn-ghost:hover { border-color: var(--paper-40); }
+        .drawer-group-actions .btn-danger:hover { border-color: var(--signal-red-deep); }
+        .drawer-group-actions .btn-ico { width: 18px; height: 18px; }
+        @media (pointer: coarse) { .drawer-group-actions .btn-tiny { width: var(--hit); min-height: var(--hit); } }
         .drawer-create { border-bottom: 1px solid var(--rule); flex-shrink: 0; }
         .drawer-create-toggle {
             width: 100%; min-height: 52px; padding: 0 1.25rem;
@@ -6094,8 +6100,8 @@
                                 <div class="drawer-group-scenes">${sceneBtns}</div>
                                 <div class="drawer-fixture-list">${fixtureItems}</div>
                                 <div class="drawer-group-actions">
-                                    <button class="btn-ghost btn-tiny" onclick="event.stopPropagation(); renameGroup('${escJsAttr(g.name)}')">Rename</button>
-                                    <button class="btn-danger btn-tiny" onclick="event.stopPropagation(); deleteGroup('${escJsAttr(g.name)}')">Delete</button>
+                                    <button class="btn-ghost btn-tiny" onclick="event.stopPropagation(); renameGroup('${escJsAttr(g.name)}')" title="Rename" aria-label="Rename ${escHtml(g.name)}">${BTN_ICON.edit}</button>
+                                    <button class="btn-danger btn-tiny" onclick="event.stopPropagation(); deleteGroup('${escJsAttr(g.name)}')" title="Delete" aria-label="Delete ${escHtml(g.name)}">${BTN_ICON.remove}</button>
                                 </div>
                             </div>`;
                     }).join('');
@@ -8795,12 +8801,14 @@
         const BTN_ICON = (() => {
             const svg = d => `<svg class="btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
             return {
-                // Pencil: opens the look editor.
+                // Pencil: opens the look editor, or renames a fixture group.
                 edit: svg('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>'),
                 // Arrow down into a tray: take the rig's levels in.
                 update: svg('<path d="M12 4v11"/><path d="M7.5 10.5L12 15l4.5-4.5"/><path d="M4 15v5h16v-5"/>'),
                 // Text field with a cursor.
                 rename: svg('<rect x="3" y="7" width="18" height="10" rx="1"/><path d="M8 10v4"/>'),
+                // Bin: delete.
+                remove: svg('<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v5"/><path d="M14 11v5"/>'),
             };
         })();
 
