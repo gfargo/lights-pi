@@ -711,6 +711,37 @@ Extension routes under `/api/ext/` read their own bodies.
 | POST | `/api/ai/scene` | Scene XML for a rig described in the request; what `lightsctl.sh` asks |
 | POST | `/api/chat` | Agentic chat — server-side tool-use loop over Anthropic/OpenAI with access to 62 tools |
 
+### Route capabilities
+
+`route_capabilities.py` (pure) gives every core route and method one
+capability: what the request does to the show. Nothing is refused because of
+it. It is the classification any later check of who may do what reads.
+
+| Capability | What it covers | Examples |
+|---|---|---|
+| `view` | Reading the show, the rig and its health | `GET` unless listed below, `/api/events`, `/api/preview/frames` |
+| `show.run` | Running a show that exists | Cue stack and cue list transport, `/api/blackout`, `POST /api/grand_master`, `/api/show/resume`, `/api/output/reconnect` |
+| `show.check` | Checking the rig before a show | `/api/preshow`, fixture walk, identify, DMX read-back, RF scan, writing rehearsal notes |
+| `look.recall` | Putting a saved or named look on the rig | Scene activate, palette apply, effects and chases start and stop, flash, tempo, audio react, most of `/api/action` |
+| `show.edit` | Changing what is stored, or raw levels | Writes on scenes, palettes, effects, cues, groups, stage plan and MIDI mappings; snapshots; `/api/channel`, `POST /api/channel_values`; workspace and snapshot downloads |
+| `ai.build` | Asking an AI, and the chat history | `/api/chat`, `/api/command`, `suggest_edit`, `/api/conversations` |
+| `device.admin` | The machine, its workspace, settings and logs | Workspace load, import and delete; fixture profiles; output patch; OSC, AI and Chat tool settings; logs and the support bundle |
+
+- `required(endpoint, method, body)` returns every capability a request
+  needs. That is the route's own tag, except for `/api/action` and
+  `/api/batch`, which need what each action they carry needs: a batch with a
+  colour and a blackout needs `look.recall` and `show.run`.
+- Anything unlisted is `device.admin`, an unknown action too.
+- Extension routes (`/api/ext/...`) and pages are unlisted, so `device.admin`
+  for every method. The core can't know what they do, and a `GET` may return
+  an account or a key. They will need a way to declare their own before any
+  check uses these tags.
+- `SOCKET_EVENTS` does the same for Socket.IO messages, which reach the
+  lights without a route.
+- **Adding a route?** Add its method and endpoint to `ROUTES`.
+  `tests/test_route_capabilities.py` fails on a route with no tag, and on a
+  tag with no route.
+
 ### `/api/chat` — agentic conversation
 
 The web UI's Chat tab posts the full message history here, the server runs
