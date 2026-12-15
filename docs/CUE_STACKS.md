@@ -283,4 +283,11 @@ A cue in the API: `{"number": 2.5, "label": "", "note": "", "look": {"scene_id":
 or `{"values": {"1": 255}}`, `"fade_ms": 3000, "fade_out_ms": null,
 "delay_ms": 0, "follow_ms": null}`. Times can also be given as `"fade": "3s"`.
 Cue ids are kept when you renumber, so the running position follows the cue.
+
+A cue may also have `"ext"`: data belonging to installed
+[extensions](EXTENSIONS.md#cue-data-and-cue-fields), keyed by extension name,
+such as `{"hello": {"name": "Sam"}}`. The server keeps it as sent and never
+reads it. It is limited to 4 KB of JSON a cue, nested at most 6 deep. A
+`PATCH` that sends a cue without `ext` keeps what that cue had; `"ext": {}`
+clears it. Data of an extension that isn't installed is kept too.
 Stacks are stored in `cue_stacks.json` next to the workspace.

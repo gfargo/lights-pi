@@ -294,3 +294,84 @@ class TestTimelineCues:
         assert p["paused"] and p["running"]
         p = cs.timeline_progress(1000, 3000, paused=False, stopped=True)
         assert p["stopped"] and not p["running"]
+
+
+# ---------------------------------------------------------------------------
+# A cue's "ext": installed extensions' own data
+# ---------------------------------------------------------------------------
+
+def _nest(levels):
+    """A value *levels* objects deep."""
+    value = "leaf"
+    for _ in range(levels):
+        value = {"k": value}
+    return value
+
+
+class TestExt:
+    def test_kept_exactly_as_sent(self):
+        ext = {"obs": {"scene": "Wide ✓", "n": 3, "on": False, "list": [1.5, None]}, "other-thing": "x"}
+        cue, err = cs.normalize_cue(_cue(1, ext=ext), _ms)
+        assert err is None and cue["ext"] == ext
+
+    @pytest.mark.parametrize("empty", [None, {}])
+    def test_none_leaves_the_cue_as_before(self, empty):
+        cue, err = cs.normalize_cue(_cue(1, ext=empty), _ms)
+        assert err is None and "ext" not in cue
+        assert "ext" not in cs.normalize_cue(_cue(1), _ms)[0]
+
+    @pytest.mark.parametrize("ext,words", [
+        ([], "keyed by extension name"),
+        ("obs", "keyed by extension name"),
+        ({"OBS": 1}, "isn't an extension name"),
+        ({"__proto__": 1}, "isn't an extension name"),
+        ({"obs": float("nan")}, "finite"),
+        ({"obs": [float("inf")]}, "finite"),
+        ({"obs": "\ud800"}, "valid text"),
+        ({"obs": "x" * cs.MAX_EXT_BYTES}, "larger than"),
+        ({"obs": _nest(cs.MAX_EXT_DEPTH)}, "nested"),
+    ])
+    def test_bad_input_is_refused_with_the_reason(self, ext, words):
+        cue, err = cs.normalize_cue(_cue(1, ext=ext), _ms)
+        assert cue is None and words in err
+
+    def test_the_limits_are_inclusive(self):
+        assert cs.parse_ext({"obs": _nest(cs.MAX_EXT_DEPTH - 1)})[1] is None
+        fits = {"obs": "x" * (cs.MAX_EXT_BYTES - len('{"obs":""}'))}
+        assert cs.parse_ext(fits)[1] is None
+
+    def test_very_deep_input_is_refused_without_recursing_into_it(self):
+        assert "nested" in cs.parse_ext({"obs": _nest(5000)})[1]
+
+
+class TestKeepExt:
+    STORED = [
+        {"id": "a", "number": 1, "label": "One", "look": {"scene_id": "1"}, "ext": {"obs": "Wide"}},
+        {"id": "b", "number": 2, "label": "Two", "look": {"scene_id": "2"}},
+    ]
+
+    def _save(self, raw):
+        cues, errors = cs.normalize_cues(raw, _ms)
+        assert not errors
+        cs.keep_ext(cues, raw, self.STORED)
+        return {c["number"]: c.get("ext") for c in cues}
+
+    def test_a_cue_sent_without_ext_keeps_it_by_id(self):
+        raw = [{"id": "a", "number": 5, "label": "Renamed", "scene": "9"}]
+        assert self._save(raw) == {5: {"obs": "Wide"}}
+
+    def test_sending_ext_replaces_it(self):
+        for said in ({}, None):
+            assert self._save([{"id": "a", "number": 1, "scene": "1", "ext": said}]) == {1: None}
+        assert self._save([{"id": "a", "number": 1, "scene": "1", "ext": {"qlab": "4"}}]) == {1: {"qlab": "4"}}
+
+    def test_without_an_id_only_the_same_cue_takes_it(self):
+        same = {"number": 1, "label": "One", "look": {"scene_id": "1"}}
+        assert self._save([same]) == {1: {"obs": "Wide"}}
+        for changed in ({"number": 3}, {"label": "Else"}, {"look": {"scene_id": "7"}}):
+            assert list(self._save([{**same, **changed}]).values()) == [None]
+
+    def test_without_an_id_it_never_takes_data_a_listed_cue_owns(self):
+        raw = [{"id": "a", "number": 4, "label": "One", "scene": "1"},
+               {"number": 1, "label": "One", "scene": "1"}]
+        assert self._save(raw) == {1: None, 4: {"obs": "Wide"}}

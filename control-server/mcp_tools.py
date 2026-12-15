@@ -511,6 +511,8 @@ def update_cue_stack(cue_stack: str, cues: list[dict] | None = None, name: str |
     """Rename a cue stack or replace its whole cue array. To change one cue,
     read the cues with describe_cue_stack, edit, and send them all back
     (keep each cue's "id" so the live position survives renumbering).
+    A cue's "ext" holds installed extensions' data, keyed by extension name:
+    send it back as it is, or leave it out to keep it ({} clears it).
     Cues take the same forms as create_cue_stack, including "cue_list" for a
     cue that runs a whole timeline."""
     payload: dict = {}

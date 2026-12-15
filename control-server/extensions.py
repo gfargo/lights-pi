@@ -10,6 +10,7 @@ an :class:`ExtensionContext` and declares what it adds:
   main page (a busking surface, a kiosk view);
 - UI panels (a tab, a card in Settings or a header badge, whose content an
   ES module mounts);
+- fields in the cue editor, whose values are kept in the cue's "ext";
 - settings, stored by the core and edited in Settings → Extensions;
 - feature flags the UI can read from ``GET /api/extensions``;
 - callbacks for the server's events (:meth:`ExtensionContext.on_event`),
@@ -76,6 +77,7 @@ STATUS_DISABLED = "disabled"
 # page header.
 PLACEMENTS = ("tab", "settings", "header")
 SETTING_TYPES = ("string", "bool", "number")
+CUE_FIELD_TYPES = ("text", "choice")
 # What a pre-show check may answer. "fail" is shown as "warn": an extension
 # can't make the core's check say the show isn't ready.
 PRESHOW_STATUSES = ("ok", "warn", "fail", "skip")
@@ -348,6 +350,24 @@ class Panel:
 
 
 @dataclass(frozen=True)
+class CueField:
+    """A field an extension adds to the cue editor. Its value lives in the
+    cue as ``ext[<extension>][<field>]``."""
+    field: str
+    extension: str
+    label: str
+    type: str                    # one of CUE_FIELD_TYPES
+    short: str                   # the tag beside the value in the cue list
+    options: str | None = None   # same-origin URL a choice reads its options from
+    help: str = ""
+    visible: Callable[[], Any] | None = field(default=None, repr=False, compare=False)
+
+    def to_json(self) -> dict[str, Any]:
+        return {"field": self.field, "extension": self.extension, "label": self.label, "type": self.type,
+                "short": self.short, "options": self.options, "help": self.help}
+
+
+@dataclass(frozen=True)
 class Page:
     id: str          # the last part of the URL: /ext/<extension>/<id>
     extension: str
@@ -449,6 +469,7 @@ class ExtensionContext:
         self._spawn: Callable[[Callable[[], None], str], Any] | None = None
         self.blueprints: list[Any] = []
         self.panels: list[Panel] = []
+        self.cue_fields: list[CueField] = []
         self.pages: list[Page] = []
         self.settings_schema: list[Setting] = []
         self.flags: dict[str, Any] = {}
@@ -486,6 +507,36 @@ class ExtensionContext:
             raise ExtensionError("a panel needs a title")
         self.panels.append(Panel(tab_id, self.name, title, self._own_url(script),
                                  " ".join(str(hint).split())[:80], placement))
+
+    def add_cue_field(self, field_id: str, label: str, *, type: str = "text", options: str | None = None,
+                      short: str = "", help: str = "", visible: Callable[[], Any] | None = None) -> None:
+        """A field in the cue editor. What the user puts in it is stored in
+        the cue as ``ext["<extension>"]["<field_id>"]``, a string; the core
+        keeps it with the cue and never reads it. *type* is "text" or
+        "choice". A choice reads its options from *options*, a route of this
+        extension answering ``{"options": [...]}`` (strings, or
+        ``{"value", "label"}``). *short* is the tag shown beside the value in
+        the cue list. *visible*, when given, is asked each time the page
+        reads the manifest: false leaves the field out (stored values stay)."""
+        if not valid_name(field_id):
+            raise ExtensionError(f"bad cue field id {field_id!r}: use a-z, 0-9, - and _")
+        if any(f.field == field_id for f in self.cue_fields):
+            raise ExtensionError(f"cue field {field_id!r} declared twice")
+        if type not in CUE_FIELD_TYPES:
+            raise ExtensionError(f"cue field type must be one of {', '.join(CUE_FIELD_TYPES)}")
+        if type == "choice" and not options:
+            raise ExtensionError("a choice cue field needs options=, a route of the extension")
+        if type != "choice" and options:
+            raise ExtensionError("options= is for a choice cue field")
+        if visible is not None and not callable(visible):
+            raise ExtensionError("visible= needs a callable")
+        label = " ".join(str(label or "").split())[:40]
+        if not label:
+            raise ExtensionError("a cue field needs a label")
+        short = " ".join(str(short or "").split())[:12] or label[:12]
+        url = self._own_url(options, "cue field options route") if options else None
+        self.cue_fields.append(CueField(field_id, self.name, label, type, short, url,
+                                        " ".join(str(help or "").split())[:160], visible))
 
     def add_page(self, page_id: str, title: str, view: Callable[..., Any], *, hint: str = "") -> None:
         """A page of its own, outside the main UI: *view* is a Flask view
@@ -824,13 +875,13 @@ class ExtensionContext:
         the hub and wait for it without freezing the other greenlets."""
         return self._core.run_blocking(fn, *args, **kwargs)
 
-    def _own_url(self, script: str) -> str:
+    def _own_url(self, script: str, what: str = "panel script") -> str:
         script = str(script or "").strip()
         if not script or ".." in script or "//" in script or ":" in script or "\\" in script:
-            raise ExtensionError(f"bad panel script {script!r}: use a path under {self.url_prefix}/")
+            raise ExtensionError(f"bad {what} {script!r}: use a path under {self.url_prefix}/")
         if script.startswith("/"):
             if not script.startswith(self.url_prefix + "/"):
-                raise ExtensionError(f"panel script must be served under {self.url_prefix}/")
+                raise ExtensionError(f"{what} must be served under {self.url_prefix}/")
             return script
         return f"{self.url_prefix}/{script}"
 
@@ -1030,6 +1081,23 @@ class Registry:
                 return colour
         return None
 
+    def cue_fields(self) -> list[dict]:
+        """The cue editor's extension fields, in load order. A field whose
+        *visible* is false, or raises, is left out."""
+        out: list[dict] = []
+        for rec in self.loaded:
+            for cue_field in rec.context.cue_fields:
+                if cue_field.visible is not None:
+                    try:
+                        if not cue_field.visible():
+                            continue
+                    except BaseException as e:
+                        if _must_propagate(e):
+                            raise
+                        continue
+                out.append(cue_field.to_json())
+        return out
+
     def flags(self) -> dict[str, bool]:
         out: dict[str, bool] = {}
         for rec in self.loaded:
@@ -1051,6 +1119,7 @@ class Registry:
             "extensions": [r.to_json() for r in self.records],
             "panels": [p.to_json() for r in self.loaded for p in r.context.panels],
             "pages": [p.to_json() for r in self.loaded for p in r.context.pages],
+            "cue_fields": self.cue_fields(),
             "flags": self.flags(),
         }
 

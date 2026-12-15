@@ -26,17 +26,25 @@ A cue:
       "audio_react": {"effect": "flash", "react_to": "kick",   # optional: start audio-
                       "decay_ms": 150, "groups": ["Pars"]},    # reactive lighting on GO
       "audio_react_stop": True,          # optional: stop audio react on GO
+      "ext": {"hello": {"name": "Sam"}},  # optional: installed extensions' own data,
+                                          # keyed by extension name (parse_ext); kept
+                                          # as sent and never read here
     }
 """
+import json
+import math
 import uuid
 
 import audio_react
+from extensions import valid_name
 
 MAX_TIME_MS = 60 * 60 * 1000       # an hour: longer is almost certainly a typo
 MAX_CUES = 999
 MAX_TEXT = 200                     # a cue's label and note
 MAX_NAME = 80                      # a stack's name
 MAX_DESCRIPTION = 1000             # a stack's description
+MAX_EXT_BYTES = 4096               # a cue's whole "ext", as compact JSON
+MAX_EXT_DEPTH = 6                  # objects and lists inside each other, "ext" itself included
 
 
 def text_error(body: dict) -> str | None:
@@ -83,6 +91,70 @@ def _time_ms(value, parse_time_ms, *, allow_none=False):
     if ms is None or ms < 0 or ms > MAX_TIME_MS:
         return None, False
     return int(ms), True
+
+
+def _ext_value_error(value, depth: int) -> str | None:
+    """Why *value*, *depth* objects and lists down, can't be in a cue's ext.
+    Stops at the depth limit, so it never recurses far."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return "ext numbers must be finite"
+    if not isinstance(value, (dict, list)):
+        return None
+    if depth > MAX_EXT_DEPTH:
+        return f"ext is nested more than {MAX_EXT_DEPTH} deep"
+    for child in (value.values() if isinstance(value, dict) else value):
+        err = _ext_value_error(child, depth + 1)
+        if err:
+            return err
+    return None
+
+
+def parse_ext(value) -> tuple[dict | None, str | None]:
+    """A cue's "ext": {extension name: that extension's data}. Returns (ext,
+    None) with {} for none, or (None, error). The values are kept as they
+    are; only their size and shape are checked."""
+    if value is None:
+        return {}, None
+    if not isinstance(value, dict):
+        return None, "ext must be an object keyed by extension name"
+    for name in value:
+        if not valid_name(name):
+            return None, f"ext key {str(name)[:40]!r} isn't an extension name (a-z, 0-9, - and _)"
+    err = _ext_value_error(value, 1)
+    if err:
+        return None, err
+    try:
+        size = len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    except (TypeError, ValueError):         # ValueError covers a lone surrogate
+        return None, "ext must be plain JSON with valid text"
+    if size > MAX_EXT_BYTES:
+        return None, f"ext is larger than {MAX_EXT_BYTES} bytes"
+    return value, None
+
+
+def keep_ext(cues: list, raw_cues: list, stored: list) -> None:
+    """For a save that replaces a stack's cues: a cue sent without an "ext"
+    key keeps the stored one, so a client that doesn't know about extensions
+    (an agent, a script) can't drop their data by leaving it out. Sending
+    "ext" (even {} or null) replaces it.
+
+    A cue is matched by id. One sent without an id it had takes the data of a
+    stored cue only when number, label and look are all the same and no other
+    cue in the request claims that id. *cues* are the normalized cues (changed
+    in place), *raw_cues* what was sent, *stored* the cues as saved."""
+    said = {parse_cue_number(r.get("number")) for r in raw_cues if isinstance(r, dict) and "ext" in r}
+    claimed = {str(r.get("id") or "").strip() for r in raw_cues if isinstance(r, dict)}
+    with_ext = [c for c in stored or [] if isinstance(c, dict) and c.get("ext")]
+    by_id = {c.get("id"): c for c in with_ext}
+    for cue in cues:
+        if cue["number"] in said:
+            continue
+        old = by_id.get(cue["id"])
+        if old is None:
+            old = next((c for c in with_ext if c.get("id") not in claimed
+                        and all(c.get(k) == cue[k] for k in ("number", "label", "look"))), None)
+        if old is not None:
+            cue["ext"] = old["ext"]
 
 
 def normalize_cue(raw, parse_time_ms) -> tuple[dict | None, str | None]:
@@ -187,6 +259,11 @@ def normalize_cue(raw, parse_time_ms) -> tuple[dict | None, str | None]:
         if raw["audio_react_stop"] is not True:
             return None, "audio_react_stop must be true or false"
         fx["audio_react_stop"] = True
+    ext, err = parse_ext(raw.get("ext"))
+    if err:
+        return None, err
+    if ext:
+        fx["ext"] = ext
 
     cue_id = str(raw.get("id") or "").strip()[:32] or new_cue_id()
     return {
