@@ -404,6 +404,28 @@ Use with external monitors (Uptime Kuma, Healthchecks.io):
 curl -sf http://lights.local:5000/healthz | jq
 ```
 
+### Support bundle
+
+`POST /api/diagnostics/support_bundle` answers with a zip for a bug report
+(Settings → Diagnostics; contents in [TROUBLESHOOTING.md](TROUBLESHOOTING.md)).
+
+- **What goes in is a list.** `support_bundle.py` (pure) copies named fields
+  into each JSON file, so something new in a report stays out until it is
+  named there. Of the server's JSON log lines only the fields in
+  `redact.LOG_KEYS` are kept; others appear by name under `omitted`. Add a
+  new log field there only if it can never hold a secret or what a user typed.
+- **What's free text is redacted.** `redact.py` (pure) strikes every value of
+  a secret-named setting in the environment and the `.env` files (read for
+  that only), then anything shaped like a secret.
+- **It stays out of a show's way.** The hub copies what is already in memory;
+  commands, files, redaction and zipping run in the thread pool, with the
+  unpatched `subprocess` and no green primitive, as for the summary. It is
+  bounded (24 MB before compression, 60 s to start its last part, one at a
+  time: 429) and runs no pre-show check, DMX read-back, Wi-Fi scan or QLC+
+  request. The `bundle` stress scenario covers it.
+- Access is the same as the log routes: the shared password when one is set.
+  It is a POST, so another site's page can't start one.
+
 ## Fixture Definition Parsing
 
 `control-server/fixture_definitions.py` reads `.qxf` files from the folders
@@ -605,6 +627,7 @@ Extension routes under `/api/ext/` read their own bodies.
 | POST | `/api/batch` | Execute an ordered list of actions in one request |
 | POST | `/api/diagnostics/test_dmx` | Run R→G→B→restore sweep across fixtures |
 | GET | `/api/diagnostics/logs/<service>` | Tail systemd journal for an allowlisted service |
+| POST | `/api/diagnostics/support_bundle` | A zip for a bug report, secrets struck out: `{"snapshot"?: true, "chat"?: true}`. 429 while another is being made |
 | GET | `/api/diagnostics/system` | Pi-level health JSON (temp, load, memory, disk, uptime, USB) |
 | GET | `/api/chases` | List chases in the workspace |
 | GET | `/api/chases/<id>` | Describe a chase (full step list, scene names, timing) |

@@ -57,6 +57,13 @@ def test_diagnostics_summary_gathers_off_the_hub():
     assert proc.returncode == 0, _result_line(proc)
 
 
+def test_support_bundle_is_built_off_the_hub():
+    """Reading logs, redacting and zipping never hold the hub, and only one
+    bundle is built at a time."""
+    proc = _run("bundle")
+    assert proc.returncode == 0, _result_line(proc)
+
+
 def test_slow_qlc_holds_nothing_else_up():
     """A cue waiting on a slow QLC+ holds up neither MIDI, OSC nor other lists (#412)."""
     proc = _run("slowqlc")
