@@ -77,7 +77,7 @@ src, scenario = sys.argv[1], sys.argv[2]
 seconds = float(sys.argv[3]) if len(sys.argv) > 3 else 3.0
 os.environ["MOCK_DMX"] = "1"
 sys.path.insert(0, src)
-if scenario in ("preshow", "summary", "bundle"):
+if scenario in ("preshow", "summary", "bundle", "flashlimit"):
     # Its own data folder: it saves snapshots and writes the SD card test file.
     import shutil  # noqa: E402
     import tempfile  # noqa: E402
@@ -1156,6 +1156,72 @@ def _bundle():
 EXTRA_SCENARIOS["bundle"] = _bundle
 
 
+# flashlimit: Chat tools starting a long, busy timeline again and again, each
+# checked by simulating it, while a person sets levels and blacks out. Every
+# simulation must run off the hub's thread, and a
+# ticker greenlet's longest gap must stay under 250 ms: the check costs the
+# model time, never the show. A blackout during a check must win over it.
+FLASHLIMIT_CHECKS = 6
+FLASHLIMIT_MAX_GAP_MS = 250
+
+
+def _flashlimit():
+    import flash_limits
+    stats.update(checked=0, stopped=0, ran=0, on_hub=0, max_gap_ms=0, slowest_ms=0,
+                 blackout_ms=0, blackouts=0)
+    hub = app._native_ident()
+    real = flash_limits.simulate
+
+    def simulate(jobs, lights, max_hz, pause):
+        stats["checked"] += 1
+        stats["on_hub"] += app._native_ident() == hub
+        began = native_time.monotonic()
+        try:
+            return real(jobs, lights * 80, max_hz, pause=pause)     # work for a Pi 3, on a faster machine
+        finally:
+            stats["slowest_ms"] = max(stats["slowest_ms"], round((native_time.monotonic() - began) * 1000))
+
+    flash_limits.simulate = simulate
+    client = app.app.test_client()
+    cues = [{"at_ms": i * 500, "action": "adjust_brightness", "parameters": {"value": "100%" if i % 2 else "0"}}
+            for i in range(600)]
+    made = client.post("/api/cue_lists", json={"name": "Stress", "cues": cues}).get_json()["cue_list"]
+    done = []
+
+    def chat():
+        for i in range(FLASHLIMIT_CHECKS):
+            # Another start each time, so no answer comes from the cache.
+            out = app._call_self("POST", f"/api/cue_lists/{made['id']}/go", {"at_ms": i * 1000},
+                                 origin=flash_limits.AI)
+            stats["stopped" if out.get("stopped") else "ran"] += 1
+            app._stop_cue_list(made["id"])
+            eventlet.sleep(0.4)
+        stats["ok"] = 1
+        done.append(1)
+
+    def person():
+        while not done:
+            client.post("/api/channel", json={"fixture_id": 0, "channel": 0, "value": random.randrange(256)})
+            began = time.monotonic()
+            client.post("/api/blackout", json={})
+            stats["blackout_ms"] = max(stats["blackout_ms"], round((time.monotonic() - began) * 1000))
+            stats["blackouts"] += 1
+            eventlet.sleep(0.7)
+
+    def ticker():
+        last = time.monotonic()
+        while not done:
+            eventlet.sleep(0.01)
+            now = time.monotonic()
+            stats["max_gap_ms"] = max(stats["max_gap_ms"], round((now - last) * 1000))
+            last = now
+
+    return [eventlet.spawn(chat), eventlet.spawn(person), eventlet.spawn(ticker)]
+
+
+EXTRA_SCENARIOS["flashlimit"] = _flashlimit
+
+
 SCENARIOS = {"log": _log_from_loop, "emit": _emit_from_loop, "calls": _calls, "wedge": _wedge, "stack": _stack,
              "fx": _fx, "strobe": _strobe, "osc": _osc, "decode": _decode, "desktop": _desktop,
              "events": _events, "preview": _preview, "preshow": _preshow}
@@ -1210,6 +1276,11 @@ if scenario == "bundle":
     passed = (passed and stats["ok"] == 1 and stats["built"] == BUNDLES and stats["refused"] == BUNDLES
               and not stats["failed"] and stats["commands"] == BUNDLES * 4 and not stats["on_hub"]
               and not stats["redacted_on_hub"] and stats["bytes"] > 1000 and stats["max_gap_ms"] < BUNDLE_MAX_GAP_MS)
+if scenario == "flashlimit":
+    passed = (passed and stats["ok"] == 1 and stats["checked"] == FLASHLIMIT_CHECKS and not stats["on_hub"]
+              and stats["ran"] + stats["stopped"] == FLASHLIMIT_CHECKS
+              and stats["blackouts"] > 0 and stats["blackout_ms"] < 1000
+              and stats["max_gap_ms"] < FLASHLIMIT_MAX_GAP_MS)
 if scenario == "summary":
     passed = (passed and stats["ok"] == 1 and stats["passes"] == SUMMARY_PASSES and stats["commands"] > 0
               and stats["on_hub"] == 0 and stats["green_subprocess"] == 0 and not stats["failed_requests"]

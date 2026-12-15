@@ -64,6 +64,13 @@ def test_support_bundle_is_built_off_the_hub():
     assert proc.returncode == 0, _result_line(proc)
 
 
+def test_flash_limit_checks_never_hold_the_hub():
+    """Simulating what a Chat tool starts runs in the thread pool, beside a
+    person's writes and blackouts."""
+    proc = _run("flashlimit")
+    assert proc.returncode == 0, _result_line(proc)
+
+
 def test_slow_qlc_holds_nothing_else_up():
     """A cue waiting on a slow QLC+ holds up neither MIDI, OSC nor other lists (#412)."""
     proc = _run("slowqlc")

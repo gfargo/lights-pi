@@ -1646,6 +1646,14 @@
         .chat-tool-block.open .chat-tool-detail { display: block; }
         .chat-tool-block.error { border-left-color: var(--signal-red); }
         .chat-tool-block.error .chat-tool-name { color: var(--signal-red); }
+        .chat-stopped {
+            align-self: flex-start; max-width: 82%; padding: 0.75rem 1rem;
+            background: var(--ink-1); border: 1px solid var(--rule); border-left: 2px solid var(--amber-tungsten);
+            font-size: var(--fs-body); line-height: 1.5; color: var(--paper);
+        }
+        .chat-stopped-asked { font-weight: 600; overflow-wrap: anywhere; }
+        .chat-stopped-why, .chat-stopped-note { color: var(--paper-60); }
+        .chat-stopped button { margin-top: 0.6rem; min-height: 44px; }
         .chat-error { align-self: stretch; background: var(--ink-1); border: 1px solid var(--signal-red-deep); color: var(--signal-red); padding: 0.6rem 0.85rem; font-size: var(--fs-body); }
         .chat-composer { border-top: 1px solid var(--rule); background: var(--ink-1); padding: 0.5rem; }
         .chat-composer textarea {
@@ -1906,7 +1914,7 @@
             .chat-welcome-title { font-size: 1.2rem; }
             .chat-suggest { font-size: var(--fs-small); padding: 0 0.85rem; }
             .chat-msg { max-width: 92%; }
-            .chat-tool-block { max-width: 95%; }
+            .chat-tool-block, .chat-stopped { max-width: 95%; }
             .chat-composer { padding: 0.4rem; }
             .chat-composer textarea { font-size: 16px; /* prevents iOS zoom on focus */ min-height: 56px; }
             .chat-actions { padding-top: 0.3rem; }
@@ -17268,6 +17276,10 @@
             for (const msg of chatHistory) {
                 appendChatMessage(msg, /* persist */ false);
             }
+            // A redraw (another tab, a reload) keeps the cards that still wait.
+            stoppedCards = stoppedCards.filter(c => c.el.querySelector('button'));
+            stoppedCards.filter(c => c.conversation === currentConversationId)
+                .forEach(c => container.appendChild(c.el));
             document.getElementById('chatPane').scrollTop = 1e9;
         }
 
@@ -17331,6 +17343,43 @@
             summary.setAttribute('aria-expanded', open ? 'true' : 'false');
         }
 
+        let stoppedCards = [];   // {conversation, el}
+
+        // An action the flash limits stopped: what was asked, why, and the
+        // button only a person can press. It allows that one action, once.
+        function appendStoppedAction(stopped) {
+            const el = document.createElement('div');
+            el.className = 'chat-stopped';
+            el.setAttribute('role', 'group');
+            el.setAttribute('aria-label', 'Stopped action');
+            el.innerHTML = `
+                <div class="chat-stopped-asked">${escHtml(stopped.asked)}</div>
+                <div class="chat-stopped-why">Stopped. ${escHtml(stopped.reason)} Chat keeps flashing slow, because fast flashing can trigger seizures in some people.</div>
+                <button type="button" class="btn-secondary">Allow this once</button>
+                <div class="chat-stopped-note" role="status"></div>`;
+            const button = el.querySelector('button');
+            const note = el.querySelector('.chat-stopped-note');
+            const done = text => { clearTimeout(expiry); button.remove(); note.textContent = text; };
+            const expiry = setTimeout(() => done('Too late to allow this now. Ask Chat again.'),
+                stopped.expires_in * 1000);
+            button.addEventListener('click', async () => {
+                clearTimeout(expiry);
+                button.disabled = true;
+                try {
+                    const r = await fetch('/api/chat/approvals/' + encodeURIComponent(stopped.id), {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+                    });
+                    const data = await r.json();
+                    done(data.success ? 'Allowed. It ran once.' : (data.error || 'It did not run.'));
+                } catch (e) {
+                    done('Network error: ' + e.message + '. Check the rig before asking again.');
+                }
+            });
+            stoppedCards.push({ conversation: currentConversationId, el });
+            document.getElementById('chatMessages').appendChild(el);
+            document.getElementById('chatPane').scrollTop = 1e9;
+        }
+
         function findToolResult(toolUseId) {
             for (const msg of chatHistory) {
                 if (msg.role === 'user' && Array.isArray(msg.content)) {
@@ -17370,7 +17419,7 @@
             input.style.height = '';
 
             appendChatMessage({ role: 'user', content: text });
-            let reloadAfter = null;
+            let reloadAfter = null, stopped = [];
 
             const pendingEl = document.createElement('div');
             pendingEl.className = 'chat-msg assistant pending';
@@ -17389,6 +17438,7 @@
                 });
                 const data = await r.json();
                 pendingEl.remove();
+                stopped = data.stopped || [];
 
                 if (!data.success) {
                     const err = document.createElement('div');
@@ -17485,7 +17535,8 @@
                 sendBtn.disabled = false;
                 input.focus();
             }
-            if (reloadAfter) reloadChatHistory(reloadAfter);
+            if (reloadAfter) await reloadChatHistory(reloadAfter);
+            stopped.forEach(appendStoppedAction);
         }
 
         /* Replace the open conversation's messages with the stored ones. */

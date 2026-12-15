@@ -241,6 +241,7 @@ ROUTES: dict[tuple[str, str], str] = {
     # AI
     ("POST", "handle_command"): AI_BUILD,
     ("POST", "handle_chat"): AI_BUILD,
+    ("POST", "allow_stopped_action"): SHOW_EDIT,            # runs one exact Chat action past the flash limits
     ("POST", "suggest_cue_edit"): AI_BUILD,
     ("POST", "ai_scene"): AI_BUILD,
     ("GET", "list_conversations_route"): AI_BUILD,
