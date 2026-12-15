@@ -16011,7 +16011,9 @@ def _cue_stack_release() -> dict:
 
 
 def _cue_stack_body_cues(body, existing=None):
-    """Validate a cues array from a request. Returns (cues, error_response)."""
+    """Validate a cues array from a request. Returns (cues, error_response).
+    *existing*: the cues the array replaces, whose "ext" it keeps unless it
+    says otherwise (cue_stack.keep_ext)."""
     cues, errors = cue_stack.normalize_cues(body.get("cues"), _parse_time_ms)
     if errors:
         first = errors[0]
@@ -16020,6 +16022,8 @@ def _cue_stack_body_cues(body, existing=None):
     err = _link_cue_timelines(cues)
     if err:
         return None, (jsonify({"success": False, "error": err}), 400)
+    if existing:
+        cue_stack.keep_ext(cues, body["cues"], existing)
     return cues, None
 
 
@@ -16138,7 +16142,7 @@ def update_cue_stack(stack_ref):
     if "description" in body:
         stack["description"] = str(body.get("description") or "").strip()
     if "cues" in body:
-        cues, err = _cue_stack_body_cues(body)
+        cues, err = _cue_stack_body_cues(body, stack.get("cues"))
         if err:
             return err
         stack["cues"] = cues
@@ -16201,7 +16205,7 @@ def record_cue(stack_ref):
         if alias in body:          # "fade": "5s" in the body beats the old fade_ms
             base.pop(f"{alias}_ms", None)
     settable = ("label", "note", "fade", "fade_ms", "fade_out", "fade_out_ms",
-                "delay", "delay_ms", "follow", "follow_ms")
+                "delay", "delay_ms", "follow", "follow_ms", "ext")
     raw = {**base, **{k: v for k, v in body.items() if k in settable},
            "number": number, "look": {"values": values}}
     cue, err = cue_stack.normalize_cue(raw, _parse_time_ms)

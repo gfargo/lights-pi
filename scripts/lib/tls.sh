@@ -264,8 +264,9 @@ EOF
 function tls_ssl_proxy() {
   local cert_local="${1:-${SSL_CERT}}"
   local key_local="${2:-${SSL_KEY}}"
-  echo "Note: stunnel forwards 443 straight to QLC+'s web page, which has no login."
-  echo "      Prefer 'ssl-nginx': it puts /qlc/ behind the Lights password."
+  echo "Note: this redirects 443 to QLC+'s web page, which has no login and speaks no TLS."
+  echo "      With port ${QLC_PORT} closed to the network (the default), 443 is closed too."
+  echo "      Use 'ssl-nginx' instead."
   if [[ ! -f "$cert_local" ]]; then
     echo "Certificate not found at ${cert_local}"
     return 1
@@ -311,7 +312,7 @@ EOF
   fi
   run_sudo netfilter-persistent save >/dev/null 2>&1 || true
   echo "SSL proxy configured: https://lights.local/ → nginx (port 80)"
-  echo "QLC+ remains accessible at: http://lights.local:${QLC_PORT}/"
+  echo "QLC+'s own page: ./lightsctl.sh open-web"
 }
 
 # Export functions

@@ -75,16 +75,19 @@ for f in fixtures:
 
 echo ""
 echo "--- Probing WebSocket for channel values ---"
-python3 - <<PYEOF
+# Run on the Pi: QLC+'s web port is closed to the network.
+# shellcheck disable=SC2016  # $py is the Pi's to expand
+"${SSH_CMD[@]}" "${PI_USER}@${PI_HOST}" \
+  'py=~/control-server-venv/bin/python; [ -x "$py" ] || py=python3; "$py" -' <<PYEOF
 import asyncio, sys
 try:
     import websockets
 except ImportError:
-    print("websockets not installed locally, skipping probe")
+    print("websockets not installed on the Pi, skipping probe")
     sys.exit(0)
 
 async def probe():
-    url = "ws://${PI_HOST}:${QLC_PORT}/qlcplusWS"
+    url = "ws://localhost:${QLC_PORT}/qlcplusWS"
     try:
         async with websockets.connect(url, open_timeout=6) as ws:
             await ws.send("QLC+API|getChannelsValues|1|1|32")
@@ -113,4 +116,4 @@ PYEOF
 
 echo ""
 echo "=== Done ==="
-echo "Visit: http://${PI_HOST}:${QLC_PORT}/simpleDesk"
+echo "To look: ./lightsctl.sh open-web, then add /simpleDesk to the address"

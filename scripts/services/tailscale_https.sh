@@ -5,8 +5,11 @@
 #   https://<pi>.<tailnet>.ts.net:5443            control server  (127.0.0.1:5000)
 #   https://<pi>.<tailnet>.ts.net:9443            QLC+ web        (127.0.0.1:9998 -> 127.0.0.1:9999)
 #
+# QLC+'s page has no login, so :9443 asks the control server first: open when Lights is open,
+# behind the Lights password when it has one. Running `install` again upgrades an older setup.
+#
 # Tailscale issues a real (Let's Encrypt) certificate for the node's MagicDNS name, so browsers show
-# a padlock instead of "Not Secure". The plain-HTTP ports (:5000, :9999, :80) and the existing mkcert
+# a padlock instead of "Not Secure". The plain-HTTP ports (:5000, :80) and the existing mkcert
 # certificate for https://lights.local keep working exactly as before: nginx picks the certificate
 # by server name (SNI), so only the *.ts.net name gets the Tailscale one. Purely additive;
 # `remove` undoes all of it.
@@ -16,6 +19,8 @@
 #   * A loopback nginx shim in front of QLC+: its web page opens its live connection with a
 #     hard-coded "ws://" (websocket.js, simpledesk.js), which browsers refuse from an HTTPS page.
 #     The shim rewrites it to "wss://" in those scripts; the WebSocket itself passes through.
+#     Every request, the WebSocket's included, needs the control server's go-ahead
+#     (nginx auth_request), as /qlc/ does under `ssl-nginx`.
 #   * An nginx server block for the ts.net name on :443 using the Tailscale certificate, plus a
 #     weekly systemd timer that renews it (these certificates last 90 days) and reloads nginx.
 #
@@ -29,6 +34,7 @@ PI_USER="${PI_USER:-riversway}"
 [[ -n "$PI_HOST" ]] || { echo "Set PI_HOST to the Pi's Tailscale or LAN name." >&2; exit 1; }
 
 # The remote work is one quoted script (no local expansion inside it); settings travel as env vars.
+# LIGHTS_ROOT prefixes the paths written on the Pi; only the tests set it.
 run_remote() {
   ssh -o BatchMode=yes "${PI_USER}@${PI_HOST}" \
     "sudo env CONTROL_PORT='${CONTROL_PORT:-5000}' QLC_PORT='${QLC_PORT:-9999}' \
@@ -39,15 +45,16 @@ run_remote() {
 run_remote "$ACTION" <<'REMOTE'
 set -euo pipefail
 export PATH="$PATH:/usr/sbin"
-SHIM_CONF=/etc/nginx/conf.d/qlc-wss-shim.conf
-TS_CONF=/etc/nginx/conf.d/tailscale-443.conf
+ROOT="${LIGHTS_ROOT:-}"
+SHIM_CONF="$ROOT/etc/nginx/conf.d/qlc-wss-shim.conf"
+TS_CONF="$ROOT/etc/nginx/conf.d/tailscale-443.conf"
 # nginx's default server-name table (bucket size 32) cannot hold a name as long as
 # <host>.<tailnet>.ts.net, and refuses to start. http-level, so it lives in conf.d.
-HASH_CONF=/etc/nginx/conf.d/00-server-names-hash.conf
+HASH_CONF="$ROOT/etc/nginx/conf.d/00-server-names-hash.conf"
 BACKUP_DIR="$(mktemp -d)"
-CERT_DIR=/etc/ssl/tailscale
-RENEW_SVC=/etc/systemd/system/tailscale-cert-renew.service
-RENEW_TIMER=/etc/systemd/system/tailscale-cert-renew.timer
+CERT_DIR="$ROOT/etc/ssl/tailscale"
+RENEW_SVC="$ROOT/etc/systemd/system/tailscale-cert-renew.service"
+RENEW_TIMER="$ROOT/etc/systemd/system/tailscale-cert-renew.timer"
 
 ts_name() {
   tailscale status --json | python3 -c 'import sys,json; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))'
@@ -74,7 +81,23 @@ server {
     listen 127.0.0.1:${SHIM_PORT};
     server_name _;
 
+    # QLC+'s web page has no login of its own, so this asks the control server
+    # first. Debian's nginx includes the auth_request module.
+    location = /_lights_auth {
+        internal;
+        proxy_pass http://127.0.0.1:${CONTROL_PORT}/api/auth/check;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+    }
+    location @lights_login {
+        return 302 https://\$host:${CONTROL_TLS_PORT}/login;
+    }
+
     location / {
+        auth_request /_lights_auth;
+        error_page 401 = @lights_login;
         proxy_pass http://127.0.0.1:${QLC_PORT};
         proxy_http_version 1.1;
         proxy_set_header Upgrade \$http_upgrade;
@@ -153,12 +176,38 @@ UNIT
     tailscale serve --bg --https="${CONTROL_TLS_PORT}" "http://127.0.0.1:${CONTROL_PORT}"
     tailscale serve --bg --https="${QLC_TLS_PORT}" "http://127.0.0.1:${SHIM_PORT}"
     echo "HTTPS enabled for ${NAME}"
+
+    # 5. Who can open QLC+ there? Ask the running control server, as nginx will.
+    code="$(curl -s -o /dev/null -m 10 -w '%{http_code}' "http://127.0.0.1:${CONTROL_PORT}/api/auth/check" || true)"
+    echo
+    case "$code" in
+      401)
+        echo "QLC+ on :${QLC_TLS_PORT} asks for the Lights password: sign in at"
+        echo "https://${NAME}:${CONTROL_TLS_PORT}/ then open https://${NAME}:${QLC_TLS_PORT}/"
+        ;;
+      204)
+        echo "⚠ No LIGHTS_PASSWORD is set: anyone on your tailnet can open QLC+ at"
+        echo "  https://${NAME}:${QLC_TLS_PORT}/ and control the lights."
+        echo "  To add one: ./lightsctl.sh set-password"
+        ;;
+      *)
+        echo "⚠ The control server didn't answer on :${CONTROL_PORT} (got ${code:-nothing}), so QLC+ on"
+        echo "  :${QLC_TLS_PORT} won't load until it does. Install it with ./lightsctl.sh control-install,"
+        echo "  or update it with bash scripts/deploy.sh."
+        ;;
+    esac
     ;;
   status)
     NAME="$(ts_name)"
     tailscale serve status
     echo
-    ls -l "$SHIM_CONF" "$TS_CONF" 2>&1
+    ls -l "$SHIM_CONF" "$TS_CONF" 2>&1 || true   # a missing file must not end the report
+    echo
+    if grep -q 'auth_request /_lights_auth;' "$SHIM_CONF" 2>/dev/null; then
+      echo "QLC+ on :${QLC_TLS_PORT}: behind the Lights login (open if no password is set)."
+    elif [ -f "$SHIM_CONF" ]; then
+      echo "⚠ QLC+ on :${QLC_TLS_PORT} has no login. Run: ./lightsctl.sh tailscale-https install"
+    fi
     echo
     if [ -f "$CERT_DIR/$NAME.crt" ]; then
       openssl x509 -in "$CERT_DIR/$NAME.crt" -noout -subject -issuer -enddate

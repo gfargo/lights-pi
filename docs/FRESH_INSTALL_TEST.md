@@ -69,8 +69,10 @@ ssh pi@lights-test.local 'dpkg-query -W qlcplus qlcplus-data; apt-mark showhold;
 
 4.14.1 stops answering after its 30th web connection; 4.14.4 shouldn't.
 
+Run on the Pi: port 9999 is closed to the network.
+
 ```bash
-for i in $(seq 1 60); do curl -s -o /dev/null --max-time 5 -w '%{http_code} ' http://lights-test.local:9999/; done; echo
+ssh pi@lights-test.local "for i in \$(seq 1 60); do curl -s -o /dev/null --max-time 5 -w '%{http_code} ' http://127.0.0.1:9999/; done; echo"
 ```
 
 **Pass:** 60 × `200`. **Fail:** `000`s starting around request 31.

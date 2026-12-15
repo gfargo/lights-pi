@@ -10,10 +10,16 @@ CONTROL_PORT="${CONTROL_PORT:-5000}"
 OSC_LISTEN_PORT="${OSC_LISTEN_PORT:-8000}"
 # QLC+'s own web page (port 9999) has no login and drives DMX directly, past
 # the control server's password, strobe cap and logs. It stays closed to the
-# network unless QLC_WEB_LAN=1. The control server reaches it on localhost,
-# and `lightsctl.sh ssl-nginx` serves it at https://lights.local/qlc/ behind
-# the Lights password.
+# network unless QLC_WEB_LAN=1. The control server reaches it on localhost;
+# `lightsctl.sh open-web` reaches it over SSH.
 QLC_WEB_LAN="${QLC_WEB_LAN:-0}"
+
+# The rule that closes it, shared with setup.sh.
+QLC_GUARD_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/qlc_web_guard.sh"
+if [[ ! -f "$QLC_GUARD_LIB" ]]; then
+  echo "Missing ${QLC_GUARD_LIB}" >&2
+  exit 1
+fi
 
 if [[ -z "$PI_HOST" ]]; then
   echo "Set PI_HOST to the Pi's IP or hostname (e.g., 192.168.1.50)."
@@ -22,6 +28,8 @@ fi
 
 ssh "${PI_USER}@${PI_HOST}" "sudo bash -s" <<EOF
 set -euo pipefail
+
+$(cat "${QLC_GUARD_LIB}")
 
 echo "[1/4] Firewall (ufw)"
 apt-get install -y -q ufw
@@ -37,10 +45,8 @@ ufw allow ${CONTROL_PORT}/tcp comment 'Control Server'
 ufw allow ${OSC_LISTEN_PORT}/udp comment 'OSC (TouchOSC, QLab)'
 if [[ "${QLC_WEB_LAN}" == "1" ]]; then
   ufw allow ${QLC_PORT}/tcp comment 'QLC+ web UI (no login)'
-  echo "  QLC+ web page open to the network on ${QLC_PORT} (QLC_WEB_LAN=1)."
 else
   ufw delete allow ${QLC_PORT}/tcp >/dev/null 2>&1 || true
-  echo "  QLC+ web page (${QLC_PORT}) closed to the network; set QLC_WEB_LAN=1 to open it."
 fi
 # Accept IGMP. ufw drops it by default, so the Pi never answers the
 # router's membership queries; routers with IGMP snooping then stop
@@ -51,6 +57,10 @@ if ! grep -q -- '-p igmp -j ACCEPT' /etc/ufw/before.rules; then
 fi
 ufw --force enable
 ufw status verbose
+# Also needed with ufw on: Tailscale accepts its own traffic before ufw sees it.
+if ! qlc_web_guard "${QLC_PORT}" "${QLC_WEB_LAN}"; then
+  echo "  WARNING: the rule for QLC+'s web port failed; over Tailscale it may still be open."
+fi
 
 echo "[2/4] Unattended security upgrades"
 apt-get install -y -q unattended-upgrades
