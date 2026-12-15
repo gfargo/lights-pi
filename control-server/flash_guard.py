@@ -309,18 +309,25 @@ class Guard:
                 jobs.append({"cues": played, "start_ms": at})
         return Plan(why=why, jobs=jobs, subject=[start_ms, [[c, subject(ops)] for c, ops in resolved]])
 
-    def stack_chain(self, cues: list, index: int, limits) -> Plan:
+    def stack_chain(self, cues: list, index: int, limits, stored: bool = False) -> Plan:
         """GO to a stack cue: its look, its effects, and the cues that follow
-        it by themselves."""
+        it by themselves. *stored*: nobody GOes now, the cues are being saved."""
         chain = [cues[index]]
         while chain[-1].get("follow_ms") is not None and index + len(chain) < len(cues) and len(chain) < 60:
             chain.append(cues[index + len(chain)])
         resolve = self.resolver()
         stack = [self.core._preview_stack_cue(c, resolve) for c in chain]
         why = next((w for c in stack if (w := self.look_why(c["pairs"], "its look", limits))), None)
+        for i, cue in enumerate(chain):
+            if cue.get("audio_react"):
+                why = why or audio_why(cue["audio_react"], stored or i > 0)
+            if cue_stack.timeline_ref(cue) is not None:
+                # The timeline is checked by itself. The simulator passes over
+                # a cue with no look, and its effects and what follows with it.
+                stack[i]["pairs"] = flash_limits.full_look(self.lights())
         moving = len(stack) > 1 or any(op[0] == "effect" for c in stack for op in c["fx_ops"])
         jobs = [{"cues": [{"at_ms": 0, "stack_go": 0}], "stack": stack}] if moving else []
-        return Plan(why=why, jobs=jobs, subject=subject(stack))
+        return Plan(why=why, jobs=jobs, subject=[subject(stack), [c.get("audio_react") for c in chain]])
 
 
 def vars_of(light) -> list:
@@ -660,11 +667,10 @@ def _cue_stack_body(g, _args, body, limits):
     if err:
         return None
     why, jobs, seen = None, [], set()
-    for i, cue in enumerate(cues):
-        follows = i > 0 and cues[i - 1].get("follow_ms") is not None
-        if follows or cue_stack.timeline_ref(cue) is not None:
-            continue
-        plan = g.stack_chain(cues, i, limits)
+    for i in range(len(cues)):
+        if i > 0 and cues[i - 1].get("follow_ms") is not None:
+            continue                    # part of the run before it
+        plan = g.stack_chain(cues, i, limits, stored=True)
         why = why or plan.why
         for job in plan.jobs:
             same = flash_limits.digest(subject([[c["pairs"], c["fx_ops"], c["follow_ms"]] for c in job["stack"]]))
@@ -695,6 +701,9 @@ def _stack_move(direction: str):
             if cl is None or not cl.get("cues"):
                 return None
             found = g.timeline(cl["cues"], _position(g, cl["id"]) if index == current else 0, limits)
+            own = g.stack_chain([{**cues[index], "follow_ms": None}], 0, limits)     # its own effects and audio
+            found.why, found.jobs = found.why or own.why, [*own.jobs, *found.jobs]
+            found.subject = [own.subject, found.subject]
         found.key = ("cue_stack", stack["id"])
         found.subject = [cues[index]["id"], found.subject]
         return found

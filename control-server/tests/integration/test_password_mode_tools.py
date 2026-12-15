@@ -367,7 +367,7 @@ class TestChatCatalog:
 
         calls = []
         monkeypatch.setattr(app_module, "_call_self",
-                            lambda m, p, b=None: calls.append((m, p)) or {})
+                            lambda m, p, b=None, **kw: calls.append((m, p)) or {})
         adapter = app_module.app.url_map.bind("testserver")
         placeholder = {"string": "probe", "integer": 1, "number": 2.5, "boolean": False,
                        "array": [], "object": {}}

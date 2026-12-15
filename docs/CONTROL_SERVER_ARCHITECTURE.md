@@ -820,7 +820,7 @@ Allow button in.
 | Any other level on a strobe or shutter channel (role from the `.qxf`) | Runs at no more than the 3 Hz level; the answer says so in `held`. Ranges the definition marks as open or closed are left alone |
 | The same light going up a fourth time within a second | Stopped. Going down never is |
 | A chase, effect, timeline or cue stack, created, edited or started; a faster effect speed or tempo; a batch | Played for 10 seconds in `preview_sim.py` first, and stopped if any fixture flashes over 3 times in a second |
-| Audio react | A plain flash leaves a third of a second between hits. Vibrate is stopped, and so is a flash stored in a timeline, where nothing would hold it |
+| Audio react | A plain flash leaves a third of a second between hits. Vibrate is stopped, and so is a flash stored in a timeline or a stack cue, where nothing would hold it |
 | The same thing started four times in a second | Stopped |
 | Light coming back after 4 blackouts or grand master moves in a minute | Stopped |
 

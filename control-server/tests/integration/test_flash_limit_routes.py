@@ -286,6 +286,35 @@ class TestCueStacks:
         assert app._stack_rt["cue_id"] is None
 
 
+    def test_a_cues_own_audio_react(self, rig, monkeypatch):
+        client, _r, app = rig
+        monkeypatch.setattr(app, "_audio_capture_on", lambda: True)
+
+        def stack(name, settings, **cue):
+            return {"name": name, "cues": [{"number": 1, "look": {"values": {"1": 255}},
+                                            "audio_react": settings, **cue}]}
+        flash, vibrate = {"effect": "flash"}, {"effect": "flash", "decay_style": "vibrate"}
+        assert ai(app, "POST", "/api/cue_stacks", stack("A", vibrate)).get("stopped")
+        assert ai(app, "POST", "/api/cue_stacks", stack("A", flash)).get("stopped")
+        assert ai(app, "POST", "/api/cue_stacks", stack("A", {"effect": "amplitude"}))["success"]
+        ids = [client.post("/api/cue_stacks", json=stack(n, s)).get_json()["cue_stack"]["id"]
+               for n, s in (("B", vibrate), ("C", flash))]
+        assert ai(app, "POST", f"/api/cue_stacks/{ids[0]}/go").get("stopped") and not app._audio_react
+        assert ai(app, "POST", f"/api/cue_stacks/{ids[1]}/go")["success"]
+        assert app._audio_react["min_gap_ms"] > 333         # held while it runs
+        app._stop_audio_react(restore=False)
+
+    def test_a_timeline_cue_has_its_own_effects_too(self, rig):
+        client, _r, app = rig
+        cl = cue_list(client, [{"at_ms": 0, "action": "adjust_brightness", "parameters": {"value": "50%"}}])
+        fast = effect(client, name="Fast", beats=0.25)
+        body = {"name": "T", "cues": [{"number": 1, "look": {"cue_list": str(cl["id"])},
+                                       "effects_start": [str(fast["id"])]}]}
+        assert ai(app, "POST", "/api/cue_stacks", body).get("stopped")
+        made = client.post("/api/cue_stacks", json=body).get_json()["cue_stack"]
+        assert ai(app, "POST", f"/api/cue_stacks/{made['id']}/go").get("stopped") and not app._fx_running
+
+
 class TestAudio:
     def test_vibrate_is_stopped(self, rig):
         _c, _r, app = rig
@@ -294,7 +323,7 @@ class TestAudio:
 
     def test_chats_flash_keeps_its_distance(self, rig, monkeypatch):
         client, _r, app = rig
-        monkeypatch.setattr(app, "_qlc_submit", lambda coro: coro.close())
+        monkeypatch.setattr(app, "_audio_capture_on", lambda: True)      # CI has no audio input
         settings = {"effect": "flash", "react_to": "any"}
         assert act(app, "audio_react", settings)["success"]
         assert app._audio_react["min_gap_ms"] == pytest.approx(333.3, abs=0.1)

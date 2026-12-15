@@ -19293,7 +19293,7 @@ async def _run_audio_react_async(cfg: dict) -> None:
             if onset_ms != seen_onset:
                 seen_onset = onset_ms
                 if audio_react.hit_matches(cfg["react_to"], kind) and (
-                        flash_at is None or now_ms - flash_at >= cfg["min_gap_ms"]):
+                        flash_at is None or now_ms - flash_at >= cfg.get("min_gap_ms", 0)):
                     # Timed from when this loop saw the hit (at most a frame
                     # late), on its own clock: onset_ms is a time of day.
                     flash_at = now_ms
