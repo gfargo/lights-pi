@@ -407,11 +407,16 @@ def _wait_for(condition, seconds=10):
 
 
 def _running(pid: int) -> bool:
+    """A killed process its new parent hasn't reaped yet (a zombie, as under a
+    container's idle PID 1) doesn't count."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    return True
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1][0] != "Z"
+    except FileNotFoundError:  # no /proc (macOS), or gone since the kill above
+        return not Path("/proc").is_dir()
 
 
 @pytest.mark.parametrize("script", [GUARD, SETUP, HARDEN, QLC_SH, ROOT / "lightsctl.sh"])
