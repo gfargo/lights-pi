@@ -119,7 +119,41 @@ openssl x509 -in /etc/ssl/qlc/qlc.crt -text -noout  # View cert details
 </details>
 
 <details>
+<summary><b><code>http://lights.local:9999</code> refuses to connect</b></summary>
+
+That is expected. QLC+'s page has no login, so its port is
+[closed to the network](OPERATIONS.md#qlcs-own-web-page-port-9999):
+
+```bash
+./lightsctl.sh open-web        # over SSH
+./lightsctl.sh qlc-web status  # is the rule there?
+```
+
+To open it to everyone on the network anyway, set `QLC_WEB_LAN=1` in `.env` and
+run `./lightsctl.sh qlc-web open`.
+
+If the control server can't reach QLC+ either, that's a different fault: the
+rule leaves loopback alone. One exception is a control server on **another**
+machine pointed here with `QLC_HOST`; that one needs `qlc-web open`.
+
+</details>
+
+<details>
+<summary><b>Tailscale <code>:9443</code> goes to the login page, or shows an error</b></summary>
+
+`:9443` is behind the Lights password. Sign in at
+`https://<pi-name>.<tailnet>.ts.net:5443`, then open `:9443` again. A
+`500 Internal Server Error` means nginx can't ask the control server: check it
+with `./lightsctl.sh control-status`, and update it with `bash scripts/deploy.sh`
+if it is old.
+
+</details>
+
+<details>
 <summary><b>Reverse proxy /qlc/ path not working</b></summary>
+
+`/qlc/` loads QLC+'s page, but its live connection and Simple Desk link don't
+work through it. Use `./lightsctl.sh open-web` instead.
 
 Check nginx configuration and logs:
 ```bash

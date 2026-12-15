@@ -27,6 +27,8 @@ The most impactful improvements are: adding an auth layer, restricting CORS, and
 
 All services are accessible via Tailscale MagicDNS (`lights.<tailnet>.ts.net`) in addition to local mDNS (`lights.local`).
 
+> Since this audit: port 9999 is closed to the network and the tailnet by `setup` and `harden`, and `tailscale-https` asks for the Lights password on `:9443`. See [QLC+'s own web page](docs/OPERATIONS.md#qlcs-own-web-page-port-9999).
+
 ---
 
 ## Critical Findings

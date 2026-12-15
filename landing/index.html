@@ -142,6 +142,8 @@
     //   - Tailscale name (*.ts.net): the trusted HTTPS endpoints (tailscale-https).
     //   - anything else: the plain-HTTP ports. Never https here: the control server and QLC+
     //     do not speak TLS on their own ports, so https://host:5000 cannot connect.
+    //     QLC+'s page has no login, so its port is closed to the network unless QLC_WEB_LAN=1,
+    //     and the button is left out rather than pointing at a closed port.
     (function() {
       var host = location.hostname;
       var tailnet = /\.ts\.net$/i.test(host);
@@ -149,6 +151,7 @@
       var qlc = tailnet ? 'https://' + host + ':__QLC_TLS_PORT__/' : 'http://' + host + ':__QLC_PORT__/';
       document.getElementById('controlLink').href = control;
       document.getElementById('qlcLink').href = qlc;
+      if (!tailnet && '__QLC_WEB_LAN__' !== '1') document.getElementById('qlcLink').style.display = 'none';
     })();
   </script>
 

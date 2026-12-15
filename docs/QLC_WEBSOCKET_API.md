@@ -9,6 +9,12 @@ Useful for debugging or extending the control server.
 ws://<host>:9999/qlcplusWS
 ```
 
+On a Pi set up by lights-pi, port 9999 is
+[closed to the network](OPERATIONS.md#qlcs-own-web-page-port-9999). Connect from
+the Pi itself, or forward the port with `./lightsctl.sh open-web` and use
+`ws://localhost:9999/qlcplusWS`. The `lights.local:9999` examples below assume
+one of these, or `QLC_WEB_LAN=1`.
+
 QLC+ must be started with a workspace loaded, otherwise the API responds but
 all channel values are zero and no fixtures are registered:
 
