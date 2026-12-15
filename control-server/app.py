@@ -77,6 +77,7 @@ import chat_tools
 import cue_edit
 import cue_stack
 import cue_transport
+import diag_summary
 import dmx_discovery
 import effects
 import extensions
@@ -5151,8 +5152,37 @@ def fade_brightness_live(target, duration, target_groups=None, *, wait=True):
 
 def execute_command(command):
     """Execute a shell command and return output"""
+    return _run_command(subprocess, command)
+
+
+_native_subprocess_module = None
+
+
+def _native_subprocess():
+    """The unpatched subprocess module under eventlet (the green one waits on
+    the hub, which a real OS thread such as a thread-pool worker doesn't run).
+    Call it on the hub first: eventlet.patcher.original() swaps sys.modules
+    entries while it imports. Its own internals still use the patched
+    time.sleep and threading.Lock; from a pool thread those fall back to
+    blocking that thread, which is what a pool thread is for."""
+    global _native_subprocess_module
+    if _native_subprocess_module is None:
+        if _eventlet_active():
+            import eventlet.patcher
+            _native_subprocess_module = eventlet.patcher.original("subprocess")
+        else:
+            _native_subprocess_module = subprocess
+    return _native_subprocess_module
+
+
+def _execute_command_native(command):
+    """execute_command for a real OS thread (eventlet's thread pool)."""
+    return _run_command(_native_subprocess(), command)
+
+
+def _run_command(sp, command):
     try:
-        result = subprocess.run(
+        result = sp.run(
             command,
             shell=True,
             capture_output=True,
@@ -5164,7 +5194,7 @@ def execute_command(command):
             "output": result.stdout,
             "error": result.stderr
         }
-    except subprocess.TimeoutExpired:
+    except sp.TimeoutExpired:
         return {
             "success": False,
             "output": "",
@@ -6342,7 +6372,7 @@ _dmx_adapter_cache = {"at": 0.0, "state": None}
 DMX_ADAPTER_CACHE_S = 5.0
 
 
-def _dmx_adapter_state(now=None) -> dict:
+def _dmx_adapter_state(now=None, on_error=None) -> dict:
     """{"held": True | False | None, "device": node or None}: whether QLC+
     still holds the USB DMX adapter (output_patch.adapter_held). Kept for a
     few seconds: Show mode asks on a timer."""
@@ -6372,7 +6402,9 @@ def _dmx_adapter_state(now=None) -> dict:
             if state["held"] is False and several > 1:
                 state = {"device": node, "held": None, "several": several}
     except Exception as e:
-        log.warning("dmx_adapter_check_failed", error=f"{type(e).__name__}: {e}")
+        # on_error: a caller in the thread pool, which must not log (logging
+        # takes green locks); it reports the error on the hub itself.
+        (on_error or (lambda msg: log.warning("dmx_adapter_check_failed", error=msg)))(f"{type(e).__name__}: {e}")
     _dmx_adapter_cache.update(at=now, state=state)
     return state
 
@@ -17428,10 +17460,10 @@ def _qlc_watchdog_loop() -> None:
             print(f"qlc-watchdog error: {e}")
 
 
-def _power_events_summary(now: float | None = None) -> dict | None:
+def _power_events_summary(now: float | None = None, host=None) -> dict | None:
     """Brown-outs in the kernel log. None when the log can't be read; no
     matches makes the command fail with nothing on stderr."""
-    result = HOST.power_log()
+    result = (host or HOST).power_log()
     if not result["success"] and (result.get("error") or "").strip():
         return None
     events = preshow.parse_voltage_events(result.get("output") or "")
@@ -17475,10 +17507,17 @@ def _preshow_walk_results() -> dict:
     return _preshow_walk["results"]
 
 
-def _preshow_system_facts() -> dict:
-    """Pi-only facts. Each is None where it can't be measured (a laptop)."""
+def _disk_usage_facts() -> dict:
+    """Free space where the show lives."""
     import shutil as _shutil
 
+    usage = _shutil.disk_usage(str(WORKSPACE_DIR))
+    return {"free_gb": round(usage.free / (1024 ** 3), 1),
+            "used_pct": round(usage.used / usage.total * 100, 1)}
+
+
+def _preshow_system_facts() -> dict:
+    """Pi-only facts. Each is None where it can't be measured (a laptop)."""
     facts: dict = {"power": None, "temp_c": None, "disk": None, "services": None, "wifi": None,
                    "power_events": None, "qlc_web": None}
     try:
@@ -17490,9 +17529,7 @@ def _preshow_system_facts() -> dict:
     except Exception:
         pass
     try:
-        usage = _shutil.disk_usage(str(WORKSPACE_DIR))
-        facts["disk"] = {"free_gb": round(usage.free / (1024 ** 3), 1),
-                         "used_pct": round(usage.used / usage.total * 100, 1)}
+        facts["disk"] = _disk_usage_facts()
     except Exception:
         pass
     if HOST.can("pi_health") and not MOCK_DMX:
@@ -17503,11 +17540,15 @@ def _preshow_system_facts() -> dict:
             facts["power_supply"] = _power_supply_check()
         if QLC_WATCHDOG_ENABLED:
             facts["qlc_web"] = {"wedged": _qlc_watch["wedged"], "since": _qlc_watch["since"]}
-        facts["services"] = {label: HOST.unit_state(unit) for label, unit in HOST.units.items()
-                             if label not in ("nginx", "dmx-monitor")}
+        facts["services"] = {label: HOST.unit_state(unit) for label, unit in _preshow_units(HOST).items()}
         wifi = HOST.wifi_status()
         facts["wifi"] = preshow.parse_nmcli_wifi(wifi["output"]) if wifi["success"] else None
     return facts
+
+
+def _preshow_units(host) -> dict:
+    """The services the pre-show check looks at: {API name: unit}."""
+    return {label: unit for label, unit in host.units.items() if label not in ("nginx", "dmx-monitor")}
 
 
 def _ai_cues() -> list:
@@ -17930,10 +17971,11 @@ SNAPSHOT_MATCH_LOOKBACK = 5
 RELEASES_REPO = os.getenv("RELEASES_REPO", "gfargo/lights-pi").strip()
 
 
-def _clock_check() -> dict:
-    result = HOST.clock_status()
+def _clock_check(host=None) -> dict:
+    host = host or HOST
+    result = host.clock_status()
     info = system_checks.parse_timedatectl(result["output"]) if result["success"] else None
-    return {**system_checks.clock_verdict(info, HOST.uptime_s()), "info": info}
+    return {**system_checks.clock_verdict(info, host.uptime_s()), "info": info}
 
 
 def _storage_write_test() -> dict:
@@ -17961,10 +18003,11 @@ def _storage_write_test() -> dict:
             pass
 
 
-def _storage_check() -> dict:
-    log = HOST.storage_log() if HOST.can("pi_health") and not MOCK_DMX else {"success": False}
+def _storage_check(host=None) -> dict:
+    host = host or HOST
+    log = host.storage_log() if host.can("pi_health") and not MOCK_DMX else {"success": False}
     errors = system_checks.parse_storage_errors(log.get("output") or "") if log.get("success") else None
-    mounts = HOST.mounts()
+    mounts = host.mounts()
     read_only = system_checks.root_read_only(mounts) if mounts is not None else None
     write = _run_blocking(_storage_write_test)      # an fsync: off the hub
     return {**system_checks.storage_verdict(errors, read_only, write),
@@ -18004,7 +18047,8 @@ def _snapshot_check(now: float | None = None) -> dict:
     return {**verdict, "newest": newest, "matched": matched, "changed": [] if matched else changed}
 
 
-def _deploy_stamp() -> dict | None:
+def _deploy_stamp(run=None) -> dict | None:
+    run = run or execute_command
     try:
         return system_checks.parse_deploy_stamp(DEPLOY_STAMP_FILE.read_text())
     except OSError:
@@ -18012,9 +18056,9 @@ def _deploy_stamp() -> dict | None:
     # A git checkout (a workstation): describe it the way deploy.sh would.
     if not (SCRIPT_DIR / ".git").exists():
         return None
-    describe = execute_command(f"git -C '{SCRIPT_DIR}' describe --tags --always --dirty")
-    commit = execute_command(f"git -C '{SCRIPT_DIR}' rev-parse HEAD")
-    branch = execute_command(f"git -C '{SCRIPT_DIR}' rev-parse --abbrev-ref HEAD")
+    describe = run(f"git -C '{SCRIPT_DIR}' describe --tags --always --dirty")
+    commit = run(f"git -C '{SCRIPT_DIR}' rev-parse HEAD")
+    branch = run(f"git -C '{SCRIPT_DIR}' rev-parse --abbrev-ref HEAD")
     if not describe["success"]:
         return None
     return system_checks.parse_deploy_stamp(json.dumps({
@@ -18076,6 +18120,181 @@ def preshow_walk():
     else:
         return jsonify({"success": False, "error": "result must be \"pass\", \"fail\" or null"}), 400
     return jsonify({"success": True, "walk": walk, "report": _preshow_rescored()})
+
+
+# ----------------------------------------------------------------------------
+# Diagnostics summary — see diag_summary.py
+# ----------------------------------------------------------------------------
+#
+# A green thread wakes every DIAG_SUMMARY_INTERVAL_S and hands the gathering
+# to eventlet's thread pool (_run_blocking): commands run there with the
+# unpatched subprocess, files are read and parsed there, and nothing in it
+# touches a green primitive (no logging, locks, events or queues; errors come
+# back as data). It never talks to QLC+ and writes no DMX: the QLC+ line is
+# the link state the server already keeps. Back on the hub the facts are
+# scored (pure, well under a millisecond) and the summary is swapped in
+# whole, so the route only reads it and asking often costs nothing.
+
+DIAG_SUMMARY_ENABLED = os.getenv("DIAG_SUMMARY", "1").lower() not in ("0", "false", "no")
+try:
+    DIAG_SUMMARY_INTERVAL_S = max(1.0, float(os.getenv("DIAG_SUMMARY_INTERVAL_S", "60")))
+except ValueError:
+    DIAG_SUMMARY_INTERVAL_S = 60.0
+DIAG_SUMMARY_FIRST_DELAY_S = 5.0     # let startup settle before the first pass
+
+
+def _diag_summary_empty() -> dict:
+    return {"ready": False, "facts": {}, "last": {}, "signals": {}, "details": {}, "seq": 0,
+            "restart_times": [], "restart_total": None, "boot_id": None, "app_version": None,
+            "uptime": None, "gather": None}
+
+
+_diag_summary: dict = _diag_summary_empty()
+
+
+def _diag_summary_gather(tiers: list, host, run, want_version: bool, now: float) -> dict:
+    """The facts for *tiers*. Runs in the thread pool: it must touch no green
+    primitive, so *host* and *run* run commands with the unpatched subprocess
+    and every error is returned under "_errors" for the hub to log."""
+    wall0, cpu0 = time.perf_counter(), time.thread_time()
+    facts: dict = {}
+    errors: dict = {}
+
+    def attempt(name, fn, default=None):
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001 - one broken fact mustn't lose the rest
+            errors[name] = f"{type(e).__name__}: {e}"
+            return default
+
+    pi = host.can("pi_health") and not MOCK_DMX
+    if "fast" in tiers:
+        adapter = _dmx_adapter_state(on_error=lambda msg: errors.__setitem__("dmx_adapter", msg))
+        facts["health"] = attempt("health", lambda: _healthz_status(dmx_adapter=adapter)[0], {})
+        facts["fixture_count"] = len(attempt("workspace", _workspace_fixtures_readable) or [])
+        facts["temp_c"] = attempt("temperature", host.cpu_temp_c)
+        facts["power"] = facts["services"] = None
+        if pi:
+            flags = attempt("power", host.power_flags) or {}
+            facts["power"] = _decode_throttled(flags["output"]) if flags.get("success") else None
+            facts["services"] = attempt("services", lambda: host.unit_states(_preshow_units(host)))
+        facts["uptime_s"] = attempt("uptime", host.uptime_s)
+        facts["boot_id"] = attempt("boot_id", host.boot_id)
+    if "slow" in tiers:
+        facts["disk"] = attempt("disk", _disk_usage_facts)
+        facts["clock"] = attempt("clock", lambda: _clock_check(host))
+        facts["storage"] = attempt("storage", lambda: _storage_check(host))   # writes one 4 KB file
+        facts["wifi"] = facts["power_events"] = None
+        if pi:
+            facts["power_events"] = attempt("power_events", lambda: _power_events_summary(now, host))
+            wifi = attempt("wifi", host.wifi_status) or {}
+            facts["wifi"] = preshow.parse_nmcli_wifi(wifi["output"]) if wifi.get("success") else None
+    if "scan" in tiers:
+        report = attempt("integrity", _integrity_report)
+        facts["integrity"] = report if report is not None else {
+            "status": "fail", "findings": [], "summary": f"Couldn't check the show data ({errors['integrity']})"}
+    if want_version:
+        stamp = attempt("version", lambda: _deploy_stamp(run=run))
+        facts["app_version"] = (stamp or {}).get("describe")
+    facts["_errors"] = errors
+    facts["_cost"] = {"ms": round((time.perf_counter() - wall0) * 1000, 1),
+                      "cpu_ms": round((time.thread_time() - cpu0) * 1000, 1)}
+    return facts
+
+
+def _diag_summary_refresh(now: float | None = None, *, gather=None) -> dict:
+    """One pass: gather the tiers that are due (in the pool), score them on
+    the hub, and swap in the new summary. *gather* replaces the pool step in
+    tests. Returns the new state."""
+    global _diag_summary
+    now = time.time() if now is None else now
+    prev = _diag_summary
+    tiers = diag_summary.due_tiers(prev["last"], now, DIAG_SUMMARY_INTERVAL_S)
+    if not tiers:
+        return prev
+    _native_subprocess()            # on the hub: original() swaps sys.modules while it imports
+    host = HOST.with_runner(_execute_command_native)
+    want_version = not prev["ready"]      # what's deployed only changes with a restart
+    if gather is None:
+        def gather():
+            return _run_blocking(_diag_summary_gather, tiers, host, _execute_command_native, want_version, now)
+    found = gather()
+    for part, error in (found.pop("_errors", None) or {}).items():
+        log.warning("diag_summary_gather_failed", part=part, error=error)
+    cost = found.pop("_cost", None)
+
+    # In-memory facts, read on the hub.
+    if "fast" in tiers:
+        found["qlc_web"] = ({"wedged": _qlc_watch["wedged"], "since": _qlc_watch["since"]}
+                            if QLC_WATCHDOG_ENABLED and HOST.can("pi_health") and not MOCK_DMX else None)
+        found["response_times"] = _response_times(now)
+        found["qlc_restarts"] = _qlc_watch["restarts"] + _qlc_loop_restarts
+    facts = {**prev["facts"], **found}
+    restart_times, restart_total = prev["restart_times"], prev["restart_total"]
+    if "qlc_restarts" in found:
+        restart_times = diag_summary.count_restarts(restart_times, found["qlc_restarts"], restart_total, now)
+        restart_total = found["qlc_restarts"]
+    scored = diag_summary.signals_from_facts(facts, restarts_last_hour=len(restart_times))
+    signals, changed = diag_summary.advance(prev["signals"], scored, now)
+    uptime = prev["uptime"]
+    if found.get("uptime_s") is not None:
+        uptime = (found["uptime_s"], time.monotonic())
+    state = {
+        "ready": True, "facts": facts, "last": {**prev["last"], **dict.fromkeys(tiers, now)},
+        "signals": signals, "details": {sid: detail for sid, (_s, _v, detail) in scored.items()},
+        "seq": prev["seq"] + changed, "restart_times": restart_times, "restart_total": restart_total,
+        "boot_id": found.get("boot_id") or prev["boot_id"],
+        "app_version": found.get("app_version") or prev["app_version"],
+        "uptime": uptime, "gather": {"tiers": tiers, **(cost or {})},
+    }
+    _diag_summary = state
+    return state
+
+
+def _diag_summary_loop() -> None:
+    time.sleep(min(DIAG_SUMMARY_FIRST_DELAY_S, DIAG_SUMMARY_INTERVAL_S))
+    while True:
+        try:
+            _diag_summary_refresh()
+        except Exception as e:  # noqa: BLE001 - keep the timer alive
+            log.warning("diag_summary_failed", error=f"{type(e).__name__}: {e}")
+        time.sleep(DIAG_SUMMARY_INTERVAL_S)
+
+
+def _diag_summary_show() -> dict:
+    with _active_cue_lists_lock:
+        cue_list_ids = list(_active_cue_lists)
+    running = show_state.running(_cue_stack_state(), cue_list_ids)
+    return diag_summary.show_block(running, _stack_rt.get("blackout", False),
+                                   grand_master.percent(_grand_master_level))
+
+
+@app.route("/api/diagnostics/summary", methods=["GET"])
+def diagnostics_summary():
+    """The cheap pre-show checks as compact data, for anything that watches
+    the rig on a timer. Read-only: it answers from what the background
+    gatherer last found (fast checks every minute, disk, Wi-Fi, SD card and
+    clock every 5, show data every 15), never runs a check itself and never
+    writes DMX. ?detail=1 adds each signal's sentence and the gatherer's
+    last pass. 503 until the first pass has run (a few seconds after start)."""
+    state = _diag_summary
+    if not state["ready"]:
+        reason = ("The diagnostics summary is turned off (DIAG_SUMMARY=0)." if not DIAG_SUMMARY_ENABLED
+                  else "The first check hasn't run yet; try again in a few seconds.")
+        resp = jsonify({"v": diag_summary.VERSION, "error": reason})
+        resp.status_code = 503
+        resp.headers["Retry-After"] = "5"
+        return resp
+    uptime = None
+    if state["uptime"] is not None:
+        uptime = state["uptime"][0] + (time.monotonic() - state["uptime"][1])
+    detail = (request.args.get("detail") or "").lower() in ("1", "true", "yes")
+    body = diag_summary.payload(state, uptime_s=uptime, details=detail, show=_diag_summary_show())
+    if detail:
+        body["gather"] = state["gather"]
+    resp = jsonify(body)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 def _snapshot_paths() -> dict:
@@ -21064,6 +21283,10 @@ def init_runtime() -> None:
     # machine's wlan0 radio. RF_HISTORY_INTERVAL_S=0 turns it off.
     # Server pauses and QLC+ round trips for Diagnostics (see _response_time_loop).
     threading.Thread(target=_response_time_loop, daemon=True, name="response-times").start()
+    # The diagnostics summary's gatherer (see _diag_summary_loop): a green
+    # timer that does its work in the thread pool.
+    if DIAG_SUMMARY_ENABLED:
+        threading.Thread(target=_diag_summary_loop, daemon=True, name="diag-summary").start()
 
     if HOST.can("rf_scan") and RF_HISTORY_INTERVAL_S > 0:
         threading.Thread(target=_rf_history_loop, daemon=True,

@@ -47,6 +47,7 @@ UNAVAILABLE_OK = {
     ("GET", "/healthz"),
     ("POST", "/api/osc/test"),
     ("GET", "/api/output/lines"),
+    ("GET", "/api/diagnostics/summary"),   # until the background gatherer's first pass
 }
 
 _PLACEHOLDER = {"int": "999", "path": "missing", "default": "missing"}

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import host as host_module
 import pytest
-from host import CAPABILITIES, PI_UNITS, Host, MockHost, PiHost, choose_host
+from host import CAPABILITIES, PI_UNITS, Host, MockHost, PiHost, choose_host, parse_systemd_units, unit_state_from_show
 
 CONTROL_SERVER = Path(__file__).resolve().parents[1]
 
@@ -43,7 +43,7 @@ def recorder(output="", success=True):
         " | grep -iE 'orphan cleanup|recovering journal|not properly unmounted'"]),
     ("storage_log", (), ["journalctl -k -b --no-pager -o short-unix -p warning"]),
     ("clock_status", (), ["timedatectl show"]),
-    ("wifi_status", (), ["nmcli -t -f ACTIVE,SSID,SIGNAL dev wifi"]),
+    ("wifi_status", (), ["nmcli -t -f ACTIVE,SSID,SIGNAL dev wifi list --rescan no"]),
     ("wifi_scan", (), ["sudo -n iw dev wlan0 scan 2>/dev/null"]),
 ])
 def test_pi_commands(method, args, expected):
@@ -132,8 +132,8 @@ def test_mock_host_runs_no_commands(monkeypatch):
     for name in dir(Host):
         if name.startswith("_") or not callable(getattr(Host, name)):
             continue
-        args = {"can": ("logs",), "unit_state": ("x",), "read_log": ("x", 1),
-                "start": (boom,)}.get(name, ())
+        args = {"can": ("logs",), "unit_state": ("x",), "unit_states": ({"x": "x.service"},),
+                "read_log": ("x", 1), "start": (boom,), "with_runner": (boom,)}.get(name, ())
         getattr(mock, name)(*args)
 
 
@@ -189,3 +189,85 @@ def test_ui_panels_name_real_capabilities():
     used = set(re.findall(r'class="tool-panel[^>]*data-capability="([^"]+)"', template))
     assert used == {"pi_health", "rf_scan", "logs"}
     assert used <= set(CAPABILITIES)
+
+
+# ── Services in one command, boot id, another runner ──
+
+SHOW_OUTPUT = """Id=qlcplus-web.service
+LoadState=loaded
+ActiveState=active
+
+Id=lighting-control.service
+LoadState=loaded
+ActiveState=failed
+
+Id=lighting-mcp.service
+LoadState=not-found
+ActiveState=inactive
+"""
+
+
+def test_parse_systemd_units_reads_one_block_per_unit():
+    units = parse_systemd_units(SHOW_OUTPUT)
+    assert set(units) == {"qlcplus-web.service", "lighting-control.service", "lighting-mcp.service"}
+    assert units["lighting-control.service"]["ActiveState"] == "failed"
+    assert parse_systemd_units("") == {}
+    assert parse_systemd_units("garbage\n\nLoadState=loaded\n") == {}   # no Id: nothing to key it by
+
+
+@pytest.mark.parametrize("props,state", [
+    ({"LoadState": "loaded", "ActiveState": "active"}, "active"),
+    ({"LoadState": "loaded", "ActiveState": "activating"}, "activating"),
+    ({"LoadState": "not-found", "ActiveState": "inactive"}, "not_installed"),
+    ({"LoadState": "masked", "ActiveState": "inactive"}, "masked"),
+    ({"LoadState": "loaded"}, "unknown"),
+    (None, "unknown"),
+])
+def test_unit_state_from_show_matches_systemd_unit_state(props, state):
+    assert unit_state_from_show(props) == state
+
+
+def test_pi_unit_states_asks_systemctl_once():
+    run, commands = recorder(SHOW_OUTPUT)
+    pi = PiHost(run)
+    labels = {"qlcplus-web": "qlcplus-web.service", "lighting-control": "lighting-control.service",
+              "lighting-mcp": "lighting-mcp.service", "nginx": "nginx.service"}
+    states = pi.unit_states(labels)
+    assert commands == ["systemctl show -p Id -p LoadState -p ActiveState qlcplus-web.service "
+                        "lighting-control.service lighting-mcp.service nginx.service"]
+    assert states == {"qlcplus-web": "active", "lighting-control": "failed",
+                      "lighting-mcp": "not_installed", "nginx": "unknown"}
+    assert pi.unit_states({}) == {} and len(commands) == 1
+
+
+def test_pi_unit_states_when_systemctl_fails():
+    pi = PiHost(lambda cmd: {"success": False, "output": "", "error": "no systemd"})
+    assert pi.unit_states({"qlcplus-web": "qlcplus-web.service"}) == {"qlcplus-web": "unknown"}
+
+
+def test_with_runner_keeps_the_host_and_swaps_only_the_runner():
+    first, first_cmds = recorder()
+    second, second_cmds = recorder("throttled=0x0")
+
+    class Special(PiHost):
+        def cpu_temp_c(self):
+            return 42.0
+
+    pi = Special(first, lightsctl="/x/lightsctl.sh")
+    other = pi.with_runner(second)
+    assert isinstance(other, Special) and other.cpu_temp_c() == 42.0
+    assert other.power_flags()["output"] == "throttled=0x0"
+    assert second_cmds == ["vcgencmd get_throttled"] and first_cmds == []
+    pi.power_flags()
+    assert first_cmds == ["vcgencmd get_throttled"]
+    assert MockHost().with_runner(second) is not None
+
+
+def test_boot_id(monkeypatch, tmp_path):
+    path = tmp_path / "boot_id"
+    path.write_text("6c1e2f0a-1111-2222-3333-444455556666\n")
+    monkeypatch.setattr(host_module, "BOOT_ID_PATH", str(path))
+    assert PiHost(lambda c: {}).boot_id() == "6c1e2f0a-1111-2222-3333-444455556666"
+    monkeypatch.setattr(host_module, "BOOT_ID_PATH", str(tmp_path / "missing"))
+    assert PiHost(lambda c: {}).boot_id() is None
+    assert MockHost().boot_id() is None

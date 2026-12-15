@@ -50,6 +50,13 @@ def test_loop_thread_never_wedges(scenario):
     assert proc.returncode == 0, _result_line(proc)
 
 
+def test_diagnostics_summary_gathers_off_the_hub():
+    """The summary's commands run in the thread pool with the unpatched
+    subprocess, and the hub keeps answering while they're slow."""
+    proc = _run("summary")
+    assert proc.returncode == 0, _result_line(proc)
+
+
 def test_slow_qlc_holds_nothing_else_up():
     """A cue waiting on a slow QLC+ holds up neither MIDI, OSC nor other lists (#412)."""
     proc = _run("slowqlc")

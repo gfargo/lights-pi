@@ -43,6 +43,12 @@ scenarios:
            read-backs beside hand-set channel writes from hub greenlets; then
            whole pre-show checks two at a time, sharing one read-back, with
            snapshot and SD card checks in the thread pool (hub gaps < 500 ms).
+  summary - the diagnostics summary's gatherer on a Pi host whose every
+           command takes 100 ms (as journalctl and nmcli can on a Pi 3), for
+           sixteen passes covering all three tiers, while requests for the
+           summary keep coming. Every command must run off the hub's thread
+           with the unpatched subprocess, no request may fail, and a ticker
+           greenlet's longest gap must stay under 250 ms.
   preview - LIGHTS_OUTPUT=preview against a WebSocket server that keeps
            dropping the connection, as a restarting QLC+ does: every new
            connection must get the unpatch commands first, while an Art-Net
@@ -66,7 +72,7 @@ src, scenario = sys.argv[1], sys.argv[2]
 seconds = float(sys.argv[3]) if len(sys.argv) > 3 else 3.0
 os.environ["MOCK_DMX"] = "1"
 sys.path.insert(0, src)
-if scenario == "preshow":
+if scenario in ("preshow", "summary"):
     # Its own data folder: it saves snapshots and writes the SD card test file.
     import shutil  # noqa: E402
     import tempfile  # noqa: E402
@@ -975,6 +981,106 @@ def _preshow():
     return [eventlet.spawn(prober)]
 
 
+# summary: see the docstring. The commands are real (a shell sleeps), so a
+# command run on the hub, or through the green subprocess, shows as a gap.
+SUMMARY_PASSES = 16
+SUMMARY_CMD_S = 0.1
+SUMMARY_MAX_GAP_MS = 250
+
+
+def _summary():
+    import host as host_module
+    stats.update(passes=0, commands=0, on_hub=0, green_subprocess=0, requests=0, failed_requests=0,
+                 ready_requests=0, max_gap_ms=0, signals=0, tiers=[])
+    hub = app._native_ident()
+    green_subprocess = __import__("subprocess")
+
+    def note():
+        stats["commands"] += 1
+        stats["on_hub"] += app._native_ident() == hub
+
+    class SlowPi(host_module.PiHost):
+        def _sleepy(self, output):
+            note()
+            result = self._run(f"sleep {SUMMARY_CMD_S}; printf '%s' '{output}'")
+            return result
+
+        def power_flags(self):
+            return self._sleepy("throttled=0x0")
+
+        def unit_states(self, units):
+            out = self._sleepy("\\n".join(f"Id={u}\\nLoadState=loaded\\nActiveState=active\\n" for u in units.values()))
+            found = host_module.parse_systemd_units(out["output"].replace("\\n", "\n"))
+            return {label: host_module.unit_state_from_show(found.get(u)) for label, u in units.items()}
+
+        def power_log(self):
+            return self._sleepy("")
+
+        def storage_log(self):
+            return self._sleepy("")
+
+        def clock_status(self):
+            return self._sleepy("NTPSynchronized=yes")
+
+        def wifi_status(self):
+            return self._sleepy("yes:Studio:70")
+
+        def cpu_temp_c(self):
+            note()
+            return 50.0
+
+        def dmx_tty_devices(self):
+            return []
+
+    real_native = app._execute_command_native
+
+    def checked_native(command):
+        # The module it runs with must be the unpatched one.
+        stats["green_subprocess"] += app._native_subprocess() is green_subprocess
+        return real_native(command)
+
+    app.HOST = SlowPi(lambda c: (_ for _ in ()).throw(AssertionError(f"green runner used: {c}")))
+    app._execute_command_native = checked_native
+    app.MOCK_DMX = False        # the Pi-only facts; nothing here reaches QLC+
+    app.DIAG_SUMMARY_INTERVAL_S = 60.0
+    done = []
+
+    def driver():
+        t0 = time.time()
+        for i in range(SUMMARY_PASSES):
+            state = app._diag_summary_refresh(t0 + 60 * i)
+            stats["passes"] += 1
+            stats["tiers"].append(len(state["gather"]["tiers"]))
+        stats["signals"] = len(app._diag_summary["signals"])
+        stats["services"] = app._diag_summary["signals"]["services"][0]
+        stats["ok"] = 1
+        done.append(1)
+
+    def requester():
+        client = app.app.test_client()
+        while not done:
+            r = client.get("/api/diagnostics/summary")
+            stats["requests"] += 1
+            if r.status_code == 200:
+                stats["ready_requests"] += 1
+            elif r.status_code != 503:
+                stats["failed_requests"] += 1
+            eventlet.sleep(0.005)
+
+    def ticker():
+        last = time.monotonic()
+        while not done:
+            eventlet.sleep(0.01)
+            now = time.monotonic()
+            stats["max_gap_ms"] = max(stats["max_gap_ms"], round((now - last) * 1000))
+            last = now
+
+    return [eventlet.spawn(driver), eventlet.spawn(requester), eventlet.spawn(ticker)]
+
+
+EXTRA_SCENARIOS["summary"] = _summary
+
+
 SCENARIOS = {"log": _log_from_loop, "emit": _emit_from_loop, "calls": _calls, "wedge": _wedge, "stack": _stack,
              "fx": _fx, "strobe": _strobe, "osc": _osc, "decode": _decode, "desktop": _desktop,
              "events": _events, "preview": _preview, "preshow": _preshow}
@@ -1025,6 +1131,11 @@ if scenario == "saves":
 if scenario == "decode":
     passed = (passed and stats["ok"] == 1 and (stats.get("max_gap_ms") or 1e9) < DECODE_MAX_GAP_S * 1000
               and stats["fed_on_hub"] == 0)
+if scenario == "summary":
+    passed = (passed and stats["ok"] == 1 and stats["passes"] == SUMMARY_PASSES and stats["commands"] > 0
+              and stats["on_hub"] == 0 and stats["green_subprocess"] == 0 and not stats["failed_requests"]
+              and stats["ready_requests"] > 0 and stats["signals"] == 13 and stats["services"] == "ok"
+              and stats["tiers"][:2] == [3, 1] and stats["max_gap_ms"] < SUMMARY_MAX_GAP_MS)
 print(f"RESULT scenario={scenario} passed={passed} loop_alive={alive} stuck={stuck} "
       f"cross_thread_switches={cross_thread} restarts={app._qlc_loop_restarts} stats={stats}",
       file=real_stderr)
