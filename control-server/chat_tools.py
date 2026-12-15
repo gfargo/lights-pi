@@ -469,7 +469,8 @@ def tool_changes_things(name: str) -> bool:
 
 def ran_before_error(tool_calls: list) -> list[dict]:
     """The calls of a failed turn whose effect stands: [{name, input, ok}].
-    Reads are left out. ok is False when the tool itself reported a failure
+    Reads are left out, and so is what the flash limits stopped before it
+    began. ok is False when the tool itself reported a failure
     (it may still have done part of its work)."""
     ran = []
     for call in tool_calls or []:
@@ -477,6 +478,8 @@ def ran_before_error(tool_calls: list) -> list[dict]:
         if not tool_changes_things(name):
             continue
         out = call.get("output")
+        if isinstance(out, dict) and out.get("stopped") is True and not out.get("part_way"):
+            continue
         ok = not (isinstance(out, dict) and (out.get("success") is False or "error" in out))
         ran.append({"name": name, "input": call.get("input") or {}, "ok": ok})
     return ran

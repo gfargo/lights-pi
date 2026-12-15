@@ -360,6 +360,17 @@ class TestRunner:
         assert values[-1] == 40                     # faded back
         assert values[1:] == sorted(values[1:], reverse=True)
 
+    @pytest.mark.parametrize("gap,flashes", [(0, 9), (1000 / 3, 2)])
+    def test_hits_closer_than_the_gap_are_left_out(self, monkeypatch, gap, flashes):
+        plan = [ar.plan_fixture({"dimmer": 0, "brightness": [0]}, _abs(0))]
+        cfg = {"effect": "flash", "react_to": "any", "decay_ms": 50, "plan": plan, "base": {1: 0}, "min_gap_ms": gap}
+
+        def script(i, engine, now):
+            if i % 2 == 1:                          # a hit every 60 ms
+                engine.onset = (now, "other")
+        sent = self._run(monkeypatch, cfg, script, frames=19)
+        assert [c[0] for c in sent].count("CH|1|255") == flashes
+
     def test_kick_only_ignores_snares(self, monkeypatch):
         plan = [ar.plan_fixture({"dimmer": 0, "brightness": [0]}, _abs(0))]
         cfg = {"effect": "flash", "react_to": "kick", "decay_ms": 150, "plan": plan, "base": {1: 0}}

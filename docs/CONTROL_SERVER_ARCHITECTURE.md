@@ -789,7 +789,112 @@ Body:
 Response includes the full updated `messages` array (assistant text +
 tool_use blocks + tool_result blocks), a flat `tool_calls` summary for
 telemetry, and `stop_reason` (`end_turn` / `max_iters` / `error`).
-Bounded `max_iters=10` per call to prevent runaway loops.
+Bounded `max_iters=10` per call to prevent runaway loops. `stopped` lists the
+tool calls the flash limits stopped (next section).
+
+### Flash limits on Chat's tools
+
+More than three flashes in a second can trigger a seizure in people with
+photosensitive epilepsy. What the Chat model does is held under that. What a
+person does is not.
+
+**Where a command came from.** `_call_self(..., origin=)` puts an origin in
+the in-process request's WSGI environ, beside the key that marks it
+in-process. An HTTP client can't set an environ key (its headers arrive as
+`HTTP_*`), so nobody outside can claim an origin or shed one. Only
+`_chat_tool_transport` passes `ai`, and every Chat tool goes through it,
+whichever provider's loop runs it. Everything else is `local`, with no new
+limits: the web UI, Show mode, MIDI, OSC, the MCP server, an extension's
+`ctx.call_core`, a cue that a running show fires, and `/api/command`. An
+origin nobody has listed in `flash_limits.LIMITS` gets the strictest ones.
+
+**MCP clients are local.** An MCP client is a program someone connected to
+this rig on their own network, and it may be an AI. The server sees a request
+like any other, with nothing to tell the two apart and no chat to show an
+Allow button in.
+
+| What Chat asks for | What happens |
+|---|---|
+| A strobe, or a blinking identify, over 3 Hz | Stopped |
+| A saved scene, palette or flash with a strobe channel over 3 Hz | Stopped |
+| Any other level on a strobe or shutter channel (role from the `.qxf`) | Runs at no more than the 3 Hz level; the answer says so in `held`. Ranges the definition marks as open or closed are left alone |
+| The same light going up a fourth time within a second, or lights doing so in turn | Stopped. Going down never is |
+| A chase, effect, timeline or cue stack, created, edited or started; a faster effect speed or tempo; a batch | Played for 10 seconds in `preview_sim.py` first, and stopped if any fixture, or the rig as a whole, flashes over 3 times in a second |
+| Audio react | A plain flash leaves a third of a second between hits. Vibrate is stopped, and so is a flash stored in a timeline or a stack cue, where nothing would hold it |
+| The same thing started four times in a second | Stopped |
+| Light coming back after 4 blackouts or grand master moves in a minute | Stopped |
+
+A flash is a pair of opposite changes of at least 10% of full, as in WCAG
+2.3.1.
+
+**The rig as a whole** is counted too, since lights that each stay under the
+limit can flash the room in turn: four lights pulsing at 2.9 Hz, one after the
+other, make almost 12 flashes a second. The measure is the mean level of the
+lights that flash, those that go up and down again at least once, with the same
+10% and the same 3 a second. Still lights are left out because they would only
+water it down. A light's level is its brightest colour through its dimmer. A
+wave or a chase that hands over from light to light keeps the mean level, so
+it passes at any ordinary speed. So does one light at a time among more than
+ten, which changes the room by less than 10%. Levels that Chat writes itself
+are counted in the same way over the last second.
+
+A simulation starts with every light full on, so an effect that would
+only show once someone brings the lights up is still caught. A timeline is
+checked from where it starts, in its busiest ten seconds, and for each effect
+and chase in it alone. Effects already running on the same fixtures are played
+along with a new one.
+
+**Going dark always wins.** A blackout runs at once, however many there were
+before it. A batch that passes runs as it was written: the blackouts it opens
+with run before the check, and a later one runs in its turn, so a fade out
+before it keeps its time. When the rest of a batch is stopped, its blackouts
+run at once. A batch that can only bring light down isn't simulated. Grand
+master moves down are never stopped either. The limit on them works the other
+way round: it keeps the light from coming back up. A blackout from anyone
+during a check beats what was being checked.
+
+**Past a limit** nothing runs, and the tool's answer tells the model why. The
+page shows a card with what was asked, the reason and an **Allow this once**
+button, which posts to `/api/chat/approvals/<id>`:
+
+- The id is random and made after the model's last word. It is only in the
+  `/api/chat` reply: no message, tool answer or stored history has it.
+- It stands for the exact request that was stopped. The body of the approval
+  is ignored.
+- It works once, for two minutes, and is kept in memory only. If what it would
+  start has been edited since, it is refused.
+- The route refuses any in-process caller, so no Chat tool or extension can
+  use it, and `LIGHTS_PASSWORD` applies to it as to any other route.
+- The model is told on its next turn that the action was allowed and ran.
+
+**Where the code is.** `flash_limits.py` (pure) has the limits and every
+decision. `flash_guard.py` turns a request into what the simulator plays:
+`PLANS` has one planner per route, and `HARMLESS` the routes that can't make
+light flash. **Adding a Chat tool?** Its route must be in one of the two, or
+`tests/integration/test_flash_limit_routes.py` fails. Levels a request writes
+itself are checked in `set_channel_values`, `_look_fade` and
+`fade_brightness_live`.
+
+A request that starts something (an effect, a chase, a timeline, a cue stack
+GO) is stopped before it begins or not at all. The levels it writes on the
+way are counted but never refused, since a refusal there would leave it half
+done. A GO's own look is checked against the last second before the stack
+moves. Only a batch or a palette over several groups can be refused
+part-way, and its answer says so.
+
+**The cost.** Cues are resolved on the hub with pauses, as the preview does.
+The simulation then runs in the thread pool on plain data, with no locks,
+logging or patched clock, and rests for a millisecond every five samples so
+the hub isn't kept waiting for the interpreter. One request gets 4 seconds and
+12 simulations. More than that counts as not checked, so it is stopped. The
+`flashlimit` scenario in `tests/_eventlet_stress.py` covers it. How long a
+check takes on a Pi 3 has not been measured.
+
+**Not covered:** programs built into a fixture (macro and effect channels),
+flashes that add up from what a person runs on other channels, colours that
+change in turn across the rig at the same brightness, fixtures whose own
+strobes run out of step, and a tempo that rises after an effect that follows
+it was started.
 
 ### `/api/action` vs `/api/command`
 

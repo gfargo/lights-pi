@@ -86,6 +86,11 @@ parameters match the MCP schemas. Older Chat names
 (`update_scene_from_rig`, `save_palette`) still run for conversations that
 used them.
 
+Chat's calls also have [flash limits](CONTROL_SERVER_ARCHITECTURE.md#flash-limits-on-chats-tools):
+over 3 flashes a second, a person has to allow the action in the Chat tab. MCP
+clients have no such limit, because their requests count as local. A new
+tool's route must be listed in `control-server/flash_guard.py`.
+
 Write tools return the control server's error body on failure
 (`{"success": false, "status_code": 404, "error": "Scene not found: X"}`)
 rather than raising, and read tools do the same. Names passed into URL

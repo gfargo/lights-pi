@@ -137,11 +137,11 @@ def test_effect_tool_never_starts_and_generate_never_applies(flask_client, provi
     seen = []
     original = app_module._call_self
 
-    def spy(method, path, body=None):
+    def spy(method, path, body=None, **kw):
         seen.append((method, path, body))
         if path == "/api/action":
             return {"success": True, "values": {"1": 10}}
-        return original(method, path, body)
+        return original(method, path, body, **kw)
 
     monkeypatch.setattr(app_module, "_call_self", spy)
     script += [

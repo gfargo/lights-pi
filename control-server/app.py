@@ -31,6 +31,7 @@ import platform
 import queue
 import random
 import re
+import secrets
 import shutil
 import socket
 import sqlite3
@@ -52,6 +53,8 @@ from flask import (
     Flask,
     Response,
     abort,
+    g,
+    has_request_context,
     jsonify,
     redirect,
     render_template,
@@ -86,7 +89,9 @@ import effects
 import extensions
 import fixture_definitions
 import fixture_profiles
+import flash_guard
 import flash_layer
+import flash_limits
 import grand_master
 import integrity
 import look_copy
@@ -614,6 +619,21 @@ _PASSWORD_TAG = _password_tag(LIGHTS_PASSWORD, app.config["SECRET_KEY"])
 # put a key into the environ (headers arrive as HTTP_*), so outside callers
 # can't claim it.
 _INTERNAL_CALL_ENVIRON_KEY = "lights_pi.internal_call"
+# Where a command came from (flash_limits.LOCAL, .AI), set the same way, so a
+# browser or an MCP client can neither claim an origin nor shed one. A request
+# without the key is local. _STOPPED holds a list the flash limits add what
+# they stopped to: only the caller inside this process sees it. _FLASH is what
+# the limits found for this one request (not flask.g: an in-process call
+# shares that with the request it's made in).
+_ORIGIN_ENVIRON_KEY = "lights_pi.origin"
+_STOPPED_ENVIRON_KEY = "lights_pi.stopped"
+_FLASH_ENVIRON_KEY = "lights_pi.flash"
+
+
+def _request_origin() -> str:
+    """The origin of the command being handled; local outside a request."""
+    return request.environ.get(_ORIGIN_ENVIRON_KEY, flash_limits.LOCAL) if has_request_context() \
+        else flash_limits.LOCAL
 
 
 def _bearer_matches(header: str | None, expected: str | None) -> bool:
@@ -704,6 +724,55 @@ def _require_json_object():
     if err:
         return jsonify({"success": False, "error": err}), 400
     return None
+
+
+@app.before_request
+def _limit_flashing():
+    """Hold a command to the flash limits of its origin (flash_limits.py).
+    Local ones have none and go straight through."""
+    origin = _request_origin()
+    if flash_limits.limits_for(origin) is None:
+        return None
+    found = request.environ[_FLASH_ENVIRON_KEY] = {"why": None, "held": False, "plan": None, "dark": 0}
+    found["plan"], found["why"] = _flash_guard.before(
+        origin, request.method, request.endpoint, request.view_args, request.get_json(silent=True))
+    found["dark"], found["wrote"] = 0, False                # what the route itself gets done from here
+    return (jsonify({}), 403) if found["why"] else None     # _say_flash_limit writes the answer
+
+
+@app.after_request
+def _say_flash_limit(response):
+    """The answer to a command the flash limits stopped, or held a strobe
+    channel back in. What was stopped goes to the in-process caller, never
+    into the answer: the model reads that."""
+    found = request.environ.get(_FLASH_ENVIRON_KEY)
+    if not found or not (found["why"] or found["held"]) or not response.is_json:
+        return response
+    limits = flash_limits.limits_for(_request_origin())
+    if found["why"]:
+        plan = found["plan"]
+        reason = f"{found['why'][:1].upper()}{found['why'][1:]}."
+        stopped = request.environ.get(_STOPPED_ENVIRON_KEY)
+        if stopped is not None:
+            stopped.append({
+                "reason": reason, "method": request.method, "path": request.full_path.rstrip("?"),
+                "body": request.get_json(silent=True), "endpoint": request.endpoint,
+                "view_args": dict(request.view_args or {}), "origin": _request_origin(),
+                "digest": flash_limits.digest(plan.subject) if plan and plan.subject is not None else None,
+            })
+        part_way = found.get("part_way", False)
+        if part_way and plan:
+            _flash_guard.go_dark(plan.blackouts[found["dark"]:])     # the batch broke off before these
+        response.set_data(json.dumps({
+            "success": False, "stopped": True, **({"part_way": True} if part_way else {}),
+            "error": flash_limits.refusal(reason, limits, went_dark=bool(plan and plan.blackouts), part_way=part_way)}))
+        response.status_code = 403
+    else:
+        answer = response.get_json(silent=True)
+        if isinstance(answer, dict):
+            answer["held"] = f"A strobe channel was set to {limits.max_hz:g} Hz, the fastest Chat may use"
+            response.set_data(json.dumps(answer))
+    return response
 
 
 class _FieldError(ValueError):
@@ -2238,10 +2307,32 @@ def _look_cancel() -> None:
     _look_state = {"run": _look_state["run"] + 1, "overridden": set(), "fading": False}
 
 
+def _flash_limited(channel_values):
+    """*channel_values* as the flash limits let this request write them, or
+    None when they stop it. Anything but a limited request passes as it is."""
+    origin = _request_origin()
+    if flash_limits.limits_for(origin) is None:
+        return channel_values
+    found = request.environ[_FLASH_ENVIRON_KEY]
+    channel_values = list(channel_values)
+    if found["why"] and any(level for _ch, level in channel_values):
+        return None                        # stopped already: only a blackout still gets through
+    pairs, why, held = _flash_guard.live_write(origin, channel_values, found["plan"])
+    found["held"] = found["held"] or held
+    if why:
+        found["why"], found["part_way"] = why, found["wrote"] or request.endpoint == "batch_action"
+        return None
+    found["wrote"] = True
+    return pairs
+
+
 def _look_fade(channel_values, fade_ms: int) -> bool:
     """Crossfade the given (channel, level) pairs from wherever they are now
     over *fade_ms*. Returns once the fade is started."""
     global _look_state, _look_task
+    channel_values = _flash_limited(channel_values)
+    if channel_values is None:
+        return False
     target = {}
     for ch, val in channel_values:
         try:
@@ -2329,6 +2420,9 @@ def set_channel_values(channel_values):
     Args:
         channel_values: iterable of (absolute_channel, value), both 1-based / 0-255
     """
+    channel_values = _flash_limited(channel_values)
+    if channel_values is None:
+        return False
     commands = _channel_commands(channel_values)
     if not commands:
         return True
@@ -5138,6 +5232,8 @@ def fade_brightness_live(target, duration, target_groups=None, *, wait=True):
         seconds = 3
     steps = max(1, min(30, math.ceil(seconds * 10)))
     target_value = _parse_level(target, default=0)
+    if _flash_limited([(ch, target_value) for ch, _level in channels]) is None:
+        return {"success": False, "output": "", "error": "Stopped by the flash limits"}
 
     # A new fade takes over from one still running (they'd fight otherwise).
     global _bright_fade
@@ -9454,6 +9550,8 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
     macro, or color state is also cleared. Use for "kill it all" moments.
     """
     global _fade_gen, _blackout_seq
+    if has_request_context() and _FLASH_ENVIRON_KEY in request.environ:
+        request.environ[_FLASH_ENVIRON_KEY]["dark"] += 1
     fixtures = _target_fixtures(target_groups)
     stopped_taps: list[str] = []
     if target_groups is None:
@@ -19203,7 +19301,8 @@ async def _run_audio_react_async(cfg: dict) -> None:
             onset_ms, kind = _audio_engine.onset_snapshot()
             if onset_ms != seen_onset:
                 seen_onset = onset_ms
-                if audio_react.hit_matches(cfg["react_to"], kind):
+                if audio_react.hit_matches(cfg["react_to"], kind) and (
+                        flash_at is None or now_ms - flash_at >= cfg.get("min_gap_ms", 0)):
                     # Timed from when this loop saw the hit (at most a frame
                     # late), on its own clock: onset_ms is a time of day.
                     flash_at = now_ms
@@ -19290,7 +19389,9 @@ def _start_audio_react(settings: dict) -> dict:
         set_channel_values(sorted(left_over.items()))
     current = get_current_channel_values()
     base = {ch: prev_base[ch] if ch in prev_base else int(current.get(ch, 0) or 0) for ch in channels}
-    cfg = {**settings, "plan": plan, "base": base}
+    limits = flash_limits.limits_for(_request_origin())
+    cfg = {**settings, "plan": plan, "base": base,
+           "min_gap_ms": 1000 / limits.max_hz if limits else 0}    # between two flashes
     _audio_react = cfg
     _audio_react_task = _qlc_submit(_run_audio_react_async(cfg))
     _clear_blackout_flag()
@@ -20037,7 +20138,8 @@ def midi_state():
 # logic to reuse (POST/PATCH/DELETE paths with validation), or call helpers
 # directly for read-only operations.
 
-def _call_self(method: str, path: str, body: dict | None = None, *, with_status: bool = False) -> dict:
+def _call_self(method: str, path: str, body: dict | None = None, *, with_status: bool = False,
+               origin: str = flash_limits.LOCAL, stopped: list | None = None) -> dict:
     """Dispatch into our own endpoints via Flask's test client.
     Lets chat tool handlers reuse endpoint validation / response shape
     without re-implementing each one. Negligible perf cost (in-process).
@@ -20048,11 +20150,14 @@ def _call_self(method: str, path: str, body: dict | None = None, *, with_status:
     on this in-process request.
 
     *with_status* adds the HTTP status to an object response as
-    ``status_code`` (extensions' ``ctx.call_core``)."""
+    ``status_code`` (extensions' ``ctx.call_core``). *origin* is where the
+    command came from; what its limits stop is added to *stopped*."""
     headers = {"Authorization": f"Bearer {LIGHTS_PASSWORD}"} if LIGHTS_PASSWORD else {}
     with app.test_client() as client:
         # Marks the request as in-process so the bearer lockout skips it.
         client.environ_base[_INTERNAL_CALL_ENVIRON_KEY] = True
+        client.environ_base[_ORIGIN_ENVIRON_KEY] = origin
+        client.environ_base[_STOPPED_ENVIRON_KEY] = stopped
         if method == "GET":
             r = client.get(path, headers=headers)
         elif method == "POST":
@@ -20100,10 +20205,17 @@ def _chat_tool_transport(method: str, path: str, body: dict | None, params: dict
         query = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
         if query:
             path = f"{path}{'&' if '?' in path else '?'}{query}"
-    return _call_self(method, path, body)
+    stopped: list = []
+    result = _call_self(method, path, body, origin=flash_limits.AI, stopped=stopped)
+    if has_request_context() and "chat_stopped" in g:
+        g.chat_stopped += [{**s, **g.get("chat_tool", {})} for s in stopped]
+    return result
 
 
+# Every Chat tool, whichever provider's loop runs it, calls through here, so
+# this is the one place a command becomes the model's.
 mcp_tools.set_transport(_chat_tool_transport)
+_flash_guard = flash_guard.Guard(sys.modules[__name__])
 
 
 def _chat_tool_handler(fn):
@@ -20112,7 +20224,10 @@ def _chat_tool_handler(fn):
     accepted = set(inspect.signature(fn).parameters)
 
     def handler(args):
-        return fn(**{k: v for k, v in (args or {}).items() if k in accepted})
+        args = {k: v for k, v in (args or {}).items() if k in accepted}
+        if has_request_context():
+            g.chat_tool = {"asked": flash_limits.describe(fn.__name__, args)}
+        return fn(**args)
     return handler
 
 
@@ -20256,7 +20371,10 @@ _CHAT_SYSTEM_PROMPT = (
     "For Kelvin requests, use color_temperature with the Kelvin number directly. "
     "Be concise — operators don't want long explanations, they want lights changed. "
     "Your tools are chosen in the Chat tools setting (Settings tab): if a request needs "
-    "a tool you don't have, say so and point there instead of improvising with other tools."
+    "a tool you don't have, say so and point there instead of improvising with other tools. "
+    "For safety your tools can't make lights flash more than 3 times a second: keep strobes at 3 Hz or "
+    "slower unless the user asks for a faster one. A tool that reports it was stopped did not run; say so, "
+    "and that the user can allow it with the button below your answer."
 )
 
 
@@ -20495,6 +20613,55 @@ def _chat_remember_half_turn(conv_id, ran: list) -> None:
         _chat_half_turns.pop(next(iter(_chat_half_turns)))
 
 
+# What a person allowed since Chat's last answer, by conversation: the next
+# turn there is told, so it doesn't ask for it again. In memory, as above.
+_chat_allowed: dict[str, list] = {}
+
+
+def _chat_offer_approvals(stopped: list, conv_id) -> list:
+    """The turn's stopped actions for the page, each with the id its Allow
+    button sends. The ids are made here, after the model's last word, and are
+    in no message: the model never sees one, and neither does the history."""
+    out, seen = [], set()
+    now = time.monotonic()
+    for action in stopped:
+        same = flash_limits.digest([action["method"], action["path"], action["body"]])
+        if same in seen:            # the model asked twice: one button
+            continue
+        seen.add(same)
+        key = secrets.token_urlsafe(24)
+        asked = action.get("asked") or flash_limits.describe(None, action["body"])
+        _flash_guard.approvals.add(key, {**action, "asked": asked, "conversation_id": conv_id}, now)
+        out.append({"id": key, "asked": asked, "reason": action["reason"],
+                    "expires_in": _flash_guard.approvals.ttl_s})
+    return out
+
+
+@app.route("/api/chat/approvals/<approval_id>", methods=["POST"])
+def allow_stopped_action(approval_id):
+    """A person allows one action the flash limits stopped: exactly that
+    request runs, once, as theirs. Refused for anything inside this process
+    (a Chat tool, an extension), once used or expired, and when what it
+    would do has changed since it was stopped."""
+    if request.environ.get(_INTERNAL_CALL_ENVIRON_KEY):
+        return jsonify({"success": False, "error": "Only a person can allow this"}), 403
+    action = _flash_guard.approvals.take(approval_id, time.monotonic())
+    if action is None:
+        return jsonify({"success": False, "error": "This can't be allowed any more. Ask Chat again."}), 404
+    if action["digest"] != _flash_guard.subject_digest(
+            action["method"], action["endpoint"], action["view_args"], action["body"], action["origin"]):
+        return jsonify({"success": False, "error": "This has changed since it was stopped. Ask Chat again."}), 409
+    result = _call_self(action["method"], action["path"], action["body"])
+    ok = bool(result.get("success"))
+    if ok and action["conversation_id"]:
+        _chat_allowed.setdefault(action["conversation_id"], []).append(action["asked"])
+        while len(_chat_allowed) > _CHAT_HALF_TURNS_MAX:
+            _chat_allowed.pop(next(iter(_chat_allowed)))
+    log.info("flash_limit_allowed", asked=action["asked"], success=ok)
+    return jsonify({"success": ok, "asked": action["asked"],
+                    **({} if ok else {"error": result.get("error") or "It didn't run"})}), 200 if ok else 502
+
+
 # ----------------------------------------------------------------------------
 # Chat history persistence helpers
 # ----------------------------------------------------------------------------
@@ -20669,6 +20836,9 @@ def handle_chat():
           "success": true,
           "messages": [...updated history...],
           "tool_calls": [{name, input, output}, ...],
+          "stopped": [{id, asked, reason, expires_in}, ...],   # what the
+                                    # flash limits stopped; a person allows
+                                    # one with POST /api/chat/approvals/<id>
           "stop_reason": "end_turn" | "max_iters" | "error",
           "provider": "anthropic",
           "model": "...",
@@ -20713,7 +20883,11 @@ def handle_chat():
         history_error, conv_id, existing_count = str(err), None, 0
 
     tools = _build_chat_tools(history=incoming_messages)
-    note = chat_tools.retry_note(_chat_half_turns.get(conv_id) or [])
+    g.chat_stopped = []
+    allowed = _chat_allowed.pop(conv_id, [])
+    note = "\n\n".join(n for n in (
+        chat_tools.retry_note(_chat_half_turns.get(conv_id) or []),
+        flash_limits.approved_note(allowed) if allowed else "") if n)
     # A history with a tool result and no tool call is refused outright; one
     # stored before #472 was fixed is sent without it.
     sent_messages = chat_tools.without_orphan_tool_results(incoming_messages)
@@ -20724,6 +20898,8 @@ def handle_chat():
     failed = result.get("stop_reason") == "error"
     ran_before = chat_tools.ran_before_error(result.get("tool_calls")) if failed else []
     if failed:
+        if allowed:
+            _chat_allowed[conv_id] = allowed        # not told yet
         # A second failure keeps what the first one ran as well.
         _chat_remember_half_turn(conv_id, [*(_chat_half_turns.get(conv_id) or []), *ran_before])
     else:
@@ -20754,6 +20930,7 @@ def handle_chat():
         "success": result.get("stop_reason") not in ("error",),
         "messages": result.get("messages", []),
         "tool_calls": result.get("tool_calls", []),
+        "stopped": _chat_offer_approvals(g.chat_stopped, conv_id),
         "stop_reason": result.get("stop_reason"),
         "provider": served_by,
         "provider_label": result.get("provider_label"),

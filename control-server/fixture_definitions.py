@@ -236,16 +236,19 @@ def _off_caller(fn, *args):
 class FixtureChannel:
     """One channel from a fixture mode, resolved to a role."""
 
-    __slots__ = ("offset", "name", "preset", "group", "colour", "role")
+    __slots__ = ("offset", "name", "preset", "group", "colour", "role", "steady")
 
     def __init__(self, offset: int, name: str, preset: str | None,
-                 group: str | None, colour: str | None, role: str | None):
+                 group: str | None, colour: str | None, role: str | None, steady: tuple = ()):
         self.offset = offset
         self.name = name
         self.preset = preset
         self.group = group
         self.colour = colour
         self.role = role
+        # (min, max) ranges that hold a shutter open or closed, so a level in
+        # one isn't a strobe (flash_limits). Only for strobe and shutter channels.
+        self.steady = steady
 
     def to_dict(self) -> dict:
         return {
@@ -333,6 +336,22 @@ def _local_name(tag: str) -> str:
     return tag.split("}", 1)[-1] if "}" in tag else tag
 
 
+def _steady_ranges(channel, preset: str | None) -> tuple:
+    """The ranges of a strobe or shutter <Channel> that don't strobe, as its
+    definition marks them (QLC+'s ShutterOpen and ShutterClose presets)."""
+    if preset in ("ShutterOpen", "ShutterClose"):
+        return ((0, 255),)
+    found = []
+    for sub in channel:
+        if _local_name(sub.tag) != "Capability" or sub.get("Preset") not in ("ShutterOpen", "ShutterClose"):
+            continue
+        try:
+            found.append((int(sub.get("Min", "")), int(sub.get("Max", ""))))
+        except ValueError:
+            continue
+    return tuple(found)
+
+
 def _parse_qxf(path: Path) -> FixtureDefinition | None:
     """Parse a .qxf file. Returns None on parse error."""
     try:
@@ -369,6 +388,7 @@ def _parse_qxf(path: Path) -> FixtureDefinition | None:
             elif local == "Colour" and sub.text:
                 colour_text = sub.text.strip()
         role = _classify_channel(ch_name, preset, group_text, colour_text)
+        steady = _steady_ranges(child, preset) if role == "strobe" else ()
         channel_defs[ch_name] = FixtureChannel(
             offset=-1,  # set per-mode below
             name=ch_name,
@@ -376,6 +396,7 @@ def _parse_qxf(path: Path) -> FixtureDefinition | None:
             group=group_text,
             colour=colour_text,
             role=role,
+            steady=steady,
         )
 
     # Second pass: build modes from <Mode><Channel Number="...">name</Channel></Mode>
@@ -412,6 +433,7 @@ def _parse_qxf(path: Path) -> FixtureDefinition | None:
                 group=base.group,
                 colour=base.colour,
                 role=base.role,
+                steady=base.steady,
             ))
         mode_channels.sort(key=lambda c: c.offset)
         modes[mode_name] = FixtureMode(name=mode_name, channels=mode_channels)
