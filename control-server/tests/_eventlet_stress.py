@@ -1046,9 +1046,9 @@ def _summary():
     done = []
 
     def driver():
-        t0 = time.time()
+        t0, m0 = time.time(), time.monotonic()
         for i in range(SUMMARY_PASSES):
-            state = app._diag_summary_refresh(t0 + 60 * i)
+            state = app._diag_summary_refresh(t0 + 60 * i, m0 + 60 * i)    # a minute apart on both clocks
             stats["passes"] += 1
             stats["tiers"].append(len(state["gather"]["tiers"]))
         stats["signals"] = len(app._diag_summary["signals"])

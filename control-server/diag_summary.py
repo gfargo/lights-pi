@@ -13,6 +13,12 @@ the link state the server already tracks.
 Each signal is ``[status, value, since]``: the status the pre-show check
 would give (``preshow.py``'s rules, so the Check tab and the summary never
 disagree), a compact value, and the wall time the status last changed.
+
+A Pi 3 has no real-time clock, so its wall clock can be months behind until
+NTP sets it. Tiers and the restart window run on a monotonic clock that
+setting the time doesn't move, and when the wall clock parts from it the
+wall times already stamped are moved by the same amount (``clock_step``,
+``restamp``).
 ``seq`` counts status changes since the server started, so a watcher can
 tell at a glance whether anything moved.
 
@@ -39,24 +45,51 @@ SIGNAL_TIER = {
 }
 
 RESTART_WINDOW_S = 3600     # QLC+ restarts counted over the last hour
+CLOCK_JUMP_S = 1.0          # the wall clock moving this far against the monotonic one means it was set
 
 
-def due_tiers(last: dict, now: float, interval: float) -> list:
-    """The tiers to gather now. *last*: {tier: when it was last gathered}.
-    Half an interval of slack, so a timer that wakes a little early doesn't
+def due_tiers(last: dict, mono: float, interval: float) -> list:
+    """The tiers to gather now. *last*: {tier: when it was last gathered}, on
+    the same monotonic clock as *mono*. Half an interval of slack, so a timer that wakes a little early doesn't
     push a tier back a whole interval."""
     return [tier for tier, every in TIERS.items()
-            if last.get(tier) is None or now - last[tier] >= (every - 0.5) * interval]
+            if last.get(tier) is None or mono - last[tier] >= (every - 0.5) * interval]
 
 
-def count_restarts(times: list, total: int, previous_total: int | None, now: float) -> list:
-    """Restart times within the window. *total* is the running count of QLC+
-    restarts (the watchdog's plus the link's); a rise since *previous_total*
-    adds that many restarts at *now*. The first reading only sets the base."""
-    kept = [t for t in times if now - t <= RESTART_WINDOW_S]
+def count_restarts(times: list, total: int, previous_total: int | None, mono: float) -> list:
+    """Restart times (monotonic) within the window. *total* is the running
+    count of QLC+ restarts (the watchdog's plus the link's); a rise since
+    *previous_total* adds that many restarts at *mono*. The first reading only
+    sets the base."""
+    kept = [t for t in times if mono - t <= RESTART_WINDOW_S]
     if previous_total is not None and total > previous_total:
-        kept += [now] * (total - previous_total)
+        kept += [mono] * (total - previous_total)
     return kept
+
+
+def clock_step(offset: float | None, now: float, mono: float) -> tuple[float, float]:
+    """How far the wall clock has been set since the stamps in use were made.
+
+    *offset* is wall minus monotonic time as those stamps have it (None on the
+    first pass). Returns (jump, offset). The jump is 0 and the offset is kept
+    until the two clocks part by CLOCK_JUMP_S, so NTP's gradual slewing adds up
+    to one correction instead of moving the stamps on every pass."""
+    current = now - mono
+    if offset is None:
+        return 0.0, current
+    if abs(current - offset) < CLOCK_JUMP_S:
+        return 0.0, offset
+    return current - offset, current
+
+
+def restamp(signals: dict, checked_at: dict, jump: float) -> tuple[dict, dict]:
+    """The wall times moved by *jump* seconds: each signal's since and each
+    tier's checked_at. Statuses and values are untouched, so it isn't a status
+    change."""
+    if not jump:
+        return signals, checked_at
+    return ({sid: [status, value, round(since + jump)] for sid, (status, value, since) in signals.items()},
+            {tier: at + jump for tier, at in checked_at.items()})
 
 
 def _round(v, places=1):
@@ -176,7 +209,7 @@ def payload(state: dict, *, uptime_s: float | None, details: bool = False, show:
         "uptime_s": None if uptime_s is None else int(uptime_s),
         "clock_synced": None if clock is None or clock[0] == "skip" else bool(clock[1]),
         "app_version": state.get("app_version"),
-        "checked_at": {t: (None if v is None else int(v)) for t, v in (state.get("last") or {}).items()},
+        "checked_at": {t: (None if v is None else int(v)) for t, v in (state.get("checked_at") or {}).items()},
         "signals": signals,
     }
     if show is not None:

@@ -127,7 +127,10 @@ gunicorn -k eventlet -w 1 -b 0.0.0.0:$CONTROL_PORT -c gunicorn.conf.py app:app
   one `systemctl show` for every unit (`HOST.unit_states()`). The route only
   reads the last result, so polling it costs nothing extra. The `summary`
   stress scenario runs every command for 100 ms and checks none runs on the
-  hub's thread.
+  hub's thread. The tiers and the restart count's hour run on a monotonic
+  clock (`_diag_summary_clock`), because a Pi 3 has no real-time clock and
+  its wall clock can jump months when NTP sets it; the next pass then moves
+  each signal's `since` and the `checked_at` times by the size of the jump.
 - Local dev (`python app.py`) is unaffected — it still runs via
   `socketio.run(...)`, calling the same `init_runtime()` directly instead of
   through a gunicorn hook.
