@@ -733,9 +733,10 @@ def _limit_flashing():
     origin = _request_origin()
     if flash_limits.limits_for(origin) is None:
         return None
-    found = request.environ[_FLASH_ENVIRON_KEY] = {"why": None, "held": False, "plan": None}
+    found = request.environ[_FLASH_ENVIRON_KEY] = {"why": None, "held": False, "plan": None, "dark": 0}
     found["plan"], found["why"] = _flash_guard.before(
         origin, request.method, request.endpoint, request.view_args, request.get_json(silent=True))
+    found["dark"], found["wrote"] = 0, False                # what the route itself gets done from here
     return (jsonify({}), 403) if found["why"] else None     # _say_flash_limit writes the answer
 
 
@@ -760,6 +761,8 @@ def _say_flash_limit(response):
                 "digest": flash_limits.digest(plan.subject) if plan and plan.subject is not None else None,
             })
         part_way = found.get("part_way", False)
+        if part_way and plan:
+            _flash_guard.go_dark(plan.blackouts[found["dark"]:])     # the batch broke off before these
         response.set_data(json.dumps({
             "success": False, "stopped": True, **({"part_way": True} if part_way else {}),
             "error": flash_limits.refusal(reason, limits, went_dark=bool(plan and plan.blackouts), part_way=part_way)}))
@@ -2311,11 +2314,15 @@ def _flash_limited(channel_values):
     if flash_limits.limits_for(origin) is None:
         return channel_values
     found = request.environ[_FLASH_ENVIRON_KEY]
+    channel_values = list(channel_values)
+    if found["why"] and any(level for _ch, level in channel_values):
+        return None                        # stopped already: only a blackout still gets through
     pairs, why, held = _flash_guard.live_write(origin, channel_values, found["plan"])
     found["held"] = found["held"] or held
     if why:
-        found["why"], found["part_way"] = why, request.endpoint == "batch_action"
+        found["why"], found["part_way"] = why, found["wrote"] or request.endpoint == "batch_action"
         return None
+    found["wrote"] = True
     return pairs
 
 
@@ -9543,6 +9550,8 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
     macro, or color state is also cleared. Use for "kill it all" moments.
     """
     global _fade_gen, _blackout_seq
+    if has_request_context() and _FLASH_ENVIRON_KEY in request.environ:
+        request.environ[_FLASH_ENVIRON_KEY]["dark"] += 1
     fixtures = _target_fixtures(target_groups)
     stopped_taps: list[str] = []
     if target_groups is None:

@@ -285,7 +285,6 @@ class TestCueStacks:
         assert ai(app, "POST", f"/api/cue_stacks/{made['id']}/go").get("stopped")
         assert app._stack_rt["cue_id"] is None
 
-
     def test_a_cues_own_audio_react(self, rig, monkeypatch):
         client, _r, app = rig
         monkeypatch.setattr(app, "_audio_capture_on", lambda: True)
@@ -412,6 +411,108 @@ class TestBatch:
             {"action": "adjust_brightness", "parameters": {"value": "80%"}}]})
         assert r["success"], r
         assert recorded
+
+    def order(self, rig, monkeypatch):
+        """The writes and blackouts in the order they reach the rig."""
+        _c, _r, app = rig
+        seen, dark, write = [], app._do_blackout, app.set_channel_values
+        monkeypatch.setattr(app, "_do_blackout", lambda *a, **k: seen.append("blackout") or dark(*a, **k))
+
+        def writes(pairs):
+            pairs = list(pairs)
+            ok = write(pairs)
+            if ok and any(v for _ch, v in pairs):
+                seen.append("light")
+            return ok
+        monkeypatch.setattr(app, "set_channel_values", writes)
+        monkeypatch.setattr(app, "fade_brightness_live", lambda *a, **k: seen.append("fade") or {"success": True})
+        return app, seen
+
+    RED = {"action": "adjust_color", "parameters": {"color": "red"}}
+    DARK = {"action": "blackout"}
+
+    def test_it_runs_as_it_was_written(self, rig, monkeypatch):
+        app, seen = self.order(rig, monkeypatch)
+        assert ai(app, "POST", "/api/batch", {"actions": [self.RED, self.DARK]})["success"]
+        assert seen == ["light", "blackout"]
+
+    def test_a_fade_out_before_a_blackout_keeps_its_time(self, rig, monkeypatch):
+        app, seen = self.order(rig, monkeypatch)
+        fade = {"action": "fade", "parameters": {"target": "0", "duration": 3}}
+        monkeypatch.setattr(app._flash_guard, "_simulate", lambda *a: pytest.fail("nothing here can flash"))
+        assert ai(app, "POST", "/api/batch", {"actions": [fade, self.DARK]})["success"]
+        assert seen == ["fade", "blackout"]
+
+    def test_one_it_opens_with_does_not_wait_for_the_check(self, rig, monkeypatch):
+        app, seen = self.order(rig, monkeypatch)
+        monkeypatch.setattr(app._flash_guard, "_simulate", lambda *a: seen.append("check"))
+        assert ai(app, "POST", "/api/batch", {"actions": [self.DARK, self.RED]})["success"]
+        assert seen == ["blackout", "check", "blackout", "light"]
+
+    def test_stopped_the_blackout_at_its_end_still_runs(self, rig, monkeypatch):
+        app, seen = self.order(rig, monkeypatch)
+        r = ai(app, "POST", "/api/batch", {"actions": [self.RED, {"action": "strobe", "parameters": FAST}, self.DARK]})
+        assert r.get("stopped") and "Not carried out, except the blackout" in r["error"]
+        assert seen == ["blackout"]
+
+    @pytest.mark.parametrize("on_error", [True, False])
+    def test_stopped_part_way_it_still_ends_dark(self, rig, monkeypatch, on_error):
+        app, seen = self.order(rig, monkeypatch)
+        for i in range(6):
+            assert ai(app, "POST", "/api/channel", level(0 if i % 2 else 255))["success"]
+        seen.clear()
+        up = {"action": "adjust_brightness", "parameters": {"value": "100%"}}
+        r = ai(app, "POST", "/api/batch", {"actions": [
+            {"action": "strobe", "parameters": {"rate": "off"}}, up, self.DARK], "stop_on_error": on_error})
+        assert r.get("stopped") and r["part_way"] and "Stopped part-way, except the blackout" in r["error"]
+        assert seen[-1] == "blackout" and seen.count("blackout") == 1
+
+
+class TestNothingIsStoppedHalfWay:
+    """A request that starts something is stopped before it begins or not at all."""
+
+    def flip(self, app, times=6):
+        for i in range(times):
+            assert ai(app, "POST", "/api/channel", level(0 if i % 2 else 255))["success"]
+
+    def stack(self, client, values, **cue):
+        body = {"name": "S", "cues": [{"number": 1, "look": {"values": values}, **cue}]}
+        return client.post("/api/cue_stacks", json=body).get_json()["cue_stack"]["id"]
+
+    def test_go_to_a_look_that_is_one_flash_too_many(self, rig):
+        client, _r, app = rig
+        sid = self.stack(client, {"1": 255})
+        self.flip(app)
+        before = dict(app._stack_rt)
+        r = ai(app, "POST", f"/api/cue_stacks/{sid}/go")
+        assert r.get("stopped") and "Not carried out" in r["error"]
+        assert app._stack_rt == before
+
+    def test_go_that_puts_back_what_an_effect_covered(self, rig):
+        client, _r, app = rig
+        slow = effect(client, beats=4)
+        sid = self.stack(client, {"1": 0}, effects_stop="all")
+        client.post(f"/api/effects/{slow['id']}/start")
+        self.flip(app)
+        app._fx_base = dict.fromkeys(app._fx_running[slow["id"]]["channels"], 255)
+        r = ai(app, "POST", f"/api/cue_stacks/{sid}/go")
+        assert r.get("success") and not r.get("stopped"), r
+        assert app._stack_rt["cue_id"] and not app._fx_running
+
+    def test_go_counts_towards_the_next_write(self, rig):
+        client, _r, app = rig
+        sid = self.stack(client, {"1": 255})
+        self.flip(app, 4)
+        assert ai(app, "POST", f"/api/cue_stacks/{sid}/go")["success"]
+        assert ai(app, "POST", "/api/channel", level(0))["success"]
+        assert ai(app, "POST", "/api/channel", level(255)).get("stopped")
+
+    def test_lights_set_in_turn(self, rig):
+        _c, _r, app = rig
+        out = [ai(app, "POST", "/api/channel", level(v, fixture=f, channel=0))
+               for f in (1, 2, 1, 2) for v in (255, 0)]
+        assert [bool(r.get("stopped")) for r in out[:7]] == [False] * 6 + [True]
+        assert "going in turn" in out[6]["error"]
 
 
 class TestPersonsShowIsLeftAlone:

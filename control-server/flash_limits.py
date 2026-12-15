@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import collections
 import hashlib
+import itertools
 import json
 import math
 import time
@@ -39,7 +40,7 @@ AI = "ai"
 
 @dataclass(frozen=True)
 class Limits:
-    max_hz: float = 3.0             # strobes, and flashes of any one fixture
+    max_hz: float = 3.0             # strobes, and flashes of any one fixture or of the rig
     master_changes: int = 4         # blackouts and grand master moves…
     master_window_s: float = 60.0   # …in this long, before light may come back up
 
@@ -182,6 +183,42 @@ class SwingTracker:
             self.channels.setdefault(ch, FlashCounter()).add(level, now)
 
 
+class RigSwings:
+    """The swings one origin's own writes make in the rig as a whole: lights
+    that each stay under the limit can still flash the room in turn. Measured
+    as the simulation does (rig_turns), over the last second's writes."""
+
+    def __init__(self, max_hz: float = 3.0):
+        self.allowed = 2 * int(max_hz)
+        self.before: dict = {}                  # levels as they were a second ago
+        self.writes: collections.deque = collections.deque()
+
+    def _forget(self, now: float) -> None:
+        while self.writes and now - self.writes[0][0] >= WINDOW_S - 1e-9:
+            self.before.update(self.writes.popleft()[1])
+
+    def check(self, pairs, lights, now: float) -> bool:
+        """Whether writing *pairs* would bring the rig up once more than
+        allowed. Going down is always fine."""
+        self._forget(now)
+        history, levels = {}, dict(self.before)
+        for k, light in enumerate(lights):
+            history[k] = [(0, _written_level(light, levels))]
+        # Numbered, not timed: two writes can share a clock reading.
+        for n, written in enumerate([*(w for _t, w in self.writes), dict(pairs)], 1):
+            levels.update(written)
+            for k, light in enumerate(lights):
+                if not written.keys().isdisjoint((*light.dimmers, *light.colours)):
+                    history[k].append((n, _written_level(light, levels)))
+        last = len(self.writes) + 1
+        turns = rig_turns(history, {k for k, levels in history.items() if levels[-1][0] == last})
+        return len(turns) > self.allowed and turns[-1] == (last, True)
+
+    def add(self, pairs, now: float) -> None:
+        self._forget(now)
+        self.writes.append((now, dict(pairs)))
+
+
 class RateWindow:
     """How many times something happened lately, per key."""
 
@@ -259,6 +296,56 @@ def _signals(light: Light, out: dict) -> list:
     return levels + dims if len(dims) > 1 else levels
 
 
+def _light_level(light: Light, out: dict) -> float:
+    """How much light one fixture gives: its brightest colour through the
+    dimmer, or the average of its dimmers."""
+    dims = [out.get(ch, 0) for ch in light.dimmers]
+    if not light.colours:
+        return sum(dims) / len(dims) if dims else 0
+    return max(out.get(ch, 0) for ch in light.colours) * (max(dims) / 255 if dims else 1.0)
+
+
+def _written_level(light: Light, written: dict) -> float:
+    """_light_level from the levels someone wrote alone. A light they never
+    wrote counts as dark, and the half of one they left alone as full on."""
+    if not any(ch in written for ch in (*light.dimmers, *light.colours)):
+        return 0
+    colours = any(ch in written for ch in light.colours)
+    known = {ch: 255 for ch in (*light.dimmers, *(() if colours else light.colours))}
+    return _light_level(light, {**known, **written})
+
+
+def rig_turns(history: dict, going_up=()) -> list:
+    """The turning points, as (when, up), of the rig as a whole. *history* is
+    [(when, level), ...] for each light, its first level first.
+
+    The measure is the mean level of the lights that flash: those that go up
+    and down again at least once. The others are left out, since they would
+    only water it down: two lights blinking in turn are as bad beside thirty
+    still ones. With one such light its own count says it all. *going_up*
+    names lights that count as well, being half-way through a flash."""
+    flashing = []
+    for k, levels in history.items():
+        own = FlashCounter(levels[0][1])
+        for when, level in levels[1:]:
+            own.add(level, when)
+        if len(own.turns) >= 2 or k in going_up:
+            flashing.append(levels)
+    if len(flashing) < 2:
+        return []
+    steps: dict = collections.defaultdict(float)
+    for levels in flashing:
+        for (_w, was), (when, level) in itertools.pairwise(levels):
+            steps[when] += level - was
+    total = sum(levels[0][1] for levels in flashing)
+    rig, turns = FlashCounter(total / len(flashing)), []
+    for when in sorted(steps):
+        total += steps[when]
+        if rig.add(total / len(flashing), when):
+            turns.append((when, rig.up))
+    return turns
+
+
 def simulate_job(job: dict, lights, max_hz: float, deadline: float, clock=time.monotonic,
                  pause=None) -> str | None:
     """Play one job for SIM_MS. Returns why it flashes too much, or None.
@@ -280,6 +367,7 @@ def simulate_job(job: dict, lights, max_hz: float, deadline: float, clock=time.m
         sim.set_stack(job["stack"])
     counters: dict = {}
     last: dict = {}
+    history: dict = {}
     allowed = 2 * max_hz
     for n, (t, out) in enumerate(sim.run(job["cues"], start_ms=start, end_ms=start + SIM_MS, step_ms=SIM_STEP_MS)):
         if n % 5 == 0:
@@ -297,6 +385,7 @@ def simulate_job(job: dict, lights, max_hz: float, deadline: float, clock=time.m
             if last.get(k) == levels:
                 continue
             last[k] = levels
+            history.setdefault(k, []).append((at, _light_level(light, out)))
             for i, level in enumerate(levels):
                 counter = counters.get((k, i))
                 if counter is None:
@@ -304,6 +393,13 @@ def simulate_job(job: dict, lights, max_hz: float, deadline: float, clock=time.m
                     continue
                 if counter.add(level, at) and counter.recent(at, WINDOW_S - SAMPLE_SLACK_S) > allowed:
                     return f"{light.name} would flash more than {max_hz:g} times in a second"
+    times: collections.deque = collections.deque()
+    for at, _up in rig_turns(history):
+        times.append(at)
+        while at - times[0] >= WINDOW_S - SAMPLE_SLACK_S - 1e-9:
+            times.popleft()
+        if len(times) > allowed:
+            return f"the lights, going in turn, would flash the room more than {max_hz:g} times in a second"
     return None
 
 

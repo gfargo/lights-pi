@@ -164,6 +164,72 @@ class TestEffects:
         assert fl.effect_hz(effect(beats=0), 120) == math.inf
 
 
+def rig_of(n):
+    return [fl.Light(f"Light {i}", dimmers=(i + 1,)) for i in range(n)]
+
+
+def across(n, **kw):
+    """One effect over *n* lights, a whole cycle across the line."""
+    fx = [{"id": i, "dimmer": i + 1, "brightness": [], "rgb": None} for i in range(n)]
+    return job((0, ("effect", effect(**{"spread": 1.0, **kw}), fx, 0)))
+
+
+class TestTheRigAsAWhole:
+    """Lights that each stay under 3 a second, flashing the room in turn."""
+
+    @pytest.mark.parametrize("n", [2, 4, 8])
+    def test_a_pulse_going_round(self, n):
+        fast = across(n, speed={"mode": "bpm", "bpm": 174})            # 2.9 Hz a light
+        assert "the lights, going in turn" in check(fast, lights=rig_of(n))
+        assert check(across(n, speed={"mode": "bpm", "bpm": 174}, spread=0.0), lights=rig_of(n)) is None
+
+    @pytest.mark.parametrize("n", [2, 3, 4, 8, 16, 40])
+    def test_a_slow_pulse_or_wave_across_it_is_fine(self, n):
+        assert check(across(n, beats=8), lights=rig_of(n)) is None
+        assert check(across(n, type="dimmer_wave", beats=2), lights=rig_of(n)) is None
+
+    @pytest.mark.parametrize("n", [2, 4, 8])
+    @pytest.mark.parametrize("fade", [0, 200])
+    def test_a_chase_from_light_to_light_is_fine(self, n, fade):
+        steps = [{"pairs": [(ch + 1, 255 * (ch == lit)) for ch in range(n)], "fade_ms": fade, "hold_ms": 500}
+                 for lit in range(n)]
+        order = iter(list(range(n)) * 50)
+        assert check(job((0, ("chase", "1", steps, order))), lights=rig_of(n)) is None
+
+    def test_still_lights_do_not_water_it_down(self):
+        assert check(across(2, speed={"mode": "bpm", "bpm": 174}), lights=rig_of(30))
+
+    def test_one_light_among_many_is_not_the_room(self):
+        assert fl.rig_turns({0: [(0, 0), (1, 255), (2, 0)], 1: [(0, 255)]}) == []
+
+    def test_a_light_is_as_bright_as_its_brightest_colour(self):
+        assert fl._light_level(PAR, {1: 255, 2: 10, 3: 200}) == 200
+        assert fl._light_level(PAR, {1: 0, 2: 255}) == 0
+        assert fl._light_level(fl.Light("Bar", dimmers=(1, 2)), {1: 255}) == 127.5
+
+    def writes(self, n, gap, count=12):
+        """One light up, then down, then the next: how many got through."""
+        rig, lights, done = fl.RigSwings(), rig_of(n), 0
+        for i in range(count):
+            pairs = [(i // 2 % n + 1, 0 if i % 2 else 255)]
+            if rig.check(pairs, lights, i * gap):
+                break
+            rig.add(pairs, i * gap)
+            done += 1
+        return done
+
+    def test_written_one_after_the_other(self):
+        assert self.writes(4, 0.05) == 6, "three up and down, and no fourth"
+        assert self.writes(4, 0.2) == 12
+
+    def test_setting_the_lights_one_by_one_is_fine(self):
+        rig, lights = fl.RigSwings(), rig_of(12)
+        for level in (255, 0):
+            for ch in range(1, 13):
+                assert not rig.check([(ch, level)], lights, 0)
+                rig.add([(ch, level)], 0)
+
+
 class TestCost:
     def test_out_of_time_is_not_fine(self):
         ticks = iter(range(10_000))

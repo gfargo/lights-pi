@@ -9,13 +9,17 @@ data.
 A request from an origin with limits goes through ``before`` first. It either
 returns why the request is stopped (nothing has run then, apart from any
 blackout it asked for), or None. Levels the route then writes itself come
-past ``live_write``, which knows what was written in the last second.
+past ``live_write``, which knows what was written in the last second. It
+only refuses requests that do nothing but write levels (``Plan.live``): one
+that starts something has been checked whole, and a refusal half-way would
+leave it running.
 
 Going dark always wins: see ``before``.
 """
 from __future__ import annotations
 
 import collections
+import itertools
 import threading
 from dataclasses import dataclass, field
 
@@ -32,6 +36,8 @@ COLOUR_ROLES = frozenset({"red", "green", "blue", "white", "warm", "cool", "ambe
                           "yellow", "lime", "indigo"})
 # Actions that can only take light away or stop something.
 STOPPING_ACTIONS = frozenset({"blackout", "stop_chase", "stop_effect", "audio_react_stop"})
+# Actions that leave something running.
+STARTING_ACTIONS = frozenset({"start_chase", "start_effect", "strobe", "audio_react"})
 STARTS_A_SECOND = 3           # how often one thing may be started again within a second
 BATCH_STEP_MS = 40            # a batch's steps run back to back; the check spaces them like this
 CACHE_SIZE = 64
@@ -48,12 +54,15 @@ class Plan:
     raises: bool = True                           # can bring light up
     blackouts: list = field(default_factory=list)  # target groups of each blackout in it (None: everything)
     master: bool = False                          # moves the grand master
+    live: bool = False                            # only writes levels: live_write may still refuse it
+    writes: list = field(default_factory=list)    # levels it puts up later, past live_write: checked here instead
 
 
 class Guard:
     def __init__(self, core):
         self.core = core
         self.swings: dict = {}
+        self.rig: dict = {}
         self.starts = flash_limits.RateWindow(flash_limits.WINDOW_S)
         self.masters: dict = {}
         self.checked: collections.OrderedDict = collections.OrderedDict()
@@ -65,33 +74,34 @@ class Guard:
     def before(self, origin: str, method: str, endpoint: str, args: dict, body) -> tuple[Plan | None, str | None]:
         """(plan, why it's stopped or None) for a request about to run.
 
-        A blackout is never stopped and never waits for a check: one inside a
-        batch runs first, and the rest of the batch is checked after. What a
-        run of blackouts limits is the light coming back in between."""
+        A blackout is never stopped. A batch that passes runs as it was
+        written, so the blackouts it opens with run before the check and any
+        later one in its turn. When the rest is stopped they run at once.
+        What a run of blackouts limits is the light coming back in between."""
         limits = flash_limits.limits_for(origin)
         planner = PLANS.get((method, endpoint))
         if limits is None or planner is None:
             return None, None
         core = self.core
         body = body if isinstance(body, dict) else {}
-        if endpoint == "batch_action":
-            for step in _batch_steps(body):
-                if step["action"] == "blackout":
-                    core._do_blackout(step["groups"])
+        steps = _batch_steps(body) if endpoint == "batch_action" else []
+        first = list(itertools.takewhile(lambda s: s["action"] == "blackout", steps))
+        for step in first:
+            core._do_blackout(step["groups"])
         seen = core._blackout_seq
         try:
             plan = planner(self, dict(args or {}), body, limits)
         except Exception as e:        # noqa: BLE001 - what can't be read can't be checked, so it doesn't run
             core.log.warning("flash_check_failed", endpoint=endpoint, error=f"{type(e).__name__}: {e}")
-            plan = Plan(why="it couldn't be checked")
+            plan = Plan(why="it couldn't be checked",
+                        blackouts=[s["groups"] for s in steps if s["action"] == "blackout"])
         if plan is None:              # nothing to check, or the route will say what's wrong
             return None, None
         now = self._now()
         masters = self.masters.setdefault(origin, flash_limits.RateWindow(limits.master_window_s))
         moved = masters.count("master", now)
-        for groups in plan.blackouts:
+        for _groups in plan.blackouts:
             masters.add("master", now)
-            self._tracker(origin, limits).add(self._dark(groups), now)
         why = plan.why
         if why is None and plan.raises and moved >= limits.master_changes:
             why = (f"the lights have already gone dark or the grand master moved {moved} times "
@@ -103,7 +113,15 @@ class Guard:
             why = self._simulate(plan.jobs, limits)
             if why is None and core._blackout_seq != seen:
                 why = "a blackout came in while this was being checked"
-        if why is None:
+        writes = self._swinging(plan.writes) if plan.writes else []
+        if why is None and writes:
+            why = self._swings_why(origin, limits, writes, now)
+        if why is not None:
+            if steps:
+                self.go_dark(plan.blackouts[len(first):])
+        else:
+            if writes:
+                self._wrote(origin, limits, writes, now)
             if plan.key is not None:
                 self.starts.add(key, now)
             if plan.master:
@@ -123,46 +141,62 @@ class Guard:
             return None
         return flash_limits.digest(plan.subject) if plan and plan.subject is not None else None
 
-    def _tracker(self, origin: str, limits) -> flash_limits.SwingTracker:
-        return self.swings.setdefault(origin, flash_limits.SwingTracker(limits.max_hz))
+    def go_dark(self, blackouts: list) -> None:
+        """Run the blackouts of a batch whose other steps were stopped."""
+        for groups in blackouts:
+            self.core._do_blackout(groups)
 
-    def _dark(self, groups) -> list:
-        """What a blackout of *groups* (None: everything) writes."""
-        return [(self.core._absolute_channel(f, off), 0) for f in self.core._target_fixtures(groups)
-                for off in range(int(f.get("channels") or 0))]
+    def _swings_why(self, origin: str, limits, pairs: list, now: float) -> str | None:
+        """Why putting *pairs* up now would be one swing too many."""
+        tracker = self.swings.setdefault(origin, flash_limits.SwingTracker(limits.max_hz))
+        if tracker.check(pairs, now) is not None:
+            return f"the same light already went up {limits.max_hz:g} times in the last second"
+        rig = self.rig.setdefault(origin, flash_limits.RigSwings(limits.max_hz))
+        if rig.check(pairs, self.lights(), now):
+            return f"the lights, going in turn, already lit the room {limits.max_hz:g} times in the last second"
+        return None
 
-    def live_write(self, origin: str, pairs, plan: Plan | None) -> tuple[list, str | None, bool]:
-        """(pairs to write, why not or None, whether a strobe was held back)
-        for levels a limited request is about to put on the rig. A request
-        that only stops things is counted and never refused."""
-        limits = flash_limits.limits_for(origin)
-        strobes, other = {}, set()
+    def _wrote(self, origin: str, limits, pairs: list, now: float) -> None:
+        self.swings.setdefault(origin, flash_limits.SwingTracker(limits.max_hz)).add(pairs, now)
+        self.rig.setdefault(origin, flash_limits.RigSwings(limits.max_hz)).add(pairs, now)
+
+    def _swinging(self, pairs) -> list:
+        """The (channel, level)s of *pairs* that can swing: not a pan, a
+        strobe or any other channel of a fixture that gives no light."""
+        other = set()
         for f, light in zip(self._fixtures(), self.lights(), strict=True):
             first = self.core._absolute_channel(f, 0)
             other.update(set(range(first, first + int(f.get("channels") or 0)))
                          - set(light.dimmers) - set(light.colours))
-            if light.strobe is not None:
-                strobes[light.strobe] = light
-        out, held, swings = [], False, []
+        pairs = pairs.items() if isinstance(pairs, dict) else pairs
+        return [(int(ch), int(v)) for ch, v in pairs if int(ch) not in other]
+
+    def live_write(self, origin: str, pairs, plan: Plan | None) -> tuple[list, str | None, bool]:
+        """(pairs to write, why not or None, whether a strobe was held back)
+        for levels a limited request is about to put on the rig. Only a
+        request that does nothing but write levels is ever refused."""
+        limits = flash_limits.limits_for(origin)
+        levels = {}
         for ch, value in pairs:
             try:
-                ch, value = int(ch), max(0, min(255, int(value)))
+                levels[int(ch)] = max(0, min(255, int(value)))
             except (TypeError, ValueError):
                 continue
-            light = strobes.get(ch)
-            if light is not None:
-                capped = flash_limits.clamp_strobe(value, limits.max_hz, light.steady, light.fast_first)
-                held = held or capped != value
-                value = capped
-            elif ch not in other:
-                swings.append((ch, value))
-            out.append((ch, value))
-        now = self._now()
-        tracker = self._tracker(origin, limits)
-        if (plan is None or plan.raises) and tracker.check(swings, now) is not None:
-            return [], f"the same light already went up {limits.max_hz:g} times in the last second", held
-        tracker.add(swings, now)
-        return out, None, held
+        held = False
+        for light in self.lights():
+            level = levels.get(light.strobe)
+            if level is None or not any(levels.get(ch, 1) for ch in (*light.dimmers, *light.colours)):
+                continue                    # not written, or the light goes dark with it
+            levels[light.strobe] = flash_limits.clamp_strobe(level, limits.max_hz, light.steady, light.fast_first)
+            held = held or levels[light.strobe] != level
+        now, swings = self._now(), self._swinging(levels)
+        if plan is None or (plan.live and plan.raises):
+            why = self._swings_why(origin, limits, swings, now)
+            if why:
+                return [], why, held
+        if plan is None or not plan.writes:
+            self._wrote(origin, limits, swings, now)
+        return list(levels.items()), None, held
 
     def _now(self) -> float:
         return self.core.time.monotonic()
@@ -327,7 +361,10 @@ class Guard:
                 stack[i]["pairs"] = flash_limits.full_look(self.lights())
         moving = len(stack) > 1 or any(op[0] == "effect" for c in stack for op in c["fx_ops"])
         jobs = [{"cues": [{"at_ms": 0, "stack_go": 0}], "stack": stack}] if moving else []
-        return Plan(why=why, jobs=jobs, subject=[subject(stack), [c.get("audio_react") for c in chain]])
+        # The look is faded in by the QLC+ loop, which no request is part of.
+        writes = [] if cue_stack.timeline_ref(chain[0]) is not None else sorted(stack[0]["pairs"].items())
+        return Plan(why=why, jobs=jobs, subject=[subject(stack), [c.get("audio_react") for c in chain]],
+                    writes=writes)
 
 
 def vars_of(light) -> list:
@@ -383,18 +420,18 @@ def _stopping(_g, _args, _body, _limits) -> Plan:
 def _channel(g, _args, body, _limits) -> Plan:
     """Raw levels: live_write does the checking."""
     parsed, err = g.core.channel_request(body)
-    return Plan(raises=bool(err) or int(parsed[2]) > 0)
+    return Plan(raises=bool(err) or int(parsed[2]) > 0, live=True)
 
 
 def _channels(g, _args, body, _limits) -> Plan:
     values, err = g.core._blind_values(body.get("values"))
-    return Plan(raises=bool(err) or any(values.values()))
+    return Plan(raises=bool(err) or any(values.values()), live=True)
 
 
 def _steps(g: Guard, steps: list, limits) -> Plan:
     """Structured actions in order: one for /api/action, several for a batch."""
     resolve, levels = g.resolver(), flash_limits.full_look(g.lights())
-    plan, cues, at, moving = Plan(raises=False), [], 0.0, False
+    plan, cues, at, moving = Plan(raises=False, live=True), [], 0.0, False
     for step in steps:
         action, params, groups = step["action"], step["parameters"], step["groups"]
         ops = resolve(step, levels)
@@ -403,6 +440,7 @@ def _steps(g: Guard, steps: list, limits) -> Plan:
             plan.blackouts.append(groups)
         strobe_off = action == "strobe" and parse_rate(params.get("rate")) == 0
         plan.raises = plan.raises or not (action in STOPPING_ACTIONS or strobe_off or _to_dark(action, params))
+        plan.live = plan.live and (strobe_off or action not in STARTING_ACTIONS)
         for op in ops:
             if op[0] in ("set", "look", "fade", "blackout"):
                 levels.update(dict(op[1]))
@@ -411,16 +449,18 @@ def _steps(g: Guard, steps: list, limits) -> Plan:
         at += BATCH_STEP_MS + sum(op[2] for op in ops if op[0] == "fade")
     plan.subject = [[s["action"], s["parameters"], s["groups"], subject(c["ops"])]
                     for s, c in zip(steps, cues, strict=True)]
-    if moving or len(cues) > 1:
+    if plan.raises and (moving or len(cues) > 1):
         running = [op for c in cues for op in c["ops"] if op[0] == "effect"
                    for op in g.running_ops(op[2], op[1]["id"])]
         plan.jobs = [{"cues": [*([{"at_ms": 0, "ops": running}] if running else []), *cues]}]
     if len(steps) == 1 and plan.raises:
         first = steps[0]
-        plan.key = first["action"] if first["action"] == "strobe" else None
+        plan.key = first["action"] if first["action"] in ("strobe", "audio_react") else None
         for op in cues[0]["ops"]:
             if op[0] in ("effect", "chase"):
                 plan.key = (op[0], op[1]["id"] if op[0] == "effect" else op[1])
+    elif plan.raises and not plan.live:
+        plan.key = "batch"
     return plan
 
 
@@ -742,7 +782,8 @@ def _identify(_g, _args, body, limits):
 
 
 def _audio(_g, _args, body, _limits):
-    return Plan(why=audio_why(body), raises=bool(body.get("effect") or body.get("react_to")))
+    starts = bool(body.get("effect") or body.get("react_to"))
+    return Plan(why=audio_why(body), raises=starts, key="audio_react" if starts else None)
 
 
 PLANS = {
