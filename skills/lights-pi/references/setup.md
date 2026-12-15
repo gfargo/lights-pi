@@ -36,7 +36,8 @@ workstation's `.env`, or pass them inline: `PI_HOST=<pi-host> PI_USER=<pi-user> 
    (landing page), `./lightsctl.sh wifi-watchdog-install` (Wi-Fi auto-recovery, recommended),
    `./lightsctl.sh tailscale-https install` (see section 6).
 8. **Load a workspace:** `./lightsctl.sh deploy-workspace <file>.qxw`, or design it in the
-   QLC+ web UI at `http://<pi-host>:9999`.
+   QLC+ web UI (`./lightsctl.sh open-web`; port 9999 has no login and is closed to the
+   network unless `QLC_WEB_LAN=1`).
 
 ## 2. Deploying code vs updating the OS
 
@@ -112,9 +113,10 @@ If `LIGHTS_PASSWORD` is set on the Pi, the client must send
   `PI_HOST=<pi-name>.<tailnet>.ts.net ./lightsctl.sh status`.
 - Install on the Pi: `curl -fsSL https://tailscale.com/install.sh | sh`, then
   `sudo tailscale up` and authorise the device. Details in `docs/TAILSCALE.md`.
-- Ports over the tailnet are the same as on the LAN (5000, 5001, 9999).
+- Ports over the tailnet are the same as on the LAN (5000, 5001). QLC+'s 9999 is closed
+  there too.
 - `./lightsctl.sh tailscale-https install` (also `status`, `remove`) serves trusted HTTPS:
-  `:5443` control server, `:9443` QLC+, `:443` landing page.
+  `:5443` control server, `:9443` QLC+ (behind the Lights password), `:443` landing page.
 - Tailscale Funnel makes the rig public. Only with `LIGHTS_PASSWORD` set.
 
 ## 7. Workspaces, fixtures and backups

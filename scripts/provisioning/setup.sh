@@ -14,6 +14,7 @@ PI_HOSTNAME="${PI_HOSTNAME:-lights}"
 QLC_PORT="${QLC_PORT:-9999}"
 PI_MODEL="${PI_MODEL:-}"      # 3, 4 or 5; empty reads it from the Pi
 RTC_CHARGE="${RTC_CHARGE:-}"  # 1 charges a Pi 5's rechargeable clock battery
+QLC_WEB_LAN="${QLC_WEB_LAN:-0}"  # 1 leaves QLC+'s web page (no login) open to the network
 
 # Installs lights-pi's QLC+ build (trixie's 4.14.1 wedges after 30 web
 # connections). Embedded in the SSH session below, so no extra login.
@@ -30,6 +31,13 @@ if [[ ! -f "$PI_MODEL_LIB" ]]; then
   exit 1
 fi
 
+# The rule that closes QLC+'s web port, shared with harden.sh.
+QLC_GUARD_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/qlc_web_guard.sh"
+if [[ ! -f "$QLC_GUARD_LIB" ]]; then
+  echo "Missing ${QLC_GUARD_LIB}" >&2
+  exit 1
+fi
+
 if [[ -z "$PI_HOST" ]]; then
   echo "Set PI_HOST to the Pi's IP or hostname (e.g., 192.168.1.50)."
   exit 1
@@ -39,6 +47,8 @@ ssh "${PI_USER}@${PI_HOST}" "sudo bash -s" <<EOF
 set -euo pipefail
 
 $(cat "${PI_MODEL_LIB}")
+
+$(cat "${QLC_GUARD_LIB}")
 
 MODEL_NAME="\$(tr -d '\\0' < /proc/device-tree/model 2>/dev/null || true)"
 DETECTED_MODEL="\$(pi_generation "\${MODEL_NAME}")"
@@ -62,7 +72,7 @@ hostnamectl set-hostname "${PI_HOSTNAME}"
 echo "[2/9] Packages"
 apt-get update
 apt-get -y upgrade
-apt-get install -y avahi-daemon tmux htop git curl ca-certificates usbutils wpasupplicant iw
+apt-get install -y avahi-daemon tmux htop git curl ca-certificates usbutils wpasupplicant iw nftables
 # Audio reactivity support (issue #28): USB mic via ALSA and PortAudio
 apt-get install -y portaudio19-dev
 # Decoding songs attached to cue lists over MCP (#224); without it only WAV works
@@ -234,6 +244,10 @@ else
   echo "  ✓ autostart.qxw already exists"
 fi
 
+# Before QLC+ starts: its web page has no login and listens on every interface.
+QLC_GUARD_FAILED=0
+qlc_web_guard "${QLC_PORT}" "${QLC_WEB_LAN}" || QLC_GUARD_FAILED=1
+
 systemctl restart qlcplus-web.service || true
 
 echo "[7/9] System configuration"
@@ -341,8 +355,17 @@ fi
 
 echo "[9/9] Done"
 echo "  ENTTEC check:  lsusb"
-echo "  QLC+ web:      http://${PI_HOSTNAME}.local:${QLC_PORT}"
+if [[ "${QLC_WEB_LAN}" == "1" ]]; then
+  echo "  QLC+ web:      http://${PI_HOSTNAME}.local:${QLC_PORT} (open to the network, no login)"
+else
+  echo "  QLC+ web:      ./lightsctl.sh open-web (port ${QLC_PORT} is closed to the network)"
+fi
 systemctl status qlcplus-web.service --no-pager || true
+if [[ "\${QLC_GUARD_FAILED}" == "1" ]]; then
+  echo ""
+  echo "WARNING: port ${QLC_PORT} could not be set up as asked. QLC+'s web page has no login."
+  echo "  See the error above, then run: ./lightsctl.sh qlc-web close"
+fi
 EOF
 
 echo ""

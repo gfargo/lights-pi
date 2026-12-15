@@ -35,6 +35,7 @@ Everything for running a lights-pi install from your workstation: the `lightsctl
 setup-full                    # Full provisioning: setup then harden (recommended)
 setup                         # Base install (requires WIFI1_SSID/PSK, WIFI2_SSID/PSK)
 harden                        # Firewall, watchdog, unattended upgrades, udev rule
+qlc-web [status|close|open]   # QLC+'s own page (:9999) closed to the network (default) or open
 add-key [pubkey]              # Install local SSH public key on the Pi
 disable-password-auth         # Disable SSH password login (run add-key first)
 static-ip <ip/prefix> <gw>   # Set a static IP on the active wlan0 profile
@@ -91,14 +92,51 @@ On a Pi 3, the following optimizations are automatically applied:
 - Installs `ufw` and opens SSH (22), mDNS, HTTP and HTTPS (80, 443), the
   control server (5000) and OSC (8000/udp). It keeps rules other installers
   added (the MCP server's 5001) instead of resetting them.
-- Closes QLC+'s own web page (9999) to the network: it has no login and
-  drives DMX past the control server's password and limits. Run with
-  `QLC_WEB_LAN=1 ./lightsctl.sh harden` to keep it open, or use
-  `https://lights.local/qlc/` after `ssl-nginx`, which asks for the Lights
-  password
+- Keeps [QLC+'s own web page](#qlcs-own-web-page-port-9999) (9999) closed, as
+  `setup` does (`QLC_WEB_LAN=1` leaves it open)
 - Configures unattended security upgrades
 - Enables hardware watchdog (auto-reboots on kernel hang)
 - Creates udev rule so ENTTEC always appears at `/dev/dmx0`
+
+</details>
+
+<details>
+<summary><b>🔒 QLC+'s own web page (port 9999)</b></summary>
+
+QLC+'s page has no login and drives DMX past the control server's password,
+limits and logs. QLC+ listens on every interface and has no setting for that,
+so `setup` (and `harden`) close port 9999 to the network with a firewall rule.
+The control server on the same Pi is unaffected.
+
+| You want | Do this |
+|---|---|
+| QLC+'s page from your computer | `./lightsctl.sh open-web`: forwards the port over SSH until you press Ctrl-C |
+| It from a phone, anywhere on your tailnet | `./lightsctl.sh tailscale-https install`, then `https://<pi-name>.<tailnet>.ts.net:9443` (behind the Lights password) |
+| It open to the whole network, no login | `QLC_WEB_LAN=1` in `.env`, then `./lightsctl.sh qlc-web open` |
+| To close it on a Pi set up before this | `./lightsctl.sh qlc-web close` |
+| To check | `./lightsctl.sh qlc-web status` |
+
+`qlc-web` changes this one rule and restarts nothing, so it is safe with a show
+running. With `QLC_WEB_LAN=1`, keep it in `.env`: a later `setup` or `harden`
+without it closes the port again.
+
+`https://lights.local/qlc/` (`ssl-nginx`) asks for the Lights password but only
+partly works: the page loads, its live connection and its Simple Desk link
+don't. Use one of the ways above.
+
+**The rule.** An nftables table of its own, `inet lights_qlc_web`
+(`/etc/lights-pi/qlc-web-guard.nft`), refuses TCP 9999 over IPv4 and IPv6 on
+every interface but loopback, the tailnet included. It sets no default policy
+and touches no other rules, so SSH, 5000, 5001, OSC, mDNS, Art-Net/sACN,
+Tailscale and your own `ufw` rules are as they were. The
+`lights-qlc-web-guard` service loads it at every boot. An `ufw allow 9999` does
+not override it.
+
+To remove it by hand on the Pi:
+
+```bash
+sudo systemctl disable --now lights-qlc-web-guard
+```
 
 </details>
 
@@ -133,7 +171,7 @@ pull-workspace [output.qxw]   # Download current workspace from Pi
 list-fixtures                 # Show installed fixture definitions
 install-fixture <file.qxf>    # Upload and install custom fixture definition
 test-dmx                      # Verify ENTTEC USB and DMX output capability
-open-web                      # Open the web UI in the default browser
+open-web                      # Open QLC+'s own page (over SSH when port 9999 is closed)
 ```
 
 </details>
@@ -229,7 +267,9 @@ ssl-proxy [cert] [key]        # Install stunnel, redirect 443 → QLC_PORT (simp
    ```
    - Uses stunnel instead of nginx
    - Less flexible but easier setup
-   - Landing page only (QLC+ stays on port 9999)
+   - Also redirects 443 to QLC+'s page, which speaks no TLS; with port 9999
+     closed (the default) that leaves 443 unreachable from the network. Use
+     `ssl-nginx`
 
 </details>
 
@@ -241,7 +281,7 @@ landing-setup                 # Install nginx and deploy the landing page (first
 landing-deploy                # Push updated landing/index.html (no nginx reinstall)
 ```
 
-Serves a simple branded page at `http://lights.local` (or `https://lights.local` if SSL configured) with a button linking to the QLC+ web UI.
+Serves a simple branded page at `http://lights.local` (or `https://lights.local` if SSL configured) with a link to the control server and, where [it can be reached](#landing-page-qlc-button), QLC+'s own page.
 
 **Customization:**
 Set these variables in `.env` to customize the landing page:
@@ -250,7 +290,6 @@ Set these variables in `.env` to customize the landing page:
 - `LANDING_SUBTITLE` - Subtitle text
 - `LANDING_BUTTON_TEXT` - Button text
 - `LANDING_FOOTER_TEXT` - Footer text
-- `QLC_URL` - Button destination (e.g., `https://lights.local/qlc/` or `http://lights.local:9999/`)
 
 </details>
 
@@ -430,11 +469,12 @@ cp .env.example .env
 | `PI_USER`               | `pi`                     | SSH username (customize per rig)     |
 | `PI_HOSTNAME`           | `lights`                 | mDNS hostname set on the Pi          |
 | `QLC_PORT`              | `9999`                   | QLC+ web UI port                     |
+| `QLC_WEB_LAN`           | `0`                      | `1` leaves QLC+'s page (no login) open to the network (`setup`, `harden`, landing page) |
+| `QLC_TUNNEL_PORT`       | _(`QLC_PORT`)_           | Port on your computer for `open-web`'s SSH forwarding |
 | `SSH_KEY`               | _(none)_                 | Path to SSH private key              |
 | `BACKUP_STORAGE`        | `./backups`              | Local backup destination             |
 | `SSL_CERT`              | `certs/qlc.crt`          | TLS certificate for ssl-proxy        |
 | `SSL_KEY`               | `certs/qlc.key`          | TLS private key for ssl-proxy        |
-| `QLC_URL`               | `http://lights.local:9999/` | Landing page button destination   |
 | `LANDING_TITLE`         | `Lighting Controller`    | Landing page browser title           |
 | `LANDING_STUDIO_NAME`   | `Your Studio`            | Studio name displayed on landing page|
 | `LANDING_SUBTITLE`      | `Lighting Controller`    | Subtitle text on landing page        |
@@ -598,19 +638,13 @@ No browser warnings - the certificate is fully trusted!
 ./lightsctl.sh ssl-proxy       # Install stunnel
 ```
 
-### Landing Page Button URL
+### Landing Page QLC+ Button
 
-Control where the landing page button links by setting `QLC_URL` in `.env`:
+The button follows the address you opened the page on: on the tailnet it goes to
+`:9443` (`tailscale-https`). On the local network it appears only with
+`QLC_WEB_LAN=1`, since [port 9999](#qlcs-own-web-page-port-9999) is closed
+otherwise. After changing that in `.env`, redeploy:
 
-```bash
-# For SSL reverse proxy (after running setup-ssl)
-QLC_URL=https://lights.local/qlc/
-
-# For direct port access
-QLC_URL=http://lights.local:9999/
-```
-
-Then redeploy the landing page:
 ```bash
 ./lightsctl.sh landing-deploy
 ```
@@ -647,7 +681,7 @@ After `harden` is run, the device gets a stable symlink at `/dev/dmx0` via udev,
 
 ### Managing Workspaces
 
-Access the QLC+ designer at `http://lights.local:9999` to configure fixtures, DMX addresses, and workspace layout.
+Open the QLC+ designer with `./lightsctl.sh open-web` to configure fixtures, DMX addresses, and workspace layout.
 
 ```bash
 # Upload a workspace and make it the active one (same as switching in the UI)
@@ -775,7 +809,7 @@ After authorization, the Pi is reachable from any device on your tailnet:
 | Service | Tailscale URL |
 |---------|---------------|
 | Landing page | `http://lights.<tailnet>.ts.net` |
-| QLC+ Web UI | `http://lights.<tailnet>.ts.net:9999` |
+| QLC+ Web UI | `https://lights.<tailnet>.ts.net:9443` after `tailscale-https` |
 | Control Server | `http://lights.<tailnet>.ts.net:5000` |
 | MCP Server | `http://lights.<tailnet>.ts.net:5001` |
 

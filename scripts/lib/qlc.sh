@@ -409,16 +409,53 @@ function qlc_pull_workspace() {
   fi
 }
 
-# Open QLC+ web UI
+# Open a URL in the default browser, where there is a way to.
+function qlc_browse() {
+  if command -v open >/dev/null 2>&1; then
+    open "$1"
+  elif command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$1"
+  fi
+}
+
+# Open QLC+ web UI. Its port is closed to the network (it has no login), so
+# unless it was left open (QLC_WEB_LAN=1) this forwards it over SSH and holds
+# the connection until Ctrl-C. QLC_TUNNEL_PORT picks the port on this machine.
 function qlc_open_web() {
   local url="http://${PI_HOSTNAME}.local:${QLC_PORT}"
-  echo "Headless UI: ${url}"
-  echo "Direct IP:   http://${PI_HOST}:${QLC_PORT}"
-  if command -v open >/dev/null 2>&1; then
-    open "$url"
-  elif command -v xdg-open >/dev/null 2>&1; then
-    xdg-open "$url"
+  if curl -s -o /dev/null --max-time 3 "http://${PI_HOST}:${QLC_PORT}/"; then
+    echo "Headless UI: ${url}"
+    echo "Direct IP:   http://${PI_HOST}:${QLC_PORT}"
+    qlc_browse "$url"
+    return
   fi
+
+  local local_port="${QLC_TUNNEL_PORT:-${QLC_PORT}}"
+  url="http://localhost:${local_port}"
+  echo "Port ${QLC_PORT} isn't open to the network (QLC+'s page has no login); going over SSH."
+  ssh ${SSH_OPTIONS[@]+"${SSH_OPTIONS[@]}"} -o ExitOnForwardFailure=yes -N \
+    -L "127.0.0.1:${local_port}:127.0.0.1:${QLC_PORT}" "${PI_USER}@${PI_HOST}" &
+  local tunnel=$! tries=0
+  # A script's background job ignores Ctrl-C, so end it from here.
+  # shellcheck disable=SC2064  # the pid is read now, on purpose
+  trap "kill ${tunnel} 2>/dev/null || true" EXIT
+  trap 'exit 130' INT TERM
+  while ! curl -s -o /dev/null --max-time 2 "http://127.0.0.1:${local_port}/"; do
+    if ! kill -0 "$tunnel" 2>/dev/null; then
+      echo "SSH couldn't forward the port. If ${local_port} is in use here (a QLC+ of your own?)," >&2
+      echo "pick another: QLC_TUNNEL_PORT=19999 ./lightsctl.sh open-web" >&2
+      return 1
+    fi
+    tries=$((tries + 1))
+    if [[ $tries -ge 30 ]]; then
+      echo "QLC+ hasn't answered yet; check it with ./lightsctl.sh status" >&2
+      break
+    fi
+    sleep 1
+  done
+  echo "QLC+: ${url}   (Ctrl-C to close)"
+  qlc_browse "$url"
+  wait "$tunnel" || true
 }
 
 # Export functions
@@ -431,4 +468,5 @@ export -f qlc_deploy_workspace
 export -f qlc_save_scene
 export -f qlc_set_default_workspace
 export -f qlc_pull_workspace
+export -f qlc_browse
 export -f qlc_open_web

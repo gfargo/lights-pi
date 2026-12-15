@@ -40,6 +40,7 @@ trap "rm -f '$RENDERED'" EXIT
 sed -e "s|__QLC_PORT__|${QLC_PORT}|g" \
     -e "s|__CONTROL_PORT__|${CONTROL_PORT}|g" \
     -e "s|__QLC_TLS_PORT__|${QLC_TLS_PORT:-9443}|g" \
+    -e "s|__QLC_WEB_LAN__|${QLC_WEB_LAN:-0}|g" \
     -e "s|__CONTROL_TLS_PORT__|${CONTROL_TLS_PORT:-5443}|g" \
     -e "s|__LANDING_TITLE__|${LANDING_TITLE}|g" \
     -e "s|__LANDING_STUDIO_NAME__|${LANDING_STUDIO_NAME}|g" \
@@ -92,7 +93,11 @@ EOF
 
 echo "Landing page live at http://${PI_HOST}"
 echo "Control server:    http://<origin>:${CONTROL_PORT}/"
-echo "QLC+ dashboard:    http://<origin>:${QLC_PORT}/"
+if [[ "${QLC_WEB_LAN:-0}" == "1" ]]; then
+  echo "QLC+ dashboard:    http://<origin>:${QLC_PORT}/"
+else
+  echo "QLC+ dashboard:    hidden on the LAN (port ${QLC_PORT} is closed; ./lightsctl.sh open-web)"
+fi
 echo "(Links resolve dynamically based on visitor's hostname)"
 echo ""
 echo "Branding:"

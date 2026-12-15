@@ -77,6 +77,8 @@ Provisioning:
   setup-full                    full provision: setup then harden (recommended for new Pi)
   setup                         base install (requires: WIFI1_SSID/PSK + WIFI2_SSID/PSK)
   harden                        firewall, watchdog, unattended upgrades, udev rule
+  qlc-web [status|close|open]   QLC+'s own page (:${QLC_PORT}, no login) closed to the network
+                                (setup's default) or open; restarts nothing
   add-key [pubkey]              install local SSH public key on the Pi
   disable-password-auth         disable SSH password login (run add-key first)
   static-ip <ip/prefix> <gw>   set a static IP on the active wlan0 profile
@@ -106,7 +108,7 @@ QLC+:
   list-fixtures                 show installed fixture definitions
   install-fixture <file.qxf>    upload and install custom fixture definition
   test-dmx                      verify ENTTEC USB and DMX output capability
-  open-web                      open the web UI in the default browser
+  open-web                      open QLC+'s own page (over SSH when :${QLC_PORT} is closed)
 
 Network / WiFi:
   wifi                          show configured networks (NetworkManager profiles)
@@ -698,6 +700,32 @@ function command_setup() {
   bash "$script"
 }
 
+# QLC+'s own web page, open to the network or not, without re-running setup.
+# Changes one firewall rule; restarts nothing.
+function command_qlc_web() {
+  local lan lib="${SCRIPT_DIR}/scripts/provisioning/qlc_web_guard.sh"
+  case "${1:-status}" in
+    close) lan=0 ;;
+    open) lan=1 ;;
+    status)
+      local rc=0
+      run_sudo nft list table inet lights_qlc_web 2>/dev/null || rc=$?
+      case $rc in
+        0) echo "QLC+ web page (${QLC_PORT}): closed to the network." ;;
+        255) echo "Couldn't reach ${PI_HOST} over SSH." >&2; return 1 ;;
+        *)
+          echo "No rule of ours closes ${QLC_PORT}. Unless another firewall does, QLC+'s page (no login) is open."
+          echo "To close it: ./lightsctl.sh qlc-web close"
+          ;;
+      esac
+      return 0
+      ;;
+    *) echo "Usage: lightsctl.sh qlc-web [status|close|open]" >&2; return 2 ;;
+  esac
+  { echo "set -euo pipefail"; cat "$lib"; printf 'qlc_web_guard %q %s\n' "${QLC_PORT}" "$lan"; } |
+    "${REMOTE_CMD[@]}" "sudo bash -s"
+}
+
 function command_landing_setup() {
   local script="${SCRIPT_DIR}/scripts/services/landing.sh"
   if [[ ! -f "$script" ]]; then
@@ -742,6 +770,7 @@ function command_landing_deploy() {
       -e "s|__QLC_PORT__|${QLC_PORT:-9999}|g" \
       -e "s|__CONTROL_PORT__|${CONTROL_PORT:-5000}|g" \
       -e "s|__QLC_TLS_PORT__|${QLC_TLS_PORT:-9443}|g" \
+      -e "s|__QLC_WEB_LAN__|${QLC_WEB_LAN:-0}|g" \
       -e "s|__CONTROL_TLS_PORT__|${CONTROL_TLS_PORT:-5443}|g" \
       -e "s|__LANDING_TITLE__|${landing_title}|g" \
       -e "s|__LANDING_STUDIO_NAME__|${landing_studio_name}|g" \
@@ -1432,6 +1461,7 @@ case "$1" in
   pull-file) shift; command_pull_file "$@" ;;
   setup) command_setup ;;
   harden) command_harden ;;
+  qlc-web) shift; command_qlc_web "$@" ;;
   setup-full) command_setup_full ;;
   reboot) command_reboot ;;
   poweroff) command_poweroff ;;

@@ -198,7 +198,9 @@ See [docs/MCP_SERVER.md](docs/MCP_SERVER.md), [docs/MIDI.md](docs/MIDI.md),
   on its own.
 - **Remote access.** Optional HTTPS on the local network, and HTTPS over
   Tailscale from anywhere. An optional shared password covers the UI, Chat and
-  MCP.
+  MCP. QLC+'s own page has no login, so setup
+  [closes its port](docs/OPERATIONS.md#qlcs-own-web-page-port-9999) to the
+  network.
 
 ---
 
@@ -295,7 +297,8 @@ own.
 ### 4. Open it
 
 Go to `http://lights.local:5000` on any device on the network. For HTTPS
-without browser warnings, run `./lightsctl.sh setup-ssl`.
+without browser warnings, run `./lightsctl.sh setup-ssl`. QLC+'s own page, for
+patching fixtures and designing a workspace, is `./lightsctl.sh open-web`.
 
 ### Updating
 

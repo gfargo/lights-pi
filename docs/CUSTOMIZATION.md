@@ -107,7 +107,6 @@ LANDING_STUDIO_NAME="Your Studio"          # Main heading
 LANDING_SUBTITLE="Lighting Controller"     # Subtitle text
 LANDING_BUTTON_TEXT="Lighting Control"     # Primary button label
 LANDING_FOOTER_TEXT="lights.local"         # Footer text
-QLC_URL=http://lights.local:9999/          # QLC+ dashboard button URL
 ```
 
 After editing `.env`, redeploy:

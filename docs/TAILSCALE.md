@@ -70,7 +70,7 @@ or MagicDNS hostname:
 | Service | Local URL | Tailscale URL |
 |---------|-----------|---------------|
 | Landing page | `http://lights.local` | `http://lights.<tailnet>.ts.net` |
-| QLC+ Web UI | `http://lights.local:9999` | `http://lights.<tailnet>.ts.net:9999` |
+| QLC+ Web UI | `./lightsctl.sh open-web` | `https://lights.<tailnet>.ts.net:9443` ([below](#trusted-https-over-tailscale)) |
 | Control Server | `http://lights.local:5000` | `http://lights.<tailnet>.ts.net:5000` |
 | MCP Server | `http://lights.local:5001` | `http://lights.<tailnet>.ts.net:5001` |
 
@@ -93,10 +93,21 @@ This uses `tailscale serve` and a Tailscale certificate for the Pi's
 |---|---|
 | `https://<pi-name>.<tailnet>.ts.net` | Landing page (nginx, `:443`) |
 | `https://<pi-name>.<tailnet>.ts.net:5443` | Control server |
-| `https://<pi-name>.<tailnet>.ts.net:9443` | QLC+ web UI |
+| `https://<pi-name>.<tailnet>.ts.net:9443` | QLC+ web UI, behind the Lights password |
 
-The plain `:5000` and `:9999` ports keep working, and `https://lights.local`
-keeps its mkcert certificate. A weekly systemd timer renews the certificate.
+QLC+'s own page has no login, so `:9443` asks the control server first. With
+`LIGHTS_PASSWORD` set, sign in at `:5443`, then open `:9443`; without one,
+anyone on your tailnet can open it (the installer says so). Set one with
+`./lightsctl.sh set-password`; no reinstall is needed. `:9443` needs the control
+server running.
+
+**Installed before this?** Run `./lightsctl.sh tailscale-https install` again;
+`status` says whether `:9443` has the login.
+
+The plain `:5000` port keeps working, and `https://lights.local`
+keeps its mkcert certificate. Port 9999 is
+[closed to the network](OPERATIONS.md#qlcs-own-web-page-port-9999), the tailnet
+included. A weekly systemd timer renews the certificate.
 HTTPS is what lets phones install the PWA and
 use the microphone when you are off the LAN. MagicDNS and HTTPS certificates
 must be enabled for the tailnet in the Tailscale admin console.
@@ -104,9 +115,10 @@ must be enabled for the tailnet in the Tailscale admin console.
 ## Firewall Considerations
 
 Tailscale traffic uses the `tailscale0` virtual interface and bypasses `ufw`
-rules by default. Your existing firewall configuration (which only exposes SSH
-and QLC+ on the local network) remains unchanged — Tailscale creates a
-separate encrypted tunnel.
+rules by default, so what `ufw` closes on the local network stays reachable over
+your tailnet. The one exception is QLC+'s port 9999:
+[its own rule](OPERATIONS.md#qlcs-own-web-page-port-9999) holds on the tailnet
+too.
 
 If you want to restrict which tailnet devices can access specific ports, use
 [Tailscale ACLs](https://tailscale.com/kb/1018/acls) in your admin console.

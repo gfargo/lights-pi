@@ -189,4 +189,4 @@ fi
 echo ""
 echo "=== Done ==="
 echo "Control server: http://${PI_HOST}:${CONTROL_PORT}"
-echo "QLC+ web:       http://${PI_HOST}:${QLC_PORT}"
+echo "QLC+ web:       http://${PI_HOST}:${QLC_PORT} is closed by default; use ./lightsctl.sh open-web"
