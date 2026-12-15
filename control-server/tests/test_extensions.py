@@ -100,7 +100,7 @@ def test_discover_sorts_and_survives_errors():
 def test_nothing_installed_gives_an_empty_manifest(tmp_path):
     app, reg = _load(tmp_path, [])
     assert reg.manifest() == {"api_version": ext.API_VERSION, "enabled": True,
-                              "extensions": [], "panels": [], "pages": [], "flags": {}}
+                              "extensions": [], "panels": [], "pages": [], "cue_fields": [], "flags": {}}
     assert not [r for r in app.url_map.iter_rules() if r.rule.startswith(ext.URL_PREFIX)]
     assert not (tmp_path / "extensions").exists()
 
@@ -539,6 +539,9 @@ def test_example_extension_loads(tmp_path, monkeypatch):
     assert sockets["ext.hello.greet"]({"name": "Sam"}) == {"greeting": "Hello, Sam"}
     assert [(c["label"], c["status"]) for c in reg.preshow_lines()] == [("Hello", "ok")]
     client = app.test_client()
+    assert [(f["label"], f["options"]) for f in reg.manifest()["cue_fields"]] == [
+        ("Greet on GO", "/api/ext/hello/names")]
+    assert client.get("/api/ext/hello/names").get_json() == {"options": ["Sam", "Alex"]}
 
     body = client.get("/api/ext/hello/ping").get_json()
     assert body["greeting"] == "Hello" and body["scenes"] == 2
@@ -596,4 +599,64 @@ def test_accent_first_usable_wins_and_failures_are_skipped(tmp_path):
 ])
 def test_bad_accent_declarations_fail_the_extension(tmp_path, declare):
     _app, reg = _load(tmp_path, [FakeEP("x", declare)])
+    assert reg.get("x").status == ext.STATUS_FAILED
+
+
+# ---------------------------------------------------------------------------
+# Cue editor fields
+# ---------------------------------------------------------------------------
+
+def test_cue_fields_are_listed_in_the_manifest(tmp_path):
+    def register(ctx):
+        ctx.add_cue_field("scene", "  OBS   scene ", type="choice", options="scenes", short="OBS",
+                          help="Switches on GO")
+        ctx.add_cue_field("memo", "Memo")
+
+    _app, reg = _load(tmp_path, [FakeEP("cam", register)])
+    assert reg.get("cam").status == ext.STATUS_LOADED, reg.get("cam").error
+    assert reg.manifest()["cue_fields"] == [
+        {"field": "scene", "extension": "cam", "label": "OBS scene", "type": "choice", "short": "OBS",
+         "options": "/api/ext/cam/scenes", "help": "Switches on GO"},
+        {"field": "memo", "extension": "cam", "label": "Memo", "type": "text", "short": "Memo",
+         "options": None, "help": ""},
+    ]
+
+
+def test_a_hidden_or_broken_cue_field_is_left_out(tmp_path):
+    shown = {"on": False}
+
+    def register(ctx):
+        ctx.add_cue_field("a", "A", visible=lambda: shown["on"])
+        ctx.add_cue_field("b", "B", visible=lambda: 1 / 0)
+
+    _app, reg = _load(tmp_path, [FakeEP("x", register)])
+    assert reg.manifest()["cue_fields"] == []
+    shown["on"] = True
+    assert [f["field"] for f in reg.manifest()["cue_fields"]] == ["a"]
+
+
+@pytest.mark.parametrize("args,kwargs", [
+    (("Bad Id", "L"), {}),
+    (("__proto__", "L"), {}),
+    (("a", "  "), {}),
+    (("a", "L"), {"type": "number"}),
+    (("a", "L"), {"type": "choice"}),
+    (("a", "L"), {"options": "scenes"}),
+    (("a", "L"), {"type": "choice", "options": "https://elsewhere.example/x"}),
+    (("a", "L"), {"type": "choice", "options": "/api/scenes"}),
+    (("a", "L"), {"type": "choice", "options": "../scenes"}),
+    (("a", "L"), {"visible": True}),
+])
+def test_bad_cue_fields_fail_the_extension(tmp_path, args, kwargs):
+    _app, reg = _load(tmp_path, [FakeEP("x", lambda ctx: ctx.add_cue_field(*args, **kwargs))])
+    assert reg.get("x").status == ext.STATUS_FAILED
+    assert reg.manifest()["cue_fields"] == []
+
+
+def test_a_cue_field_declared_twice_fails(tmp_path):
+    def register(ctx):
+        ctx.add_cue_field("a", "A")
+        ctx.add_cue_field("a", "A again")
+
+    _app, reg = _load(tmp_path, [FakeEP("x", register)])
     assert reg.get("x").status == ext.STATUS_FAILED

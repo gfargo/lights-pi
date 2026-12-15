@@ -2176,6 +2176,12 @@
         }
         .stk-fx { grid-column: 1 / -1; display: flex; gap: 0.5rem; flex-wrap: wrap; }
         .stk-fx .stk-f { flex: 1 1 12rem; max-width: 20rem; }
+        /* Fields extensions add to a cue: a short tag beside the value, lit when it is set. */
+        .stk-ext-box { display: flex; min-width: 0; }
+        .stk-ext-tag { display: flex; align-items: center; flex: 0 0 auto; padding: 0 0.5rem; border: 1px solid var(--rule); border-right: 0;
+            font-size: var(--fs-meta); font-weight: 600; color: var(--paper-50); }
+        .stk-ext-box .field-input { flex: 1 1 auto; width: 100%; min-width: 0; }
+        .stk-ext-box.is-set .stk-ext-tag { background: var(--ink-3); color: var(--paper); }
         .stk-row.is-current { background: var(--ink-2); box-shadow: inset 3px 0 0 var(--signal-green); }
         .stk-row.is-next { box-shadow: inset 3px 0 0 var(--amber-tungsten); }
         .stk-f { display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
@@ -4811,6 +4817,7 @@
             if (!Array.isArray(m.extensions) || !m.extensions.length) return;
             (m.panels || []).forEach(addExtensionPanel);
             renderExtensionSettings();
+            if (stk && stkCueFields().length) { stkRenderKeepingFocus(); stkRefreshCueFields(); }   // a stack opened from the URL first
             if (currentTab === 'settings') mountExtensionCards();
             // A ?tab= deep link to an extension tab came before the tab existed.
             try {
@@ -9141,6 +9148,7 @@
                 stkSetDirty(false);
                 stkRender();
                 stkRenderState();
+                stkRefreshCueFields();
                 if (stkPoll) stkPoll.stop();
                 stkPoll = makePoller(stkPollState, stkPollMs);
                 viewUrlSync(url);
@@ -9245,6 +9253,7 @@
                     </span>
                     ${stkEffectFields(c)}
                 </div>`).join('');
+            stkAddExtFields(body);
             swatchPickersUpgrade(body);
             body.querySelectorAll('textarea[data-k="note"]').forEach(stkNoteFit);
         }
@@ -9255,6 +9264,117 @@
             el.style.height = 'auto';
             el.style.height = el.scrollHeight + 2 + 'px';
         }
+
+        /* ── Fields extensions add to a cue (ctx.add_cue_field) ──
+           A cue keeps them as ext[<extension>][<field>]. Everything an extension
+           names (labels, choices, values) goes in as text, never as HTML. What
+           an extension that isn't installed stored is left alone and not shown. */
+        const stkCueFields = () => (extState.manifest && extState.manifest.cue_fields) || [];
+        const stkChoices = new Map();     // options url → { list, at }
+        const stkExtKey = f => `ext:${f.extension}:${f.field}`;
+        const stkOwn = (obj, key) => (obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined);
+
+        function stkExtValue(cue, f) {
+            const value = stkOwn(stkOwn(cue.ext, f.extension), f.field);
+            return ['string', 'number', 'boolean'].includes(typeof value) ? String(value) : '';
+        }
+
+        // An emptied field leaves ext in place, even as {}: that is what tells
+        // the server to clear it rather than keep what it has.
+        function stkSetExt(cue, extension, field, value) {
+            const ext = { ...(cue.ext || {}) };
+            const had = stkOwn(ext, extension);
+            const own = had && typeof had === 'object' && !Array.isArray(had) ? { ...had } : {};
+            if (value === '') delete own[field]; else own[field] = value;
+            if (Object.keys(own).length) ext[extension] = own; else delete ext[extension];
+            cue.ext = ext;
+        }
+
+        function stkFillChoices(select, f, value) {
+            const known = (stkChoices.get(f.options) || {}).list;
+            const add = (v, label) => {
+                const option = document.createElement('option');
+                option.value = v; option.textContent = label;
+                select.appendChild(option);
+            };
+            select.replaceChildren();
+            add('', '—');
+            (known || []).forEach(c => add(c.value, c.label));
+            if (value !== '' && !(known || []).some(c => c.value === value)) add(value, known ? `${value} (not in the list)` : value);
+            select.value = value;
+        }
+
+        function stkExtFieldEl(cue, f) {
+            const wrap = extEl('label', 'stk-f');
+            if (f.help) wrap.title = f.help;
+            const box = extEl('div', 'stk-ext-box');
+            const tag = extEl('b', 'stk-ext-tag', f.short);
+            tag.setAttribute('aria-hidden', 'true');
+            const value = stkExtValue(cue, f);
+            const input = extEl(f.type === 'choice' ? 'select' : 'input', 'field-input');
+            if (f.type === 'choice') stkFillChoices(input, f, value);
+            else { input.maxLength = 200; input.value = value; input.placeholder = '—'; }
+            input.dataset.k = stkExtKey(f);
+            input.setAttribute('aria-label', f.label);
+            box.classList.toggle('is-set', value !== '');
+            box.append(tag, input);
+            wrap.append(extEl('span', '', f.label), box);
+            return wrap;
+        }
+
+        function stkAddExtFields(body) {
+            const fields = stkCueFields();
+            if (!fields.length) return;
+            body.querySelectorAll('.stk-row').forEach(row => {
+                const cue = stk.cues[+row.dataset.i];
+                row.querySelector('.stk-fx').append(...fields.map(f => stkExtFieldEl(cue, f)));
+            });
+        }
+
+        async function stkLoadChoices(f) {
+            let list;
+            try {
+                const r = await fetch(f.options);
+                if (!r.ok) return;                  // keep the last good list
+                list = ((await r.json()).options || []).slice(0, 500)
+                    .map(o => (o && typeof o === 'object' ? { value: String(o.value ?? ''), label: String(o.label ?? o.value) } : { value: String(o ?? ''), label: String(o) }))
+                    .filter(o => o.value !== '');
+            } catch (e) { return; }
+            const before = stkChoices.get(f.options);
+            stkChoices.set(f.options, { list, at: performance.now() });
+            if (before && JSON.stringify(before.list) === JSON.stringify(list)) return;   // don't disturb an open list
+            document.querySelectorAll(`#stkCues select[data-k="${stkExtKey(f)}"]`).forEach(sel => stkFillChoices(sel, f, sel.value));
+        }
+
+        // Which fields there are and what a choice offers can both change while
+        // the server runs, so both are read again when a stack is opened. The
+        // editor never waits for this.
+        async function stkRefreshCueFields() {
+            if (!((extState.manifest || {}).extensions || []).length) return;
+            const before = JSON.stringify(stkCueFields());
+            try {
+                const r = await fetch('/api/extensions');
+                if (r.ok) extState.manifest.cue_fields = (await r.json()).cue_fields || [];
+            } catch (e) { /* keep what we had */ }
+            if (!stk) return;
+            if (JSON.stringify(stkCueFields()) !== before) stkRenderKeepingFocus();
+            await Promise.all(stkCueFields().filter(f => f.type === 'choice').map(stkLoadChoices));
+        }
+
+        function stkRenderKeepingFocus() {
+            const act = document.activeElement;
+            const row = act && act.closest && act.closest('#stkCues .stk-row');
+            const key = act && act.dataset ? act.dataset.k : null;
+            stkRender();
+            if (row && key) document.querySelector(`#stkCues .stk-row[data-i="${row.dataset.i}"] [data-k="${key}"]`)?.focus({ preventScroll: true });
+        }
+
+        // A list an extension reads from elsewhere may have grown since.
+        document.getElementById('stkCues').addEventListener('focusin', e => {
+            const select = e.target.closest('select[data-k^="ext:"]');
+            const f = select && stkCueFields().find(x => stkExtKey(x) === select.dataset.k);
+            if (f && performance.now() - ((stkChoices.get(f.options) || {}).at || 0) > 5000) stkLoadChoices(f);
+        });
 
         let stkEffects = [];
 
@@ -9346,6 +9466,11 @@
             else if (k === 'label' || k === 'note') { cue[k] = el.value; if (k === 'note') stkNoteFit(el); }
             else if (k === 'effects_start') { if (el.value !== '__keep') { if (el.value) cue.effects_start = [el.value]; else delete cue.effects_start; } }
             else if (k === 'audio_react') stkSetAudio(cue, el.value);
+            else if (k.startsWith('ext:')) {
+                const [, extension, field] = k.split(':');
+                stkSetExt(cue, extension, field, el.value);
+                el.parentElement.classList.toggle('is-set', el.value !== '');
+            }
             else if (k === 'effects_stop') { if (el.value !== '__keep') { if (el.value === 'all') cue.effects_stop = 'all'; else if (el.value) cue.effects_stop = [el.value]; else delete cue.effects_stop; } }
             else if (k === 'look') {
                 const wasTimeline = stkIsTimeline(cue);
@@ -9527,7 +9652,8 @@
             let d, status409 = false;
             try {
                 const r = await fetch(`/api/cue_stacks/${ed.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ cues: ed.cues, base_cues_version: ed.cuesVersion || undefined }) });
+                    // "ext" on every cue, so the server takes the editor's word for it.
+                    body: JSON.stringify({ cues: ed.cues.map(c => ({ ...c, ext: c.ext || {} })), base_cues_version: ed.cuesVersion || undefined }) });
                 d = await r.json();
                 status409 = r.status === 409;
             } catch (e) {

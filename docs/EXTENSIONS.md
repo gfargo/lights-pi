@@ -103,6 +103,7 @@ nothing it declared is mounted.
 | `ctx.add_blueprint(bp)` | Mounts a Flask blueprint under `/api/ext/<name>`. All of an extension's blueprints are nested in one parent blueprint, and names are checked before anything is registered, so a clash fails the whole extension before any of its routes exist. |
 | `ctx.add_panel(id, title, script, hint=, placement=)` | Adds a piece of UI: a tab (the default), a card in Settings (`"settings"`) or a header badge (`"header"`). `script` is an ES module served by the extension itself, under `/api/ext/<name>/` (a relative path is resolved there; anything else is refused). |
 | `ctx.add_page(id, title, view, hint=)` | Serves a page of its own at `/ext/<name>/<id>`: `view` is a Flask view function answering GET, usually with a whole HTML document. See [pages](#pages). |
+| `ctx.add_cue_field(id, label, type=, options=, short=, help=, visible=)` | A field in the cue editor, stored in the cue. See [cue data](#cue-data-and-cue-fields). |
 | `ctx.add_setting(key, label=, type=, default=, help=)` | Declares a setting (`string`, `bool` or `number`). The core stores it and edits it in Settings → Extensions. |
 | `ctx.add_flag(name, value_or_callable)` | A feature flag the UI reads as `flags["<ext>.<name>"]`. A callable is evaluated on each manifest request; if it raises, the flag reads false. |
 | `ctx.add_accent(provider)` | The install's accent colour, decided while the server runs. See [accent colour](#accent-colour). |
@@ -156,6 +157,9 @@ outside `/api/ext/` and `/ext/`.
               "placement": "tab",
               "script": "/api/ext/hello/panel.js", "api": "/api/ext/hello"}],
   "pages": [],
+  "cue_fields": [{"extension": "hello", "field": "name", "label": "Greet on GO",
+                  "type": "choice", "short": "Hello",
+                  "options": "/api/ext/hello/names", "help": ""}],
   "flags": {"hello.ready": true}
 }
 ```
@@ -244,6 +248,68 @@ HTTP: the server lets go of a connection's flashes when it drops, so a
 tablet that loses Wi-Fi mid-press can't leave a group stuck on
 ([EFFECTS.md](EFFECTS.md#flash)). See [Socket.IO](#socketio) for timing a
 round trip and adding events of your own.
+
+### Cue data and cue fields
+
+A cue in a cue stack can carry an extension's own data, so that "switch this
+camera" or "start that video" lives on the cue: it is renumbered, duplicated,
+copied and snapshotted with it, and restored with it.
+
+**The data.** A cue's optional `ext` is an object keyed by extension name.
+Each extension owns its key, and may put any JSON value there. The server
+keeps the whole object as sent and never interprets it.
+
+| Rule | |
+|---|---|
+| Keys | Extension names (`a-z0-9_-`, at most 32, starting with a letter). |
+| Size | 4096 bytes of compact UTF-8 JSON for a cue's whole `ext`. |
+| Depth | 6 objects and lists inside each other, counting `ext` itself. |
+| Numbers | Finite. |
+
+Anything else is a `400` naming the problem, and nothing is saved. A save that
+replaces a stack's cues (`PATCH`) keeps the `ext` of a cue sent without one,
+so agents and scripts that don't know about it can't drop it; `"ext": {}`
+clears it. A cue sent without its id takes the data only of a cue with the
+same number, label and look. Keep what you store small and stable: an id or a
+name, not a copy of the thing it names.
+
+**A field in the editor.** `ctx.add_cue_field` adds one to every cue's row:
+
+```python
+ctx.add_cue_field("name", "Greet on GO", type="choice", options="names", short="Hello")
+```
+
+| Argument | |
+|---|---|
+| `id`, `label` | The value is stored as `ext["<extension>"]["<id>"]`, a string. |
+| `type` | `"text"` (default) or `"choice"`. |
+| `options` | For a choice: a route of the extension answering `{"options": [...]}`, strings or `{"value", "label"}`. Read when a stack is opened and when the list is focused; answer quickly and from memory. A stored value that isn't listed is shown as such, not dropped. |
+| `short` | At most 12 characters: the tag beside the value on each row. |
+| `help` | A tooltip. |
+| `visible` | A callable asked each time the page reads the manifest. False leaves the field out (stored values stay), for a feature that is switched off. |
+
+The core draws the field with its own classes and puts the extension's text in
+as text, never as HTML.
+
+**Acting on it.** The [`cue_stack` event](#events) carries the fired cue,
+`ext` included, as `data["current"]`. It is delivered on the extension's own
+green thread after the GO, so a GO never waits for an extension:
+
+```python
+def on_stack(event_type, data):
+    if data["active"] and data["fired"] != last["fired"]:
+        last["fired"] = data["fired"]
+        own = ((data["current"] or {}).get("ext") or {}).get(ctx.name) or {}
+```
+
+The same cue is in `GET /api/cue_stacks/active` and in the stack's cues, for an
+extension that reads them through `ctx.call_core`. To write `ext` from code,
+read the stack, change your own key and `PATCH` the cues with
+`base_cues_version`.
+
+`add_cue_field` is an addition to contract version 1: an extension that should
+also load on an older server checks `hasattr(ctx, "add_cue_field")` first. An
+older server drops `ext` when a stack is saved.
 
 ### Settings
 
