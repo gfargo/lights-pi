@@ -19,12 +19,15 @@ import gzip
 import hashlib
 import hmac
 import html
+import importlib.metadata
 import inspect
+import io
 import ipaddress
 import json
 import logging
 import math
 import os
+import platform
 import queue
 import random
 import re
@@ -99,12 +102,14 @@ import preview_sim
 import probes
 import qlc_watchdog
 import qxf
+import redact
 import rehearsal_marks
 import scene_gen
 import scene_templates
 import show_snapshot
 import show_state
 import stage_names
+import support_bundle
 import system_checks
 import waveform
 import workspace_file
@@ -18313,6 +18318,265 @@ def diagnostics_summary():
     if detail:
         body["gather"] = state["gather"]
     resp = jsonify(body)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+# ----------------------------------------------------------------------------
+# Support bundle — see support_bundle.py (what goes in) and redact.py
+# ----------------------------------------------------------------------------
+#
+# Built for a Pi 3 in the middle of a show: the hub only copies what is already
+# in memory, and everything else (commands, files, redaction, zipping) runs in
+# eventlet's thread pool, so like the summary's gatherer it must touch no green
+# primitive. It reads; it never talks to QLC+, writes DMX, scans Wi-Fi or
+# writes to the card. One at a time.
+
+_support_bundle_lock = threading.Lock()
+SUPPORT_BUNDLE_PACKAGES = ("flask", "flask-socketio", "eventlet", "gunicorn", "websockets", "anthropic",
+                           "openai", "numpy", "python-rtmidi", "python-osc")
+
+
+def _support_bundle_redactor(host) -> redact.Redactor:
+    """Knows every secret the server can see: its own environment, the .env
+    files beside it (read only to be struck out), the session key and the
+    password of a QLC+ it runs itself."""
+    sources = [dict(os.environ)]
+    for path in (Path(__file__).parent / ".env", SCRIPT_DIR / ".env", SCRIPT_DIR / "mcp-server" / ".env"):
+        try:
+            sources.append(redact.parse_env_text(path.read_text(errors="replace")))
+        except OSError:
+            continue
+    qlc = host.qlc_auth
+    sources.append({"SESSION_SECRET": str(app.secret_key or ""), "QLC_PASSWORD": qlc[1] if qlc else ""})
+    return redact.Redactor(redact.secret_values(*sources), home=str(Path.home()))
+
+
+def _support_bundle_hub_facts() -> dict:
+    """What only the hub should read: the last pre-show run, the summary and
+    the timings. Nothing here runs a check."""
+    state, summary, reason = _diag_summary, None, None
+    if state["ready"]:
+        uptime = None
+        if state["uptime"] is not None:
+            uptime = state["uptime"][0] + (time.monotonic() - state["uptime"][1])
+        summary = diag_summary.payload(state, uptime_s=uptime, details=True, show=_diag_summary_show())
+    else:
+        reason = "it is turned off (DIAG_SUMMARY=0)" if not DIAG_SUMMARY_ENABLED else "no pass has run yet"
+    return {"summary": summary, "summary_reason": reason, "preshow": _preshow_rescored(),
+            "write_test": (state["facts"].get("storage") or {}).get("write_test"),
+            "response_times": _response_times(),
+            "extensions": [record.to_json() for record in EXTENSIONS.records]}
+
+
+def _support_bundle_versions() -> dict:
+    found = {}
+    for name in SUPPORT_BUNDLE_PACKAGES:
+        try:
+            found[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+    return found
+
+
+def _support_bundle_system(hub: dict, host, run) -> dict:
+    """system.json. A fact this machine can't give is null; one that fails is
+    reported in "errors" and the rest still come."""
+    errors: dict = {}
+
+    def attempt(name, fn):
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001 - one broken fact mustn't lose the rest
+            errors[name] = f"{type(e).__name__}: {e}"
+            return None
+
+    stamp = attempt("version", lambda: _deploy_stamp(run=run)) or {}
+    memory = attempt("memory", host.meminfo) or {}
+    out = {
+        "app_version": stamp.get("describe"), "commit": stamp.get("commit"), "deployed_at": stamp.get("deployed_at"),
+        "host": host.name, "mock_dmx": MOCK_DMX, "output_mode": OUTPUT["mode"],
+        "python": platform.python_version(), "platform": platform.platform(),
+        "packages": attempt("packages", _support_bundle_versions),
+        "uptime_s": attempt("uptime", host.uptime_s),
+        "cpu_temp_c": attempt("temperature", host.cpu_temp_c),
+        "memory_kb": {k: memory[k] for k in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree") if k in memory},
+        "disk": attempt("disk", _disk_usage_facts),
+        "clock": attempt("clock", lambda: _clock_check(host)),
+        "response_times": hub["response_times"],
+        "extensions": support_bundle.extensions_part(hub["extensions"]),
+    }
+    if host.can("pi_health") and not MOCK_DMX:
+        def power():
+            flags = host.power_flags()
+            return {"flags": _decode_throttled(flags["output"]) if flags.get("success") else None,
+                    "brown_outs_last_day": _power_events_summary(time.time(), host)}
+
+        def sd_card():
+            log_ = host.storage_log()
+            mounts = host.mounts()
+            return {"kernel_log": system_checks.parse_storage_errors(log_.get("output") or "")
+                    if log_.get("success") else None,
+                    "read_only": system_checks.root_read_only(mounts) if mounts is not None else None,
+                    "last_write_test": hub["write_test"]}
+
+        def qlc_package():
+            found = host.qlc_package_version()
+            return _qlc_package_status(found.get("output")) if found.get("success") else None
+
+        def usb_dmx():
+            found = host.usb_listing()
+            return _filter_dmx_usb_lines(found.get("output", "").splitlines()) if found.get("success") else None
+
+        out.update(pi_model=attempt("pi_model", host.pi_model), power=attempt("power", power),
+                   boot_history=attempt("boot_history", lambda: _analyze_boot_history(*host.boot_journals())),
+                   sd_card=attempt("sd_card", sd_card), qlc_package=attempt("qlc_package", qlc_package),
+                   usb_dmx=attempt("usb_dmx", usb_dmx))
+    if errors:
+        out["errors"] = errors
+    return out
+
+
+def _support_bundle_snapshot(bundle, redactor) -> None:
+    what = "Show snapshot"
+    paths = [*_snapshot_paths().values(), *_waveform_files(), _stage_background_file()]
+    size = 0
+    for path in paths:
+        try:
+            size += path.stat().st_size if path is not None else 0
+        except OSError:
+            continue
+    if size > support_bundle.SNAPSHOT_MAX_BYTES:
+        bundle.omit(what, "the show's files are too big for a bundle; save a snapshot and attach it on its own")
+        return
+    files = _snapshot_collect()
+    if "workspace.qxw" not in files:
+        bundle.omit(what, "there is no workspace")
+        return
+    files, damaged = support_bundle.redact_files(files, redactor)
+    if files is None:
+        bundle.omit(what, f"{redactor.text(damaged)} holds a password or key that couldn't be struck out "
+                          "without damaging the file")
+        return
+    data = show_snapshot.pack("Support bundle", files, created=time.time(),
+                              workspace_name=redactor.show(_active_workspace_name()))
+    bundle.add("show_snapshot.zip", "The show as it is now (restore it from Check, Show snapshots)", data)
+
+
+def _support_bundle_build(hub: dict, host, run, *, snapshot: bool, chat: bool) -> bytes:
+    """The zip. Runs in the thread pool: no logging, locks, events or queues."""
+    started, created = time.monotonic(), time.time()
+    redactor = _support_bundle_redactor(host)
+    bundle = support_bundle.Bundle()
+
+    def part(what, fn):
+        if time.monotonic() - started > support_bundle.TIME_BUDGET_S:
+            bundle.omit(what, "the bundle was taking too long")
+            return
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001 - send what could be read
+            bundle.omit(what, f"couldn't be read ({type(e).__name__})")
+
+    def summary():
+        if hub["summary"] is None:
+            bundle.omit("Diagnostics summary", hub["summary_reason"])
+        else:
+            bundle.add_json("diagnostics_summary.json", "The background checks' last results",
+                            redactor.data(hub["summary"]))
+
+    def preshow_result():
+        if hub["preshow"] is None:
+            bundle.omit("Pre-show check result",
+                        "none has run for this workspace since the server started; run it in Check and "
+                        "download again (diagnostics_summary.json has the quick checks)")
+        else:
+            bundle.add_json("preshow_check.json", "The last pre-show check and the fixture walk",
+                            redactor.data(support_bundle.preshow_part(hub["preshow"])))
+
+    def system():
+        bundle.add_json("system.json", "Versions, uptime, temperature, power, SD card, disk and clock",
+                        redactor.data(_support_bundle_system(hub, host, run)))
+        if not (host.can("pi_health") and not MOCK_DMX):
+            bundle.omit("Power and throttling history, SD card health", "only a Raspberry Pi reports them")
+
+    def fixtures():
+        try:
+            universes = output_patch.read_universes(WORKSPACE_PATH.read_bytes())
+        except OSError:
+            universes = []
+        bundle.add_json("fixtures.json", "Fixtures as patched and the DMX output patch", redactor.data(
+            support_bundle.fixtures_part(_workspace_fixtures_readable(), universes,
+                                         workspace=_active_workspace_name(), output_mode=OUTPUT["mode"])))
+
+    def service_log(source):
+        result = host.read_log(source, support_bundle.LOG_LINES)
+        if not (result.get("output") or "").strip():
+            why = "the log is empty" if result.get("success") else redactor.text(result.get("error") or "")[:200]
+            bundle.omit(f"{source} log", why.strip() or "couldn't be read")
+            return
+        bundle.add(f"logs/{source}.log", f"Recent log of {source}",
+                   support_bundle.log_text(result["output"], redactor))
+
+    def chat_history():
+        if not CHAT_DB_STATUS["ok"]:
+            bundle.omit("Chat history", "the chat database can't be read")
+            return
+        rows = chat_store.list_conversations(CHAT_DB_PATH)
+        newest = ((row, chat_store.get_messages(CHAT_DB_PATH, row["id"]))
+                  for row in rows[:support_bundle.CHAT_CONVERSATIONS])
+        bundle.add_json("chat_history.json", "Recent chat conversations",
+                        support_bundle.chat_part(newest, redactor, total=len(rows)))
+
+    part("Diagnostics summary", summary)
+    part("Pre-show check result", preshow_result)
+    part("System information", system)
+    part("Fixtures and output patch", fixtures)
+    if not host.can("logs"):
+        bundle.omit("Service logs", "this machine has none the server can read")
+    else:
+        for source in support_bundle.LOG_SOURCES:
+            if source in host.log_sources:
+                part(f"{source} log", lambda source=source: service_log(source))
+    if snapshot:
+        part("Show snapshot", lambda: _support_bundle_snapshot(bundle, redactor))
+    else:
+        bundle.omit("Show snapshot", "not ticked")
+    if chat:
+        part("Chat history", chat_history)
+    else:
+        bundle.omit("Chat history", "not ticked")
+    bundle.omit("Settings, .env files and passwords", "never included")
+    return bundle.build(created)
+
+
+@app.route("/api/diagnostics/support_bundle", methods=["POST"])
+def diagnostics_support_bundle():
+    """Download a zip to attach to a bug report: recent service logs, the last
+    pre-show check, system information, the diagnostics summary and the fixture
+    and output patch, with secrets struck out. Body (both off unless true):
+    {"snapshot": true} adds the show, {"chat": true} the chat history. It never
+    runs a check, a scan or a DMX test. 429 while another is being built."""
+    body = request.get_json(silent=True) or {}
+    if not _support_bundle_lock.acquire(blocking=False):
+        resp = jsonify({"success": False, "error": "A support bundle is already being made. Try again shortly."})
+        resp.status_code = 429
+        resp.headers["Retry-After"] = "10"
+        return resp
+    started = time.monotonic()
+    try:
+        _native_subprocess()        # on the hub: original() swaps sys.modules while it imports
+        data = _run_blocking(_support_bundle_build, _support_bundle_hub_facts(),
+                             HOST.with_runner(_execute_command_native), _execute_command_native,
+                             snapshot=body.get("snapshot") is True, chat=body.get("chat") is True)
+    except Exception as e:  # noqa: BLE001 - answer in words the page can show
+        log.warning("support_bundle_failed", error=f"{type(e).__name__}: {e}")
+        return jsonify({"success": False, "error": "The support bundle couldn't be made; see the server log."}), 500
+    finally:
+        _support_bundle_lock.release()
+    log.info("support_bundle_built", bytes=len(data), elapsed_ms=round((time.monotonic() - started) * 1000))
+    resp = send_file(io.BytesIO(data), mimetype="application/zip", as_attachment=True,
+                     download_name=support_bundle.file_name(time.time()), max_age=0)
     resp.headers["Cache-Control"] = "no-store"
     return resp
 

@@ -49,6 +49,11 @@ scenarios:
            summary keep coming. Every command must run off the hub's thread
            with the unpatched subprocess, no request may fail, and a ticker
            greenlet's longest gap must stay under 250 ms.
+  bundle - three support bundles, each asked for twice at once, on a Pi host
+           whose logs are long and slow to read, with the show and the chat
+           included. One of each pair must get 429; every command and the
+           redaction must run off the hub's thread, and a ticker greenlet's
+           longest gap must stay under 250 ms.
   preview - LIGHTS_OUTPUT=preview against a WebSocket server that keeps
            dropping the connection, as a restarting QLC+ does: every new
            connection must get the unpatch commands first, while an Art-Net
@@ -72,7 +77,7 @@ src, scenario = sys.argv[1], sys.argv[2]
 seconds = float(sys.argv[3]) if len(sys.argv) > 3 else 3.0
 os.environ["MOCK_DMX"] = "1"
 sys.path.insert(0, src)
-if scenario in ("preshow", "summary"):
+if scenario in ("preshow", "summary", "bundle"):
     # Its own data folder: it saves snapshots and writes the SD card test file.
     import shutil  # noqa: E402
     import tempfile  # noqa: E402
@@ -1081,6 +1086,76 @@ def _summary():
 EXTRA_SCENARIOS["summary"] = _summary
 
 
+# bundle: see the list above.
+BUNDLES = 3
+BUNDLE_MAX_GAP_MS = 250
+
+
+def _bundle():
+    import host as host_module
+    import redact
+    stats.update(built=0, refused=0, failed=0, commands=0, on_hub=0, redacted_on_hub=0, bytes=0, max_gap_ms=0)
+    hub = app._native_ident()
+    # A journal as long as the bundle asks for, with something to strike on each line.
+    line = '2026-12-14T10:00:00+0000 lights gunicorn[9]: {"event": "x", "level": "info", "error": "token=abc123 y"}'
+
+    class LoggingPi(host_module.PiHost):
+        def read_log(self, source, lines):
+            stats["commands"] += 1
+            stats["on_hub"] += app._native_ident() == hub
+            return self._run(f"sleep 0.2; yes '{line}' | head -n {lines}")
+
+        def power_flags(self):
+            return self._run("sleep 0.1; printf 'throttled=0x0'")
+
+        def dmx_tty_devices(self):
+            return []
+
+    real_redact = redact.Redactor.log
+
+    def checked_redact(self, text):
+        stats["redacted_on_hub"] += app._native_ident() == hub
+        return real_redact(self, text)
+
+    redact.Redactor.log = checked_redact
+    app.HOST = LoggingPi(lambda c: (_ for _ in ()).throw(AssertionError(f"green runner used: {c}")))
+    app.MOCK_DMX = False        # the Pi-only facts; nothing here reaches QLC+
+    conversation = app.chat_store.create_conversation(app.CHAT_DB_PATH, title="t")
+    app.chat_store.append_messages(app.CHAT_DB_PATH, conversation, [{"role": "user", "content": "hello " * 500}] * 100)
+    done = []
+
+    def ask():
+        r = app.app.test_client().post("/api/diagnostics/support_bundle", json={"snapshot": True, "chat": True})
+        if r.status_code == 200:
+            stats["built"] += 1
+            stats["bytes"] = len(r.data)
+        elif r.status_code == 429:
+            stats["refused"] += 1
+        else:
+            stats["failed"] += 1
+
+    def driver():
+        for _ in range(BUNDLES):
+            pair = [eventlet.spawn(ask), eventlet.spawn(ask)]
+            for one in pair:
+                one.wait()
+        stats["ok"] = 1
+        done.append(1)
+
+    def ticker():
+        last = time.monotonic()
+        while not done:
+            eventlet.sleep(0.01)
+            now = time.monotonic()
+            stats["max_gap_ms"] = max(stats["max_gap_ms"], round((now - last) * 1000))
+            last = now
+
+    return [eventlet.spawn(driver), eventlet.spawn(ticker)]
+
+
+EXTRA_SCENARIOS["bundle"] = _bundle
+
+
 SCENARIOS = {"log": _log_from_loop, "emit": _emit_from_loop, "calls": _calls, "wedge": _wedge, "stack": _stack,
              "fx": _fx, "strobe": _strobe, "osc": _osc, "decode": _decode, "desktop": _desktop,
              "events": _events, "preview": _preview, "preshow": _preshow}
@@ -1131,6 +1206,10 @@ if scenario == "saves":
 if scenario == "decode":
     passed = (passed and stats["ok"] == 1 and (stats.get("max_gap_ms") or 1e9) < DECODE_MAX_GAP_S * 1000
               and stats["fed_on_hub"] == 0)
+if scenario == "bundle":
+    passed = (passed and stats["ok"] == 1 and stats["built"] == BUNDLES and stats["refused"] == BUNDLES
+              and not stats["failed"] and stats["commands"] == BUNDLES * 4 and not stats["on_hub"]
+              and not stats["redacted_on_hub"] and stats["bytes"] > 1000 and stats["max_gap_ms"] < BUNDLE_MAX_GAP_MS)
 if scenario == "summary":
     passed = (passed and stats["ok"] == 1 and stats["passes"] == SUMMARY_PASSES and stats["commands"] > 0
               and stats["on_hub"] == 0 and stats["green_subprocess"] == 0 and not stats["failed_requests"]

@@ -2872,7 +2872,7 @@
             <button class="more-item" data-tab="midi" onclick="switchTab('midi')"><span class="more-item-text"><span>MIDI</span><span class="more-item-hint">Faders and buttons on a controller</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <button class="more-item" data-tab="tools" onclick="switchTab('tools')"><span class="more-item-text"><span>Tools</span><span class="more-item-hint">Effects, Kelvin, strobe, three-point palette</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <button class="more-item" data-tab="diag" onclick="switchTab('diag')"><span class="more-item-text"><span>Check</span><span class="more-item-hint">Pre-show check, snapshots, Pi health, RF scan, logs</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
-            <button class="more-item" data-tab="settings" onclick="switchTab('settings')"><span class="more-item-text"><span>Settings</span><span class="more-item-hint">Workspaces, OSC, Show mode, AI models, chat tools</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
+            <button class="more-item" data-tab="settings" onclick="switchTab('settings')"><span class="more-item-text"><span>Settings</span><span class="more-item-hint">Workspaces, OSC, Show mode, AI models, chat tools, support bundle</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <button class="more-item" onclick="closeMoreSheet(); openDrawer();"><span class="more-item-text"><span>Fixture groups</span><span class="more-item-hint">Create, rename and light groups</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
         </div>
 
@@ -4209,6 +4209,36 @@
                 <div id="chatToolsNote" class="field-hint" style="margin:0;"></div>
                 <div id="chatToolsSections" class="ct-sections"><p class="empty-state">Loading…</p></div>
                 <div id="chatToolsResult" class="result-bar"></div>
+            </div>
+
+            <div class="tool-panel span-2" data-eyebrow="Help" id="diagnosticsPanel">
+                <div class="tool-header">
+                    <span class="tool-title">Diagnostics</span>
+                </div>
+                <p class="field-hint" style="margin:0 0 0.6rem;">
+                    A support bundle is one zip to attach to a bug report: recent logs of the Lights services, the
+                    last pre-show check, system information (power and throttling history, SD card, temperature,
+                    versions, uptime), the diagnostics summary, and the fixtures and DMX output patch. What this
+                    machine can't report is left out, and README.txt in the zip says so.
+                </p>
+                <p class="field-hint" style="margin:0 0 0.6rem;">
+                    Passwords, tokens, keys and PINs are struck out, and nothing from <code>.env</code> goes in.
+                    Names you gave things, and network names and addresses, can appear in it. In a show
+                    snapshot, a password you typed into a name stays if it is short, a number or a single word.
+                    Look through it before you post it in public.
+                </p>
+                <label class="check-row">
+                    <input type="checkbox" id="bundleSnapshot">
+                    Also include a show snapshot (workspace, cue lists and stacks, groups, stage plan)
+                </label>
+                <label class="check-row">
+                    <input type="checkbox" id="bundleChat">
+                    Also include recent chat history (what you typed and what the AI answered)
+                </label>
+                <div class="tool-actions" style="margin-top:0.6rem;">
+                    <button class="btn-primary" id="bundleBtn" onclick="downloadSupportBundle()">Download support bundle</button>
+                </div>
+                <div id="bundleResult" class="result-bar" role="status"></div>
             </div>
             </div>
         </div>
@@ -17011,6 +17041,45 @@
             } catch (e) {
                 btn.textContent = 'Copy failed';
                 setTimeout(() => { btn.textContent = original; }, 1800);
+            }
+        }
+
+        // Settings → Diagnostics. The server reads and redacts; it runs no check or scan.
+        async function downloadSupportBundle() {
+            const btn = document.getElementById('bundleBtn');
+            const result = document.getElementById('bundleResult');
+            btn.disabled = true;
+            result.className = 'result-bar';
+            result.textContent = 'Making the bundle. On a Pi this can take a minute.';
+            try {
+                const r = await fetch('/api/diagnostics/support_bundle', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        snapshot: document.getElementById('bundleSnapshot').checked,
+                        chat: document.getElementById('bundleChat').checked,
+                    }),
+                });
+                if (!r.ok) {
+                    const data = await r.json().catch(() => ({}));
+                    throw new Error(data.error || `the server answered ${r.status}`);
+                }
+                const name = (/filename="?([^";]+)"?/.exec(r.headers.get('Content-Disposition') || '') || [])[1]
+                    || 'lights-support.zip';
+                const url = URL.createObjectURL(await r.blob());
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = name;
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 60000);
+                result.className = 'result-bar ok';
+                result.textContent = `✓ Downloaded ${name}. README.txt inside lists what's in it.`;
+            } catch (e) {
+                result.className = 'result-bar err';
+                result.textContent = `✗ ${e.message}`;
+            } finally {
+                btn.disabled = false;
             }
         }
 
