@@ -21,7 +21,7 @@ In the web UI, **Settings → Diagnostics → Download support bundle** makes a 
 - only if you tick them: a show snapshot, and recent chat history;
 - `README.txt`, which lists what is in the zip and what was left out, with the reason.
 
-Passwords, tokens, keys, PINs, cookies, private keys and e-mail addresses show as `[redacted]`, and no setting from `.env` is copied in. Names you gave things, and network names and addresses, are kept and can appear in logs and checks. A show snapshot is the show's own files and has to stay loadable, so only the server's own passwords and keys are struck from it. The redaction is automatic, so look through the files before posting them in public.
+Passwords, tokens, keys, PINs, cookies, private keys and e-mail addresses show as `[redacted]`, and no setting from `.env` is copied in. Names you gave things, and network names and addresses, are kept and can appear in logs and checks. A show snapshot is the show's own files and has to stay loadable, so only the server's own passwords and keys are struck from it, and only as whole words. One that is short (under 8 characters), a number or a single word is left there, since it can't be told from show data: if you typed such a password into a scene or cue name, it goes with the snapshot. If striking one would damage a file, the snapshot is left out and `README.txt` says so. The redaction is automatic, so look through the files before posting them in public.
 
 It is safe to download during a show: it is built off the server's main loop, one at a time, and it runs no check, Wi-Fi scan or DMX test and never talks to QLC+. On a Pi 3 it can take up to a minute.
 

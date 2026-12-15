@@ -18433,8 +18433,13 @@ def _support_bundle_snapshot(bundle, redactor) -> None:
     if "workspace.qxw" not in files:
         bundle.omit(what, "there is no workspace")
         return
-    data = show_snapshot.pack("Support bundle", support_bundle.redact_files(files, redactor),
-                              created=time.time(), workspace_name=_active_workspace_name())
+    files, damaged = support_bundle.redact_files(files, redactor)
+    if files is None:
+        bundle.omit(what, f"{redactor.text(damaged)} holds a password or key that couldn't be struck out "
+                          "without damaging the file")
+        return
+    data = show_snapshot.pack("Support bundle", files, created=time.time(),
+                              workspace_name=redactor.show(_active_workspace_name()))
     bundle.add("show_snapshot.zip", "The show as it is now (restore it from Check, Show snapshots)", data)
 
 

@@ -10,6 +10,7 @@ Pure: app.py gathers (off the eventlet hub), this module shapes and packs.
 import io
 import json
 import time
+import xml.etree.ElementTree as ET
 import zipfile
 
 import output_patch
@@ -38,7 +39,9 @@ EXTENSION_FIELDS = ("name", "package", "version", "status", "error", "load_ms")
 PRIVACY = """What was struck out: passwords, tokens, API keys, PINs, cookies, private keys,
 e-mail addresses and anything shaped like them show as [redacted]. No setting
 from the server's environment or .env files is included. A show snapshot is the
-show's own files: only the server's own passwords and keys are struck from it.
+show's own files and has to stay loadable: only the server's own passwords and
+keys are struck from it, and one that is short, a number or a single word is
+left, since it can't be told from show data.
 
 What is still in it: names you gave things (fixtures, scenes, timelines, the
 workspace), and network names and addresses, which can appear in the logs and
@@ -180,9 +183,38 @@ def chat_part(conversations, redactor, *, total: int) -> dict:
     return {"conversations_in_all": total, "included": len(out), "conversations": out}
 
 
-def redact_files(files: dict, redactor) -> dict:
-    """A show snapshot's members with the server's known secrets struck out.
-    Only those: the files have to stay loadable."""
+def _json_shape(value):
+    """Everything but what the strings say: keys, order, numbers."""
+    if isinstance(value, dict):
+        return [(k, _json_shape(v)) for k, v in value.items()]
+    if isinstance(value, list):
+        return [_json_shape(v) for v in value]
+    return "" if isinstance(value, str) else value
+
+
+def _xml_shape(element):
+    return (element.tag, sorted(element.attrib), [_xml_shape(child) for child in element])
+
+
+def _still_loads(name: str, before: bytes, after: bytes) -> bool:
+    """Is *after* the same file as *before* with only words changed? False too
+    for a kind of file there is no way to check."""
+    if name.endswith(".json"):
+        parse, shape = json.loads, _json_shape
+    elif name.endswith((".qxw", ".qxf")):
+        parse, shape = ET.fromstring, _xml_shape
+    else:
+        return False
+    try:
+        return shape(parse(before)) == shape(parse(after))
+    except (ValueError, ET.ParseError, LookupError, RecursionError):
+        return False
+
+
+def redact_files(files: dict, redactor) -> tuple:
+    """A show snapshot's members with the server's secrets struck out, as far as
+    Redactor.show() goes: (files, None), or (None, name) for the first member
+    that couldn't be struck without damaging it."""
     out = {}
     for name, data in files.items():
         try:
@@ -190,6 +222,8 @@ def redact_files(files: dict, redactor) -> dict:
         except UnicodeDecodeError:      # an image
             out[name] = data
             continue
-        struck = redactor.known(text)
+        struck = redactor.show(text)
         out[name] = data if struck == text else struck.encode("utf-8")
-    return out
+        if struck != text and not _still_loads(name, data, out[name]):
+            return None, name
+    return out, None

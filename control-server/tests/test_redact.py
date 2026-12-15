@@ -190,3 +190,72 @@ def test_known_strikes_only_known_values():
     r = Redactor(["s3same"])
     assert r.known('{"password": "other", "x": "s3same"}') == f'{{"password": "other", "x": "{MARK}"}}'
     assert Redactor().known("as is") == "as is"
+
+
+# ── Short values: whole words and numbers only ──
+
+def test_a_short_value_is_not_struck_from_inside_a_longer_word_or_number():
+    r = Redactor(["1000", "hunter22"])
+    for line in ("waited 21000 ms", "10000 frames", "3.1000 s", "1000.5 ms", "xhunter22 and hunter220"):
+        assert r.text(line) == line
+    for line in ("code 1000.", "took 1000 ms", "port=1000, next", "id_1000", "it was hunter22", "(hunter22)",
+                 r'"note": "wifi:\nhunter22"', "q=%3Dhunter22"):
+        assert r.text(line) != line and MARK in r.text(line), line
+
+
+def test_a_long_value_is_struck_wherever_it_is():
+    r = Redactor(["sk-ant-abc123def456"])
+    assert "abc123def456" not in r.text("xxsk-ant-abc123def456yy")
+
+
+@pytest.mark.parametrize("line,secret", [
+    ("passcode: 482913", "482913"),
+    ('{"passcode": "482913"}', "482913"),
+    ("pw hunter2", "hunter2"),
+    ("pw=hunter2", "hunter2"),
+    ("pw: hunter2", "hunter2"),
+    ("session=s3ss10n-abc", "s3ss10n"),
+    ("session_id = s3ss10n", "s3ss10n"),
+    ("{'session': 's3ss10n'}", "s3ss10n"),
+    ("X-Auth: s3ss10n", "s3ss10n"),
+    ("x-auth-token: s3ss10n", "s3ss10n"),
+])
+def test_more_things_shaped_like_secrets(line, secret):
+    gone(line, secret)
+
+
+@pytest.mark.parametrize("line", [
+    "pam_unix(sudo:session): session opened for user root(uid=0)",
+    "Started session-12.scope - Session 12 of User pi.",
+    "session closed for user pi",
+    "XAUTHORITY=/home/sam/.Xauthority",
+    "pw-cli found no devices",
+    "the pwm timer restarted",
+])
+def test_more_ordinary_lines_are_left_alone(line):
+    assert PLAIN.text(line) == line
+
+
+def test_settings_named_passcode_or_pw_are_secret():
+    assert redact.secret_values({"DOOR_PASSCODE": "482913", "ADMIN_PW": "hunter22"}) == ["hunter22", "482913"]
+
+
+# ── A show's own files ──
+
+@pytest.mark.parametrize("value", ["1000", "12345678", "1234 5678", "sunflower", "Sunflower", "pa55!"])
+def test_what_could_be_show_data_is_left_in_show_files(value):
+    r = Redactor([value])
+    assert r.show(f'Name="{value}" Duration="{value}"') == f'Name="{value}" Duration="{value}"'
+    assert r.text(f"said {value}") == f"said {MARK}"        # still struck from logs
+
+
+def test_show_files_lose_only_whole_values():
+    r = Redactor(["rainbow-77"])
+    assert r.show('Name="my rainbow-77 wash"') == f'Name="my {MARK} wash"'
+    assert r.show('Name="rainbow-771" Path="xrainbow-77"') == 'Name="rainbow-771" Path="xrainbow-77"'
+
+
+def test_a_value_escaped_for_xml_is_found():
+    r = Redactor(redact.secret_values({"LIGHTS_PASSWORD": 'pa&ss"word<1'}))
+    for form in ("pa&amp;ss&quot;word&lt;1", 'pa&amp;ss"word&lt;1'):
+        assert r.show(f'Name="{form}"') == f'Name="{MARK}"', form

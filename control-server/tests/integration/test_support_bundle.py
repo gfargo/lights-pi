@@ -1,7 +1,9 @@
 """The support bundle: support_bundle.py and POST /api/diagnostics/support_bundle."""
 import io
 import json
+import xml.etree.ElementTree as ET
 import zipfile
+from xml.sax.saxutils import quoteattr
 
 import app
 import pytest
@@ -232,6 +234,69 @@ def test_the_snapshot_and_chat_come_only_when_ticked(rig):
     assert "Trying a warm look" in said and "tool call: apply_palette" in said and "[image not included]" in said
     manifest, members, error = show_snapshot.unpack(files["show_snapshot.zip"])
     assert error is None and "workspace.qxw" in members and manifest["name"] == "Support bundle"
+
+
+def _add_scene(name, function_id=900):
+    """A scene in the test's workspace whose timing is full of round numbers."""
+    scene = (f'<Function ID="{function_id}" Type="Scene" Name={quoteattr(name)}>'
+             '<Speed FadeIn="1000" FadeOut="0" Duration="21000"/></Function>')
+    text = app.WORKSPACE_PATH.read_text()
+    assert "</Engine>" in text
+    app.WORKSPACE_PATH.write_text(text.replace("</Engine>", scene + "</Engine>"))
+
+
+def _show(rig) -> tuple:
+    """(the bundle's files, the show snapshot's members, which must load)."""
+    files = _zip(rig.post(URL, json={"snapshot": True}))
+    _manifest, members, error = show_snapshot.unpack(files["show_snapshot.zip"])
+    assert error is None
+    ET.fromstring(members["workspace.qxw"])
+    return files, members
+
+
+@pytest.mark.parametrize("password", ["1000", "sunflower"])
+def test_a_password_that_looks_like_show_data_leaves_the_show_as_it_is(rig, monkeypatch, password):
+    monkeypatch.setenv("CONTROL_PASSWORD", password)
+    _add_scene(password)
+    cue_lists = {"cue_lists": [{"id": 1, "name": password, "cues": [{"at_ms": 0, "hold_ms": 1000}]}]}
+    app.CUE_LISTS_FILE.write_text(json.dumps(cue_lists))
+    _files, members = _show(rig)
+    assert members["workspace.qxw"] == app.WORKSPACE_PATH.read_bytes()
+    assert json.loads(members["cue_lists.json"]) == cue_lists
+
+
+def test_an_api_key_typed_into_a_scene_name_is_struck_and_the_show_still_loads(rig):
+    _add_scene(f"key {SECRETS['api_key']} wash")
+    app.CUE_LISTS_FILE.write_text(json.dumps(
+        {"cue_lists": [{"id": 1, "name": SECRETS["api_key"], "cues": [{"at_ms": 0, "hold_ms": 1000}]}]}))
+    files, members = _show(rig)
+    assert SECRETS["api_key"] not in _everything(files)
+    assert b'Name="key [redacted] wash"' in members["workspace.qxw"]
+    assert b'Duration="21000"' in members["workspace.qxw"]
+    assert json.loads(members["cue_lists.json"])["cue_lists"][0]["name"] == redact.MARK
+
+
+def test_a_show_that_cannot_be_struck_safely_is_left_out(rig, monkeypatch):
+    monkeypatch.setenv("CONTROL_PASSWORD", "hold_in_ms")      # also a name the cue lists use
+    app.CUE_LISTS_FILE.write_text(json.dumps({"cue_lists": [{"id": 1, "cues": [{"hold_in_ms": 5}]}]}))
+    files = _zip(rig.post(URL, json={"snapshot": True}))
+    assert "show_snapshot.zip" not in files
+    readme = files["README.txt"].decode()
+    assert "Show snapshot: cue_lists.json holds a password or key that couldn't be struck out" in readme
+    assert "hold_in_ms" not in _everything(files)
+
+
+@pytest.mark.parametrize("name,data", [
+    ("workspace.qxw", b'<Workspace><Function Name="Warm"/></Workspace>'),
+    ("notes.txt", b'a Name="Warm note'),
+])
+def test_a_member_that_would_break_is_refused(name, data):
+    assert sb.redact_files({name: data}, redact.Redactor(['Name="Warm'])) == (None, name)
+
+
+def test_untouched_members_and_images_pass_as_they_are():
+    files = {"stage_background.png": b"\x89PNG\xff", "cue_lists.json": b'{"a": 1}'}
+    assert sb.redact_files(files, redact.Redactor(["rainbow-77"])) == (files, None)
 
 
 def test_a_show_too_big_for_a_bundle_is_left_out(rig, monkeypatch):

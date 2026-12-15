@@ -416,7 +416,13 @@ curl -sf http://lights.local:5000/healthz | jq
   new log field there only if it can never hold a secret or what a user typed.
 - **What's free text is redacted.** `redact.py` (pure) strikes every value of
   a secret-named setting in the environment and the `.env` files (read for
-  that only), then anything shaped like a secret.
+  that only), then anything shaped like a secret. A short or numeric value is
+  struck only as a whole word or number.
+- **A show snapshot stays restorable.** Its files lose only the server's own
+  secrets that can't be show data (8 characters or more, not a number or a
+  single word), whole. A changed member must parse to the same JSON keys and
+  numbers, or the same XML elements and attribute names, or the snapshot is
+  left out.
 - **It stays out of a show's way.** The hub copies what is already in memory;
   commands, files, redaction and zipping run in the thread pool, with the
   unpatched `subprocess` and no green primitive, as for the summary. It is
