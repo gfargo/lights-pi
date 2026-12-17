@@ -26,8 +26,10 @@ SSH_OPTIONS=()
 if [ -n "${SSH_KEY:-}" ]; then
   SSH_OPTIONS+=("-i" "$SSH_KEY" "-o" "IdentitiesOnly=yes")
 fi
-SSH_CMD=(ssh "${SSH_OPTIONS[@]}")
-SCP_CMD=(scp "${SSH_OPTIONS[@]}")
+# bash 3.2 (macOS /bin/bash) treats an empty array as unset under set -u,
+# so expand it only when it has elements.
+SSH_CMD=(ssh ${SSH_OPTIONS[@]+"${SSH_OPTIONS[@]}"})
+SCP_CMD=(scp ${SSH_OPTIONS[@]+"${SSH_OPTIONS[@]}"})
 
 if [ ! -f "$WORKSPACE" ]; then
   echo "✗ $WORKSPACE not found. Run from repo root."
