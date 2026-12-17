@@ -102,6 +102,28 @@ whenever they started. It takes a few seconds to lock on after the music
 starts or changes tempo, and through a quiet passage it carries on at the
 last tempo.
 
+### What sets the tempo
+
+Normally an effect on audio tempo follows the mic and one on tap tempo
+follows your taps. **What sets the tempo**, at the top of the Audio tab, can
+give all of them, and audio-tempo chases, one tempo instead. It's a list in
+order of preference: **MIDI clock** ([MIDI.md](MIDI.md#midi-clock)), the
+**mic**, **tap tempo** and a **fixed BPM**. The first one that is there
+drives; the list marks it and shows its BPM, with a dot that blinks on the
+beat.
+
+- Move sources up and down, or take them out with ✕.
+- When the one driving drops out for 1.5 seconds the next takes over, and
+  the page says which and when. When it comes back for 2 seconds it takes
+  over again. If nothing else is there, the last tempo carries on.
+- Nothing changes until you pick a MIDI port, change the order or press
+  **Use one tempo for everything**. **Back to each effect's own tempo**
+  undoes it.
+- Effects on a set BPM or on seconds keep their own speed, and so do tap
+  chases.
+- The choice is kept in `~/.qlcplus/tempo.json`. It belongs to the machine,
+  so a show snapshot doesn't carry it.
+
 ### From cues
 
 Cue stack cues and timeline cues can start and stop audio react, so a song
@@ -168,6 +190,7 @@ For agents, the MCP server has `get_audio_state`, `enable_audio_react`,
 | `POST` | `/api/audio/chase/<id>/start` | Steps chase `<id>` at the detected BPM |
 | `POST` | `/api/audio/chase/<id>/stop` | Returns the chase to its own speed |
 | `GET` | `/api/audio/chases` | Chases currently following the audio |
+| `GET` / `POST` | `/api/tempo` | What sets the shared tempo: `order`, `sources`, `source` (the one driving), `bpm`, `last_beat_ms`, `last_change`, `midi`. POST any of `order` (`["midi_clock", "audio", "tap", "fixed"]`, or null for each effect's own tempo), `midi_port` and `fixed_bpm` |
 
 ## Troubleshooting
 

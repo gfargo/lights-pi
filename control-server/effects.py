@@ -365,6 +365,27 @@ def beat_cycles(position: float, anchor: float, per_cycle: float) -> float:
     return max(0.0, position - anchor) / max(per_cycle, 1e-6)
 
 
+def tempo_divider(cycles_per_s: float, limit: float, current: int = 1) -> int:
+    """By how much to slow an effect that may run *limit* cycles a second
+    when the tempo asks for *cycles_per_s*: 1, 2 (half time), 4 and so on, so
+    it stays on the beat. *current* is what it's slowed by now: it speeds up
+    again only with a little room to spare, not on every wobble."""
+    divider = 1
+    while cycles_per_s / divider > limit + 1e-6 and divider < 4096:
+        divider *= 2
+    while divider < current and cycles_per_s / divider > limit * 0.97:
+        divider *= 2
+    return divider
+
+
+def limited_cycles(cycles: float, target: float, dt: float, limit: float) -> float:
+    """The next cycle position on the way to *target*: never back, and never
+    faster than *limit* cycles a second. While the tempo itself is within the
+    limit that is *target*; a clock catching up with its source, or a change
+    of divider, can't hurry the effect past it."""
+    return min(max(target, cycles), cycles + max(0.0, dt) * limit)
+
+
 def advance_seconds(cycles: float, dt: float, cycle_s: float) -> float:
     """Cycles run so far after *dt* more seconds, one cycle every *cycle_s*."""
     return cycles + max(0.0, dt) / max(cycle_s, 0.01)

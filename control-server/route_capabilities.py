@@ -125,6 +125,8 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "tap_effect_tempo"): LOOK_RECALL,
     ("GET", "effects_tempo"): VIEW,
     ("POST", "effects_tempo"): LOOK_RECALL,
+    ("GET", "tempo_sources_route"): VIEW,
+    ("POST", "tempo_sources_route"): SHOW_EDIT,             # a saved setting: what sets the tempo
     ("GET", "flash_holds"): VIEW,
     ("POST", "flash_press"): LOOK_RECALL,
     ("POST", "flash_release"): LOOK_RECALL,

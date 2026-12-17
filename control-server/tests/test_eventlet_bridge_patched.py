@@ -78,6 +78,13 @@ def test_connection_messages_from_native_threads_reach_the_hub():
     assert proc.returncode == 0, _result_line(proc)
 
 
+def test_midi_clock_never_waits_for_the_hub():
+    """Clock ticks from rtmidi's thread, while effects follow them and the
+    tempo's order is changed over HTTP."""
+    proc = _run("clock")
+    assert proc.returncode == 0, _result_line(proc)
+
+
 def test_slow_qlc_holds_nothing_else_up():
     """A cue waiting on a slow QLC+ holds up neither MIDI, OSC nor other lists (#412)."""
     proc = _run("slowqlc")

@@ -688,6 +688,7 @@ Extension routes under `/api/ext/` read their own bodies.
 | PATCH/DELETE | `/api/effects/<ref>` | Change / delete an effect |
 | POST | `/api/effects/<ref>/start`, `/stop`, `/api/effects/stop`, `/api/effects/tap` | Start / stop one / stop all / tap tempo |
 | GET/POST | `/api/effects/tempo` | The tap tempo and the time of its last beat / set it (`bpm`, optional `phase`) |
+| GET/POST | `/api/tempo` | What sets the shared tempo: the order, every source, which one drives and its last beat / set `order` (null for each effect's own tempo), `midi_port`, `fixed_bpm` |
 | GET/POST | `/api/palettes` | Palettes (#145): list with the cues using each / create (captures the live output unless `values` given) |
 | GET/PATCH/DELETE | `/api/palettes/<ref>` | Describe / rename or replace values / delete (`?force=1` when in use) |
 | POST | `/api/palettes/<ref>/record`, `/apply` | Re-capture from the live output / put on the rig |
@@ -895,8 +896,21 @@ check takes on a Pi 3 has not been measured.
 **Not covered:** programs built into a fixture (macro and effect channels),
 flashes that add up from what a person runs on other channels, colours that
 change in turn across the rig at the same brightness, fixtures whose own
-strobes run out of step, and a tempo that rises after an effect that follows
-it was started.
+strobes run out of step, and a tapped or heard tempo that rises after an
+effect that follows it was started, while each effect keeps its own tempo.
+
+**A shared tempo** (`tempo_sources.py`, the order on the Audio tab) is
+covered, since a MIDI clock can go from 120 to 280 BPM with nobody touching
+the lights. When Chat starts an effect that follows a tempo,
+`flash_limits.cycles_limit` works out how many cycles a second it may ever
+run. When the shared tempo asks for more, the effect goes to half time (or a
+quarter, and so on), so it stays on the beat, and comes back when the tempo
+does. The runner also never moves such an effect faster than its limit while
+it catches up with a beat. Effects that share a fixture share the limit. A
+timeline or stack Chat set going counts as Chat's. What a person starts has
+no limit, here as elsewhere. `GET /api/effects` has `slowed` on a running
+effect that is held back. If the limit can't be worked out, a low one is
+used.
 
 ### `/api/action` vs `/api/command`
 

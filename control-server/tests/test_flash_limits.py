@@ -304,3 +304,40 @@ class TestSteadyShutterRanges:
     def test_it_is_not_in_what_the_api_says(self):
         ch = fixture_definitions.FixtureChannel(0, "Shutter", None, None, None, "strobe", ((0, 7),))
         assert "steady" not in ch.to_dict()
+
+
+class TestCyclesLimit:
+    """How fast an effect may run when its tempo can change under it."""
+
+    def at(self, e, p, lights, cycles):
+        """The busiest second of *e* at *cycles* a second, as a Chat request is judged."""
+        e = {**e, "speed": {"mode": "bpm", "bpm": 60 * cycles * e["beats"]}}
+        return fl.simulate([job((0, ("effect", e, p, 0)))], lights, 3.0)
+
+    def test_a_pulse_is_one_flash_a_cycle(self):
+        assert fl.cycles_limit(effect(), plan(DIMMER), [DIMMER], 3.0) == pytest.approx(3.0, abs=0.1)
+
+    def test_one_that_never_flashes_has_none(self):
+        assert fl.cycles_limit(effect(type="dimmer_wave", size=0.02), plan(DIMMER), [DIMMER], 3.0) == math.inf
+
+    @pytest.mark.parametrize("kw", [
+        {}, {"type": "dimmer_wave"}, {"type": "waterfall", "width": 0.3}, {"spread": 1.0}, {"spread": 0.5}])
+    @pytest.mark.parametrize("n", [1, 4])
+    def test_at_the_limit_is_fine(self, kw, n):
+        lights = rig_of(n)
+        p = [{"id": i, "dimmer": i + 1, "brightness": [], "rgb": None} for i in range(n)]
+        e = effect(**kw)
+        limit = fl.cycles_limit(e, p, lights, 3.0)
+        assert 0 < limit <= 3.0
+        assert self.at(e, p, lights, limit * 0.98) is None
+
+    def test_a_colour_cycle_counts_its_steps(self):
+        steps = [(255, 0, 0), (0, 0, 255), (255, 0, 0), (0, 0, 255)]
+        p = [{**plan(PAR)[0], "cycle": steps}]
+        e = effect(type="color_cycle", mode="together", hold=0.5)
+        assert fl.cycles_limit(e, p, [PAR], 3.0) <= 1.5
+
+    def test_it_lets_go_of_the_interpreter(self):
+        rests = []
+        fl.cycles_limit(effect(), plan(DIMMER), [DIMMER], 3.0, pause=rests.append)
+        assert rests

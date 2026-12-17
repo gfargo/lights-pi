@@ -31,6 +31,7 @@ EVENT_TYPES: tuple[str, ...] = (
     "scene_activated",
     "show_changed", "show_resume",
     "snapshot_saved",
+    "tempo_source",
 )
 
 # ---------------------------------------------------------------------------
@@ -48,6 +49,7 @@ _FILTER_MAP: dict[str, set[str]] = {
     "effects":  {"effects", "effects_speed", "effects_tempo"},
     "flash":    {"flash_state"},
     "master":   {"grand_master"},
+    "tempo":    {"tempo_source"},
     "chases":   {"chase_started", "chase_stopped"},
     "cues":     {"cue_stack", "cue_stack_modified"},
 }

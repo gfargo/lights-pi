@@ -487,10 +487,10 @@ class _FakeRtMidi:
                     raise RuntimeError("cannot open")
 
             def ignore_types(self, **kwargs):
-                pass
+                self.timing = not kwargs["timing"]
 
             def set_callback(self, cb):
-                pass
+                self.callback = cb
 
             def close_port(self):
                 pass
@@ -535,6 +535,16 @@ class TestMidiListenerPortSync:
         listener.stop()
         assert fake.live == 0
 
+    def test_a_callback_gets_what_is_not_timing(self):
+        seen = []
+        listener = MidiListener(dispatch_fn=lambda port, msg: seen.append((port, msg)))
+        listener._sync_ports(_FakeRtMidi(ports=["Pad 20:0"]))
+        callback = listener._ports["Pad 20:0"].callback
+        callback(([0x90, 60, 100], 0.0))
+        callback(([0xF8], 0.0))
+        callback(([0xFA], 0.0))
+        assert seen == [("Pad 20:0", [0x90, 60, 100])]
+
     def test_repeated_sync_error_is_logged_once(self, capsys):
         listener = MidiListener(dispatch_fn=lambda *a: None)
         for _ in range(5):
@@ -545,3 +555,72 @@ class TestMidiListenerPortSync:
         assert len(lines) == 2
         assert "boom" in lines[0]
         assert "recovered" in lines[1]
+
+
+class _Clock:
+    def __init__(self):
+        self.seen, self.resets = [], 0
+
+    def message(self, data, t):
+        self.seen.append(list(data))
+
+    def reset(self):
+        self.resets += 1
+
+
+class TestClockPort:
+    """Timing messages are on for the clock's port alone."""
+
+    @pytest.fixture
+    def rig(self):
+        dispatched = []
+        fake = _FakeRtMidi(ports=["Pad 20:0", "DAW 24:0"])
+        listener = MidiListener(dispatch_fn=lambda port, msg: dispatched.append((port, msg)))
+        listener._sync_ports(fake)
+        return fake, listener, dispatched
+
+    @staticmethod
+    def timing(listener):
+        return {name for name, midi_in in listener._ports.items() if midi_in.timing}
+
+    def test_off_everywhere_until_one_is_picked(self, rig):
+        _fake, listener, _d = rig
+        assert self.timing(listener) == set() and listener.clock_port() is None
+        clock = _Clock()
+        listener.set_clock_port("DAW 24:0", clock)
+        assert self.timing(listener) == {"DAW 24:0"} and listener.clock_port() == "DAW 24:0"
+        listener.set_clock_port("Pad 20:0", _Clock())
+        assert self.timing(listener) == {"Pad 20:0"}
+        listener.set_clock_port(None, clock)
+        assert self.timing(listener) == set() and listener.clock_port() is None
+
+    def test_ticks_go_to_the_clock_only(self, rig):
+        _fake, listener, dispatched = rig
+        clock = _Clock()
+        listener.set_clock_port("DAW 24:0", clock)
+        for data in ([0xF8], [0xFA], [0xF2, 4, 0], [0xFC]):
+            listener._ports["DAW 24:0"].callback((data, 0.0))
+            listener._ports["Pad 20:0"].callback((data, 0.0))
+        assert clock.seen == [[0xF8], [0xFA], [0xF2, 4, 0], [0xFC]] and dispatched == []
+        listener._ports["DAW 24:0"].callback(([0x90, 1, 2], 0.0))       # it still plays notes
+        assert dispatched == [("DAW 24:0", [0x90, 1, 2])] and len(clock.seen) == 4
+
+    def test_the_port_may_come_later_and_renumbered(self, rig):
+        fake, listener, _d = rig
+        clock = _Clock()
+        listener.set_clock_port("DAW 24:0", clock)
+        before = clock.resets
+        fake.ports = ["Pad 20:0"]
+        listener._sync_ports(fake)
+        assert listener.clock_port() is None and clock.resets == before + 1     # its tempo went with it
+        fake.ports = ["Pad 20:0", "DAW 28:0"]
+        listener._sync_ports(fake)
+        assert listener.clock_port() == "DAW 28:0" and self.timing(listener) == {"DAW 28:0"}
+
+    def test_the_old_clock_hears_nothing_more(self, rig):
+        _fake, listener, _d = rig
+        old = _Clock()
+        listener.set_clock_port("DAW 24:0", old)
+        listener.set_clock_port("Pad 20:0", _Clock())
+        listener._ports["DAW 24:0"].callback(([0xF8], 0.0))
+        assert old.seen == []

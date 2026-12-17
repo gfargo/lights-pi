@@ -77,6 +77,8 @@ control-server/         Flask app — the single writer to QLC+.
   flash_guard.py        Reads the show for it; a new Chat tool's route goes here.
   audio_engine.py, midi_engine.py, osc_backend.py
                         Audio-reactive, MIDI and OSC inputs.
+  midi_clock.py, tempo_sources.py
+                        MIDI clock parser, and what sets the shared tempo (pure).
   gunicorn.conf.py      Production run config (one eventlet worker).
   host.py               Machine-specific operations (Pi, mock): systemd,
                         journalctl, health. app.py never runs them itself.

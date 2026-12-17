@@ -1315,6 +1315,88 @@ def _connections():
 EXTRA_SCENARIOS["connections"] = _connections
 
 
+# clock: MIDI clock at 300 BPM from a native thread, through the listener's
+# own callback, while effects follow it on the QLC+ loop, requests read and
+# change the tempo's order, and the clock comes and goes. The callback must
+# never wait for the hub or the loop.
+CLOCK_MAX_TICK_MS = 100
+
+
+def _clock():
+    import tempfile
+    from pathlib import Path
+
+    import effects as fx_mod
+    native_threading = eventlet.patcher.original("threading")
+    tmp = Path(tempfile.mkdtemp())
+    app.EFFECTS_FILE = tmp / "effects.json"
+    app.TEMPO_SETTINGS_FILE = tmp / "tempo.json"
+    stats.update(ticks=0, slowest_tick_ms=0, monitored=0, sources=[], failed=0)
+    defs = []
+    for i, mode in enumerate(("tap", "audio")):
+        e, err = fx_mod.normalize({"name": f"FX {i}", "type": "dimmer_pulse", "speed": {"mode": mode}, "beats": 1})
+        assert err is None, err
+        defs.append({"id": i + 1, **e})
+    app._save_effects({"effects": defs, "next_id": 3})
+
+    class Port:
+        def ignore_types(self, **_kw):
+            pass
+
+    listener = app._midi_listener
+    listener._ports["Stress clock"] = Port()
+    real = listener._dispatch_fn
+    listener._dispatch_fn = lambda *a: (stats.update(monitored=stats["monitored"] + 1), real(*a))
+    callback = listener._make_callback("Stress clock")
+    over = native_threading.Event()
+
+    def port_thread():                          # rtmidi's own (native) thread
+        began = native_time.monotonic()
+        callback(([0xFA], 0.0))
+        while not over.is_set():
+            t = native_time.monotonic()
+            if (t - began) % 4 < 2.4:           # there for a while, then gone for longer than a drop-out
+                callback(([0xF8], 0.0))
+                stats["ticks"] += 1
+                stats["slowest_tick_ms"] = max(stats["slowest_tick_ms"],
+                                               round((native_time.monotonic() - t) * 1000, 2))
+            native_time.sleep(60 / 300 / 24)
+
+    stop_at = time.monotonic() + max(seconds, 8.0)
+    client = app.app.test_client()
+
+    def driver():
+        native_threading.Thread(target=port_thread, daemon=True).start()
+        d = client.post("/api/tempo", json={"midi_port": "Stress clock", "order": ["midi_clock", "fixed"]}).get_json()
+        stats["failed"] += not d["success"]
+        for e in defs:
+            app._fx_start(e["id"])
+        while time.monotonic() < stop_at:
+            app._tempo_tick()
+            source = client.get("/api/tempo").get_json()["source"]
+            if source not in stats["sources"]:
+                stats["sources"].append(source)
+            eventlet.sleep(0.02)
+        over.set()
+        app._fx_stop(None)
+        stats["ok"] = 1
+
+    def switcher():
+        n = 0
+        while time.monotonic() < stop_at - 4:
+            n += 1
+            order = None if n % 5 == 0 else ["midi_clock", "fixed"]
+            d = client.post("/api/tempo", json={"order": order, "fixed_bpm": 60 + n % 100}).get_json()
+            stats["failed"] += not d["success"]
+            eventlet.sleep(0.05)
+        client.post("/api/tempo", json={"order": ["midi_clock", "fixed"]})
+
+    return [eventlet.spawn(driver), eventlet.spawn(switcher)]
+
+
+EXTRA_SCENARIOS["clock"] = _clock
+
+
 SCENARIOS = {"log": _log_from_loop, "emit": _emit_from_loop, "calls": _calls, "wedge": _wedge, "stack": _stack,
              "fx": _fx, "strobe": _strobe, "osc": _osc, "decode": _decode, "desktop": _desktop,
              "events": _events, "preview": _preview, "preshow": _preshow}
@@ -1379,6 +1461,9 @@ if scenario == "connections":
               and stats["last_message"] == f"tick {CONNECTIONS_FIRES - 1}" and stats["midi"] == 500
               and stats["hung"] == 1 and stats["slow_views"] == 1 and stats["views"] == 40
               and stats["max_gap_ms"] < CONNECTIONS_MAX_GAP_MS)
+if scenario == "clock":
+    passed = (passed and stats["ok"] == 1 and stats["ticks"] > 200 and not stats["monitored"] and not stats["failed"]
+              and {"midi_clock", "fixed"} <= set(stats["sources"]) and stats["slowest_tick_ms"] < CLOCK_MAX_TICK_MS)
 if scenario == "summary":
     passed = (passed and stats["ok"] == 1 and stats["passes"] == SUMMARY_PASSES and stats["commands"] > 0
               and stats["on_hub"] == 0 and stats["green_subprocess"] == 0 and not stats["failed_requests"]

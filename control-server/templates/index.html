@@ -2116,6 +2116,23 @@
             font: inherit; min-width: 1.5rem; min-height: 1.5rem;
         }
         .stage-pick-link { margin-top: 0.5rem; }
+        /* Audio tab: what sets the tempo. A list in order, the one driving marked. */
+        .tempo-now { display: inline-flex; align-items: center; gap: 0.5rem; }
+        .tempo-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--amber-tungsten); opacity: 0.2; flex: none; }
+        .tempo-list { list-style: none; margin: 0.75rem 0; border-top: 1px solid var(--rule); }
+        .tempo-row { display: flex; align-items: center; gap: 0.75rem; padding: 0.5rem 0.5rem; border-bottom: 1px solid var(--rule); border-left: 3px solid transparent; }
+        .tempo-row.driving { border-left-color: var(--amber-tungsten); background: var(--amber-tungsten-soft); }
+        .tempo-row .tempo-n { flex: none; width: 1.2rem; text-align: right; font-family: var(--font-mono); font-size: var(--fs-small); color: var(--paper-60); }
+        .tempo-row .tempo-what { flex: 1 1 auto; min-width: 0; }
+        .tempo-row .tempo-name { font-weight: 500; overflow-wrap: anywhere; }
+        .tempo-row .tempo-state { font-size: var(--fs-small); color: var(--paper-60); overflow-wrap: anywhere; }
+        .tempo-row.driving .tempo-state { color: var(--paper); }
+        .tempo-row .tempo-acts { flex: none; display: flex; gap: 0.25rem; }
+        .tempo-row .tempo-acts .btn-tiny { min-width: 36px; padding: 0 0.5rem; }
+        .tempo-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.75rem; margin: 0.75rem 0; }
+        .tempo-note { margin: 0.5rem 0 0; padding: 0.5rem 0.65rem; font-size: var(--fs-small); border: 1px solid var(--rule-strong); border-left-width: 4px; border-radius: 2px; }
+        .tempo-note.warn { border-color: var(--signal-amber); }
+        @media (pointer: coarse) { .tempo-row .tempo-acts .btn-tiny { min-width: var(--hit); min-height: var(--hit); } }
         .audio-level { height: 6px; background: var(--ink-2); margin-top: 0.9rem; overflow: hidden; }
         .audio-level > div { height: 100%; width: 0%; background: var(--paper-60); transition: width 0.1s linear; }
         .audio-bands { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; margin: 0.75rem 0 0.5rem; }
@@ -3598,6 +3615,31 @@
             <div class="section-title">Audio reactivity</div>
             <div class="panel-grid">
 
+            <div class="tool-panel span-2" data-eyebrow="Tempo source">
+                <div class="tool-header">
+                    <span class="tool-title">What sets the tempo</span>
+                    <span class="tool-value tempo-now"><span class="tempo-dot" id="tempoDot" aria-hidden="true"></span><span id="tempoBpm">—</span></span>
+                </div>
+                <p class="hint" id="tempoHint">Loading…</p>
+                <p class="tempo-note" id="tempoNote" role="status" hidden></p>
+                <ol class="tempo-list" id="tempoList" aria-label="Tempo sources, first choice first"></ol>
+                <div class="tempo-fields">
+                    <div>
+                        <label class="field-label" for="tempoMidiPort">MIDI clock comes from</label>
+                        <select id="tempoMidiPort" class="field-input" onchange="tempoPickPort(this.value)"></select>
+                    </div>
+                    <div>
+                        <label class="field-label" for="tempoFixed">Fixed BPM</label>
+                        <input type="number" id="tempoFixed" class="field-input" min="10" max="300" step="0.1" inputmode="decimal" onchange="tempoSave({ fixed_bpm: parseFloat(this.value) })">
+                    </div>
+                </div>
+                <p class="hint" id="tempoMidiHint" hidden></p>
+                <div class="tool-actions">
+                    <button class="btn-primary" id="tempoOnBtn" onclick="tempoSave({ order: tempoOrder() })" hidden>Use one tempo for everything</button>
+                    <button class="btn-ghost" id="tempoOffBtn" onclick="tempoSave({ order: null })" hidden>Back to each effect's own tempo</button>
+                </div>
+            </div>
+
             <div class="tool-panel" data-eyebrow="Live tempo">
                 <div class="tool-header">
                     <span class="tool-title">Detected tempo</span>
@@ -4688,7 +4730,7 @@
             if (tabName !== 'connections') stopConnPolling();
             if (tabName !== 'tools') fxLiveStop();
             // The mic's event stream (ten level events a second) is only for the Audio tab.
-            if (tabName !== 'audio') { try { _closeAudioSocket(); } catch (e) { /* not set up yet */ } }
+            if (tabName !== 'audio') { tempoPollStop(); try { _closeAudioSocket(); } catch (e) { /* not set up yet */ } }
 
             // Lazy-load tab content on switch (idempotent — each loader is safe to re-call).
             if (tabName === 'stage') initStage();
@@ -4699,7 +4741,7 @@
                 try { if (tlMarksTimer) tlMarksRefresh(); } catch (e) { /* not set up yet */ }
             }
             else if (tabName === 'chases') loadChases();
-            else if (tabName === 'audio')  initAudio();
+            else if (tabName === 'audio')  { initAudio(); tempoPollStart(); }
             else if (tabName === 'midi')   initMidi();
             else if (tabName === 'connections') startConnPolling();
             else if (tabName === 'tools') { populateToolsGroupSelects(); loadEffects(); fxLiveStart(); }
@@ -5804,7 +5846,10 @@
 
         function fxRenderTempo(d) {
             const parts = [`Tap: ${d.tap_bpm ? d.tap_bpm + ' BPM' : '–'}`];
-            if (d.audio_bpm) parts.push(`Audio: ${Math.round(d.audio_bpm)} BPM`);
+            if (d.shared) {      // one tempo for everything, picked on the Audio tab
+                parts.length = 0;
+                parts.push(`${d.shared.label || 'Tempo'}: ${d.shared.bpm ? Math.round(d.shared.bpm * 10) / 10 + ' BPM' : '–'}`);
+            } else if (d.audio_bpm) parts.push(`Audio: ${Math.round(d.audio_bpm)} BPM`);
             document.getElementById('fxTempo').textContent = parts.join(' · ');
             if (d.speed_multiplier != null) fxShowSpeed(d.speed_multiplier);
         }
@@ -18138,6 +18183,163 @@
                     (data.chases || []).map(ch => `<option value="${escHtml(String(ch.id))}"${swOptColors(ch.colors)}>${escHtml(ch.name || ('Chase ' + ch.id))}</option>`).join('');
                 swatchPickerRefresh(sel);
             }).catch(function() {});
+        }
+
+        // ── Tempo source (Audio tab) ─────────────────────────────
+        // GET /api/tempo once a second while the tab is open; the beat dot runs
+        // on the page's own clock in between.
+        // (var: switchTab can run before these lines do.)
+        var tempoTimer = null, tempoFrame = null, tempoData = null, tempoBeat = null, tempoAsk = 0;
+
+        function tempoPollStart() {
+            tempoPollStop();
+            tempoLoad();
+            tempoTimer = setInterval(() => { if (!document.hidden) tempoLoad(); }, 1000);
+            tempoFrame = requestAnimationFrame(tempoDraw);
+        }
+
+        function tempoPollStop() {
+            clearInterval(tempoTimer);
+            cancelAnimationFrame(tempoFrame);
+            tempoTimer = tempoFrame = null;
+        }
+
+        async function tempoLoad(body) {
+            const ask = ++tempoAsk, t0 = performance.now();
+            const r = await fetch('/api/tempo', body && {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+            }).catch(() => null);
+            const d = r && await r.json().catch(() => null);
+            if (body && !(d && d.success)) toast((d && d.error) || 'Couldn’t change the tempo source.', 'error');
+            if (!d || !d.success || ask !== tempoAsk) return;       // a newer answer is on its way
+            const t1 = performance.now();
+            tempoBeat = d.period_ms && d.last_beat_ms != null
+                ? { at: (body ? t1 : (t0 + t1) / 2) - (d.server_ms - d.last_beat_ms), period: d.period_ms } : null;
+            tempoRender(d);
+        }
+
+        async function tempoSave(body) {
+            await tempoLoad(body);
+            if (tempoData) tempoRender(tempoData);      // a refused value goes back to what is saved
+        }
+
+        function tempoDraw() {
+            const dot = document.getElementById('tempoDot');
+            let level = 0.2;
+            if (tempoBeat) {
+                const phase = ((performance.now() - tempoBeat.at) / tempoBeat.period) % 1;
+                level = Math.max(0.2, 1 - 2 * (phase < 0 ? phase + 1 : phase));
+            }
+            dot.style.opacity = level.toFixed(2);
+            tempoFrame = requestAnimationFrame(tempoDraw);
+        }
+
+        // The order on the page: the saved one, or the usual one it would start with.
+        function tempoOrder() { return (tempoData.order || tempoData.default_order).slice(); }
+
+        function tempoMove(id, by) {
+            const order = tempoOrder(), i = order.indexOf(id), to = i + by;
+            if (i < 0 || to < 0 || to >= order.length) return;
+            order.splice(to, 0, order.splice(i, 1)[0]);
+            tempoSave({ order });
+        }
+        function tempoAdd(id) { tempoSave({ order: [...tempoOrder(), id] }); }
+        function tempoRemove(id) {
+            const order = tempoOrder().filter(x => x !== id);
+            if (order.length) tempoSave({ order });
+            else toast('Keep at least one tempo source, or go back to each effect’s own tempo.', 'error');
+        }
+
+        function tempoPickPort(port) {
+            const body = { midi_port: port || null };
+            if (port) {          // picking a clock is asking to follow it
+                const order = tempoOrder();
+                if (!order.includes('midi_clock')) order.unshift('midi_clock');
+                body.order = order;
+            }
+            tempoSave(body);
+        }
+
+        const tempoBpmText = bpm => `${(Math.round(bpm * 10) / 10).toFixed(1)}\u00a0BPM`;
+
+        function tempoStateText(s, d) {
+            if (!s.installed) return 'Its extension isn’t loaded';
+            if (s.problem) return `Not working: ${s.problem}`;
+            const parts = [];
+            if (s.driving) parts.push('Driving');
+            else if (s.present) parts.push('Ready');
+            if (s.present && s.bpm) parts.push(tempoBpmText(s.bpm));
+            if (s.id === 'midi_clock') {
+                const m = d.midi;
+                if (!m.available) parts.push('MIDI isn’t available on this machine');
+                else if (!m.port) parts.push('Pick where it comes from below');
+                else if (!m.connected) parts.push('Its port isn’t connected');
+                else if (m.state === 'stopped') parts.push('stopped, holding its last tempo');
+                else if (!s.present) parts.push(m.state === 'lost' ? 'The clock went quiet' : 'No clock coming in');
+            } else if (!s.present) {
+                parts.push({ audio: 'No beat heard', tap: 'No taps yet' }[s.id] || 'Not there');
+            }
+            return parts.join(' · ');
+        }
+
+        function tempoRender(d) {
+            tempoData = d;
+            const on = !!d.order, order = tempoOrder();
+            const byId = Object.fromEntries(d.sources.map(s => [s.id, s]));
+            document.getElementById('tempoBpm').textContent = on && d.bpm ? tempoBpmText(d.bpm) : '—';
+            document.getElementById('tempoHint').textContent = on
+                ? 'Effects on tap or audio tempo, and audio-tempo chases, all follow the first source here that is there. If it drops out, the next takes over.'
+                : 'Off: effects on audio tempo follow the mic, and those on tap tempo follow your taps. Use one tempo, pick a MIDI clock or change the order to have them all follow one tempo.';
+            document.getElementById('tempoOnBtn').hidden = on;
+            document.getElementById('tempoOffBtn').hidden = !on;
+
+            const row = (s, i) => {
+                const id = escJsAttr(s.id), name = escHtml(s.label);
+                const btn = (act, text, label, off) =>
+                    `<button class="btn-ghost btn-tiny" data-key="${escHtml(s.id)}:${act}" onclick="${act}" aria-label="${label}" title="${label}"${off ? ' disabled' : ''}>${text}</button>`;
+                return `<li class="tempo-row${s.driving ? ' driving' : ''}"${s.driving ? ' aria-current="true"' : ''}>
+                    <span class="tempo-n" aria-hidden="true">${i < 0 ? '' : i + 1}</span>
+                    <div class="tempo-what"><div class="tempo-name">${name}</div><div class="tempo-state">${escHtml(i < 0 ? 'Not used · ' : '')}${escHtml(tempoStateText(s, d))}</div></div>
+                    <div class="tempo-acts">${i < 0 ? btn(`tempoAdd('${id}')`, 'Use', `Use ${name}`)
+                        : btn(`tempoMove('${id}', -1)`, '↑', `Move ${name} up`, i === 0)
+                          + btn(`tempoMove('${id}', 1)`, '↓', `Move ${name} down`, i === order.length - 1)
+                          + btn(`tempoRemove('${id}')`, '✕', `Don’t use ${name}`)}</div>
+                </li>`;
+            };
+            const list = document.getElementById('tempoList');
+            const html = order.filter(id => byId[id]).map(id => row(byId[id], order.indexOf(id))).join('')
+                + d.sources.filter(s => !order.includes(s.id)).map(s => row(s, -1)).join('');
+            if (list._html !== html) {
+                const key = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+                list.innerHTML = list._html = html;
+                if (key) { const b = [...list.querySelectorAll('button')].find(x => x.dataset.key === key); if (b) b.focus(); }
+            }
+
+            const note = document.getElementById('tempoNote'), c = on && d.last_change;
+            let text = '';
+            if (c && c.reason === 'dropped') {
+                text = `${c.from_label} dropped out at ${new Date(c.at_ms).toLocaleTimeString()}. `
+                    + (c.to ? `${c.to_label} has taken over.` : 'Nothing else is there, so the last tempo carries on.');
+            } else if (c && c.reason === 'back' && d.server_ms - c.at_ms < 60000) {
+                text = `${c.to_label} came back at ${new Date(c.at_ms).toLocaleTimeString()} and drives the tempo again.`;
+            } else if (on && !d.source) text = 'None of these are there yet, so nothing sets the tempo.';
+            if (note.textContent !== text) note.textContent = text;
+            note.classList.toggle('warn', !!text && !(c && c.reason === 'back'));
+            note.hidden = !text;
+
+            const m = d.midi, sel = document.getElementById('tempoMidiPort');
+            if (document.activeElement !== sel) {
+                const ports = m.port && !m.ports.includes(m.port) && !m.connected ? [...m.ports, m.port] : m.ports;
+                const opts = '<option value="">' + (m.available ? (ports.length ? 'No port' : 'No MIDI ports found') : 'MIDI isn’t available here') + '</option>'
+                    + ports.map(p => `<option value="${escHtml(p)}">${escHtml(p)}${m.ports.includes(p) ? '' : ' (not connected)'}</option>`).join('');
+                if (sel._html !== opts) sel.innerHTML = sel._html = opts;
+                sel.value = ports.includes(m.port) ? m.port : (m.connected || '');
+            }
+            const hint = document.getElementById('tempoMidiHint');
+            hint.hidden = !(m.connected && m.state === 'running' && !m.placed);
+            hint.textContent = 'The tempo is right, but nothing has said where the beat falls yet. Press Stop, then Start in the software that sends the clock.';
+            const fixed = document.getElementById('tempoFixed');
+            if (document.activeElement !== fixed) fixed.value = d.fixed_bpm;
         }
 
         async function enableAudio() {

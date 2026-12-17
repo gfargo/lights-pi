@@ -66,6 +66,7 @@ class Guard:
         self.starts = flash_limits.RateWindow(flash_limits.WINDOW_S)
         self.masters: dict = {}
         self.checked: collections.OrderedDict = collections.OrderedDict()
+        self.cycle_limits: collections.OrderedDict = collections.OrderedDict()
         self.approvals = flash_limits.Approvals()
         # One simulation at a time. Hub side only: the pool never sees it.
         self.lock = threading.Lock()
@@ -216,6 +217,29 @@ class Guard:
                 self.checked.popitem(last=False)
         return why
 
+    def cycles_limit(self, origin: str, effect: dict, plan: list) -> float | None:
+        """How fast an effect this origin starts may run on a tempo that can
+        change under it, in cycles a second; None without limits."""
+        limits = flash_limits.limits_for(origin)
+        if limits is None:
+            return None
+        try:
+            lights = self.lights()
+            key = flash_limits.digest([subject(effect), subject(plan), [vars_of(x) for x in lights], limits.max_hz])
+            if key not in self.cycle_limits:
+                with self.lock:
+                    self.cycle_limits[key] = self.core._run_blocking(
+                        flash_limits.cycles_limit, effect, plan, lights, limits.max_hz,
+                        pause=self.core._native_time_module().sleep)
+                while len(self.cycle_limits) > CACHE_SIZE:
+                    self.cycle_limits.popitem(last=False)
+            return self.cycle_limits[key]
+        except Exception as e:        # noqa: BLE001 - what can't be worked out runs slowly
+            self.core.log.warning("flash_cycle_limit_failed", effect=effect.get("name"),
+                                  error=f"{type(e).__name__}: {e}")
+            steps = max((len(fx.get("cycle") or []) for fx in plan), default=1)
+            return limits.max_hz / max(1, len(plan) * steps)
+
     # ── the rig ────────────────────────────────────────────────────────
     def _fixtures(self) -> list:
         return self.core.get_workspace_fixtures()
@@ -270,8 +294,12 @@ class Guard:
         if speed["mode"] == "time":
             out["speed"] = {**speed, "seconds": speed.get("seconds", 10.0) / mult}
         else:
-            out["speed"] = {"mode": "bpm", "bpm": effects.bpm_for(
-                effect, tap_bpm or core._fx_tap_bpm, core._fx_audio_bpm())}
+            tap, audio = core._fx_tempos()
+            if tap_bpm and core._tempo.following() is not None:
+                tap = audio = max(tap_bpm, tap or 0)      # one clock: the tap may come to drive it
+            elif tap_bpm:
+                tap = tap_bpm
+            out["speed"] = {"mode": "bpm", "bpm": effects.bpm_for(effect, tap, audio)}
         return out
 
     def running_ops(self, plan: list, effect_id) -> list:
@@ -577,7 +605,8 @@ def _effects_speed(g, _args, body, _limits):
 def _tempo(g, bpm) -> Plan | None:
     if not bpm or (g.core._fx_tap_bpm and bpm <= g.core._fx_tap_bpm):
         return None
-    jobs = [job for e in _running_effects(g) if e["speed"]["mode"] == "tap"
+    followers = ("tap", "audio") if g.core._tempo.following() is not None else ("tap",)
+    jobs = [job for e in _running_effects(g) if e["speed"]["mode"] in followers
             for job in _effect_jobs(g, e, tap_bpm=bpm)]
     return Plan(jobs=jobs)
 

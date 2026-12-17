@@ -30,7 +30,8 @@ Strobe stays where it is, on the Tools tab.
   on a beat (the last tap, or a beat the mic heard), and the effect keeps
   to the beats as the music drifts. A correction is spread over the next
   beat, so the movement speeds up or slows down a little rather than
-  jumping.
+  jumping. The Audio tab can put both on one tempo, such as a DAW's MIDI
+  clock ([AUDIO_REACTIVE.md](AUDIO_REACTIVE.md#what-sets-the-tempo)).
 - **Size:** how deep it goes. A dimmer wave at 100% dips to dark; at 50% it
   dips to half the look.
 - **Spread:** 0 moves every fixture together; 1 spreads one whole cycle
@@ -180,7 +181,7 @@ and its fade box shows that time as a hint.
 | GET | `/api/effects/<id or name>` | One effect, with `running` |
 | POST | `/api/effects` | Save one (`name`, `type`, `groups`/`fixtures`, `speed: {mode, bpm}`, `beats`, `size`, `spread`, `order`, `reverse`, `colors`; a colour cycle also takes `palettes`, `hold` and `speed: {mode: "time", seconds}`; `start: true` runs it) |
 | PATCH / DELETE | `/api/effects/<id or name>` | Change (a running effect picks it up at once) / delete |
-| POST | `/api/effects/<ref>/start`, `/stop` | Start (or restart) / stop one |
+| POST | `/api/effects/<ref>/start`, `/stop` | Start (or restart) / stop one. 409 if a blackout came in while it was starting: the blackout wins |
 | POST | `/api/effects/stop` | Stop them all |
 | POST | `/api/effects/tap` | Tap tempo: call on every beat |
 | GET / POST | `/api/effects/tempo` | The tap tempo in one go: `{"bpm": 128}` keeps the beat where it is; `"phase"` (0 to under 1: how far into a beat the request arrives, 0 = on the beat) moves it. Answers `bpm`, `period_ms`, `last_beat_ms` (epoch ms of the last beat on the server's clock), `server_ms` and `audio_bpm`. The clock counts beats, not bars |
@@ -194,7 +195,8 @@ The event stream (`GET /api/events`) sends `flash_state` (`{"holds": [...], "own
 `owners` being how many connections or callers hold them)
 when flashes change, `effects_speed` when the multiplier does, and
 `effects_tempo` (`tap_bpm`, `audio_bpm`, `speed_multiplier`) when the tap
-tempo is tapped or set with `POST /api/effects/tempo`;
+tempo is tapped or set with `POST /api/effects/tempo`, or another source takes
+over the shared tempo (then with `shared`: `source`, `label`, `bpm`);
 `?filter=flash` and `?filter=effects` select them.
 
 A colour cycle:

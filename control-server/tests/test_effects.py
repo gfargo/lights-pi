@@ -316,3 +316,17 @@ class TestBeatLockedCycles:
 ])
 def test_speed_multiplier(raw, mult):
     assert fx.speed_multiplier(raw) == mult
+
+
+@pytest.mark.parametrize("asked,limit,current,divider", [
+    (2.0, 3.0, 1, 1), (3.0, 3.0, 1, 1), (3.1, 3.0, 1, 2), (6.1, 3.0, 1, 4), (2.0, 3.0, 4, 1),
+    (2.95, 3.0, 2, 2), (2.8, 3.0, 2, 1),          # back up only with room to spare
+])
+def test_tempo_divider(asked, limit, current, divider):
+    assert fx.tempo_divider(asked, limit, current) == divider
+
+
+def test_limited_cycles():
+    assert fx.limited_cycles(1.0, 1.05, 0.04, 3.0) == 1.05                  # within it: where the beat is
+    assert fx.limited_cycles(1.0, 2.0, 0.04, 3.0) == pytest.approx(1.12)    # catching up, no faster
+    assert fx.limited_cycles(1.0, 0.5, 0.04, 3.0) == 1.0                    # never back

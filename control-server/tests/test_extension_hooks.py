@@ -426,3 +426,34 @@ def test_a_restore_hook_that_hangs_is_given_up_on_and_the_rest_still_run(tmp_pat
     assert [r["ok"] for r in results] == [False, True] and calls == ["Opening"]
     assert results[0]["error"] == "Didn't finish within 2.5 s"
     assert any(e == "extension_restore_hook_failed" for _lvl, e, _kw in log.lines)
+
+
+# ---------------------------------------------------------------------------
+# ctx.add_clock_source
+# ---------------------------------------------------------------------------
+
+def test_a_clock_source_is_listed_with_the_registry(tmp_path):
+    ids = []
+
+    def register(ctx):
+        ids.append(ctx.add_clock_source("link", " My  decks ", snapshot=lambda: {"bpm": 120, "beat_at": 1.0}))
+
+    reg, rec = _load(tmp_path, register)
+    assert ids == ["demo.link"] and rec.to_json()["clock_sources"] == ["demo.link"]
+    [source] = reg.clock_sources()
+    assert (source.id, source.label, source.extension) == ("demo.link", "My decks", "demo")
+    assert source.snapshot()["bpm"] == 120
+
+
+@pytest.mark.parametrize("args,kw", [
+    (("Bad id", "X"), {"snapshot": dict}), (("link", ""), {"snapshot": dict}), (("link", "X"), {"snapshot": None})])
+def test_a_clock_source_that_cannot_work_is_refused(tmp_path, args, kw):
+    reg, _rec = _load(tmp_path, lambda ctx: ctx.add_clock_source(*args, **kw))
+    assert reg.clock_sources() == []
+
+
+def test_a_clock_source_declared_twice_is_refused(tmp_path):
+    def register(ctx):
+        for _ in range(2):
+            ctx.add_clock_source("link", "Decks", snapshot=dict)
+    assert _load(tmp_path, register)[0].clock_sources() == []
