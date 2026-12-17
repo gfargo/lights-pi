@@ -157,6 +157,7 @@ precedence over `OSC_OUT_*`. Restart the service after editing `.env`:
 | Method | Path | Body |
 |---|---|---|
 | `GET` | `/api/osc` | Listener state, addresses, feedback settings, recent messages |
+| `GET` | `/api/connections` | The Connections tab: OSC's state and its last ten messages each way |
 | `GET` | `/api/osc/addresses` | Address of every scene and chase |
 | `POST` | `/api/osc/settings` | `{"mode": "sender" \| "fixed" \| "off", "host": "…", "port": 9000}` |
 | `POST` | `/api/osc/test` | Sends `/state/test 1` to the feedback destination |

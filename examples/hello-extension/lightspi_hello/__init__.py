@@ -7,7 +7,8 @@ Adds:
 - one setting ("greeting"), edited in Settings → Extensions;
 - one flag ("hello.ready") the page can read;
 - a pre-show check line, a Socket.IO event ("ext.hello.greet") and a cue
-  editor field ("Greet on GO"), on servers that have those hooks.
+  editor field ("Greet on GO"), on servers that have those hooks;
+- a connection, a trigger and an action on the Connections page.
 
 The MCP tool is in mcp.py, loaded by the MCP server process.
 """
@@ -27,10 +28,21 @@ def register(ctx):
     # An extension that needs activation would check it here, or in a flag,
     # and decide what to register. The core never checks on its behalf.
     bp = Blueprint("hello", __name__)
+    door = {"connection": None}     # set below, on a server that has the hook
+
+    def greet(name):
+        """Say the greeting, and note it where the Connections page shows it."""
+        text = f"{ctx.settings()['greeting']}, {name}"
+        if door["connection"] is not None:
+            door["connection"].sent(text)
+            ctx.fire_trigger("greeted", name=name)
+        return text
 
     @bp.get("/ping")
     def ping():
         scenes = ctx.call_core("GET", "/api/scenes").get("scenes") or []
+        if door["connection"] is not None:
+            door["connection"].received("ping", note=f"{len(scenes)} scenes")
         return jsonify(greeting=ctx.settings()["greeting"], scenes=len(scenes), extension=ctx.name)
 
     @bp.get("/panel.js")
@@ -57,7 +69,17 @@ def register(ctx):
     if hasattr(ctx, "add_socket_handler"):
         # socket.emit('ext.hello.greet', {name: 'Sam'}, ack => ...) from a page.
         ctx.add_socket_handler("greet", lambda data: {
-            "greeting": f"{ctx.settings()['greeting']}, {(data or {}).get('name') or 'there'}"})
+            "greeting": greet(str((data or {}).get("name") or "there"))})
+    if hasattr(ctx, "add_connection"):
+        # A card on the Connections page. A real one would talk to an app or a
+        # device from a service, and answer its status from what that knows.
+        door["connection"] = ctx.add_connection(
+            "door", "Hello", settings=["greeting"],
+            status=lambda: ("connected", f"Says {ctx.settings()['greeting']!r}"))
+        name = [{"id": "name", "label": "Name", "type": "text"}]
+        ctx.add_trigger("greeted", "Someone was greeted", params=name, connection="door")
+        ctx.add_action("greet", "Greet someone", params=name, connection="door",
+                       run=lambda values: greet(values.get("name") or "there"))
     if hasattr(ctx, "add_cue_field"):
         # Each cue gets a "Greet on GO" choice. The pick is stored in the cue
         # as ext["hello"]["name"] and comes back with the cue_stack event.

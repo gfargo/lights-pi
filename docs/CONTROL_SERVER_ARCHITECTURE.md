@@ -618,6 +618,8 @@ Extension routes under `/api/ext/` read their own bodies.
 | GET | `/api/osc/addresses` | OSC address (`/scene/<id>`, `/scene/<slug>`) of every scene and chase |
 | POST | `/api/osc/settings` | Where OSC feedback goes: `sender` (reply to the last sender), `fixed` host:port, or `off`; saved to `~/.qlcplus/osc.json` |
 | POST | `/api/osc/test` | Send `/state/test 1` to the feedback destination |
+| GET | `/api/connections` | The Connections tab: MIDI, OSC and what extensions add, each with its state and last ten messages each way, plus triggers (when each last fired) and actions ([EXTENSIONS.md](EXTENSIONS.md#connections-triggers-and-actions)) |
+| POST | `/api/connections/<id>/pair` | Run an extension connection's pairing; 404 when it has none, 409 while one is running |
 | GET | `/api/fixtures` | List fixtures with `channel_info` and `stage_label`; `?order=stage` lists them left to right on the Stage plan |
 | GET | `/api/fixture_channels/<id>` | Per-fixture channel breakdown |
 | POST | `/api/fixtures/<id>/identify` | Pulse a fixture so the operator can locate it |
@@ -725,7 +727,7 @@ it. It is the classification any later check of who may do what reads.
 | `look.recall` | Putting a saved or named look on the rig | Scene activate, palette apply, effects and chases start and stop, flash, tempo, audio react, most of `/api/action` |
 | `show.edit` | Changing what is stored, or raw levels | Writes on scenes, palettes, effects, cues, groups, stage plan and MIDI mappings; snapshots; `/api/channel`, `POST /api/channel_values`; workspace and snapshot downloads |
 | `ai.build` | Asking an AI, and the chat history | `/api/chat`, `/api/command`, `suggest_edit`, `/api/conversations` |
-| `device.admin` | The machine, its workspace, settings and logs | Workspace load, import and delete; fixture profiles; output patch; OSC, AI and Chat tool settings; logs and the support bundle |
+| `device.admin` | The machine, its workspace, settings and logs | Workspace load, import and delete; fixture profiles; output patch; OSC, AI and Chat tool settings; connections; logs and the support bundle |
 
 - `required(endpoint, method, body)` returns every capability a request
   needs. That is the route's own tag, except for `/api/action` and

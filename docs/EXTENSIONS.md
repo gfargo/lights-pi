@@ -104,13 +104,17 @@ nothing it declared is mounted.
 | `ctx.add_panel(id, title, script, hint=, placement=)` | Adds a piece of UI: a tab (the default), a card in Settings (`"settings"`) or a header badge (`"header"`). `script` is an ES module served by the extension itself, under `/api/ext/<name>/` (a relative path is resolved there; anything else is refused). |
 | `ctx.add_page(id, title, view, hint=)` | Serves a page of its own at `/ext/<name>/<id>`: `view` is a Flask view function answering GET, usually with a whole HTML document. See [pages](#pages). |
 | `ctx.add_cue_field(id, label, type=, options=, short=, help=, visible=)` | A field in the cue editor, stored in the cue. See [cue data](#cue-data-and-cue-fields). |
-| `ctx.add_setting(key, label=, type=, default=, help=)` | Declares a setting (`string`, `bool` or `number`). The core stores it and edits it in Settings → Extensions. |
+| `ctx.add_setting(key, label=, type=, default=, help=)` | Declares a setting (`string`, `bool`, `number` or `secret`). The core stores it and edits it in Settings → Extensions. |
 | `ctx.add_flag(name, value_or_callable)` | A feature flag the UI reads as `flags["<ext>.<name>"]`. A callable is evaluated on each manifest request; if it raises, the flag reads false. |
 | `ctx.add_accent(provider)` | The install's accent colour, decided while the server runs. See [accent colour](#accent-colour). |
 | `ctx.add_service(name, target, native=False)` | A background loop, started after the core runtime is up. See [threads](#threads-eventlet-and-the-qlc-loop). |
 | `ctx.on_event(types, callback)` | Calls `callback(event_type, data)` for each of the server's events of those types. Returns a function that ends the subscription. See [events](#events). |
 | `ctx.on_restore(fn)` | Calls `fn(members, manifest)` during every snapshot restore, before QLC+ restarts. See [show data](#show-data-paths-snapshots-and-restore). |
 | `ctx.add_preshow_check(fn, label=)` | A line in the pre-show check, a warning at most. See [pre-show checks](#pre-show-checks). |
+| `ctx.add_connection(id, title, status=, settings=, pair=)` | A card on the Connections page, for an app or a device. Returns a handle that notes messages. See [connections](#connections-triggers-and-actions). |
+| `ctx.add_trigger(id, label, params=, connection=)` | Something that can happen, with the values it carries. |
+| `ctx.fire_trigger(id, **values)` | Says that a trigger happened. Safe from any thread. |
+| `ctx.add_action(id, label, params=, run=, connection=)` | Something that can be done. |
 | `ctx.add_socket_handler(event, fn)` | Answers the Socket.IO event `ext.<name>.<event>`. See [Socket.IO](#socketio). |
 | `ctx.add_ai_provider(name, label=, wire=, endpoint=, headers=, available=, ...)` | A place the core can send its AI requests. See [AI providers](#ai-providers). |
 | `ctx.ai_messages(purpose, messages=, ...)` | One AI request through the core's provider chain. See [AI providers](#ai-providers). |
@@ -320,9 +324,15 @@ the form, which also lists every installed extension with its version and
 status. Stored values that no longer fit the schema (an extension changed a
 type) fall back to the default instead of failing.
 
-Secrets (API keys, tokens) should not be plain settings: anyone who can open
-the page can read them. Keep them in the extension's `data_dir` or the OS
-keychain, and expose only "configured: yes/no".
+A password or a token is a setting of type `"secret"`, never `"string"`,
+which anyone who can open the page can read. `ctx.settings()` gives its value
+(None until it is set). The browser never gets it: `GET` and `PUT` answer
+None for it and list the set ones under `secrets_set`, and the form shows
+"Set" and a Clear button. In a `PUT`, a secret that is left out keeps its
+value and `""` clears it. It can't have a default. It is stored as text in the
+extension's settings file, readable by the server's user only. An older server
+refuses the type: check `"secret" in getattr(ctx, "setting_types", ())`
+first, and keep the secret in `data_dir` there.
 
 ### Feature flags
 
@@ -510,6 +520,102 @@ ctx.add_preshow_check(lambda: ("ok", "Backed up 10 min ago") if fresh()
   must not trust the time before NTP has synchronised (a Pi has no clock
   battery).
 
+### Connections, triggers and actions
+
+The Connections tab lists every app and device the server talks to, with its
+state and its last messages. An extension that talks to one declares it, and
+gets a card there without building a page. Built-in MIDI and OSC use the same
+calls.
+
+```python
+def register(ctx):
+    ctx.add_setting("host", label="Switcher's address", default="")
+    ctx.add_setting("password", label="Password", type="secret")
+    link = ctx.add_connection("switcher", "Video switcher",
+                              status=lambda: ("connected", f"Input {state.input}") if state.up
+                              else ("waiting", "Looking for it"),
+                              settings=["host", "password"])
+    ctx.add_trigger("input", "Input changed", connection="switcher",
+                    params=[{"id": "input", "label": "Input", "type": "number"}])
+    ctx.add_action("cut", "Cut to an input", connection="switcher",
+                   params=[{"id": "input", "label": "Input", "type": "number"}],
+                   run=lambda values: switcher_cut(values["input"]))
+
+    def service():                              # talks to the switcher
+        for line in switcher_lines():
+            link.received(line)
+            if line.startswith("INPUT "):
+                ctx.fire_trigger("input", input=int(line[6:]))
+
+    ctx.add_service("switcher", service)
+```
+
+Ids follow the rules for panel ids. The API shows them as
+`<extension>.<id>`; a built-in's has no dot (`midi`, `osc_message`).
+
+**A connection.** `ctx.add_connection(id, title, status=, settings=, pair=)`:
+
+| Argument | |
+|---|---|
+| `status` | Returns a state, `(state, detail)` or `{"state", "detail"}`. States: `connected`; `waiting` (on, with nobody there yet); `off`; `error`. Called on the hub about every two seconds while somebody has the page open, beside the other extensions' statuses: answer from memory, with no network and no `ctx.run_blocking`. |
+| `settings` | Keys of the extension's own settings, declared before with `add_setting`, to edit on the card. They stay in Settings → Extensions as well. |
+| `pair` | For a device that pairs with more than a setting, such as a bridge with a link button. The card gets a Pair button; pressing it calls `pair()`, which returns `(ok, message)` or `{"ok", "message"}`. It runs on the hub with 30 seconds to finish, one at a time. |
+
+A status that raises, or returns something else, shows as a problem that says
+so. One that hasn't answered within a second shows as "Didn't answer within
+1 s" and isn't asked again for 10 seconds, then 20, up to 5 minutes, so it
+can't slow the page down. Neither affects the other cards.
+
+**Its messages.** The handle `add_connection` returns has
+`received(text, note="", ok=True, key=None)` and `sent(...)`, the same. The
+card shows the last ten each way. They are kept in memory only, and are gone
+after a restart.
+
+- Both can be called from any thread and never raise.
+- `note` is shown under the message: who sent it, what it did. `ok=False`
+  marks one that failed.
+- Messages with the same `key` share one line with a count. Use it for
+  a fader or a position, which would otherwise push everything else out.
+- The values of the extension's `secret` settings are struck from messages,
+  details and trigger values before they reach the browser, the ones they had
+  before a change included. That is a safety net. It knows only those
+  values, so don't put any other password or token in a message.
+
+**A trigger** is something that can happen. `params` lists the values it
+carries, as `{"id", "label", "type"}` with type `text` (default), `number` or
+`bool`. `ctx.fire_trigger(id, **values)` says that it happened: the page shows
+when it last did, with what values and how many times, and the core's own
+listeners hear of it. Nothing can be bound to a trigger yet.
+
+- Call it once the extension has loaded, not in `register`.
+- A value that is left out, or None, wasn't known. One that isn't declared, or
+  is of the wrong type, is an `ExtensionError` in the caller, as is a trigger
+  that isn't declared.
+
+**An action** is something that can be done. `run(values)` does it, on the
+hub, given a dict of its params. The page lists actions; nothing runs them
+yet.
+
+`connection=` on a trigger or an action names the connection, declared before
+it, that it belongs to.
+
+`GET /api/connections` answers with all of it:
+
+```json
+{"connections": [{"id": "osc", "extension": null, "title": "OSC", "state": "connected",
+                  "detail": "UDP 8000 · 3 received", "settings": [], "can_pair": false,
+                  "received": [{"at": 1765900000.1, "text": "/blackout 1", "note": "192.168.1.20 · blackout",
+                                "ok": true, "count": 1}],
+                  "sent": []}],
+ "triggers": [{"id": "osc_message", "extension": null, "connection": "osc", "label": "OSC message",
+               "params": [{"id": "address", "label": "Address", "type": "text"}],
+               "count": 3, "last": {"at": 1765900000.1, "values": {"address": "/blackout"}}}],
+ "actions": []}
+```
+
+Messages are newest first. `POST /api/connections/<id>/pair` is the Pair
+button.
+
 ### Socket.IO
 
 Pages that time things (a tap, a flash) are better served by the page's
@@ -540,7 +646,8 @@ Two core routes go with these:
 ### Older servers
 
 `paths`, `snapshot`, `snapshot_bytes`, `clock_status`, `on_restore`,
-`add_preshow_check` and `add_socket_handler` are additions to contract
+`add_preshow_check`, `add_socket_handler`, `add_connection`, `add_trigger`,
+`fire_trigger` and `add_action` are additions to contract
 version 1, so `LIGHTS_API` stays 1. An extension that should also load on an
 older server checks `hasattr(ctx, "on_restore")` (and so on) first.
 

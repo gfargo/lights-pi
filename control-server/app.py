@@ -80,6 +80,7 @@ import audio_react
 import beat_clock
 import chat_store
 import chat_tools
+import connections
 import cue_edit
 import cue_stack
 import cue_transport
@@ -19976,6 +19977,7 @@ def _handle_midi_message(port_name: str, parsed: dict) -> None:
     not fatal, so one bad controller can't take anything down."""
     try:
         _midi_monitor.record(port_name, parsed)
+        _note_midi_message(port_name, parsed)
         with _midi_mappings_lock:
             mappings = _midi_mappings_for_dispatch()
             result = midi_engine.dispatch_midi_message(
@@ -19994,6 +19996,29 @@ def _handle_midi_message(port_name: str, parsed: dict) -> None:
 
 
 _midi_listener = midi_engine.MidiListener(dispatch_fn=_on_midi_message)
+
+
+def _midi_connection_status() -> tuple:
+    return connections.midi_status(
+        _midi_listener.available,
+        [p for p in _midi_listener.connected_ports() if not midi_engine.is_system_port(p)],
+        _midi_listener.last_error)
+
+
+def _note_midi_message(port_name: str, parsed: dict) -> None:
+    """One MIDI message for the Connections page and its trigger. Never
+    raises: the message's mapping still has to run."""
+    try:
+        text, key = connections.midi_message(parsed)
+        _midi_connection.received(text, note=port_name, key=key and f"{port_name} {key}")
+        values = {"number": parsed["number"], "channel": parsed["channel"] + 1,
+                  "value": parsed["value"], "port": port_name}
+        if parsed["type"] == "cc":
+            EXTENSIONS.builtin.fire_trigger("midi_control", **values)
+        else:
+            EXTENSIONS.builtin.fire_trigger("midi_note", pressed=parsed["type"] == "note_on", **values)
+    except Exception as e:
+        log.warning("midi_note_failed", error=str(e))
 
 
 @app.route("/api/midi/devices", methods=["GET"])
@@ -21493,6 +21518,17 @@ def _osc_on_message(source, address, args, result):
     if _osc_feedback is not None:
         _osc_feedback.note_sender(source)
     _osc_monitor.note_received(source, address, args, result)
+    _osc_connection.received(**connections.osc_received(source, address, args, result))
+    EXTENSIONS.builtin.fire_trigger("osc_message", **connections.osc_values(address, args, source))
+
+
+def _osc_on_sent(dest, address, value, error):
+    _osc_connection.sent(**connections.osc_sent(dest, address, value, error))
+
+
+def _osc_connection_status() -> tuple:
+    return connections.osc_status(_osc_available(), _osc_config.enabled, _osc_server is not None,
+                                  _osc_config.listen_port, _osc_monitor.received)
 
 
 def _osc_status() -> dict:
@@ -21705,6 +21741,43 @@ EXTENSIONS = extensions.load_all(
 )
 
 
+def _add_builtin_connections(ctx) -> tuple:
+    """MIDI and OSC on the Connections page, declared as an extension
+    declares its own. Returns their handles."""
+    midi = ctx.add_connection("midi", "MIDI", status=_midi_connection_status)
+    midi_params = [{"id": "number", "label": "Number", "type": "number"},
+                   {"id": "channel", "label": "Channel (1-16)", "type": "number"},
+                   {"id": "value", "label": "Value (0-127)", "type": "number"},
+                   {"id": "port", "label": "Controller"}]
+    ctx.add_trigger("midi_note", "MIDI button or pad", connection="midi",
+                    params=[*midi_params, {"id": "pressed", "label": "Pressed", "type": "bool"}])
+    ctx.add_trigger("midi_control", "MIDI fader or knob", connection="midi", params=midi_params)
+    osc = ctx.add_connection("osc", "OSC", status=_osc_connection_status)
+    ctx.add_trigger("osc_message", "OSC message", connection="osc",
+                    params=[{"id": "address", "label": "Address"},
+                            {"id": "value", "label": "Number", "type": "number"},
+                            {"id": "text", "label": "Text"},
+                            {"id": "from", "label": "Sender"}])
+    return midi, osc
+
+
+_midi_connection, _osc_connection = _add_builtin_connections(EXTENSIONS.builtin)
+
+
+@app.route("/api/connections", methods=["GET"])
+def list_connections():
+    """The Connections page: each connection's state and last messages each
+    way, the triggers with when they last fired, and the actions."""
+    return jsonify(EXTENSIONS.connections_view())
+
+
+@app.route("/api/connections/<connection_id>/pair", methods=["POST"])
+def pair_connection(connection_id):
+    """Run a connection's pairing (a bridge's link button, say) and wait."""
+    status, answer = EXTENSIONS.pair_connection(connection_id)
+    return jsonify(answer), status
+
+
 @app.route("/api/extensions", methods=["GET"])
 def list_extensions():
     """The extension manifest: installed extensions, their panels and flags."""
@@ -21719,7 +21792,8 @@ def extension_settings(name):
         if found is None:
             return jsonify({"success": False, "error": f"No loaded extension named {name}"}), 404
         schema, values = found
-        return jsonify({"success": True, "settings": [s.to_json() for s in schema], "values": values})
+        return jsonify({"success": True, "settings": [s.to_json() for s in schema], "values": values,
+                        "secrets_set": EXTENSIONS.secrets_set(name)})
     try:
         result = EXTENSIONS.update_settings(name, request.get_json(silent=True))
     except OSError as e:
@@ -21729,7 +21803,7 @@ def extension_settings(name):
     values, errors = result
     if errors:
         return jsonify({"success": False, "error": "; ".join(errors), "values": values}), 400
-    return jsonify({"success": True, "values": values})
+    return jsonify({"success": True, "values": values, "secrets_set": EXTENSIONS.secrets_set(name)})
 
 
 _runtime_initialized = False
@@ -21863,7 +21937,7 @@ def init_runtime() -> None:
             settings = _load_osc_settings(_osc_config)
             _osc_feedback = OscFeedbackClient(
                 _make_osc_udp_client, settings["mode"], settings["host"], settings["port"],
-                monitor=_osc_monitor,
+                monitor=_osc_monitor, on_sent=_osc_on_sent,
             )
             _osc_server = start_listener(_osc_config, _OscActions(), on_message=_osc_on_message)
             _osc_emitter = OscStateEmitter(_osc_feedback)

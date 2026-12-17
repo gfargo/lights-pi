@@ -9,6 +9,7 @@ in [docs/EXTENSIONS.md](../../docs/EXTENSIONS.md):
 | A UI tab, "Hello" | `lightspi_hello/static/panel.js` |
 | A setting, `greeting` | Settings → Extensions |
 | A cue editor field, "Greet on GO", stored in the cue's `ext` and read on GO | `lightspi_hello/__init__.py` |
+| A connection, a trigger and an action | The Connections tab |
 | A flag, `hello.ready` | `GET /api/extensions` → `flags` |
 | An MCP tool, `hello_ping` | `lightspi_hello/mcp.py` |
 

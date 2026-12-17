@@ -64,6 +64,7 @@ MIDI tab, press **Learn** and run the script.
 | Method | Path | |
 |---|---|---|
 | GET | `/api/midi/devices` | Connected input ports (probes rtmidi) |
+| GET | `/api/connections` | The Connections tab: whether a controller is there, and its last ten messages |
 | GET | `/api/midi/monitor?after=<seq>` | What the MIDI tab polls: open ports, messages newer than `seq`, latest value per control |
 | GET | `/api/midi/mappings` | All bindings |
 | POST | `/api/midi/mappings` | Add one: `{"name", "input": {"type": "cc"\|"note", "channel": 0-15\|null, "number": 0-127}, "action": {...}}` |

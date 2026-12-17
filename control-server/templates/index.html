@@ -404,7 +404,7 @@
         .tab.active::after { left: 0.5rem; right: 0.5rem; }
         .tab-icon { display: none; width: 22px; height: 22px; flex-shrink: 0; }
         .tab-more { display: none; }
-        /* Tablet widths: eleven tabs fit from about 700px if they sit closer.
+        /* Tablet widths: twelve tabs fit from about 820px if they sit closer.
            Below that the row scrolls, and switchTab keeps the active one in view. */
         @media (min-width: 601px) and (max-width: 960px) {
             .tabs { gap: 0; }
@@ -2300,6 +2300,37 @@
             .midi-list .midi-meter { grid-column: 1 / -1; grid-row: 3; }
             .midi-list .midi-does { grid-column: 1 / -1; grid-row: 2; }
         }
+        /* ── Connections tab ── */
+        #connections-tab .panel-grid { margin-bottom: 2rem; }
+        .conn-state { display: inline-flex; align-items: center; gap: 0.45rem; font-size: var(--fs-small); color: var(--paper-80); }
+        .conn-state::before { content: ''; flex: none; width: 8px; height: 8px; background: var(--paper-50); }
+        .conn-state.connected::before { background: var(--signal-green); }
+        .conn-state.waiting::before { background: var(--signal-amber); }
+        .conn-state.error { color: var(--signal-red); }
+        .conn-state.error::before { background: var(--signal-red); }
+        .conn-detail { font-size: var(--fs-body); color: var(--paper-80); margin: 0 0 0.75rem; overflow-wrap: anywhere; }
+        .conn-list { list-style: none; margin: 0.3rem 0 0.9rem; padding: 0; border-top: 1px solid var(--rule); }
+        .conn-list li {
+            display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.1rem 0.9rem;
+            padding: 0.45rem 0; border-bottom: 1px solid var(--rule); font-size: var(--fs-small); align-items: baseline;
+        }
+        /* Ten messages each way would make a card a screen tall: the lists scroll. */
+        #connCards .conn-list { max-height: 13.5rem; overflow-y: auto; }
+        #connCards .conn-list:focus-visible { outline: 2px solid var(--amber-tungsten); outline-offset: 1px; }
+        #connCards .conn-list li { padding-right: 0.5rem; }
+        .conn-settings summary { cursor: pointer; min-height: var(--hit); display: flex; align-items: center; margin: 0; list-style: none; }
+        .conn-settings summary::-webkit-details-marker { display: none; }
+        .conn-settings summary::before { content: '▸'; width: 1.2em; color: var(--paper-60); }
+        .conn-settings[open] summary::before { content: '▾'; }
+        .conn-list .conn-none { display: block; color: var(--paper-50); }
+        .conn-text { font-family: var(--font-mono); color: var(--paper); overflow-wrap: anywhere; }
+        .conn-times { color: var(--paper-50); }
+        .conn-at { font-family: var(--font-mono); color: var(--paper-50); font-size: var(--fs-meta); white-space: nowrap; }
+        .conn-note { grid-column: 1 / -1; color: var(--paper-60); font-size: var(--fs-meta); overflow-wrap: anywhere; }
+        .conn-list li.err .conn-note { color: var(--signal-red); }
+        .conn-label { color: var(--paper); overflow-wrap: anywhere; }
+        .secret-row { display: flex; gap: 0.5rem; align-items: center; margin-bottom: 0.75rem; }
+        .secret-row .field-input { flex: 1; min-width: 0; }
         /* ── OSC panel (Tools) ── */
         .osc-where { font-size: var(--fs-body); color: var(--paper-80); margin: 0 0 0.9rem; }
         .osc-where .mono, .osc-feedback .mono { font-family: var(--font-mono); color: var(--paper); }
@@ -2856,6 +2887,7 @@
             <button class="tab tab-secondary" onclick="switchTab('cuelists', this)" role="tab" aria-selected="false"><span>Show</span></button>
             <button class="tab tab-secondary" onclick="switchTab('audio', this)" role="tab" aria-selected="false"><span>Audio</span></button>
             <button class="tab tab-secondary" onclick="switchTab('midi', this)" role="tab" aria-selected="false"><span>MIDI</span></button>
+            <button class="tab tab-secondary" onclick="switchTab('connections', this)" role="tab" aria-selected="false"><span>Connections</span></button>
             <button class="tab tab-secondary" onclick="switchTab('tools', this)" role="tab" aria-selected="false"><span>Tools</span></button>
             <button class="tab tab-secondary" onclick="switchTab('diag', this)" role="tab" aria-selected="false"><span>Check</span></button>
             <button class="tab tab-secondary" onclick="switchTab('settings', this)" role="tab" aria-selected="false"><span>Settings</span></button>
@@ -2871,6 +2903,7 @@
             <a class="more-item" href="/show"><span class="more-item-text"><span>Show mode</span><span class="more-item-hint">Locked full screen for running the show</span></span><span class="more-item-chev" aria-hidden="true">›</span></a>
             <button class="more-item" data-tab="audio" onclick="switchTab('audio')"><span class="more-item-text"><span>Audio</span><span class="more-item-hint">BPM detection and onset flash</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <button class="more-item" data-tab="midi" onclick="switchTab('midi')"><span class="more-item-text"><span>MIDI</span><span class="more-item-hint">Faders and buttons on a controller</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
+            <button class="more-item" data-tab="connections" onclick="switchTab('connections')"><span class="more-item-text"><span>Connections</span><span class="more-item-hint">MIDI, OSC and other apps: state and last messages</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <button class="more-item" data-tab="tools" onclick="switchTab('tools')"><span class="more-item-text"><span>Tools</span><span class="more-item-hint">Effects, Kelvin, strobe, three-point palette</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <button class="more-item" data-tab="diag" onclick="switchTab('diag')"><span class="more-item-text"><span>Check</span><span class="more-item-hint">Pre-show check, snapshots, Pi health, RF scan, logs</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
             <button class="more-item" data-tab="settings" onclick="switchTab('settings')"><span class="more-item-text"><span>Settings</span><span class="more-item-hint">Workspaces, OSC, Show mode, AI models, chat tools, support bundle</span></span><span class="more-item-chev" aria-hidden="true">›</span></button>
@@ -3756,6 +3789,22 @@
             <ul class="midi-list" id="midiControls"><li class="midi-empty">Move a fader or press a button and it shows up here with its live value.</li></ul>
         </div>
 
+        <div id="connections-tab" class="tab-content">
+            <div class="section-title">Connections</div>
+            <p class="hint" id="connNote" role="status">Loading…</p>
+            <div class="panel-grid" id="connCards"></div>
+            <div id="connTriggersBox" hidden>
+                <div class="section-title">Triggers</div>
+                <p class="hint">What these connections report, and when each last happened.</p>
+                <ul class="conn-list" id="connTriggers"></ul>
+            </div>
+            <div id="connActionsBox" hidden>
+                <div class="section-title">Actions</div>
+                <p class="hint">What these connections can be asked to do.</p>
+                <ul class="conn-list" id="connActions"></ul>
+            </div>
+        </div>
+
         <div id="tools-tab" class="tab-content">
             <div class="section-title">Tools</div>
             <div class="panel-grid">
@@ -4568,7 +4617,7 @@
                 — replaceState (vs. pushState) keeps the back button useful
                 because tab clicks don't become history entries.
            ══════════════════════════════════════ */
-        const VALID_TABS = ['chat', 'ai', 'console', 'stage', 'cuelists', 'chases', 'audio', 'midi', 'tools', 'diag', 'settings'];
+        const VALID_TABS = ['chat', 'ai', 'console', 'stage', 'cuelists', 'chases', 'audio', 'midi', 'connections', 'tools', 'diag', 'settings'];
         let currentTab = 'ai';
 
         // Check and Settings fetch a panel's data again on a switch only when
@@ -4636,6 +4685,7 @@
                 try { if (stage.picking) stopStageAimPick(); } catch (e) { /* not set up yet */ }
             }
             if (tabName !== 'midi') stopMidiPolling();
+            if (tabName !== 'connections') stopConnPolling();
             if (tabName !== 'tools') fxLiveStop();
             // The mic's event stream (ten level events a second) is only for the Audio tab.
             if (tabName !== 'audio') { try { _closeAudioSocket(); } catch (e) { /* not set up yet */ } }
@@ -4651,6 +4701,7 @@
             else if (tabName === 'chases') loadChases();
             else if (tabName === 'audio')  initAudio();
             else if (tabName === 'midi')   initMidi();
+            else if (tabName === 'connections') startConnPolling();
             else if (tabName === 'tools') { populateToolsGroupSelects(); loadEffects(); fxLiveStart(); }
             // The pre-show check's tiles already carry response times, show data and the
             // system checks: their own tests run when a tile is opened (openPreDetail).
@@ -5014,38 +5065,82 @@
                     if (p.hint) link.title = p.hint;
                     block.appendChild(link);
                 });
-            if (x.status !== 'loaded' || !x.settings.length) return block;
+            if (x.status === 'loaded' && x.settings.length) extensionSettingsForm(block, x.name, x.settings);
+            return block;
+        }
+
+        /* The form for some of an extension's settings, added to *block*. A
+           secret's value never comes back from the server: its field says
+           whether one is set, an empty field keeps it and Clear removes it. */
+        function extensionSettingsForm(block, name, settings) {
             const inputs = {};
-            x.settings.forEach(s => {
+            settings.forEach(s => {
                 const row = extEl('label', s.type === 'bool' ? 'check-row' : 'field-label');
                 const input = document.createElement('input');
                 if (s.type === 'bool') {
                     input.type = 'checkbox';
                     row.append(input, document.createTextNode(' ' + s.label));
                 } else {
-                    input.type = s.type === 'number' ? 'number' : 'text';
+                    input.type = { number: 'number', secret: 'password' }[s.type] || 'text';
                     input.className = 'field-input';
-                    row.append(document.createTextNode(s.label), input);
+                    row.append(document.createTextNode(s.label));
+                    if (s.type !== 'secret') row.append(input);
                 }
                 inputs[s.key] = { input, type: s.type };
                 block.appendChild(row);
+                if (s.type === 'secret') {
+                    input.autocomplete = 'new-password';
+                    input.setAttribute('aria-label', s.label);
+                    const clear = extEl('button', 'btn-ghost btn-tiny', 'Clear');
+                    clear.type = 'button';
+                    clear.hidden = true;
+                    clear.setAttribute('aria-label', `Clear ${s.label}`);
+                    clear.addEventListener('click', () => save({ [s.key]: '' }, 'Cleared.'));
+                    inputs[s.key].clear = clear;
+                    const line = extEl('div', 'secret-row');
+                    line.append(input, clear);
+                    block.appendChild(line);
+                }
                 if (s.help) block.appendChild(extEl('p', 'hint', s.help));
             });
             const result = extEl('div', 'result-bar');
-            const save = extEl('button', 'btn-primary btn-tiny', 'Save');
+            const saveBtn = extEl('button', 'btn-primary btn-tiny', 'Save');
             const actions = extEl('div', 'tool-actions');
-            actions.appendChild(save);
+            actions.appendChild(saveBtn);
             block.append(actions, result);
-            const url = `/api/extensions/${encodeURIComponent(x.name)}/settings`;
-            const show = values => Object.entries(inputs).forEach(([k, f]) => {
-                if (f.type === 'bool') f.input.checked = !!values[k];
-                else f.input.value = values[k] ?? '';
+            const url = `/api/extensions/${encodeURIComponent(name)}/settings`;
+            const show = (b, only) => Object.entries(inputs).forEach(([k, f]) => {
+                if (only && !(k in only)) return;       // Clear leaves what is typed in the other fields
+                const value = (b.values || {})[k];
+                if (f.type === 'secret') {
+                    const isSet = (b.secrets_set || []).includes(k);
+                    f.input.value = '';
+                    f.input.placeholder = isSet ? 'Set. Type to replace it.' : 'Not set';
+                    f.clear.hidden = !isSet;
+                } else if (f.type === 'bool') f.input.checked = !!value;
+                else f.input.value = value ?? '';
             });
-            fetch(url).then(r => r.json()).then(b => show(b.values || {})).catch(() => {});
-            save.addEventListener('click', async () => {
+            fetch(url).then(r => r.json()).then(b => show(b)).catch(() => {});
+            async function save(update, done) {
+                try {
+                    const r = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                                                 body: JSON.stringify(update) });
+                    const b = await r.json().catch(() => ({}));
+                    if (!r.ok) throw new Error(b.error || `HTTP ${r.status}`);
+                    show(b, done === 'Saved.' ? null : update);
+                    result.className = 'result-bar ok';
+                    result.textContent = done;
+                } catch (e) {
+                    result.className = 'result-bar err';
+                    result.textContent = `Not saved: ${e.message}`;
+                }
+            }
+            saveBtn.addEventListener('click', () => {
                 const update = {};
                 Object.entries(inputs).forEach(([k, f]) => {
-                    if (f.type === 'number') {
+                    if (f.type === 'secret') {
+                        if (f.input.value !== '') update[k] = f.input.value;
+                    } else if (f.type === 'number') {
                         // An empty number field keeps the saved value rather than
                         // saving 0; the field refills from the reply below.
                         if (f.input.value.trim() !== '' || f.input.validity.badInput) {
@@ -5055,20 +5150,8 @@
                         update[k] = f.type === 'bool' ? f.input.checked : f.input.value;
                     }
                 });
-                try {
-                    const r = await fetch(url, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
-                                                 body: JSON.stringify(update) });
-                    const b = await r.json().catch(() => ({}));
-                    if (!r.ok) throw new Error(b.error || `HTTP ${r.status}`);
-                    show(b.values || {});
-                    result.className = 'result-bar ok';
-                    result.textContent = 'Saved.';
-                } catch (e) {
-                    result.className = 'result-bar err';
-                    result.textContent = `Not saved: ${e.message}`;
-                }
+                save(update, 'Saved.');
             });
-            return block;
         }
 
         /* ── Jump links (Check, Settings) ──
@@ -16151,6 +16234,160 @@
                 midiRenderMappings();
                 midiRenderControls();
             } catch (e) { uiAlert({ title: 'Not deleted', message: 'Could not delete: ' + e.message }); }
+        }
+
+        /* ── Connections tab ──
+           One card per connection (GET /api/connections): MIDI and OSC, then
+           what extensions add. Read every 2 s while the tab is open. Cards are
+           built when the list changes and only their live parts are updated
+           after that, so a settings form keeps what is typed in it. Text goes
+           in as text, never as HTML: it comes from other devices. */
+        const CONN_STATES = { connected: 'Connected', waiting: 'Waiting', off: 'Off', error: 'Problem', unknown: 'No status' };
+        // Built-in connections are set up in their own places.
+        const CONN_PLACES = {
+            midi: ['Open the MIDI tab', () => switchTab('midi')],
+            osc: ['Open OSC in Settings', () => {
+                switchTab('settings');
+                requestAnimationFrame(() => holdPanelInView(document.getElementById('oscPanel'), false));
+            }],
+        };
+        var conn = conn || { timer: null, round: 0, shape: '', cards: {} };   // var: switchTab can run before this line does
+
+        function startConnPolling() {
+            stopConnPolling();
+            const round = conn.round;
+            (async function tick() {
+                if (!document.hidden) await loadConnections(round);
+                if (round === conn.round) conn.timer = setTimeout(tick, 2000);
+            })();
+        }
+
+        function stopConnPolling() {
+            conn = conn || { timer: null, round: 0, shape: '', cards: {} };
+            conn.round++;
+            clearTimeout(conn.timer);
+        }
+
+        async function loadConnections(round) {
+            const note = document.getElementById('connNote');
+            let d;
+            try {
+                const r = await fetch('/api/connections');
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                d = await r.json();
+            } catch (e) {
+                if (round === conn.round) { note.hidden = false; note.textContent = `Could not read the connections: ${e.message}`; }
+                return;
+            }
+            if (round !== conn.round) return;
+            note.hidden = true;
+            const shape = JSON.stringify([!!extState.manifest, d.connections.map(c => [c.id, c.title, c.settings, c.can_pair])]);
+            if (shape !== conn.shape) {
+                conn.shape = shape;
+                conn.cards = {};
+                document.getElementById('connCards').replaceChildren(...d.connections.map(connCard));
+            }
+            d.connections.forEach(connUpdate);
+            const titles = Object.fromEntries(d.connections.map(c => [c.id, c.title]));
+            connRows('connTriggers', d.triggers, t => connTriggerRow(t, titles));
+            connRows('connActions', d.actions, a => connRow({
+                text: a.label, plain: true, note: [titles[a.connection] || a.extension, a.params.map(p => p.label).join(', ')].filter(Boolean).join(' · ') }));
+        }
+
+        function connCard(c) {
+            const card = extEl('div', 'tool-panel');
+            card.dataset.eyebrow = c.extension ? `Extension: ${c.extension}` : 'Built in';
+            const head = extEl('div', 'tool-header');
+            const state = extEl('span', 'conn-state');
+            head.append(extEl('span', 'tool-title', c.title), state);
+            const detail = extEl('p', 'conn-detail');
+            const received = extEl('ul', 'conn-list'), sent = extEl('ul', 'conn-list');
+            received.tabIndex = sent.tabIndex = 0;      // they scroll, so the keyboard has to reach them
+            received.setAttribute('aria-label', `${c.title}: received`);
+            sent.setAttribute('aria-label', `${c.title}: sent`);
+            card.append(head, detail, extEl('div', 'field-label', 'Received'), received, extEl('div', 'field-label', 'Sent'), sent);
+            const actions = extEl('div', 'tool-actions');
+            const place = !c.extension && CONN_PLACES[c.id];
+            if (place) {
+                const open = extEl('button', 'btn-secondary btn-tiny', place[0]);
+                open.addEventListener('click', place[1]);
+                actions.append(open);
+            }
+            if (c.can_pair) {
+                const pair = extEl('button', 'btn-secondary btn-tiny', 'Pair');
+                const result = extEl('div', 'result-bar');
+                result.setAttribute('role', 'status');
+                pair.addEventListener('click', () => connPair(c.id, pair, result));
+                actions.append(pair);
+                card.append(actions, result);
+            } else if (place) card.append(actions);
+            const x = (((extState.manifest || {}).extensions) || []).find(e => e.name === c.extension);
+            const settings = x ? x.settings.filter(s => c.settings.includes(s.key)) : [];
+            if (settings.length) {
+                const box = extEl('details', 'conn-settings');
+                box.append(extEl('summary', 'field-label', 'Settings'));
+                extensionSettingsForm(box, x.name, settings);
+                card.append(box);
+            }
+            conn.cards[c.id] = { state, detail, received, sent };
+            return card;
+        }
+
+        function connUpdate(c) {
+            const el = conn.cards[c.id];
+            if (!el) return;
+            el.state.className = `conn-state ${c.state}`;
+            el.state.textContent = CONN_STATES[c.state] || c.state;
+            el.detail.textContent = c.detail;
+            el.detail.hidden = !c.detail;
+            connFill(el.received, c.received, connRow, 'Nothing received yet.');
+            connFill(el.sent, c.sent, connRow, 'Nothing sent yet.');
+        }
+
+        // Only a list that changed is drawn again, so text selected in the others stays selected.
+        function connFill(list, items, row, none = '') {
+            const now = JSON.stringify(items);
+            if (list.connDrawn === now) return;
+            list.connDrawn = now;
+            list.replaceChildren(...(items.length ? items.map(m => row(m)) : [extEl('li', 'conn-none', none)]));
+        }
+
+        function connRows(id, items, row) {
+            document.getElementById(id + 'Box').hidden = !items.length;
+            connFill(document.getElementById(id), items, row);
+        }
+
+        // {text, note, at, count, ok}: one line of a list, with the time it happened.
+        function connRow(m) {
+            const li = extEl('li', m.ok === false ? 'err' : '');
+            const text = extEl('span', m.plain ? 'conn-label' : 'conn-text', m.text);
+            if (m.count > 1) text.append(extEl('span', 'conn-times', ` ×${m.count}`));
+            li.append(text, extEl('span', 'conn-at', m.when || (m.at ? new Date(m.at * 1000).toLocaleTimeString() : '')));
+            if (m.note) li.append(extEl('span', 'conn-note', m.note));
+            return li;
+        }
+
+        function connTriggerRow(t, titles) {
+            const values = t.last ? t.params.filter(p => t.last.values[p.id] !== undefined)
+                .map(p => `${p.label}: ${p.type === 'bool' ? (t.last.values[p.id] ? 'yes' : 'no') : t.last.values[p.id]}`) : [];
+            return connRow({ text: t.label, plain: true, count: t.count, at: t.last && t.last.at, when: t.last ? '' : 'not yet',
+                             note: [titles[t.connection] || t.extension, values.join(', ')].filter(Boolean).join(' · ') });
+        }
+
+        async function connPair(id, btn, result) {
+            btn.disabled = true;
+            result.className = 'result-bar';
+            result.textContent = 'Pairing…';
+            try {
+                const r = await fetch(`/api/connections/${encodeURIComponent(id)}/pair`, { method: 'POST' });
+                const b = await r.json().catch(() => ({}));
+                if (!r.ok || !b.success) throw new Error(b.error || `HTTP ${r.status}`);
+                result.className = 'result-bar ok';
+                result.textContent = b.message || 'Paired.';
+            } catch (e) {
+                result.className = 'result-bar err';
+                result.textContent = `Not paired: ${e.message}`;
+            } finally { btn.disabled = false; }
         }
 
         async function loadOscStatus() {

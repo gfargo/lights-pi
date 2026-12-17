@@ -17,6 +17,8 @@ an :class:`ExtensionContext` and declares what it adds:
   for a snapshot restore (:meth:`ExtensionContext.on_restore`) and for
   Socket.IO messages (:meth:`ExtensionContext.add_socket_handler`);
 - lines in the pre-show check, shown as warnings at most;
+- connections, triggers and actions, listed on the Connections page
+  (:mod:`connections`);
 - AI providers the core can send its AI requests to;
 - background services, started after the core runtime is up.
 
@@ -27,8 +29,8 @@ The design, and the rules an extension must follow (eventlet, the QLC+ loop
 thread, failure handling, licence checks), are in docs/EXTENSIONS.md.
 
 Everything here except :func:`load_all`'s blueprint commit is plain Python
-(and :mod:`ai_providers` and :mod:`event_bus`, also pure) with no Flask,
-eventlet or app.py import, so it is tested with fake entry points
+(and :mod:`ai_providers`, :mod:`connections` and :mod:`event_bus`, also pure)
+with no Flask, eventlet or app.py import, so it is tested with fake entry points
 (tests/test_extensions.py). A broken extension never raises out of this
 module: it is recorded as ``failed`` and skipped.
 """
@@ -51,7 +53,9 @@ from pathlib import Path
 from typing import Any
 
 import ai_providers
+import connections
 import event_bus
+import redact
 import show_snapshot
 
 # The contract version. An extension may declare ``LIGHTS_API = <int>`` in
@@ -76,7 +80,8 @@ STATUS_DISABLED = "disabled"
 # Where a panel can go: its own tab, a card in Settings, or a badge in the
 # page header.
 PLACEMENTS = ("tab", "settings", "header")
-SETTING_TYPES = ("string", "bool", "number")
+# A "secret" is text the browser can set and clear but never read back.
+SETTING_TYPES = ("string", "bool", "number", "secret")
 CUE_FIELD_TYPES = ("text", "choice")
 # What a pre-show check may answer. "fail" is shown as "warn": an extension
 # can't make the core's check say the show isn't ready.
@@ -87,6 +92,8 @@ PRESHOW_CHECK_TIMEOUT_S = 1.0
 # How long a snapshot restore waits for each extension's restore hook. One
 # that hangs mustn't keep QLC+ from restarting on the restored show.
 RESTORE_HOOK_TIMEOUT_S = 10.0
+# How long one press of a connection's Pair button may take.
+PAIR_TIMEOUT_S = 30.0
 
 try:
     from greenlet import GreenletExit as _GreenletExit
@@ -209,6 +216,12 @@ class Setting:
                 "default": self.default, "help": self.help}
 
 
+def public_values(schema: Iterable[Setting], values: Mapping[str, Any]) -> dict[str, Any]:
+    """*values* as the browser may see them: a secret reads None."""
+    secret = {s.key for s in schema if s.type == "secret"}
+    return {k: None if k in secret else v for k, v in values.items()}
+
+
 def coerce_setting(setting: Setting, value: Any) -> Any:
     """*value* checked against *setting*'s type. Raises ValueError."""
     if setting.type == "bool":
@@ -323,6 +336,8 @@ class Core:
     log: Any = None
     events: event_bus.EventBus = field(default_factory=event_bus.EventBus)
     ai_messages: Callable[..., dict] = _no_ai
+    # Where the core hears of fired triggers (ctx.fire_trigger).
+    triggers: connections.TriggerHook = field(default_factory=connections.TriggerHook)
     # The hooks below are None where the core doesn't offer them (tests, a
     # server without a show); the context then raises ExtensionError.
     paths: Callable[[], Mapping[str, Any]] | None = None
@@ -461,6 +476,7 @@ class ExtensionContext:
         self.url_prefix = f"{URL_PREFIX}/{name}"
         self.api_version = API_VERSION
         self.placements = PLACEMENTS
+        self.setting_types = SETTING_TYPES
         self.event_types = event_bus.EVENT_TYPES
         self._core = core
         self._subscriptions: list[_Subscription] = []
@@ -479,6 +495,10 @@ class ExtensionContext:
         self.restore_hooks: list[Callable[[Mapping[str, bytes], dict], Any]] = []
         self.preshow_checks: list[PreshowCheck] = []
         self.socket_handlers: dict[str, Callable[[Any], Any]] = {}
+        self.connections: list[connections.Connection] = []
+        self.triggers: dict[str, connections.Trigger] = {}      # by the extension's own id
+        self.actions: list[connections.Action] = []
+        self._secrets_seen: set[str] = set()
 
     # -- declarations -------------------------------------------------------
 
@@ -564,6 +584,8 @@ class ExtensionContext:
             raise ExtensionError(f"setting type must be one of {', '.join(SETTING_TYPES)}")
         if any(s.key == key for s in self.settings_schema):
             raise ExtensionError(f"setting {key!r} declared twice")
+        if type == "secret" and default is not None:
+            raise ExtensionError("a secret setting can't have a default: the page shows defaults")
         setting = Setting(key, str(label or key), type, default, str(help or ""))
         if default is not None:
             try:
@@ -778,6 +800,121 @@ class ExtensionContext:
                 return {"success": False, "error": _describe(e)}
         return handle
 
+    # -- connections, triggers and actions ----------------------------------
+
+    def add_connection(self, connection_id: str, title: str, *, status: Callable[[], Any] | None = None,
+                       settings: Iterable[str] = (),
+                       pair: Callable[[], Any] | None = None) -> connections.ConnectionHandle:
+        """A card on the Connections page, for an app or a device.
+
+        *status* returns the state (one of :data:`connections.STATES`), or
+        ``(state, detail)``. It runs on the hub whenever the page refreshes:
+        answer from memory. *settings* names settings of this extension,
+        declared before with :meth:`add_setting`, to edit on the card. *pair*
+        is called when the user presses Pair and returns ``(ok, message)``.
+
+        Returns a handle whose ``received()`` and ``sent()`` note the
+        messages that went over the connection, for the card to show."""
+        full = self._own_id("connection", connection_id, (c.id for c in self.connections))
+        title = self._label("a connection needs a title", title)
+        for arg, fn in (("status", status), ("pair", pair)):
+            if fn is not None and not callable(fn):
+                raise ExtensionError(f"{arg}= needs a callable")
+        keys = tuple([settings] if isinstance(settings, str) else settings)
+        for key in keys:
+            if not any(s.key == key for s in self.settings_schema):
+                raise ExtensionError(f"connection {connection_id!r} names the setting {key!r}: "
+                                     "declare it with add_setting() first")
+        connection = connections.Connection(full, self.name or None, title, status, keys, pair)
+        self.connections.append(connection)
+        return connections.ConnectionHandle(connection, self._core.call_on_hub)
+
+    def add_trigger(self, trigger_id: str, label: str, *, params: Iterable[Mapping[str, Any]] | None = None,
+                    connection: str | None = None) -> None:
+        """Something that can happen ("Scene changed"), which
+        :meth:`fire_trigger` then reports. *params* lists the values it
+        carries: ``{"id", "label", "type"}``, type one of
+        :data:`connections.PARAM_TYPES`. *connection* is the id of the
+        connection of this extension it belongs to."""
+        full = self._own_id("trigger", trigger_id, (t.id for t in self.triggers.values()))
+        self.triggers[trigger_id] = connections.Trigger(
+            full, self.name or None, self._label("a trigger needs a label", label),
+            self._params(params), self._own_connection(connection))
+
+    def fire_trigger(self, trigger_id: str, /, **values: Any) -> None:
+        """Say that a declared trigger happened, with its values. One that is
+        left out, or None, wasn't known. Safe from any thread. Raises
+        ExtensionError for an undeclared trigger or value, or a value of the
+        wrong type; nothing a listener does reaches the caller."""
+        trigger = self.triggers.get(trigger_id)
+        if trigger is None:
+            raise ExtensionError(f"unknown trigger {trigger_id!r}: declare it with add_trigger()")
+        if not self._mounted:
+            raise ExtensionError("fire_trigger() is for after register(), once the extension has loaded")
+        try:
+            values = connections.clean_values(trigger.params, values)
+        except ValueError as e:
+            raise ExtensionError(f"trigger {trigger_id!r}: {e}") from e
+        if not self._unloaded:
+            self._core.call_on_hub(self._fired, trigger, values, time.time())
+
+    def _fired(self, trigger: connections.Trigger, values: dict, at: float) -> None:
+        self._core.triggers.publish(trigger.record(values, at), lambda e: _log(
+            self._core, "error", "trigger_listener_failed", trigger=trigger.id, error=_describe(e)))
+
+    def add_action(self, action_id: str, label: str, *, run: Callable[[dict], Any],
+                   params: Iterable[Mapping[str, Any]] | None = None, connection: str | None = None) -> None:
+        """Something that can be done ("Switch scene"). ``run(values)`` does
+        it, given a dict of its *params* (as in :meth:`add_trigger`). The
+        server lists actions today and runs none."""
+        full = self._own_id("action", action_id, (a.id for a in self.actions))
+        label = self._label("an action needs a label", label)
+        if not callable(run):
+            raise ExtensionError("add_action() needs run=, a function")
+        self.actions.append(connections.Action(full, self.name or None, label, run, self._params(params),
+                                               self._own_connection(connection)))
+
+    def _own_id(self, kind: str, own_id: str, taken: Iterable[str]) -> str:
+        if not isinstance(own_id, str) or not valid_name(own_id):
+            raise ExtensionError(f"bad {kind} id {own_id!r}: use a-z, 0-9, - and _")
+        full = connections.full_id(self.name, own_id)
+        if full in taken:
+            raise ExtensionError(f"{kind} {own_id!r} declared twice")
+        return full
+
+    def _own_connection(self, own_id: str | None) -> str | None:
+        if own_id is None:
+            return None
+        full = connections.full_id(self.name, str(own_id))
+        if not any(c.id == full for c in self.connections):
+            raise ExtensionError(f"no connection {own_id!r}: declare it with add_connection() first")
+        return full
+
+    @staticmethod
+    def _label(problem: str, text: Any) -> str:
+        label = " ".join(str(text or "").split())[:40]
+        if not label:
+            raise ExtensionError(problem)
+        return label
+
+    @staticmethod
+    def _params(params: Iterable[Mapping[str, Any]] | None) -> tuple[connections.Param, ...]:
+        try:
+            return connections.parse_params(params)
+        except (TypeError, ValueError) as e:
+            raise ExtensionError(str(e)) from e
+
+    def _strike(self) -> Callable[[str], str]:
+        """Takes the extension's secrets out of a text: every value its
+        secret settings have had since the server started, since a message
+        kept from before a change may hold the old one."""
+        keys = [s.key for s in self.settings_schema if s.type == "secret"]
+        if not keys:
+            return str
+        values = self.settings()
+        self._secrets_seen.update(v for k in keys if (v := values[k]))
+        return redact.Redactor(redact.secret_values(*({"secret": v} for v in self._secrets_seen))).known
+
     # -- facilities ---------------------------------------------------------
 
     @property
@@ -918,6 +1055,9 @@ class ExtensionRecord:
             "restore_hooks": len(ctx.restore_hooks) if ctx else 0,
             "preshow_checks": [c.id for c in ctx.preshow_checks] if ctx else [],
             "socket_events": sorted(ctx.socket_handlers) if ctx else [],
+            "connections": [c.id for c in ctx.connections] if ctx else [],
+            "triggers": [t.id for t in ctx.triggers.values()] if ctx else [],
+            "actions": [a.id for a in ctx.actions] if ctx else [],
         }
 
 
@@ -1047,6 +1187,15 @@ class Registry:
         self.enabled = enabled
         self._services_started = False
         self._accent_failed: set[str] = set()
+        self._builtin = ExtensionContext("", core)
+        self._builtin._open_events()
+
+    @property
+    def builtin(self) -> ExtensionContext:
+        """The context the core declares its own connections and triggers
+        on, with the calls extensions use. Only those calls apply: nothing
+        else declared on it is mounted."""
+        return self._builtin
 
     @property
     def loaded(self) -> list[ExtensionRecord]:
@@ -1170,21 +1319,96 @@ class Registry:
                           "detail": detail[:MAX_PRESHOW_DETAIL], "extension": check.extension})
         return lines
 
+    def _connection_contexts(self) -> list[ExtensionContext]:
+        return [self._builtin] + [r.context for r in self.loaded if not r.context._unloaded]
+
+    def connections_view(self, timeout: float = connections.STATUS_TIMEOUT_S) -> dict[str, list]:
+        """``GET /api/connections``: every connection with its state and last
+        messages, every trigger with when it last fired, and every action;
+        built-in ones first. Never raises. The statuses run side by side
+        (Core.call_all). One that hasn't answered within *timeout* seconds
+        shows as an error and is left alone for a while."""
+        contexts = self._connection_contexts()
+        now = time.monotonic()
+        asked = [c for ctx in contexts for c in ctx.connections if c.asks_at(now)]
+        results = list(self.core.call_all([c.status for c in asked], timeout)) if asked else []
+        results = (results + [("timeout", None)] * len(asked))[:len(asked)]
+        answers: dict[str, tuple[str, str]] = {}
+        for conn, (outcome, value) in zip(asked, results, strict=True):
+            conn.answered(time.monotonic(), outcome == "timeout")
+            if outcome == "ok":
+                try:
+                    answers[conn.id] = connections.read_status(value)
+                    continue
+                except Exception as e:   # noqa: BLE001 - whatever it returned, a mapping of its own say
+                    outcome, value = "error", e
+            if outcome == "error":
+                answers[conn.id] = ("error", f"The status failed: {_describe(value)}")
+        silent = ("error", f"Didn't answer within {timeout:g} s")
+        none = (connections.UNKNOWN_STATE, "")
+        out: dict[str, list] = {"connections": [], "triggers": [], "actions": []}
+        for ctx in contexts:
+            strike = ctx._strike()
+            out["connections"] += [c.to_json(*answers.get(c.id, silent if c.status else none), strike)
+                                   for c in ctx.connections]
+            out["triggers"] += [t.to_json(strike) for t in ctx.triggers.values()]
+            out["actions"] += [a.to_json() for a in ctx.actions]
+        return out
+
+    def pair_connection(self, connection_id: str, timeout: float = PAIR_TIMEOUT_S) -> tuple[int, dict]:
+        """Run a connection's pairing once. (HTTP status, answer); never
+        raises. One at a time per connection."""
+        ctx, conn = next(((ctx, c) for ctx in self._connection_contexts() for c in ctx.connections
+                          if c.id == connection_id), (None, None))
+        if conn is None or conn.pair is None:
+            return 404, {"success": False, "error": f"No connection to pair named {connection_id}"}
+        if conn.pairing:
+            return 409, {"success": False, "error": "Already pairing"}
+        conn.pairing = True
+        try:
+            results = list(self.core.call_all([conn.pair], timeout))
+            outcome, value = results[0] if results else ("timeout", None)
+            if outcome == "ok":
+                ok, message = connections.read_pair_result(value)
+            else:
+                ok, message = False, (f"Didn't finish within {timeout:g} s" if outcome == "timeout"
+                                      else f"The pairing failed: {_describe(value)}")
+        except Exception as e:   # noqa: BLE001 - what it returned couldn't be read
+            ok, message = False, f"The pairing failed: {_describe(e)}"
+        finally:
+            conn.pairing = False
+        message = connections.one_line(ctx._strike()(message))
+        return 200, {"success": True, "message": message} if ok else {"success": False, "error": message}
+
     def settings(self, name: str) -> tuple[list[Setting], dict[str, Any]] | None:
+        """An extension's declared settings and their values, for the page:
+        a secret's value is None (:meth:`secrets_set` says which are set)."""
         rec = self.get(name)
         if rec is None or rec.context is None:
             return None
-        return rec.context.settings_schema, rec.context.settings()
+        schema = rec.context.settings_schema
+        return schema, public_values(schema, rec.context.settings())
+
+    def secrets_set(self, name: str) -> list[str]:
+        """The keys of the secret settings that have a value."""
+        rec = self.get(name)
+        if rec is None or rec.context is None:
+            return []
+        values = rec.context.settings()
+        return [s.key for s in rec.context.settings_schema if s.type == "secret" and values[s.key]]
 
     def update_settings(self, name: str, update: Any) -> tuple[dict[str, Any], list[str]] | None:
-        found = self.settings(name)
-        if found is None:
+        """Save some settings. (values as :meth:`settings` shows them,
+        errors). A secret that is left out keeps its value; "" clears it."""
+        rec = self.get(name)
+        if rec is None or rec.context is None:
             return None
-        schema, current = found
-        new, errors = apply_settings_update(schema, current, update)
+        schema = rec.context.settings_schema
+        rec.context._strike()       # remembers the secrets about to be replaced
+        new, errors = apply_settings_update(schema, rec.context.settings(), update)
         if not errors:
             write_json_atomic(settings_path(self.core.data_dir, name), new)
-        return new, errors
+        return public_values(schema, new), errors
 
     def start_services(self, spawn: Callable[[Callable[[], None], str], Any],
                        spawn_native: Callable[[Callable[[], None], str], Any]) -> int:

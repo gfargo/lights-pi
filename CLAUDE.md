@@ -89,6 +89,7 @@ control-server/         Flask app — the single writer to QLC+.
   output_patch.py       LIGHTS_OUTPUT mode and the DMX output patch (pure).
   dmx_discovery.py      USB DMX adapters and the Art-Net poll.
   extensions.py         Loader for installed extension packages (docs/EXTENSIONS.md).
+  connections.py        Connections, triggers and actions: the Connections tab (pure).
   static/               Per-install logo.* / theme.css (deploy.sh skips them);
                         vendor/three/ is three.js for the virtual rig's 3D view
                         (refresh with scripts/vendor_three.sh, never a CDN).
