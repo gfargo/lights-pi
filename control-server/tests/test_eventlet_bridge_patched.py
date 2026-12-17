@@ -71,6 +71,13 @@ def test_flash_limit_checks_never_hold_the_hub():
     assert proc.returncode == 0, _result_line(proc)
 
 
+def test_connection_messages_from_native_threads_reach_the_hub():
+    """What a device's own thread reports is recorded on the hub, in order,
+    while the Connections page is read and one status hangs."""
+    proc = _run("connections")
+    assert proc.returncode == 0, _result_line(proc)
+
+
 def test_slow_qlc_holds_nothing_else_up():
     """A cue waiting on a slow QLC+ holds up neither MIDI, OSC nor other lists (#412)."""
     proc = _run("slowqlc")

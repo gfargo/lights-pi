@@ -309,7 +309,9 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "diagnostics_support_bundle"): DEVICE_ADMIN,   # logs, and the show and chats on request
     ("POST", "diagnostics_test_dmx"): DEVICE_ADMIN,
 
-    # OSC and extensions
+    # Connections, OSC and extensions
+    ("GET", "list_connections"): DEVICE_ADMIN,              # addresses, and what the messages hold
+    ("POST", "pair_connection"): DEVICE_ADMIN,
     ("GET", "osc_status"): DEVICE_ADMIN,
     ("GET", "osc_addresses"): VIEW,
     ("POST", "osc_settings"): DEVICE_ADMIN,

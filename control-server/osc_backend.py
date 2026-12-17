@@ -366,10 +366,11 @@ class OscFeedbackClient:
 
     ``make_client(host, port)`` builds the underlying sender (python-osc's
     SimpleUDPClient in production, a stub in tests); one is cached per
-    destination.
+    destination. ``on_sent(dest, address, value, error)``, when given, is
+    told of every message: error is None, or the OSError's text.
     """
 
-    def __init__(self, make_client, mode="sender", host="", port=9000, monitor=None):
+    def __init__(self, make_client, mode="sender", host="", port=9000, monitor=None, on_sent=None):
         self._make_client = make_client
         self._clients = {}
         self._lock = threading.Lock()
@@ -378,6 +379,7 @@ class OscFeedbackClient:
         self.port = port
         self.last_sender = None
         self._monitor = monitor
+        self._on_sent = on_sent
 
     def configure(self, mode, host, port):
         if mode not in FEEDBACK_MODES:
@@ -399,13 +401,20 @@ class OscFeedbackClient:
         dest = self.destination()
         if dest is None:
             return
-        with self._lock:
-            client = self._clients.get(dest)
-            if client is None:
-                client = self._clients[dest] = self._make_client(*dest)
-        client.send_message(address, value)
+        try:
+            with self._lock:
+                client = self._clients.get(dest)
+                if client is None:
+                    client = self._clients[dest] = self._make_client(*dest)
+            client.send_message(address, value)
+        except OSError as e:
+            if self._on_sent is not None:
+                self._on_sent(dest, address, value, str(e))
+            raise
         if self._monitor is not None:
             self._monitor.note_sent(dest)
+        if self._on_sent is not None:
+            self._on_sent(dest, address, value, None)
 
 
 class OscMonitor:

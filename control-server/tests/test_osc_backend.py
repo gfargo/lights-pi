@@ -480,6 +480,20 @@ class TestFeedbackClient:
         fb.send_message("/x", 1)
         assert monitor.sent == 1 and monitor.last_sent_to == "h:1"
 
+    def test_on_sent_hears_of_each_message_and_failure(self):
+        class Unreachable:
+            def send_message(self, address, value):
+                raise OSError("no route to host")
+
+        heard, made = [], {"h": StubOscClient(), "gone": Unreachable()}
+        fb = OscFeedbackClient(lambda h, p: made[h], mode="fixed", host="h", port=1,
+                               on_sent=lambda *a: heard.append(a))
+        fb.send_message("/x", 1)
+        fb.configure("fixed", "gone", 2)
+        with pytest.raises(OSError):
+            fb.send_message("/y", 0)
+        assert heard == [(("h", 1), "/x", 1, None), (("gone", 2), "/y", 0, "no route to host")]
+
 
 class TestMonitor:
     def test_keeps_recent_newest_first_and_bounded(self):

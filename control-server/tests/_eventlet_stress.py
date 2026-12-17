@@ -1222,6 +1222,99 @@ def _flashlimit():
 EXTRA_SCENARIOS["flashlimit"] = _flashlimit
 
 
+# connections: two native threads (as rtmidi's is) send MIDI and an extension's
+# messages and triggers while hub greenlets read the Connections page, with
+# one extension whose status hangs. Every message and trigger must be recorded
+# in order on the hub, the page must keep answering, the hung status must
+# cost one request its second and be left alone after that, and a ticker
+# greenlet's longest gap must stay under 250 ms.
+CONNECTIONS_FIRES = 2000
+CONNECTIONS_MAX_GAP_MS = 250
+
+
+def _connections():
+    import tempfile
+    import types
+    from pathlib import Path
+
+    from flask import Flask
+
+    native_threading = eventlet.patcher.original("threading")
+    held, heard = {}, []
+    stats.update(off_hub=0, hung=0, views=0, slow_views=0, max_gap_ms=0, fires_in_order=False, midi=0)
+
+    def register(ctx):
+        held["ctx"] = ctx
+        held["link"] = ctx.add_connection("link", "Link", status=lambda: "connected")
+        ctx.add_trigger("tick", "Tick", params=[{"id": "n", "type": "number"}], connection="link")
+
+        def hang():
+            stats["hung"] += 1
+            eventlet.sleep(60)
+        ctx.add_connection("stuck", "Stuck", status=hang)
+
+    core = app.extensions.Core(data_dir=Path(tempfile.mkdtemp()), log=app.log, call_on_hub=app._call_on_hub,
+                               call_all=app._call_all_timed)
+    entry = types.SimpleNamespace(name="stress", dist=None, load=lambda: register)
+    registry = app.extensions.load_all(Flask("stress"), core, {}, entry_points=[entry])
+
+    def listener(event):
+        stats["off_hub"] += app._native_ident() != app._hub_thread_ident
+        heard.append(event["values"]["n"])
+    core.triggers.listen(listener)
+
+    def device():
+        for n in range(CONNECTIONS_FIRES):
+            held["link"].received(f"tick {n}")
+            held["ctx"].fire_trigger("tick", n=n)
+            if n % 20 == 0:
+                native_time.sleep(0.001)
+
+    def controller():
+        for n in range(500):
+            app._on_midi_message("Stress port", [0xB0, 7, n % 128])
+            app._on_midi_message("Stress port", [0x90, 60, 100])
+            native_time.sleep(0.001)
+
+    for target in (device, controller):
+        native_threading.Thread(target=target, daemon=True).start()
+    done = []
+
+    def page():
+        for _ in range(40):
+            began = time.monotonic()
+            view = registry.connections_view()
+            assert [c["id"] for c in view["connections"]] == ["stress.link", "stress.stuck"]
+            app.EXTENSIONS.connections_view()
+            stats["views"] += 1
+            stats["slow_views"] += time.monotonic() - began > 0.5
+            eventlet.sleep(0.05)
+        for _ in range(200):        # the drainer catches up
+            if len(heard) >= CONNECTIONS_FIRES:
+                break
+            eventlet.sleep(0.05)
+        stats["fires_in_order"] = heard == list(range(CONNECTIONS_FIRES))
+        link = registry.connections_view()["connections"][0]
+        stats["last_message"] = link["received"][0]["text"]
+        triggers = {t["id"]: t["count"] for t in app.EXTENSIONS.connections_view()["triggers"]}
+        stats["midi"] = triggers["midi_note"]
+        stats["ok"] = 1
+        done.append(1)
+
+    def ticker():
+        last = time.monotonic()
+        while not done:
+            eventlet.sleep(0.01)
+            now = time.monotonic()
+            stats["max_gap_ms"] = max(stats["max_gap_ms"], round((now - last) * 1000))
+            last = now
+
+    return [eventlet.spawn(page), eventlet.spawn(ticker)]
+
+
+EXTRA_SCENARIOS["connections"] = _connections
+
+
 SCENARIOS = {"log": _log_from_loop, "emit": _emit_from_loop, "calls": _calls, "wedge": _wedge, "stack": _stack,
              "fx": _fx, "strobe": _strobe, "osc": _osc, "decode": _decode, "desktop": _desktop,
              "events": _events, "preview": _preview, "preshow": _preshow}
@@ -1281,6 +1374,11 @@ if scenario == "flashlimit":
               and stats["ran"] + stats["stopped"] == FLASHLIMIT_CHECKS
               and stats["blackouts"] > 0 and stats["blackout_ms"] < 1000
               and stats["max_gap_ms"] < FLASHLIMIT_MAX_GAP_MS)
+if scenario == "connections":
+    passed = (passed and stats["ok"] == 1 and stats["fires_in_order"] and not stats["off_hub"]
+              and stats["last_message"] == f"tick {CONNECTIONS_FIRES - 1}" and stats["midi"] == 500
+              and stats["hung"] == 1 and stats["slow_views"] == 1 and stats["views"] == 40
+              and stats["max_gap_ms"] < CONNECTIONS_MAX_GAP_MS)
 if scenario == "summary":
     passed = (passed and stats["ok"] == 1 and stats["passes"] == SUMMARY_PASSES and stats["commands"] > 0
               and stats["on_hub"] == 0 and stats["green_subprocess"] == 0 and not stats["failed_requests"]

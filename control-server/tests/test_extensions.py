@@ -545,6 +545,12 @@ def test_example_extension_loads(tmp_path, monkeypatch):
 
     body = client.get("/api/ext/hello/ping").get_json()
     assert body["greeting"] == "Hello" and body["scenes"] == 2
+    view = reg.connections_view()
+    door = view["connections"][0]
+    assert (door["id"], door["state"], door["detail"]) == ("hello.door", "connected", "Says 'Hello'")
+    assert door["received"][0]["text"] == "ping" and door["sent"][0]["text"] == "Hello, Sam"
+    assert view["triggers"][0]["last"]["values"] == {"name": "Sam"}
+    assert [a["id"] for a in view["actions"]] == ["hello.greet"]
     assert core_calls == ["/api/scenes"]
 
     panel = reg.manifest()["panels"][0]

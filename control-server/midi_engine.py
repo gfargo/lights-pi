@@ -446,6 +446,11 @@ class MidiListener:
         rtmidi probe (each probe costs an ALSA client), so it's safe to poll."""
         return sorted(self._ports)
 
+    @property
+    def last_error(self) -> str | None:
+        """Why the last look at the ports failed, or None if it worked."""
+        return self._last_sync_error
+
     def start(self) -> bool:
         if not self.available:
             return False
