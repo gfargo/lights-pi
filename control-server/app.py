@@ -12875,8 +12875,9 @@ async def _run_cue_list_async(
         # instead (deferred, fire-and-forget), on this list's own lane: in
         # order, without holding up MIDI or other lists (#412). Elsewhere it
         # runs inline.
-        _call_on_hub_in_order(("cue_list", cue_list_id), _if_still_running, entry, _fire_cue, cue_list_id,
-                              original[i], cue["action"], action_data, cue.get("groups"), late)
+        _call_on_hub_in_order(("cue_list", cue_list_id), _if_still_running, entry, _before_blackout, _blackout_seq,
+                              _fire_cue, cue_list_id, original[i], cue["action"], action_data, cue.get("groups"),
+                              late)
         fired_indexes.append(original[i])
 
     gen = None
@@ -15291,6 +15292,20 @@ _stack_move_lock = threading.RLock()
 # for its effects) skips its fade and goes dark again.
 _blackout_seq = 0
 
+# The count when the move or cue now running was asked for, where that is
+# earlier than its effects start (_before_blackout). None: from the start.
+_blackout_mark: contextvars.ContextVar = contextvars.ContextVar("blackout_mark", default=None)
+
+
+def _before_blackout(seen: int | None, fn, *args):
+    """Run *fn*, asked for when *seen* blackouts had been: an effect it
+    starts after another one doesn't (_fx_start)."""
+    token = _blackout_mark.set(seen)
+    try:
+        return fn(*args)
+    finally:
+        _blackout_mark.reset(token)
+
 
 def _stack_move(fn):
     """Run *fn* as one whole cue stack move: see _stack_move_lock."""
@@ -15739,7 +15754,7 @@ def _cue_stack_go_locked(stack_ref, direction, cue_ref, *, expect_from, resume_o
     rt["run"] += 1
     rt["origin"] = _effect_origin()
     rt.update(stack_id=stack["id"], index=index, cue_id=cue["id"], blackout=False, fired=rt.get("fired", 0) + 1)
-    _cue_stack_effects(cue)
+    _before_blackout(blackout_seen, _cue_stack_effects, cue)
     if _cue_stack_stay_dark(blackout_seen):
         # The stack is on the new cue with nothing running, as a blackout
         # just after the move would have left it.
@@ -15919,7 +15934,7 @@ def _cue_stack_go_timeline(stack: dict, index: int, cue: dict, *, resume: bool =
     rt["run"] += 1
     rt["origin"] = _effect_origin()
     rt.update(stack_id=stack["id"], index=index, cue_id=cue["id"], blackout=False, fired=rt.get("fired", 0) + 1)
-    _cue_stack_effects(cue)
+    _before_blackout(blackout_seen, _cue_stack_effects, cue)
     if blackout_seen is not None and _cue_stack_stay_dark(blackout_seen):
         return _cue_stack_state(), None, 200        # on the cue, its timeline not started
     _go_cue_list(cl, 0)
@@ -16604,6 +16619,17 @@ class EffectError(ValueError):
     pass
 
 
+class EffectBlackedOut(EffectError):
+    """A full blackout came in while the effect was being started, and wins."""
+
+
+def _fx_error_status(error: EffectError) -> int:
+    """The HTTP status for an effect that couldn't start."""
+    if isinstance(error, EffectBlackedOut):
+        return 409
+    return 404 if "not found" in str(error) else 400
+
+
 def _fx_limit(run: dict) -> None:
     """Work out how fast *run* may go before it flashes more than whoever
     started it may make it (flash_limits.cycles_limit). Chat's effects are
@@ -16630,14 +16656,23 @@ def _fx_share_limits() -> None:
 
 
 def _fx_start(ref, fade_ms: int | None = 0) -> dict:
-    """Start a saved effect (restart it if it's running). Raises EffectError.
+    """Start a saved effect (restart it if it's running). Raises EffectError;
+    EffectBlackedOut when a full blackout came in during one of the waits
+    here, or since the cue or move that starts it was asked for. A timeline's
+    own blackout cue isn't one (_do_blackout).
     *fade_ms*: crossfade from what the lights show into the effect over this
     long (effects.fade_in); None uses the effect's own fade_in_ms. A restart
     of a running effect doesn't fade: the lights already show it."""
     global _fx_running
+    mark = _blackout_mark.get()
+    seen = _blackout_seq if mark is None else mark
     effect = effects.find(_load_effects()["effects"], ref)
     if effect is None:
         raise EffectError(f"Effect not found: {ref}")
+
+    def still_wanted():
+        if _blackout_seq != seen:
+            raise EffectBlackedOut(f"{effect['name']} didn't start: a blackout came in first")
     plan, channels = _fx_plan(effect)
     if not plan:
         if effect["type"] == "color_cycle" and effect.get("palettes"):
@@ -16647,10 +16682,13 @@ def _fx_start(ref, fade_ms: int | None = 0) -> dict:
         raise EffectError(f"None of {effect['name']}'s fixtures have {kind} channels")
     steps = max((len(fx.get("cycle") or []) for fx in plan), default=1)
     run = {"effect": effect, "plan": plan, "channels": channels, "steps": steps, "origin": _effect_origin()}
+    still_wanted()
     _fx_limit(run)                     # may wait on the thread pool: before anything is read
+    still_wanted()
     new = [ch for ch in channels if ch not in _fx_base]
     if new:
         current = get_current_channel_values(max(new))
+        still_wanted()                 # nothing from here to _fx_running waits
         for ch in new:
             _fx_base[ch] = int(current.get(ch, 0) or 0)
     if fade_ms is None:
@@ -16887,7 +16925,7 @@ def create_effect():
         try:
             started = _fx_start(effect["id"], None)
         except EffectError as e:
-            return jsonify({"success": False, "error": str(e), "effect": effects.public(effect)}), 400
+            return jsonify({"success": False, "error": str(e), "effect": effects.public(effect)}), _fx_error_status(e)
     return jsonify({"success": True, "effect": effects.public(effect, started is not None)})
 
 
@@ -16919,6 +16957,8 @@ def update_effect(ref):
     if running:
         try:
             _fx_start(effect["id"])
+        except EffectBlackedOut:
+            running = False                # the change is saved, and the blackout stopped it
         except EffectError as e:
             _fx_stop(effect["id"])
             return jsonify({"success": False, "error": str(e)}), 400
@@ -16952,8 +16992,7 @@ def start_effect(ref):
     try:
         started = _fx_start(ref, fade_ms)
     except EffectError as e:
-        status = 404 if "not found" in str(e) else 400
-        return jsonify({"success": False, "error": str(e)}), status
+        return jsonify({"success": False, "error": str(e)}), _fx_error_status(e)
     return jsonify({"success": True, "started": started, **_fx_state()})
 
 
@@ -17782,9 +17821,10 @@ def _show_resume_apply(dismiss: bool = False) -> dict:
         _emit("show_resume", _show_resume_public())
         return {"success": True, **_show_resume_public()}
     started, lists, errors = [], [], []
+    seen = _blackout_seq               # a blackout from here on keeps the rest off too
     for e in plan["effects"]:
         try:
-            _fx_start(e["id"])
+            _before_blackout(seen, _fx_start, e["id"])
             started.append(e["name"])
         except EffectError as exc:
             errors.append(str(exc))

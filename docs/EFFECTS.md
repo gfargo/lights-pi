@@ -181,7 +181,7 @@ and its fade box shows that time as a hint.
 | GET | `/api/effects/<id or name>` | One effect, with `running` |
 | POST | `/api/effects` | Save one (`name`, `type`, `groups`/`fixtures`, `speed: {mode, bpm}`, `beats`, `size`, `spread`, `order`, `reverse`, `colors`; a colour cycle also takes `palettes`, `hold` and `speed: {mode: "time", seconds}`; `start: true` runs it) |
 | PATCH / DELETE | `/api/effects/<id or name>` | Change (a running effect picks it up at once) / delete |
-| POST | `/api/effects/<ref>/start`, `/stop` | Start (or restart) / stop one |
+| POST | `/api/effects/<ref>/start`, `/stop` | Start (or restart) / stop one. 409 if a blackout came in while it was starting: the blackout wins |
 | POST | `/api/effects/stop` | Stop them all |
 | POST | `/api/effects/tap` | Tap tempo: call on every beat |
 | GET / POST | `/api/effects/tempo` | The tap tempo in one go: `{"bpm": 128}` keeps the beat where it is; `"phase"` (0 to under 1: how far into a beat the request arrives, 0 = on the beat) moves it. Answers `bpm`, `period_ms`, `last_beat_ms` (epoch ms of the last beat on the server's clock), `server_ms` and `audio_bpm`. The clock counts beats, not bars |
