@@ -39,9 +39,9 @@ PI_HOST=lights-test.local PI_USER=pi PI_HOSTNAME=lights-test WIFI1_SSID="..." WI
 `[5/9] Install QLC+` step it shows
 
 ```
-  Installing qlcplus 4.14.4-0+lightspi1 (armhf)
+  Installing qlcplus 4.14.4-0+lightspi3 (armhf)
   ...
-  qlcplus 4.14.4-0+lightspi1 installed and held.
+  qlcplus 4.14.4-0+lightspi3 installed and held.
 ```
 
 and **not** `WARNING: QLC+ from the distro is 4.14.1`. Setup should run through
@@ -60,7 +60,7 @@ ssh pi@lights-test.local 'dpkg-query -W qlcplus qlcplus-data; apt-mark showhold;
 ```
 
 **Pass:**
-- both packages at `4.14.4-0+lightspi1`;
+- both packages at `4.14.4-0+lightspi3`;
 - both listed as held;
 - `active`;
 - the `NOPASSWD: /bin/systemctl restart qlcplus-web.service` line (this is the sudoers step that the `SUDOERS_DROP` fix unblocked).
@@ -93,7 +93,7 @@ Open `http://lights-test.local:5000`, go to **Check → Pi health**.
 PI_HOST=lights-test.local PI_USER=pi ./lightsctl.sh update-qlc
 ```
 
-**Pass:** `qlcplus 4.14.4-0+lightspi1 is already installed ... nothing to do.`,
+**Pass:** `qlcplus 4.14.4-0+lightspi3 is already installed ... nothing to do.`,
 then QLC+ restarts and comes back.
 
 ## Optional
