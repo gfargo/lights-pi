@@ -47,8 +47,10 @@ SSH_OPTIONS=()
 if [ -n "${SSH_KEY:-}" ]; then
   SSH_OPTIONS+=("-i" "$SSH_KEY" "-o" "IdentitiesOnly=yes")
 fi
-SSH_CMD=(ssh "${SSH_OPTIONS[@]}")
-RSYNC_RSH="ssh ${SSH_OPTIONS[*]}"
+# bash 3.2 (macOS /bin/bash) treats an empty array as unset under set -u,
+# so expand it only when it has elements.
+SSH_CMD=(ssh ${SSH_OPTIONS[@]+"${SSH_OPTIONS[@]}"})
+RSYNC_RSH="ssh ${SSH_OPTIONS[*]+${SSH_OPTIONS[*]}}"
 
 echo "=== Deploying to ${PI_USER}@${PI_HOST} ==="
 
