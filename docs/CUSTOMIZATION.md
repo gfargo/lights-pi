@@ -162,13 +162,18 @@ QLC+ until `qlcplus-web` restarts. Upstream fixed it in 4.14.2, but trixie
 has no newer package that installs on it.
 
 So setup installs QLC+ 4.14.4 built for trixie, from the lights-pi
-[`qlcplus-4.14.4-lightspi2`](https://github.com/gfargo/lights-pi/releases/tag/qlcplus-4.14.4-lightspi2)
-release, and holds the packages so `apt upgrade` leaves them alone. Since
-lightspi2 it also logs workspace load errors (a missing fixture definition)
-instead of opening a dialog that, headless, kept its web server from
-starting. The
-installer (`scripts/qlcplus/install-on-pi.sh`) checks each package against a
-pinned SHA-256. If it can't download them, it falls back to the distro
+[`qlcplus-4.14.4-lightspi3`](https://github.com/gfargo/lights-pi/releases/tag/qlcplus-4.14.4-lightspi3)
+release, and holds the packages so `apt upgrade` leaves them alone. The build
+adds two patches:
+
+- Workspace load errors (a missing fixture definition) go to the log. Before
+  lightspi2, headless QLC+ opened a dialog that kept its web server from
+  starting.
+- Idle universes no longer use CPU on 32-bit Raspberry Pi OS. Before
+  lightspi3, each one took about 18% of a core on a Pi 3.
+
+The installer (`scripts/qlcplus/install-on-pi.sh`) checks each package against
+a pinned SHA-256. If it can't download them, it falls back to the distro
 package and says so.
 
 - **Upgrade an existing Pi:** `./lightsctl.sh update-qlc`. It does nothing if

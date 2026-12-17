@@ -8,7 +8,8 @@
 # checks the SHA-256 of each package, and holds the packages so a routine
 # `apt upgrade` can't swap them back. Since lightspi2 the build also logs
 # workspace load errors instead of opening a dialog that, headless, kept
-# QLC+'s web server from ever starting.
+# QLC+'s web server from ever starting. Since lightspi3 idle universes no
+# longer busy-poll a CPU core on 32-bit Raspberry Pi OS.
 #
 # Does nothing if the installed qlcplus is already this build or newer. If the
 # download fails and QLC+ isn't installed at all, falls back to the distro
@@ -18,13 +19,13 @@
 # copies it to the Pi and runs it.
 set -euo pipefail
 
-QLC_BUILD="4.14.4-0+lightspi2"
-QLC_RELEASE_URL="${QLC_RELEASE_URL:-https://github.com/gfargo/lights-pi/releases/download/qlcplus-4.14.4-lightspi2}"
+QLC_BUILD="4.14.4-0+lightspi3"
+QLC_RELEASE_URL="${QLC_RELEASE_URL:-https://github.com/gfargo/lights-pi/releases/download/qlcplus-4.14.4-lightspi3}"
 # Written by build-debs.sh (SHA256SUMS) and pinned here.
 QLC_SHA256SUMS='
-53eb56879d32924e0a20ae50f3d32cf580c83db79c499a2cb8c0a27f032e4880  qlcplus_4.14.4-0+lightspi2_arm64.deb
-2a2fa4f0ce42acd7852742f32bcdc34ea2c642751468c2df8fbc7c8164b616ba  qlcplus_4.14.4-0+lightspi2_armhf.deb
-227c059eead844f0ef28a0ec655b5118fc59f57da876af5eb0b358de7cfa2e0b  qlcplus-data_4.14.4-0+lightspi2_all.deb
+7b703d6b5b2041c27055ec02f43f92922eaa66ff3ad079f08e7e0cbcc8a89ebb  qlcplus_4.14.4-0+lightspi3_arm64.deb
+71855d57e2b43bb6826525e5b5213f6187c851567386b24282ddb308a7704336  qlcplus_4.14.4-0+lightspi3_armhf.deb
+474c6d2befe6c334ecc674f0922b4a5b267bea2ebf56f40555fda44bc67e9d90  qlcplus-data_4.14.4-0+lightspi3_all.deb
 '
 
 warn_distro() {
