@@ -403,6 +403,48 @@ def simulate_job(job: dict, lights, max_hz: float, deadline: float, clock=time.m
     return None
 
 
+CYCLES_SAMPLED = 5             # long enough for 2 x 3 turning points of one flash a cycle
+MAX_CYCLE_FRAMES = 400
+
+
+def cycles_limit(effect: dict, plan: list, lights, max_hz: float, pause=None) -> float:
+    """How many cycles a second *effect* may run without flashing more than
+    *max_hz* times in any second, whatever the tempo does. Infinite for one
+    that doesn't flash.
+
+    An effect's shape is the same at any tempo, so the turning points of a
+    few cycles say it all: a second may never hold more of them than it's
+    allowed, of one light or of the rig as a whole."""
+    steps = max((len(fx.get("cycle") or []) for fx in plan), default=1)
+    is_cycle = effect["type"] == "color_cycle"
+    if effect["type"] == "dimmer_wave" and effect.get("size", 1) * 255 < SWING:
+        own = math.inf
+    else:
+        own = max_hz / (steps / 2 if is_cycle else 1)        # as _effect_too_fast counts it
+    per_cycle = min(MAX_CYCLE_FRAMES, max(48, 24 * steps if is_cycle else 4 * len(plan)))
+    base = full_look(lights)
+    # Random colours don't repeat with the cycle, so every cycle is played.
+    repeats = not (is_cycle and effect.get("mode") == "random")
+    frames = []
+    for n in range(per_cycle * (1 if repeats else CYCLES_SAMPLED)):
+        if n % 5 == 0 and pause is not None:
+            pause(0.001)
+        out = {**base, **effects.frame(effect, plan, base, n / per_cycle)}
+        frames.append([(_signals(light, out), _light_level(light, out)) for light in lights])
+    if repeats:
+        frames = frames * CYCLES_SAMPLED
+    turns, history = [], {}
+    for k in range(len(lights)):
+        history[k] = [(n, frame[k][1]) for n, frame in enumerate(frames)]
+        for i, level in enumerate(frames[0][k][0]):
+            counter = FlashCounter(level)
+            turns.append([n for n, frame in enumerate(frames) if counter.add(frame[k][0][i], n)])
+    turns.append([n for n, _up in rig_turns(history)])
+    allowed = int(2 * max_hz)
+    closest = min((t[i + allowed] - t[i] for t in turns for i in range(len(t) - allowed)), default=math.inf)
+    return min(own, closest / per_cycle)
+
+
 TOO_MUCH_TO_CHECK = "it's too much to check in time"
 
 

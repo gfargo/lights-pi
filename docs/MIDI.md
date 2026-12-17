@@ -40,6 +40,31 @@ Bindings are stored on the Pi in `~/.qlcplus/midi_mappings.json` and survive
 restarts and deploys. They aren't tied to one controller: a binding for CC 21
 on channel 1 answers any controller that sends CC 21 on channel 1.
 
+## MIDI clock
+
+Lighting can follow the tempo of a DAW, a drum machine or DJ software that
+sends MIDI clock. On the **Audio** tab, under **What sets the tempo**, pick
+the port in **MIDI clock comes from**. From then on every effect on tap or
+audio tempo, and every audio-tempo chase, follows one tempo, and MIDI clock
+comes first. The same list sets what takes over if the clock stops coming
+([AUDIO_REACTIVE.md](AUDIO_REACTIVE.md#what-sets-the-tempo)).
+
+- **Where the beat is.** The clock itself only says how fast. Start and Song
+  Position say where the beat falls, so press Stop and then Start in the
+  sending software after picking the port. Until then the tempo is right but
+  the lights may land between the beats, and the tab says so.
+- **Stop** holds the last tempo. Start again lines the beat up again.
+- **If the clock vanishes** (the cable, the software, the port), the next
+  source takes over in two to three seconds.
+- It counts beats, not bars.
+- Clock ticks don't show under **Controls you've moved** and can't be bound.
+  The server only listens for them on the port you picked. Notes and faders
+  on that port work as before.
+- The port is found again after a replug, by its name.
+
+A Pi gets MIDI clock from a USB MIDI interface, or from a computer through
+one; it doesn't appear to a computer as a MIDI device itself.
+
 ## Trying it without a controller
 
 On a Mac, a script can stand in for a controller: python-rtmidi can open a

@@ -19,6 +19,7 @@ an :class:`ExtensionContext` and declares what it adds:
 - lines in the pre-show check, shown as warnings at most;
 - connections, triggers and actions, listed on the Connections page
   (:mod:`connections`);
+- tempo sources, for the order on the Audio tab;
 - AI providers the core can send its AI requests to;
 - background services, started after the core runtime is up.
 
@@ -434,6 +435,17 @@ class PreshowCheck:
     fn: Callable[[], Any] = field(repr=False, compare=False)
 
 
+@dataclass(frozen=True)
+class ClockSource:
+    id: str          # <extension>.<source>
+    extension: str
+    label: str
+    snapshot: Callable[[], Any] = field(repr=False, compare=False)
+
+    def to_json(self) -> dict[str, Any]:
+        return {"id": self.id, "extension": self.extension, "label": self.label}
+
+
 def preshow_line(check: PreshowCheck, result: Any) -> dict:
     """A pre-show check line from what *check*'s function returned:
     ``(status, message)`` or ``{"status": ..., "message"|"detail": ...}``.
@@ -494,6 +506,7 @@ class ExtensionContext:
         self.accent: Callable[[], Any] | None = None
         self.restore_hooks: list[Callable[[Mapping[str, bytes], dict], Any]] = []
         self.preshow_checks: list[PreshowCheck] = []
+        self.clock_sources: list[ClockSource] = []
         self.socket_handlers: dict[str, Callable[[Any], Any]] = {}
         self.connections: list[connections.Connection] = []
         self.triggers: dict[str, connections.Trigger] = {}      # by the extension's own id
@@ -769,6 +782,28 @@ class ExtensionContext:
         label = " ".join(str(label or self.name).split())[:40] or self.name
         check_id = f"ext-{self.name}-{len(self.preshow_checks) + 1}"
         self.preshow_checks.append(PreshowCheck(check_id, self.name, label, fn))
+
+    def add_clock_source(self, source_id: str, label: str, *, snapshot: Callable[[], Any]) -> str:
+        """A tempo source, listed on the Audio tab beside MIDI clock, the mic,
+        tap tempo and a fixed BPM. ``snapshot()`` returns what it hears now,
+        ``{"bpm": 128.0, "beat_at": t, "confidence": 0.9}``: *beat_at* is when
+        a recent beat fell, on ``time.monotonic()``; *confidence* is 0 to 1.
+        None, or a confidence of 0, means it isn't there, and the next source
+        in the user's order takes over. It runs on the hub about four times a
+        second: answer from memory. Returns the source's full id,
+        ``<extension>.<id>``."""
+        if not valid_name(source_id):
+            raise ExtensionError(f"bad clock source id {source_id!r}: use a-z, 0-9, - and _")
+        if not callable(snapshot):
+            raise ExtensionError("add_clock_source() needs snapshot=, a function")
+        label = " ".join(str(label or "").split())[:40]
+        if not label:
+            raise ExtensionError("a clock source needs a label")
+        full = f"{self.name}.{source_id}"
+        if any(s.id == full for s in self.clock_sources):
+            raise ExtensionError(f"clock source {source_id!r} declared twice")
+        self.clock_sources.append(ClockSource(full, self.name, label, snapshot))
+        return full
 
     def add_socket_handler(self, event: str, fn: Callable[[Any], Any]) -> str:
         """Answer a Socket.IO message. The event is ``ext.<name>.<event>``
@@ -1054,6 +1089,7 @@ class ExtensionRecord:
             "accent": bool(ctx and ctx.accent),
             "restore_hooks": len(ctx.restore_hooks) if ctx else 0,
             "preshow_checks": [c.id for c in ctx.preshow_checks] if ctx else [],
+            "clock_sources": [s.id for s in ctx.clock_sources] if ctx else [],
             "socket_events": sorted(ctx.socket_handlers) if ctx else [],
             "connections": [c.id for c in ctx.connections] if ctx else [],
             "triggers": [t.id for t in ctx.triggers.values()] if ctx else [],
@@ -1206,6 +1242,9 @@ class Registry:
 
     def ai_providers(self) -> list[ai_providers.Provider]:
         return [p for r in self.loaded for p in r.context.ai_providers]
+
+    def clock_sources(self) -> list[ClockSource]:
+        return [s for r in self.loaded for s in r.context.clock_sources]
 
     def accent(self, normalise: Callable[[Any], str | None]) -> str | None:
         """The accent an extension sets, normalised by *normalise* (which

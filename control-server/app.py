@@ -98,6 +98,7 @@ import integrity
 import look_copy
 import look_tweak
 import mcp_tools
+import midi_clock
 import midi_engine
 import ofl
 import output_patch
@@ -117,6 +118,7 @@ import show_state
 import stage_names
 import support_bundle
 import system_checks
+import tempo_sources
 import waveform
 import workspace_file
 from audio_engine import _engine as _audio_engine
@@ -637,6 +639,27 @@ def _request_origin() -> str:
         else flash_limits.LOCAL
 
 
+# Who set off what is being played now: a timeline Chat started fires its cues
+# long after the request, as "local" ones. Only the effects they start ask
+# (_effect_origin); no write is limited by it.
+_play_origin: contextvars.ContextVar = contextvars.ContextVar("play_origin", default=flash_limits.LOCAL)
+
+
+def _effect_origin() -> str:
+    """The origin of an effect or a timeline being started now."""
+    origin = _request_origin()
+    return origin if origin != flash_limits.LOCAL else _play_origin.get()
+
+
+@contextlib.contextmanager
+def _played_for(origin: str):
+    token = _play_origin.set(origin)
+    try:
+        yield
+    finally:
+        _play_origin.reset(token)
+
+
 def _bearer_matches(header: str | None, expected: str | None) -> bool:
     """Constant-time check of an `Authorization: Bearer <token>` header
     against the shared password. False when no password is configured, so
@@ -1110,6 +1133,7 @@ CUE_LISTS_FILE = WORKSPACE_DIR / "cue_lists.json"
 REHEARSAL_MARKS_FILE = WORKSPACE_DIR / "rehearsal_marks.json"
 AUDIO_CHASES_FILE = data_path("audio_chases.json")
 AUDIO_SETTINGS_FILE = data_path("audio.json")
+TEMPO_SETTINGS_FILE = data_path("tempo.json")
 CUE_AUDIO_DIR = data_path("audio")
 STAGE_LAYOUT_FILE = data_path("stage_layout.json")
 GRAND_MASTER_FILE = data_path("grand_master.json")
@@ -12932,7 +12956,8 @@ def _if_still_running(entry: dict, fn, *args) -> None:
     its look over whatever replaced the run. A run that played to its end is
     not stopped, so its last cues still fire."""
     if not entry.get("stopped"):
-        fn(*args)
+        with _played_for(entry.get("origin", flash_limits.LOCAL)):
+            fn(*args)
 
 
 def _fire_cue(cue_list_id, idx, action, action_data, groups, late_ms: float = 0) -> None:
@@ -12995,6 +13020,7 @@ def _go_cue_list(cue_list: dict, at_ms: float = 0, *, external: bool = False, pa
         "cues_fired": [],
         "next": 0,
         "end_ms": _cue_list_end_ms(cue_list),
+        "origin": _effect_origin(),
     }
     with _active_cue_lists_lock:
         _active_cue_lists[cl_id] = entry
@@ -13024,6 +13050,8 @@ def _cue_list_transport(cl_id: int, op: str, at_ms: float | None = None) -> dict
         entry["clock"] = cue_transport.seek(clock, at_ms or 0, now)
     else:
         raise ValueError(op)
+    if op != "pause" and _request_origin() != flash_limits.LOCAL:
+        entry["origin"] = _request_origin()    # what it fires from here on is the model's doing
     if op != "pause":
         entry["external"] = False          # a hand on the transport takes over from the clock
     return _cue_list_runtime(entry, now)
@@ -15579,7 +15607,8 @@ def _cue_stack_follow(run: int) -> None:
     (checked once any move it arrived during has finished)."""
     if _stack_rt["run"] != run or _stack_rt["stack_id"] is None:
         return
-    _cue_stack_go(_stack_rt["stack_id"], "next")
+    with _played_for(_stack_rt.get("origin", flash_limits.LOCAL)):
+        _cue_stack_go(_stack_rt["stack_id"], "next")
 
 
 def _cue_stack_cancel() -> None:
@@ -15708,6 +15737,7 @@ def _cue_stack_go_locked(stack_ref, direction, cue_ref, *, expect_from, resume_o
     _look_cancel()                     # a scene still fading in would fight the cue
     _cue_stack_leave_timeline()
     rt["run"] += 1
+    rt["origin"] = _effect_origin()
     rt.update(stack_id=stack["id"], index=index, cue_id=cue["id"], blackout=False, fired=rt.get("fired", 0) + 1)
     _cue_stack_effects(cue)
     if _cue_stack_stay_dark(blackout_seen):
@@ -15887,6 +15917,7 @@ def _cue_stack_go_timeline(stack: dict, index: int, cue: dict, *, resume: bool =
     _look_cancel()
     _cue_stack_leave_timeline()
     rt["run"] += 1
+    rt["origin"] = _effect_origin()
     rt.update(stack_id=stack["id"], index=index, cue_id=cue["id"], blackout=False, fired=rt.get("fired", 0) + 1)
     _cue_stack_effects(cue)
     if blackout_seen is not None and _cue_stack_stay_dark(blackout_seen):
@@ -16411,11 +16442,35 @@ def _fx_clock() -> float:
 _fx_tap_clock = beat_clock.BeatClock(min_bpm=effects.MIN_BPM, max_bpm=effects.MAX_BPM)
 
 
-def _fx_beat(effect: dict, now: float) -> float | None:
+# What sets the tempo (tempo_sources.py). Off until someone picks an order on
+# the Audio tab; then effects on tap or audio tempo, and audio-tempo chases,
+# all follow its clock. The sources and routes are in "Tempo sources" below.
+_tempo = tempo_sources.SharedTempo(lambda: _tempo_source_list())
+
+
+def _fx_follows(effect: dict) -> bool:
+    """Whether the effect's speed follows a tempo that can change under it."""
+    return effect["speed"]["mode"] in ("tap", "audio")
+
+
+def _fx_tempos() -> tuple[float | None, float | None]:
+    """The (tap, audio) BPM effects follow: the shared clock's for both when
+    there is one."""
+    shared = _tempo.following()
+    if shared is None:
+        return _fx_tap_bpm, _fx_audio_bpm()
+    bpm = shared.bpm or None
+    return bpm, bpm
+
+
+def _fx_beat(effect: dict, now: float, shared: beat_clock.BeatClock | None = None) -> float | None:
     """The beat position an effect follows now, or None to run free at its
     tempo: the mic's beat clock for "audio" speed (once it has a tempo, and
-    it coasts through quiet passages), the taps' for "tap"."""
+    it coasts through quiet passages), the taps' for "tap", and the *shared*
+    clock for either when there is one."""
     mode = effect["speed"]["mode"]
+    if shared is not None and _fx_follows(effect):
+        return beat_clock.position_at(shared.snapshot(), now)
     if mode == "audio":
         try:
             snap, _conf = _audio_engine.beat_snapshot()
@@ -16437,6 +16492,7 @@ async def _run_effects_async() -> None:
     last_sent: dict = {}
     cycles: dict = {}
     anchors: dict = {}   # eid → where its cycles count from on a beat clock
+    clocks: dict = {}    # eid → the shared clock its anchor is on, None for its own
     last_t = _fx_clock()
     resend_gen = _output_resend_gen
     speed_gen = _fx_speed["gen"]
@@ -16451,6 +16507,7 @@ async def _run_effects_async() -> None:
                 last_sent.clear()
                 cycles.clear()
                 anchors.clear()
+                clocks.clear()
                 last_t = now
                 await asyncio.sleep(EFFECTS_IDLE_S)
                 continue
@@ -16460,22 +16517,39 @@ async def _run_effects_async() -> None:
                 speed_gen = speed["gen"]
                 anchors.clear()
             mult = speed["multiplier"]
+            shared = _tempo.following()
             merged: dict = {}
             faded_out: list = []
             for eid, run in list(_fx_running.items()):
                 effect = run["effect"]
-                beat = _fx_beat(effect, now)
+                beat = _fx_beat(effect, now, shared)
+                # One Chat started keeps to its flash limit while the shared
+                # tempo changes under it (_fx_limit).
+                limit = run.get("max_cycles") if shared is not None else None
+                if clocks.get(eid) is not shared:
+                    clocks[eid] = shared
+                    anchors.pop(eid, None)
                 if beat is not None:
                     # Locked to the beat: cycles count whole beats from the
                     # beat it started on, so pulses land on the music's beats.
                     per = effects.beats_per_cycle(effect, run.get("steps", 1)) / mult
+                    if limit is not None:
+                        slowed = effects.tempo_divider(shared.bpm / 60.0 / per, limit, run.get("slowed", 1))
+                        if slowed != run.get("slowed", 1):
+                            anchors.pop(eid, None)
+                        run["slowed"] = slowed
+                        per *= slowed
                     if eid not in anchors:
                         anchors[eid] = effects.beat_anchor(beat, cycles.get(eid, 0.0), per)
-                    cycles[eid] = effects.beat_cycles(beat, anchors[eid], per)
+                    target = effects.beat_cycles(beat, anchors[eid], per)
+                    cycles[eid] = (target if limit is None
+                                   else effects.limited_cycles(cycles.get(eid, 0.0), target, dt, limit))
                 else:
                     anchors.pop(eid, None)
-                    bpm = effects.bpm_for(effect, _fx_tap_bpm, _fx_audio_bpm())
+                    bpm = effects.bpm_for(effect, *_fx_tempos())
                     cycle_s = effects.cycle_seconds(effect, bpm, run.get("steps", 1)) / mult
+                    if limit is not None:
+                        cycle_s = max(cycle_s, 1.0 / limit)
                     cycles[eid] = effects.advance_seconds(cycles.get(eid, 0.0), dt, cycle_s)
                 frame = effects.frame(effect, run["plan"], _fx_base, cycles[eid])
                 if run.get("fade_ms"):
@@ -16489,6 +16563,7 @@ async def _run_effects_async() -> None:
             for gone in [k for k in cycles if k not in _fx_running]:
                 cycles.pop(gone)
                 anchors.pop(gone, None)
+                clocks.pop(gone, None)
             # Forget channels no effect draws any more: the hub has put them
             # back to the look, so an effect that starts on one again must
             # send its first value even if it equals the last one sent here.
@@ -16529,6 +16604,31 @@ class EffectError(ValueError):
     pass
 
 
+def _fx_limit(run: dict) -> None:
+    """Work out how fast *run* may go before it flashes more than whoever
+    started it may make it (flash_limits.cycles_limit). Chat's effects are
+    checked at the tempo of the moment, and a shared clock can speed up after
+    that. Only the shared clock is held to it (_run_effects_async), but it's
+    worked out at the start of every such effect: someone may pick an order
+    while it runs."""
+    if not _fx_follows(run["effect"]):
+        return
+    limit = _flash_guard.cycles_limit(run["origin"], run["effect"], run["plan"])
+    run["own_limit"] = None if limit is None or math.isinf(limit) else limit
+
+
+def _fx_share_limits() -> None:
+    """Effects on the same lights add up, so each limited one gets its share:
+    half the rate for two on one light, and so on."""
+    runs = list(_fx_running.values())
+    for run in runs:
+        own = run.get("own_limit")
+        if own is None:
+            continue
+        ids = {fx["id"] for fx in run["plan"]}
+        run["max_cycles"] = own / sum(1 for r in runs if ids & {fx["id"] for fx in r["plan"]})
+
+
 def _fx_start(ref, fade_ms: int | None = 0) -> dict:
     """Start a saved effect (restart it if it's running). Raises EffectError.
     *fade_ms*: crossfade from what the lights show into the effect over this
@@ -16546,6 +16646,8 @@ def _fx_start(ref, fade_ms: int | None = 0) -> dict:
         kind = "a dimmer or colour" if effect["type"] in effects.DIMMER_TYPES else "RGB colour"
         raise EffectError(f"None of {effect['name']}'s fixtures have {kind} channels")
     steps = max((len(fx.get("cycle") or []) for fx in plan), default=1)
+    run = {"effect": effect, "plan": plan, "channels": channels, "steps": steps, "origin": _effect_origin()}
+    _fx_limit(run)                     # may wait on the thread pool: before anything is read
     new = [ch for ch in channels if ch not in _fx_base]
     if new:
         current = get_current_channel_values(max(new))
@@ -16555,8 +16657,8 @@ def _fx_start(ref, fade_ms: int | None = 0) -> dict:
         fade_ms = effect.get("fade_in_ms") or 0
     fade_ms = 0 if effect["id"] in _fx_running else max(0, min(int(fade_ms or 0), cue_stack.MAX_TIME_MS))
     _fx_running = {**{k: v for k, v in _fx_running.items() if k != effect["id"]},
-                   effect["id"]: {"effect": effect, "plan": plan, "channels": channels, "steps": steps,
-                                  "started": _fx_clock(), "fade_ms": fade_ms}}
+                   effect["id"]: {**run, "started": _fx_clock(), "fade_ms": fade_ms}}
+    _fx_share_limits()
     _fx_ensure_task()
     _clear_blackout_flag()
     _emit("effects", {"running": sorted(_fx_running)})
@@ -16593,6 +16695,7 @@ def _fx_stop(ref=None, *, restore: bool = True, fade_ms: int | None = 0) -> list
             return names
     ids = {r["effect"]["id"] for r in stopping}
     _fx_running = {k: v for k, v in _fx_running.items() if k not in ids}
+    _fx_share_limits()
     still = set().union(*(r["channels"] for r in _fx_running.values())) if _fx_running else set()
     freed = sorted(set().union(*(r["channels"] for r in stopping)) - still)
     # Swap the dict instead of popping keys: the QLC+ loop thread may be
@@ -16669,12 +16772,14 @@ def _note_effect_base(channel_values) -> None:
 def _fx_state() -> dict:
     return {
         "running": [{"id": r["effect"]["id"], "name": r["effect"]["name"],
-                     "bpm": effects.bpm_for(r["effect"], _fx_tap_bpm, _fx_audio_bpm()),
+                     "bpm": effects.bpm_for(r["effect"], *_fx_tempos()),
+                     **({"slowed": r["slowed"]} if r.get("slowed", 1) > 1 and _tempo.following() else {}),
                      **({"fading_out": True} if r.get("stop_ms") else {})}
                     for r in _fx_running.values()],
         "tap_bpm": _fx_tap_bpm,
         "audio_bpm": _fx_audio_bpm(),
         "speed_multiplier": _fx_speed["multiplier"],
+        **({"shared": _tempo_brief()} if _tempo.following() else {}),
     }
 
 
@@ -16924,6 +17029,7 @@ def tap_effect_tempo():
         _fx_tap_bpm = bpm
         # The tap is a beat: effects on tap tempo pulse on the taps.
         _fx_tap_clock.align(now, bpm, now)
+        _tempo_tick()
         _emit_tempo()
     return jsonify({"success": True, "taps": len(_fx_taps), **_fx_state()})
 
@@ -16961,6 +17067,7 @@ def effects_tempo():
             _fx_tap_clock.set_tempo(bpm, now)
         else:
             _fx_tap_clock.align(now - phase * 60.0 / bpm, bpm, now)
+        _tempo_tick()
         _emit_tempo()
     return jsonify({"success": True, **_fx_tempo_state()})
 
@@ -16968,7 +17075,167 @@ def effects_tempo():
 def _emit_tempo() -> None:
     """effects_tempo: the tap tempo changed (tapped, or set in one go)."""
     state = _fx_state()
-    _emit("effects_tempo", {k: state[k] for k in ("tap_bpm", "audio_bpm", "speed_multiplier")})
+    _emit("effects_tempo", {k: state[k] for k in ("tap_bpm", "audio_bpm", "speed_multiplier", "shared") if k in state})
+
+
+# ---------------------------------------------------------------------------
+# Tempo sources — see tempo_sources.py and midi_clock.py
+# ---------------------------------------------------------------------------
+#
+# Threading: _tempo_tick runs on the hub, TEMPO_TICK_S apart while an order
+# is set. The MIDI clock is written by rtmidi's callback thread and read
+# here as a tuple; the effects runner, on the QLC+ loop, reads the shared
+# clock's tuple.
+
+TEMPO_TICK_S = 0.25
+_tempo_settings: dict = tempo_sources.parse_settings(None)
+_tempo_lock = threading.Lock()                 # one change of settings at a time
+_tempo_loop_started = False
+_tempo_change: dict | None = None              # the last change of source, for the page
+_tempo_fixed_clock = beat_clock.BeatClock(min_bpm=effects.MIN_BPM, max_bpm=effects.MAX_BPM)
+_midi_clock = midi_clock.MidiClock()
+
+
+def _clock_reading(snap: tuple | None, now: float, confidence: float = 1.0, lead: float = 0.0) -> dict | None:
+    """A beat clock's snapshot as a tempo source's answer. *lead*: its beats
+    count as this much earlier."""
+    beat_at = beat_clock.last_beat_at(snap, now + lead)
+    return None if beat_at is None else {"bpm": 60.0 / snap[2], "beat_at": beat_at - lead, "confidence": confidence}
+
+
+def _tempo_from_mic() -> dict | None:
+    snap, confidence = _audio_engine.beat_snapshot()
+    return _clock_reading(snap, _fx_clock(), confidence, FX_BEAT_LEAD_S)
+
+
+def _tempo_from_taps() -> dict | None:
+    return _clock_reading(_fx_tap_clock.snapshot(), _fx_clock()) if _fx_tap_bpm else None
+
+
+def _tempo_source_list() -> list:
+    return [
+        tempo_sources.ClockSource("midi_clock", "MIDI clock", lambda: _midi_clock.snapshot(_fx_clock())),
+        tempo_sources.ClockSource("audio", "Mic", _tempo_from_mic),
+        tempo_sources.ClockSource("tap", "Tap tempo", _tempo_from_taps),
+        tempo_sources.ClockSource("fixed", "Fixed BPM",
+                                  lambda: _clock_reading(_tempo_fixed_clock.snapshot(), _fx_clock())),
+        *(tempo_sources.ClockSource(s.id, s.label, s.snapshot, s.extension) for s in EXTENSIONS.clock_sources()),
+    ]
+
+
+def _tempo_brief() -> dict:
+    """What drives the shared tempo: {"source", "label", "bpm"}. source is
+    None while nothing is there and the last tempo carries on."""
+    source = _tempo.selector.driving
+    bpm = _tempo.clock.bpm
+    return {"source": source, "label": _tempo.labels().get(source) if source else None,
+            "bpm": round(bpm, 2) if bpm else None}
+
+
+def _tempo_tick() -> None:
+    """Read the sources and steer the shared clock. Nothing without an order."""
+    if _tempo.order is not None:
+        _tempo_changed(_tempo.tick(_fx_clock()))
+
+
+def _tempo_changed(change: dict | None) -> None:
+    """Keep the last change of source for the page, and tell everyone."""
+    global _tempo_change
+    if change is None:
+        return
+    labels = _tempo.labels()
+    _tempo_change = {"reason": change["reason"],
+                     "from": change["from"], "from_label": labels.get(change["from"], change["from"]),
+                     "to": change["to"], "to_label": labels.get(change["to"], change["to"]),
+                     "at_ms": round(time.time() * 1000)}
+    _emit("tempo_source", {**_tempo_brief(), "reason": change["reason"], "previous": change["from"]})
+    _emit_tempo()
+
+
+def _tempo_loop() -> None:
+    while True:
+        time.sleep(TEMPO_TICK_S if _tempo.order is not None else 1.0)
+        try:
+            _tempo_tick()
+        except Exception as e:      # noqa: BLE001 - the next tick may go better
+            log.warning("tempo_tick_failed", error=f"{type(e).__name__}: {e}")
+
+
+def _tempo_apply(settings: dict) -> None:
+    """Put tempo settings to work: at start-up, and when they change."""
+    global _tempo_settings, _midi_clock, _tempo_loop_started, _tempo_change
+    before, _tempo_settings = _tempo_settings, settings
+    now = _fx_clock()
+    if settings["fixed_bpm"] != before["fixed_bpm"] or _tempo_fixed_clock.snapshot() is None:
+        _tempo_fixed_clock.set_tempo(settings["fixed_bpm"], now)
+    if settings["midi_port"] != before["midi_port"]:
+        _midi_clock = midi_clock.MidiClock()
+        _midi_listener.set_clock_port(settings["midi_port"], _midi_clock)
+    if settings["order"] != _tempo.order:
+        if settings["order"] is None:
+            _tempo_change = None
+            _tempo.configure(None, now)
+            _emit("tempo_source", {"source": None, "label": None, "bpm": None, "reason": "order", "previous": None})
+            _emit_tempo()
+        else:
+            _tempo_changed(_tempo.configure(settings["order"], _fx_clock()))
+    else:
+        _tempo_tick()
+    if settings["order"] is not None and _runtime_initialized and not _tempo_loop_started:
+        _tempo_loop_started = True
+        threading.Thread(target=_tempo_loop, daemon=True, name="tempo-sources").start()
+
+
+def _tempo_restore() -> None:
+    """The tempo settings from before the restart."""
+    try:
+        raw = json.loads(TEMPO_SETTINGS_FILE.read_text())
+    except (OSError, ValueError):
+        raw = None
+    _tempo_apply(tempo_sources.parse_settings(raw))
+
+
+def _tempo_state() -> dict:
+    """Everything the Audio tab shows about the tempo."""
+    now, wall = _fx_clock(), time.time()
+    snap = _tempo.clock.snapshot() if _tempo.following() else None
+    last = beat_clock.last_beat_at(snap, now)
+    ports = _midi_listener.connected_ports()
+    return {
+        "order": _tempo.order, "default_order": list(tempo_sources.DEFAULT_ORDER), **_tempo_brief(),
+        "period_ms": round(snap[2] * 1000, 1) if snap else None,
+        "last_beat_ms": round((wall - (now - last)) * 1000) if last is not None else None,
+        "server_ms": round(wall * 1000),
+        "sources": _tempo.describe(now), "last_change": _tempo_change, "fixed_bpm": _tempo_settings["fixed_bpm"],
+        "midi": {
+            "available": _midi_listener.available, "port": _tempo_settings["midi_port"],
+            "connected": _midi_listener.clock_port(),
+            "ports": [p for p in ports if not midi_engine.is_system_port(p)],
+            "state": _midi_clock.state(now), "placed": _midi_clock.placed,
+        },
+    }
+
+
+@app.route("/api/tempo", methods=["GET", "POST"])
+def tempo_sources_route():
+    """What sets the tempo. GET: the order, every source and which one drives.
+    POST any of {"order": ["midi_clock", "audio", "tap", "fixed"] or null,
+    "midi_port": a port's name or null, "fixed_bpm": 120}. With an order,
+    effects on tap or audio tempo and audio-tempo chases follow the first
+    source in it that is there; with null each follows its own."""
+    if request.method == "POST":
+        with _tempo_lock:
+            settings, err = tempo_sources.update_settings(
+                _tempo_settings, request.get_json(silent=True), [s.id for s in _tempo_source_list()])
+            if err:
+                return jsonify({"success": False, "error": err}), 400
+            try:
+                TEMPO_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+                _atomic_write_text(TEMPO_SETTINGS_FILE, json.dumps(settings))
+            except OSError as e:
+                return jsonify({"success": False, "error": f"Could not save the tempo settings: {e}"}), 500
+            _tempo_apply(settings)
+    return jsonify({"success": True, **_tempo_state()})
 
 
 # ---------------------------------------------------------------------------
@@ -19458,6 +19725,7 @@ async def _run_audio_chase_async(chase_key: str, step_channel_values: list) -> N
 
     current_step = 0
     last_beat = None
+    clock = None                       # the shared clock last_beat is on, None for the mic's
     write_fails = _WriteFailures(f"audio-chase {chase_key}")
     # Runs on the QLC+ loop thread: no green locks (see _run_cue_list_async),
     # no set_channel_values() (it would wait on this same loop), and no
@@ -19479,18 +19747,25 @@ async def _run_audio_chase_async(chase_key: str, step_channel_values: list) -> N
             current_step += 1
             # Step on the next beat of the mic's beat clock; without one,
             # every beat of the detected tempo from here.
-            snap, _conf = _audio_engine.beat_snapshot()
-            at = _fx_clock() + FX_BEAT_LEAD_S
+            shared = _tempo.following()
+            if shared is not clock:              # another clock counts other beats
+                clock, last_beat = shared, None
+            if shared is not None:
+                snap, at = shared.snapshot(), _fx_clock()
+            else:
+                snap, _conf = _audio_engine.beat_snapshot()
+                at = _fx_clock() + FX_BEAT_LEAD_S
             pos = beat_clock.position_at(snap, at)
             if pos is not None:
                 target = math.floor(pos) + 1
                 if last_beat is not None:
                     target = max(target, last_beat + 1)
                 last_beat = target
-                wait_s = min(2.0, beat_clock.seconds_to_beat(snap, at, target))
+                longest = 2.0 if shared is None else 60.0 / effects.MIN_BPM
+                wait_s = min(longest, beat_clock.seconds_to_beat(snap, at, target))
             else:
                 last_beat = None
-                bpm = _audio_engine.bpm_snapshot()
+                bpm = _audio_engine.bpm_snapshot() if shared is None else 0
                 wait_s = (bpm_to_interval_ms(bpm) if bpm > 0 else 500.0) / 1000.0
             await asyncio.sleep(wait_s)
     except asyncio.CancelledError:
@@ -21920,6 +22195,12 @@ def init_runtime() -> None:
         print(f"  Audio: saved mic settings restored (mic {_restore_audio_settings()})")
     except Exception as e:
         print(f"⚠ Audio: could not restore saved mic settings: {e}")
+
+    # What sets the tempo, and the port MIDI clock comes from.
+    try:
+        _tempo_restore()
+    except Exception as e:
+        log.warning("tempo_settings_failed", error=f"{type(e).__name__}: {e}")
 
     # Start the MIDI listener thread — device auto-discovery + reconnect on
     # hot-plug. No-op (never opens a port) when python-rtmidi isn't installed.

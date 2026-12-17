@@ -60,6 +60,44 @@ def test_midi_messages_show_up(flask_client, fresh_builtins, monkeypatch):
     assert len(heard) == 4
 
 
+def test_clock_ticks_skip_the_page_and_other_messages_still_reach_it(flask_client, fresh_builtins, monkeypatch):
+    """Through the listener's own callback, on a port that is also the MIDI
+    clock's: ticks go to the clock alone, notes on to the page."""
+    client, _ = flask_client
+    app = fresh_builtins
+    monkeypatch.setattr(app, "_midi_mappings_for_dispatch", lambda: [])
+    monkeypatch.setattr(app, "_call_on_hub_in_order", lambda _lane, fn, *args: fn(*args))
+
+    class Clock:
+        def __init__(self):
+            self.heard = []
+
+        def message(self, msg, _at):
+            self.heard.append(msg[0])
+
+        def reset(self):
+            pass
+
+    class Port:
+        def ignore_types(self, **_kw):
+            pass
+
+    listener, clock = midi_engine.MidiListener(dispatch_fn=app._on_midi_message), Clock()
+    listener._ports["Pad"] = Port()
+    listener.set_clock_port("Pad", clock)
+    callback = listener._make_callback("Pad")
+    callback(([0xFA], 0.0))
+    for _ in range(24):
+        callback(([0xF8], 0.0))
+    callback(([0x90, 36, 100], 0.0))
+    callback(([0xF8], 0.0))
+
+    body, cards = _cards(client)
+    assert [m["text"] for m in cards["midi"]["received"]] == ["Note 36 ch 1 on, velocity 100"]
+    assert {t["id"]: t["count"] for t in body["triggers"]}["midi_note"] == 1
+    assert clock.heard == [0xFA] + [0xF8] * 25
+
+
 def test_a_failure_noting_a_midi_message_still_runs_its_mapping(flask_client, fresh_builtins, monkeypatch):
     app = fresh_builtins
     done = []

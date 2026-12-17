@@ -30,7 +30,8 @@ Strobe stays where it is, on the Tools tab.
   on a beat (the last tap, or a beat the mic heard), and the effect keeps
   to the beats as the music drifts. A correction is spread over the next
   beat, so the movement speeds up or slows down a little rather than
-  jumping.
+  jumping. The Audio tab can put both on one tempo, such as a DAW's MIDI
+  clock ([AUDIO_REACTIVE.md](AUDIO_REACTIVE.md#what-sets-the-tempo)).
 - **Size:** how deep it goes. A dimmer wave at 100% dips to dark; at 50% it
   dips to half the look.
 - **Spread:** 0 moves every fixture together; 1 spreads one whole cycle
@@ -194,7 +195,8 @@ The event stream (`GET /api/events`) sends `flash_state` (`{"holds": [...], "own
 `owners` being how many connections or callers hold them)
 when flashes change, `effects_speed` when the multiplier does, and
 `effects_tempo` (`tap_bpm`, `audio_bpm`, `speed_multiplier`) when the tap
-tempo is tapped or set with `POST /api/effects/tempo`;
+tempo is tapped or set with `POST /api/effects/tempo`, or another source takes
+over the shared tempo (then with `shared`: `source`, `label`, `bpm`);
 `?filter=flash` and `?filter=effects` select them.
 
 A colour cycle:

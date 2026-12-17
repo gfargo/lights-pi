@@ -115,6 +115,7 @@ nothing it declared is mounted.
 | `ctx.add_trigger(id, label, params=, connection=)` | Something that can happen, with the values it carries. |
 | `ctx.fire_trigger(id, **values)` | Says that a trigger happened. Safe from any thread. |
 | `ctx.add_action(id, label, params=, run=, connection=)` | Something that can be done. |
+| `ctx.add_clock_source(id, label, snapshot=)` | A tempo source for the order on the Audio tab. See [tempo sources](#tempo-sources). |
 | `ctx.add_socket_handler(event, fn)` | Answers the Socket.IO event `ext.<name>.<event>`. See [Socket.IO](#socketio). |
 | `ctx.add_ai_provider(name, label=, wire=, endpoint=, headers=, available=, ...)` | A place the core can send its AI requests. See [AI providers](#ai-providers). |
 | `ctx.ai_messages(purpose, messages=, ...)` | One AI request through the core's provider chain. See [AI providers](#ai-providers). |
@@ -398,7 +399,8 @@ They are the events the browser gets from `GET /api/events`, with the same
 | `master_changed` | The master channel is set. | `value` |
 | `effects` | Effects start or stop. | `running` (effect ids) |
 | `effects_speed` | The effect speed multiplier changes. | `multiplier` |
-| `effects_tempo` | The tap tempo changes: tapped, or set with `POST /api/effects/tempo`. | `tap_bpm`, `audio_bpm`, `speed_multiplier` |
+| `effects_tempo` | The tap tempo changes: tapped, or set with `POST /api/effects/tempo`; or another source takes over the shared tempo. | `tap_bpm`, `audio_bpm`, `speed_multiplier`, and `shared` (`source`, `label`, `bpm`) when one tempo drives everything |
+| `tempo_source` | Another source starts driving the shared tempo, or it's switched off ([tempo sources](#tempo-sources)). | `source` (null for none), `label`, `bpm`, `previous`, `reason`: `dropped`, `back`, `found`, `first` or `order` |
 | `flash_state` | A flash is pressed or released, or a blackout ends them all. | `holds` (each one's `id`, `owner`, `key`, `channels`, `ltp_channels`), `owners` (how many different connections or callers hold them) |
 | `chase_started`, `chase_stopped` | A chase starts or stops. | `chase_id`, `chase_name` |
 | `group_modified` | Fixture groups change. | `group_name`, `action` |
@@ -616,6 +618,46 @@ it, that it belongs to.
 Messages are newest first. `POST /api/connections/<id>/pair` is the Pair
 button.
 
+### Tempo sources
+
+The Audio tab has an ordered list of what sets the tempo: MIDI clock, the
+mic, tap tempo, a fixed BPM. The first one that is there drives every effect
+on tap or audio tempo and every audio-tempo chase; when it drops out, the
+next takes over. An extension can add one:
+
+```python
+latest = None                               # swapped whole by whatever listens
+
+def register(ctx):
+    ctx.add_clock_source("decks", "My decks", snapshot=lambda: latest)
+
+# and when a beat arrives:
+latest = {"bpm": 127.9, "beat_at": time.monotonic(), "confidence": 1.0}
+```
+
+- **`bpm`**: 10 to 300.
+- **`beat_at`**: when a beat fell, in seconds on `time.monotonic()`. Any
+  recent beat will do; the core counts on from it. It may be a little ahead.
+  Include the delay you know of, so it's the beat people hear.
+- **`confidence`**: 0 to 1, 1 if left out. Below 0.05 counts as not there.
+- **None** means not there. The core can't tell an old answer from a new
+  one, so go back to None (or a confidence of 0) when your source goes quiet.
+- `snapshot()` runs on the hub about four times a second, and for each read
+  of `GET /api/tempo`. Answer from memory: no I/O, no waiting. What a native
+  thread hears goes in one tuple or dict that is swapped whole, never behind
+  a lock ([threads](#threads-eventlet-and-the-qlc-loop)).
+- One that raises, or answers something else, is passed over, and the Audio
+  tab says what went wrong.
+- The id is `<ext>.<id>` (returned). A new source isn't used until the user
+  adds it to the order, and stays in the order, marked as missing, while the
+  extension isn't loaded.
+- A source gone for 1.5 s is dropped. One that comes back must stay 2 s
+  before it takes over again.
+
+The built-in sources have the same shape (`tempo_sources.py`). Corrections
+are spread over the next beat, so lights don't jump. The clock counts beats,
+not bars. `GET /api/tempo` has the order, every source and the one driving.
+
 ### Socket.IO
 
 Pages that time things (a tap, a flash) are better served by the page's
@@ -647,7 +689,7 @@ Two core routes go with these:
 
 `paths`, `snapshot`, `snapshot_bytes`, `clock_status`, `on_restore`,
 `add_preshow_check`, `add_socket_handler`, `add_connection`, `add_trigger`,
-`fire_trigger` and `add_action` are additions to contract
+`fire_trigger`, `add_action` and `add_clock_source` are additions to contract
 version 1, so `LIGHTS_API` stays 1. An extension that should also load on an
 older server checks `hasattr(ctx, "on_restore")` (and so on) first.
 

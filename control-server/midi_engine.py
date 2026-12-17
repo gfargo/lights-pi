@@ -7,6 +7,7 @@ helpers are pure and fully unit-testable with constructed fake MIDI
 messages — no device required.
 """
 import collections
+import re
 import threading
 import time
 import uuid
@@ -314,6 +315,21 @@ def control_key(msg: dict) -> str:
     return f"{kind}:{msg.get('channel')}:{msg.get('number')}"
 
 
+def port_key(name: str) -> str:
+    """A port's name without the client and port numbers ALSA puts at its end
+    ("nanoKONTROL2 MIDI 1 20:0"): they change when a device is replugged."""
+    return re.sub(r"\s+\d+:\d+$", "", str(name)).strip()
+
+
+def find_port(wanted: str | None, names) -> str | None:
+    """The port of *names* that *wanted* (a saved name) is: the same name, or
+    the same device under another number."""
+    names = list(names)
+    if not wanted or wanted in names:
+        return wanted or None
+    return next((n for n in names if port_key(n) == port_key(wanted)), None)
+
+
 def is_system_port(name: str) -> bool:
     """Ports every Linux box has that aren't controllers: ALSA's "Midi
     Through" loopback and QLC+'s own sequencer client."""
@@ -396,6 +412,10 @@ class MidiListener:
     raw_message)` — the caller (app.py) owns mapping storage and the actual
     lighting-action callables, keeping this class free of Flask/app state.
 
+    Timing messages (MIDI clock, 24 a beat) are off on every port but the one
+    ``set_clock_port`` names, and go to its clock without passing
+    ``dispatch_fn``: no monitor, no Learn, no hub.
+
     Usage::
 
         listener = MidiListener(dispatch_fn=my_handler)
@@ -413,6 +433,9 @@ class MidiListener:
         self._thread: threading.Thread | None = None
         self._ports: dict = {}  # port name -> open rtmidi.MidiIn instance
         self._last_sync_error: str | None = None
+        self._clock = None                     # a midi_clock.MidiClock
+        self._clock_wanted: str | None = None  # the port picked
+        self._clock_port: str | None = None    # the open port that is
 
         self.available: bool = self._check_deps()
 
@@ -451,6 +474,31 @@ class MidiListener:
         """Why the last look at the ports failed, or None if it worked."""
         return self._last_sync_error
 
+    def set_clock_port(self, name: str | None, clock=None) -> None:
+        """Take MIDI clock from the port called *name* into *clock*; None for
+        no port. The port may come later, or under another number."""
+        self._clock_port = None                # nothing goes to the old clock from here on
+        self._clock, self._clock_wanted = clock, name if clock is not None else None
+        self._find_clock_port()
+
+    def clock_port(self) -> str | None:
+        """The open port the clock is taken from, or None."""
+        return self._clock_port
+
+    def _find_clock_port(self) -> None:
+        """Turn timing messages on for the clock's port and off for the rest."""
+        found = find_port(self._clock_wanted, self._ports)
+        if found not in self._ports:
+            found = None
+        if found != self._clock_port and self._clock is not None:
+            self._clock.reset()                # a port that went takes its clock with it
+        self._clock_port = found
+        for name, midi_in in list(self._ports.items()):
+            try:
+                midi_in.ignore_types(sysex=True, timing=name != found, active_sense=True)
+            except Exception as exc:
+                print(f"[midi-listener] could not set timing on {name}: {exc}")
+
     def start(self) -> bool:
         if not self.available:
             return False
@@ -470,6 +518,7 @@ class MidiListener:
         for midi_in in self._ports.values():
             _release(midi_in)
         self._ports.clear()
+        self._clock_port = None
 
     def _poll_loop(self) -> None:
         import rtmidi
@@ -500,6 +549,7 @@ class MidiListener:
         finally:
             _release(probe)
 
+        before = set(self._ports)
         for idx, name in enumerate(current_names):
             if name in self._ports:
                 continue
@@ -521,11 +571,19 @@ class MidiListener:
                 _release(self._ports[name])
                 del self._ports[name]
                 print(f"[midi-listener] disconnected: {name}")
+        if set(self._ports) != before:
+            self._find_clock_port()
 
     def _make_callback(self, port_name: str):
         def _callback(event, _data=None):
             message, _deltatime = event
             try:
+                # Clock ticks come 24 a beat, so they take the shortest way.
+                # The other System messages map to nothing.
+                if message and message[0] > 0xF0:
+                    if port_name == self._clock_port:
+                        self._clock.message(message, time.monotonic())
+                    return
                 self._dispatch_fn(port_name, list(message))
             except Exception as exc:
                 print(f"[midi-listener] dispatch error: {exc}")
