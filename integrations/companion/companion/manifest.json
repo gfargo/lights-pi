@@ -1,0 +1,22 @@
+{
+  "$schema": "../node_modules/@companion-module/base/assets/manifest.schema.json",
+  "id": "lights-pi",
+  "name": "lights-pi",
+  "shortname": "lights-pi",
+  "description": "Lights Pi studio lighting controller: scenes, palettes, effects, cue stacks, flashes and tempo, with live feedback",
+  "version": "0.0.0",
+  "license": "AGPL-3.0-only",
+  "repository": "git+https://github.com/gfargo/lights-pi.git",
+  "bugs": "https://github.com/gfargo/lights-pi/issues",
+  "maintainers": [{ "name": "Griffen Fargo", "github": "gfargo" }],
+  "legacyIds": [],
+  "runtime": {
+    "type": "node22",
+    "api": "nodejs-ipc",
+    "apiVersion": "0.0.0",
+    "entrypoint": "../dist/src/main.js"
+  },
+  "manufacturer": "Lights Pi",
+  "products": ["Lights Pi control server"],
+  "keywords": ["lighting", "dmx", "qlc+", "cue", "scene"]
+}
