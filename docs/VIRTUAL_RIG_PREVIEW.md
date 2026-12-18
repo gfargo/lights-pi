@@ -58,12 +58,34 @@ virtual rig can play it on any device and after a reload. The status line
 shows the upload's progress. Hover the song's name in the timeline to see
 whether it's saved on the Pi.
 
-- Stored as `~/.qlcplus/audio/cue_list_<id>.song.<ext>`; the cue list keeps
-  the name you attached it under. WAV, MP3, AAC/M4A, FLAC, Ogg or WebM, told
-  apart by the file's content. Up to 100 MB (`CUE_AUDIO_MAX_MB` in `.env`),
-  and the upload is refused when it would leave less than 256 MB free.
+- Stored once, by its content, as `~/.qlcplus/audio/song_<sha256>.<ext>`
+  (songs stored before were `cue_list_<id>.song.<ext>`, and still play); the
+  cue list keeps the name you attached it under. WAV, MP3, AAC/M4A, FLAC, Ogg
+  or WebM, told apart by the file's content. Up to 100 MB
+  (`CUE_AUDIO_MAX_MB` in `.env`), and the upload is refused when it would
+  leave less than 256 MB free. The same song on two timelines is one file.
 - Attaching another song replaces it; removing the audio (✕), renaming it or
-  deleting the cue list deletes it.
+  deleting the cue list lets go of it. The file is deleted only once no
+  timeline uses it and no saved snapshot recorded it.
+
+**Songs on this device.** **Audio → On device…** lists every song stored on
+the Pi: its name, length and size, the timelines that use it, and whether
+it is only kept for a snapshot. **Use** gives the open timeline a stored song
+without uploading it again (its waveform comes from another timeline using
+it, or this browser draws it). The disk line says how much the songs take
+and how much the card has left, and **Delete unused** removes the songs
+nothing uses. A song a snapshot recorded can be deleted too, after a
+warning that restoring that snapshot then can't bring it back.
+
+**The music folder** is a folder on the Pi to copy songs in from, read
+only: a USB stick under `/media`, or `~/Music`. Set it under **Music folder
+→ Change folder…** (it must be under the service user's home, `/tmp`,
+`/media`, `/mnt` or `/srv`), or with `CUE_MUSIC_DIR` in `.env`; on a
+desktop install it starts as `~/Music`. Only sub-folders and audio files are
+listed, nothing outside the folder can be reached, and a song is copied in
+(same checks and size limit as an upload), so the show still works when the
+stick is unplugged. Songs copied in stay in the library until you delete
+them.
 - Songs attached before this was added have only their waveform on the Pi.
   The drawer then shows **♪ Load song…**: pick the file and it's saved on the
   Pi too, so you only do it once.

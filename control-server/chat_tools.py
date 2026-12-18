@@ -102,6 +102,9 @@ TOOLS: dict[str, tuple[str, bool]] = {
     "delete_cue_list": ("cue_lists", False),
     "attach_cue_list_audio": ("cue_lists", False),
     "detach_cue_list_audio": ("cue_lists", False),
+    "list_songs": ("cue_lists", True),
+    "use_stored_song": ("cue_lists", False),
+    "delete_unused_songs": ("cue_lists", False),
     # Cue stacks
     "list_cue_stacks": ("cue_stacks", True),
     "describe_cue_stack": ("cue_stacks", True),

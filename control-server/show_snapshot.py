@@ -309,8 +309,9 @@ def song_problem_text(problems: list) -> str:
     if names("missing"):
         parts.append(f"the song for {names('missing')} isn't on this device")
     text = "; ".join(parts)
-    return (f"Songs are not part of a snapshot: {text}. The cues are restored; "
-            "attach the right song again before running these timelines.")
+    return (f"Songs are kept on the device, not inside a snapshot: {text}. The cues are restored; "
+            "attach the right song again, or import the show exported with its songs, "
+            "before running these timelines.")
 
 
 def is_auto(manifest: dict) -> bool:

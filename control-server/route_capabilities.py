@@ -206,6 +206,15 @@ ROUTES: dict[tuple[str, str], str] = {
     ("PUT", "put_cue_list_audio"): SHOW_EDIT,
     ("DELETE", "delete_cue_list_audio"): SHOW_EDIT,
     ("POST", "attach_cue_list_audio"): SHOW_EDIT,
+    ("POST", "use_stored_song"): SHOW_EDIT,
+    # The song library
+    ("GET", "list_songs"): VIEW,
+    ("GET", "song_file"): VIEW,
+    ("DELETE", "delete_song"): SHOW_EDIT,
+    ("POST", "prune_songs"): SHOW_EDIT,
+    ("GET", "browse_music_folder"): SHOW_EDIT,              # names of files on the device
+    ("POST", "import_music_folder_song"): SHOW_EDIT,
+    ("PUT", "set_music_folder"): DEVICE_ADMIN,               # which folder on the device may be read
 
     # Cue stacks
     ("GET", "list_cue_stacks"): VIEW,
@@ -239,6 +248,8 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "upload_snapshot"): SHOW_EDIT,
     ("POST", "restore_snapshot"): SHOW_EDIT,
     ("DELETE", "delete_snapshot"): SHOW_EDIT,
+    ("GET", "export_snapshot_with_songs"): SHOW_EDIT,       # the whole show and its songs
+    ("POST", "import_snapshot_with_songs"): SHOW_EDIT,
 
     # AI
     ("POST", "handle_command"): AI_BUILD,

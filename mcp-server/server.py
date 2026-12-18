@@ -687,6 +687,47 @@ def detach_cue_list_audio(cue_list: str, keep_waveform: bool = False) -> dict:
     return _delete(f"/api/cue_lists/{_q(cue_list)}/waveform")
 
 
+@mcp.tool()
+def list_songs() -> dict:
+    """List the songs stored on the Pi: name, length, size, format, which
+    timelines use each one and which saved snapshots recorded it. state is
+    "in_use" (a timeline uses it), "kept" (only snapshots name it: restoring
+    one puts it back) or "unused". Also how much space songs take and how
+    much the SD card has left, and the music folder if one is set.
+    """
+    return _get("/api/songs")
+
+
+@mcp.tool()
+def use_stored_song(cue_list: str, song: str, name: str | None = None) -> dict:
+    """Give a cue list (timeline) a song that is already stored on the Pi,
+    without uploading it again: the file is shared, not copied. Replaces
+    the timeline's song; the cues are untouched.
+
+    Args:
+        cue_list: Name or numeric ID.
+        song:     The song's "file" or "sha256" from list_songs.
+        name:     Name to show for the song; defaults to the library's.
+
+    The waveform comes from another timeline using the same song, else the
+    Pi decodes it (non-WAV songs need ffmpeg there).
+    """
+    payload: dict[str, Any] = {"song": song, "decode": True}
+    if name:
+        payload["name"] = name
+    return _post(f"/api/cue_lists/{_q(cue_list)}/audio/library", payload, timeout=900)
+
+
+@mcp.tool()
+def delete_unused_songs(include_kept: bool = False) -> dict:
+    """Free space on the Pi: delete every stored song no timeline uses and
+    no saved snapshot recorded. include_kept=True also deletes songs only
+    snapshots name (restoring those snapshots then can't bring the song
+    back). Returns the files deleted and the bytes freed.
+    """
+    return _post("/api/songs/prune", {"kept": include_kept})
+
+
 # ---------------------------------------------------------------------------
 # Cue stacks (issue #140) — numbered cues fired by hand with GO, each with a fade
 # ---------------------------------------------------------------------------

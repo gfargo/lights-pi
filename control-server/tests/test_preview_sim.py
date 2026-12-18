@@ -1,10 +1,12 @@
 """Virtual rig preview: the pure simulator (preview_sim) and the read-only
 POST /api/preview/frames endpoint that drives it."""
+import hashlib
 import xml.etree.ElementTree as ET
 
 import app
 import preview_sim
 import pytest
+import song_library
 from preview_sim import Sim, compress, fixture_frame
 
 
@@ -640,6 +642,7 @@ class TestCueListAudio:
         audio_dir = tmp_path / "audio"
         audio_dir.mkdir()
         monkeypatch.setattr(app, "CUE_AUDIO_DIR", audio_dir)
+        monkeypatch.setattr(app, "SNAPSHOT_DIR", tmp_path / "snapshots")
         monkeypatch.setattr(app, "CUE_LISTS_FILE", tmp_path / "cue_lists.json")
         monkeypatch.setattr(app, "_stop_cue_list", lambda *a, **k: None)
         app._save_cue_lists({"next_id": 4, "cue_lists": [
@@ -649,6 +652,14 @@ class TestCueListAudio:
     def cl(self):
         return app._load_cue_lists()["cue_lists"][0]
 
+    @staticmethod
+    def named(content, ext):
+        return f"song_{hashlib.sha256(content).hexdigest()}.{ext}"
+
+    @staticmethod
+    def songs(store):
+        return sorted(p.name for p in store.iterdir() if song_library.is_stored_name(p.name))
+
     def put(self, client, body):
         return client.put("/api/cue_lists/3/audio", data=body, content_type="application/octet-stream")
 
@@ -656,8 +667,8 @@ class TestCueListAudio:
         r = self.put(client, WAV)
         assert r.status_code == 200, r.get_json()
         assert r.get_json()["format"] == "wav" and r.get_json()["bytes"] == len(WAV)
-        assert (store / "cue_list_3.song.wav").read_bytes() == WAV
-        assert self.cl()["audio_stored"] == "cue_list_3.song.wav"
+        assert (store / self.named(WAV, "wav")).read_bytes() == WAV
+        assert self.cl()["audio_stored"] == self.named(WAV, "wav")
         assert self.cl()["audio_file"] == "take 1.wav"           # the name the timeline shows is kept
         r = client.get("/api/cue_lists/3/audio")
         assert r.status_code == 200 and r.data == WAV and r.mimetype.startswith("audio/")
@@ -669,34 +680,34 @@ class TestCueListAudio:
     def test_bigger_than_the_1mb_request_limit(self, client, store):
         big = WAV + bytes(3 * 1024 * 1024)
         assert self.put(client, big).status_code == 200
-        assert (store / "cue_list_3.song.wav").stat().st_size == len(big)
+        assert (store / self.named(big, "wav")).stat().st_size == len(big)
 
     def test_replacing_with_another_format_drops_the_old_file(self, client, store):
         self.put(client, WAV)
         assert self.put(client, MP3).status_code == 200
-        assert sorted(p.name for p in store.iterdir()) == ["cue_list_3.song.mp3"]
+        assert self.songs(store) == [self.named(MP3, "mp3")]
         assert client.get("/api/cue_lists/3/audio").data == MP3
 
     def test_not_audio_is_refused(self, client, store):
         r = self.put(client, b"<!doctype html><script>alert(1)</script>")
         assert r.status_code == 415
-        assert not list(store.iterdir())
+        assert not self.songs(store)
         assert "audio_stored" not in self.cl()
 
     def test_too_big_is_refused_before_reading(self, monkeypatch, client, store):
         monkeypatch.setattr(app, "CUE_AUDIO_MAX_BYTES", 100)
         assert self.put(client, WAV).status_code == 413
-        assert not list(store.iterdir())
+        assert not self.songs(store)
 
     def test_not_enough_space(self, monkeypatch, client, store):
         monkeypatch.setattr(app.shutil, "disk_usage", lambda p: type("U", (), {"free": 1024})())
         assert self.put(client, WAV).status_code == 507
-        assert not list(store.iterdir())
+        assert not self.songs(store)
 
     def test_delete_keeps_the_waveform_name(self, client, store):
         self.put(client, WAV)
         assert client.delete("/api/cue_lists/3/audio").status_code == 200
-        assert not list(store.iterdir())
+        assert not self.songs(store)
         assert self.cl()["audio_file"] == "take 1.wav" and "audio_stored" not in self.cl()
         assert client.get("/api/cue_lists/3/audio").status_code == 404
 
@@ -704,21 +715,21 @@ class TestCueListAudio:
         self.put(client, WAV)
         wave = {"audio_file": "take 2.wav", "resolution_ms": 50, "peaks": [[0.5, 0.2]]}
         assert client.put("/api/cue_lists/3/waveform", json=wave).status_code == 200
-        assert not (store / "cue_list_3.song.wav").exists()
+        assert not self.songs(store)
         self.put(client, WAV)
         wave["resolution_ms"] = 100                               # same song, new waveform: kept
         client.put("/api/cue_lists/3/waveform", json=wave)
-        assert (store / "cue_list_3.song.wav").exists()
+        assert self.songs(store) == [self.named(WAV, "wav")]
         assert client.delete("/api/cue_lists/3/waveform").status_code == 200
-        assert not (store / "cue_list_3.song.wav").exists()
+        assert not self.songs(store)
 
     def test_renaming_the_audio_or_deleting_the_list_drops_it(self, client, store):
         self.put(client, WAV)
         client.patch("/api/cue_lists/3", json={"audio_file": "other.mp3"})
-        assert not list(store.glob("cue_list_3.song.*"))
+        assert not self.songs(store)
         self.put(client, WAV)
         assert client.delete("/api/cue_lists/3").status_code == 200
-        assert not list(store.glob("cue_list_3.song.*"))
+        assert not self.songs(store)
 
     def test_waveform_reports_the_song_version(self, client, store):
         client.put("/api/cue_lists/3/waveform", json={"audio_file": "take 1.wav", "resolution_ms": 50, "peaks": [[0.5, 0.2]]})

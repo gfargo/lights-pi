@@ -36,6 +36,16 @@ def songs(tmp_path, monkeypatch):
     return folder
 
 
+def _stored(app_module, cl_id):
+    """The stored song file a cue list names."""
+    return app_module.CUE_AUDIO_DIR / app_module._find_cue_list(cl_id)[1]["audio_stored"]
+
+
+def _songs(app_module):
+    folder = app_module.CUE_AUDIO_DIR
+    return sorted(p.name for p in folder.iterdir() if p.name.startswith("song_")) if folder.is_dir() else []
+
+
 def _attach(client, cl_id, status=200, **body):
     return _ok(client.post(f"/api/cue_lists/{cl_id}/audio/attach", json=body), status=status)
 
@@ -78,7 +88,8 @@ class TestAttach:
         assert audio["waveform_buckets"] == 60 and audio["resolution_ms"] == 50
         assert not recorded                                   # nothing sent to the rig
 
-        stored = (app_module.CUE_AUDIO_DIR / f"cue_list_{cl_id}.song.wav")
+        stored = _stored(app_module, cl_id)
+        assert stored.name.startswith("song_") and stored.suffix == ".wav"
         assert stored.read_bytes() == song.read_bytes()
         wave = _ok(client.get(f"/api/cue_lists/{cl_id}/waveform"))
         assert wave["audio_file"] == "Intro Theme.wav"
@@ -152,8 +163,7 @@ class TestAttach:
                        headers={"Content-Type": "application/octet-stream"}))
         assert edits
         assert _ok(client.get(f"/api/cue_lists/{other}"))["cue_list"]["name"] == "Renamed meanwhile"
-        assert (app_module.CUE_AUDIO_DIR / f"cue_list_{cl_id}.song.mp3").exists()
-        assert app_module._find_cue_list(cl_id)[1]["audio_stored"] == f"cue_list_{cl_id}.song.mp3"
+        assert _stored(app_module, cl_id).suffix == ".mp3"
 
     def test_an_upload_for_a_list_deleted_meanwhile_leaves_no_file(self, flask_client, songs, monkeypatch):
         client, _ = flask_client
@@ -171,7 +181,7 @@ class TestAttach:
         monkeypatch.setattr(app_module, "_disk_io", disk_io_while_the_list_is_deleted)
         _ok(client.put(f"/api/cue_lists/{cl_id}/audio", data=b"ID3" + b"\x00" * 100,
                        headers={"Content-Type": "application/octet-stream"}), status=404)
-        assert not list(app_module.CUE_AUDIO_DIR.glob(f"cue_list_{cl_id}.song.*"))
+        assert not _songs(app_module)
 
     def test_replacing_a_song_drops_the_old_file(self, flask_client, songs):
         client, _ = flask_client
@@ -181,10 +191,12 @@ class TestAttach:
         (app_module.CUE_AUDIO_DIR).mkdir(parents=True, exist_ok=True)
         _ok(client.put(f"/api/cue_lists/{cl_id}/audio", data=b"ID3" + b"\x00" * 100,
                        headers={"Content-Type": "application/octet-stream"}))
-        assert (app_module.CUE_AUDIO_DIR / f"cue_list_{cl_id}.song.mp3").exists()
+        old = _stored(app_module, cl_id)
+        assert old.suffix == ".mp3"
         _attach(client, cl_id, path=str(write_wav(songs / "new.wav")))
-        assert not (app_module.CUE_AUDIO_DIR / f"cue_list_{cl_id}.song.mp3").exists()
-        assert (app_module.CUE_AUDIO_DIR / f"cue_list_{cl_id}.song.wav").exists()
+        assert not old.exists()
+        assert _songs(app_module) == [_stored(app_module, cl_id).name]
+        assert _stored(app_module, cl_id).suffix == ".wav"
 
     def test_edits_made_during_the_decode_are_kept(self, flask_client, songs, monkeypatch):
         client, _ = flask_client
@@ -209,7 +221,7 @@ class TestAttach:
 class TestAttachRefusals:
     def _nothing_stored(self, app_module, cl_id):
         assert not app_module._waveform_sidecar_path(cl_id).exists()
-        assert not list(app_module.CUE_AUDIO_DIR.glob(f"cue_list_{cl_id}.song.*"))
+        assert not _songs(app_module)
         assert not list(app_module.CUE_AUDIO_DIR.glob(".attach-*"))
 
     def test_bad_requests(self, flask_client, songs):

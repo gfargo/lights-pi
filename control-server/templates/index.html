@@ -2243,7 +2243,17 @@
         .pick-fade { max-width: 8rem; font-family: var(--font-mono); }
         .pick-src { margin-top: 0.4rem; }
         .pick-src button { min-height: 36px; }
-        #stkPickModal .modal-panel { max-width: 860px; }   /* two lists of long show names side by side */
+        #stkPickModal .modal-panel { max-width: 860px; }
+        /* Songs on this device (#489) */
+        .song-disk { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin: 0.6rem 0; }
+        .song-list { display: flex; flex-direction: column; margin-top: 0.5rem; max-height: 50vh; overflow-y: auto; }
+        .song-row { display: flex; align-items: center; gap: 0.6rem; padding: 0.5rem 0; border-bottom: 1px solid var(--rule); }
+        .song-row .song-main { flex: 1; min-width: 0; }
+        .song-row .song-title { color: var(--paper); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .song-meta { color: var(--paper-60); font-size: var(--fs-small); }
+        .song-row .song-state-unused { color: var(--signal-amber); }
+        .song-row button.song-dir { background: none; border: none; color: var(--paper); text-align: left; padding: 0; cursor: pointer; }
+        .song-row button.song-dir:hover { text-decoration: underline; }   /* two lists of long show names side by side */
         .rp-seg.pick-src button[aria-pressed="true"] { background: var(--amber-tungsten); color: var(--on-accent); }
         .pick-row { display: flex; align-items: stretch; border-bottom: 1px solid var(--rule); }
         .pick-row .pick-scene { border-bottom: 0; flex: 1 1 auto; min-width: 0; }
@@ -3238,6 +3248,7 @@
                             <span id="tlAudioPick">Attach…</span>
                             <input id="tlAudioInput" class="tl-file" type="file" accept="audio/*" onchange="timelineAttachAudio(this)">
                         </label>
+                        <button class="btn-ghost btn-tiny" onclick="songLibOpen()" title="Pick a song already on this device, copy one in from the music folder, or free space">On device…</button>
                         <button id="tlAudioRemove" class="btn-ghost btn-tiny" onclick="timelineDetachAudio()" hidden aria-label="Remove audio" title="Remove audio">✕</button>
                         <span id="tlOffsetWrap" class="tl-offset" hidden>
                             <label class="tl-label" for="tlOffset">Song starts at</label>
@@ -3324,6 +3335,40 @@
                         <span id="sugFooterNote" class="sug-empty" style="margin-right:auto;align-self:center;"></span>
                         <button class="btn-ghost" onclick="timelineCloseSuggest()">Cancel</button>
                         <button id="sugShow" class="btn-primary" onclick="timelineShowSuggestions()">Show on timeline</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Songs on this device (#489) -->
+            <div id="songLibModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="songLibTitle">
+                <div class="modal-overlay" onclick="songLibClose()"></div>
+                <div class="modal-panel" style="max-width:760px;">
+                    <div class="modal-header">
+                        <span id="songLibTitle" class="modal-title">Songs on this device</span>
+                        <button class="modal-close" onclick="songLibClose()" aria-label="Close" title="Close">✕</button>
+                    </div>
+                    <div class="modal-body">
+                        <div class="rp-seg pick-src" role="group" aria-label="Songs from">
+                            <button type="button" data-src="device" aria-pressed="true" onclick="songLibTab('device')">On this device</button>
+                            <button type="button" data-src="folder" aria-pressed="false" onclick="songLibTab('folder')">Music folder</button>
+                        </div>
+                        <div id="songLibDevice">
+                            <div class="song-disk">
+                                <span id="songLibDisk" class="song-meta"></span>
+                                <button id="songLibPrune" class="btn-ghost btn-tiny" onclick="songLibPrune()" hidden>Delete unused</button>
+                            </div>
+                            <input type="search" id="songLibFilter" class="field-input" placeholder="Find a song" aria-label="Find a song" autocomplete="off" oninput="songLibRender()">
+                            <div id="songLibList" class="song-list" aria-live="polite"></div>
+                        </div>
+                        <div id="songLibFolder" hidden>
+                            <div class="song-disk">
+                                <span id="songLibFolderPath" class="song-meta"></span>
+                                <button class="btn-ghost btn-tiny" onclick="songLibSetFolder()">Change folder…</button>
+                            </div>
+                            <div id="songLibFolderList" class="song-list"></div>
+                            <p class="hint" style="margin:0.5rem 0 0;">Songs are copied in, so the show keeps working when the stick is unplugged. Only audio files are listed.</p>
+                        </div>
+                        <p id="songLibStatus" class="sug-summary" role="status"></p>
                     </div>
                 </div>
             </div>
@@ -4059,12 +4104,17 @@
             <div class="tool-panel span-2" data-eyebrow="Whole show">
                 <div class="tool-header">
                     <span class="tool-title">Show snapshots</span>
-                    <label class="btn-secondary btn-tiny" style="cursor:pointer">Upload<input type="file" accept=".zip,application/zip" hidden onchange="uploadSnapshot(this)"></label>
+                    <span style="display:inline-flex;gap:0.4rem;">
+                        <label class="btn-secondary btn-tiny" style="cursor:pointer">Upload<input type="file" accept=".zip,application/zip" hidden onchange="uploadSnapshot(this)"></label>
+                        <label class="btn-ghost btn-tiny" style="cursor:pointer" title="Add a show exported with its songs from another device: the snapshot joins this list and its songs join this device's song library">Import with songs<input type="file" accept=".zip,application/zip" hidden onchange="importSnapshotWithSongs(this)"></label>
+                    </span>
                 </div>
                 <div class="field-hint" style="margin-bottom:0.6rem;">
                     One file with the workspace (fixtures, scenes, chases), cue lists, cue stacks, groups, MIDI bindings,
                     OSC settings, the stage plan and any custom fixtures it uses. Restore puts all of it back and
-                    restarts QLC+. This device keeps its own DMX output setup.
+                    restarts QLC+. This device keeps its own DMX output setup. Songs stay on the device, not in the
+                    file: a song a snapshot recorded is kept until the last such snapshot is deleted, and restoring
+                    puts it back on its timeline. <b>Songs</b> takes a snapshot to another device with its songs.
                 </div>
                 <label class="field-hint" style="display:flex;gap:0.45rem;align-items:center;margin-bottom:0.6rem;cursor:pointer">
                     <input type="checkbox" id="snapshotRestorePatch">
@@ -5723,6 +5773,7 @@
                         <div class="snap-actions">
                             <button class="btn-secondary btn-tiny" onclick="restoreSnapshot('${escHtml(s.file)}', this)" data-name="${escHtml(s.name)}">Restore</button>
                             <a class="btn-ghost btn-tiny" href="/api/snapshots/${encodeURIComponent(s.file)}" download>Download</a>
+                            <a class="btn-ghost btn-tiny" href="/api/snapshots/${encodeURIComponent(s.file)}/export" download title="Download it with the songs its timelines use, to move the show to another device">Songs</a>
                             <button class="btn-danger btn-tiny" onclick="deleteSnapshot('${escHtml(s.file)}', this)" data-name="${escHtml(s.name)}" aria-label="Delete" title="Delete">✕</button>
                         </div></div>`;
                 }).join('') : '<p class="empty-state">No snapshots yet. Save one before the show.</p>';
@@ -5747,7 +5798,7 @@
             const name = btn.dataset.name;
             const takePatch = document.getElementById('snapshotRestorePatch').checked;
             const patchLine = takePatch ? 'The DMX output setup is replaced with the snapshot’s.' : 'This device’s DMX output setup is kept.';
-            if (!await uiConfirm({ title: `Restore “${name}”?`, message: `This replaces the whole show (workspace, cue lists, cue stacks, groups, MIDI, OSC, stage plan, rehearsal marks) and restarts QLC+. Songs are not in a snapshot: the ones on this device stay. ${patchLine} The current show is saved first as an automatic snapshot.`, confirmLabel: 'Restore', danger: true })) return;
+            if (!await uiConfirm({ title: `Restore “${name}”?`, message: `This replaces the whole show (workspace, cue lists, cue stacks, groups, MIDI, OSC, stage plan, rehearsal marks) and restarts QLC+. Each timeline gets back the song it was saved with when that song is still on this device. ${patchLine} The current show is saved first as an automatic snapshot.`, confirmLabel: 'Restore', danger: true })) return;
             btn.disabled = true;
             snapResult('Restoring…');
             try {
@@ -5757,7 +5808,9 @@
                 const d = await r.json().catch(() => ({}));
                 if (!r.ok) { snapResult(d.error || 'Restore failed', false); return; }
                 // A song that isn't the saved one is a warning, shown as one.
+                const back = (d.songs_put_back || []).length;
                 snapResult(`Restored “${d.restored}”.` + (d.qlc_restarted ? ' QLC+ is restarting; give it a few seconds.' : '') +
+                    (back ? ` ${back} timeline${back === 1 ? '' : 's'} got ${back === 1 ? 'its' : 'their'} saved song back.` : '') +
                     (d.songs_note ? ' ' + d.songs_note : ''), d.songs_note ? 'warn' : true);
                 loadSnapshots();
                 setTimeout(() => { loadPreshow(); }, 4000);
@@ -5769,8 +5822,33 @@
         async function deleteSnapshot(file, btn) {
             if (!await uiConfirm({ title: 'Delete snapshot?', message: `Delete the snapshot “${btn.dataset.name}”? This can’t be undone.`, confirmLabel: 'Delete', danger: true })) return;
             const r = await fetch(`/api/snapshots/${encodeURIComponent(file)}`, { method: 'DELETE' });
+            const d = await r.json().catch(() => ({}));
             if (!r.ok) snapResult('Couldn’t delete it', false);
+            else if ((d.songs_deleted || []).length) snapResult(`Deleted. ${d.songs_deleted.length} song${d.songs_deleted.length === 1 ? '' : 's'} kept only for it went too.`, true);
             loadSnapshots();
+        }
+
+        /* A show exported with its songs (Songs on a snapshot row): streamed to
+           the Pi as the request body, so it can be far larger than 40 MB. */
+        function importSnapshotWithSongs(input) {
+            const file = input.files && input.files[0];
+            input.value = '';
+            if (!file) return;
+            snapResult('Importing… 0%');
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', '/api/snapshots/import');
+            xhr.setRequestHeader('Content-Type', 'application/zip');
+            xhr.upload.onprogress = (e) => { if (e.lengthComputable) snapResult(`Importing… ${Math.round(e.loaded / e.total * 100)}%`); };
+            xhr.onload = () => {
+                let d = {};
+                try { d = JSON.parse(xhr.responseText); } catch (e) { /* not JSON */ }
+                if (xhr.status !== 200 || !d.success) { snapResult(d.error || `Import failed (HTTP ${xhr.status})`, false); return; }
+                const songs = `${d.songs} song${d.songs === 1 ? '' : 's'}` + (d.songs_missing ? `; ${d.songs_missing} weren’t in the export` : '');
+                snapResult(`${d.already_here ? 'Already here' : 'Added'}: “${d.snapshot.name}” with ${songs}. Restore it to use it.`, d.songs_missing ? 'warn' : true);
+                loadSnapshots();
+            };
+            xhr.onerror = () => snapResult('The connection dropped during the import', false);
+            xhr.send(file);
         }
 
         async function uploadSnapshot(input) {
@@ -12794,6 +12872,235 @@
                 tlSetStatus('Audio removed.');
             } catch (e) { tlSetStatus('Remove failed: ' + e.message, true); }
         }
+
+        /* ── Songs on this device (#489) ──
+           The library: every song stored on the Pi, which timelines use it,
+           and what the card has left. "Use" points the open timeline at a
+           stored song (shared, not uploaded again); the music folder copies
+           one in from a USB stick or ~/Music. */
+        const songLib = { tab: 'device', data: null, path: '', busy: false };
+
+        function songLibBytes(n) {
+            if (n == null) return '?';
+            if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`;
+            if (n >= 1024 ** 2) return `${(n / 1024 ** 2).toFixed(n >= 100 * 1024 ** 2 ? 0 : 1)} MB`;
+            return `${Math.max(1, Math.round(n / 1024))} KB`;
+        }
+
+        function songLibStatus(text, isError) {
+            const el = document.getElementById('songLibStatus');
+            el.textContent = text || '';
+            el.style.color = isError ? 'var(--signal-red)' : '';
+        }
+
+        function songLibOpen() {
+            document.getElementById('songLibModal').classList.add('open');
+            songLibStatus('');
+            songLibTab(songLib.tab);
+            document.getElementById('songLibFilter').focus();
+        }
+
+        function songLibClose() {
+            document.getElementById('songLibModal').classList.remove('open');
+        }
+
+        function songLibTab(tab) {
+            songLib.tab = tab;
+            document.querySelectorAll('#songLibModal .pick-src button').forEach(b =>
+                b.setAttribute('aria-pressed', String(b.dataset.src === tab)));
+            document.getElementById('songLibDevice').hidden = tab !== 'device';
+            document.getElementById('songLibFolder').hidden = tab !== 'folder';
+            if (tab === 'device') songLibLoad(); else songLibBrowse(songLib.path);
+        }
+
+        async function songLibLoad() {
+            const list = document.getElementById('songLibList');
+            try {
+                const r = await fetch('/api/songs');
+                const d = await r.json();
+                if (!d.success) throw new Error(d.error || `HTTP ${r.status}`);
+                songLib.data = d;
+            } catch (e) {
+                list.innerHTML = `<p class="empty-state">Couldn’t load the songs: ${escHtml(e.message)}</p>`;
+                return;
+            }
+            const disk = songLib.data.disk;
+            const parts = [`Songs use ${songLibBytes(disk.songs_bytes)}`];
+            if (disk.kept_bytes) parts.push(`${songLibBytes(disk.kept_bytes)} kept for snapshots`);
+            if (disk.unused_bytes) parts.push(`${songLibBytes(disk.unused_bytes)} unused`);
+            if (disk.free_bytes != null) parts.push(`${songLibBytes(disk.free_bytes)} free on the card`);
+            document.getElementById('songLibDisk').textContent = parts.join(' · ');
+            const prune = document.getElementById('songLibPrune');
+            prune.hidden = !disk.unused_count;
+            prune.textContent = `Delete unused (${disk.unused_count})`;
+            songLibRender();
+        }
+
+        function songLibRender() {
+            const list = document.getElementById('songLibList');
+            const songs = (songLib.data && songLib.data.songs) || [];
+            const q = document.getElementById('songLibFilter').value.trim().toLowerCase();
+            const shown = songs.filter(s => !q || s.title.toLowerCase().includes(q) || s.file.includes(q));
+            if (!shown.length) {
+                list.innerHTML = `<p class="empty-state">${songs.length ? 'No song matches.' : 'No songs on this device yet. Attach one to a timeline, or copy one in from the music folder.'}</p>`;
+                return;
+            }
+            const here = tl ? tl.id : null;
+            list.innerHTML = shown.map(s => {
+                const users = s.timelines.map(t => t.name || t.id);
+                const used = users.length ? `Used by ${users.join(', ')}`
+                    : s.state === 'kept' ? `Kept for snapshot${s.snapshots.length === 1 ? '' : 's'} ${s.snapshots.join(', ')}`
+                    : 'Unused';
+                const meta = [s.duration_ms ? tlFormat(s.duration_ms) : null, songLibBytes(s.bytes), (s.format || '').toUpperCase()]
+                    .filter(Boolean).join(' · ');
+                const mine = here != null && s.timelines.some(t => t.id === here);
+                const use = here == null ? '' : mine ? '<span class="song-meta">This timeline’s song</span>'
+                    : `<button class="btn-secondary btn-tiny" onclick="songLibUse('${escHtml(s.file)}')">Use</button>`;
+                const del = s.timelines.length ? ''
+                    : `<button class="btn-danger btn-tiny" onclick="songLibDelete('${escHtml(s.file)}')" aria-label="Delete ${escHtml(s.title)}" title="Delete it from this device">✕</button>`;
+                return `<div class="song-row">
+                    <div class="song-main"><div class="song-title" title="${escHtml(s.title)}">${escHtml(s.title)}</div>
+                    <div class="song-meta">${escHtml(meta)} · <span class="${s.state === 'unused' ? 'song-state-unused' : ''}">${escHtml(used)}</span></div></div>
+                    ${use}${del}</div>`;
+            }).join('');
+        }
+
+        // Give the open timeline a stored song. When no other timeline has its
+        // waveform, this browser decodes the song (from the Pi) and sends one.
+        async function songLibUse(file) {
+            if (!tl || songLib.busy) return;
+            const ed = tl, id = tl.id;
+            if (ed.dirty) { songLibStatus('Save the timeline first: picking a song saves it on the Pi.', true); return; }
+            songLib.busy = true;
+            songLibStatus('Setting the song…');
+            try {
+                const r = await fetch(`/api/cue_lists/${id}/audio/library`, { method: 'POST',
+                    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ song: file }) });
+                const d = await r.json().catch(() => ({}));
+                if (!d.success) throw new Error(d.error || `HTTP ${r.status}`);
+                await songLibAfterPick(ed, d);
+            } catch (e) {
+                songLibStatus(`Couldn’t use that song: ${e.message}`, true);
+            } finally { songLib.busy = false; }
+        }
+
+        async function songLibAfterPick(ed, d) {
+            const id = ed.id, name = d.audio && d.audio.name;
+            tlAudioForget(id);
+            if (tl === ed) { ed.audioEnv = null; ed.sugAnalysis = null; ed.suggest = null; ed.audioFile = name; }
+            if (d.needs_waveform) {
+                songLibStatus(`Drawing the waveform of ${name}…`);
+                const blob = await (await fetch(`/api/cue_lists/${id}/audio`)).blob();
+                const buffer = await tlDecodeAudio(blob);
+                const durationMs = Math.round(buffer.duration * 1000);
+                const resolution = Math.max(50, Math.ceil(durationMs / TL.WAVE_MAX_BUCKETS));
+                const peaks = tlComputePeaks(buffer, resolution);
+                const r = await fetch(`/api/cue_lists/${id}/waveform`, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ audio_file: name, resolution_ms: resolution, audio_duration_ms: durationMs, peaks }) });
+                const w = await r.json().catch(() => ({}));
+                if (!w.success) throw new Error(w.error || `HTTP ${r.status}`);
+            }
+            if (tl === ed) await tlLoadWaveform();
+            songLibStatus(`${name} is this timeline’s song now.`);
+            if (tl === ed) tlSetStatus(`${name}, from the songs on this device: saved on the Pi.`);
+            songLibLoad();
+        }
+
+        async function songLibDelete(file) {
+            const s = ((songLib.data && songLib.data.songs) || []).find(x => x.file === file);
+            if (!s) return;
+            const kept = s.snapshots.length
+                ? ` ${s.snapshots.length} saved snapshot${s.snapshots.length === 1 ? '' : 's'} recorded it: restoring one won’t bring this song back.` : '';
+            if (!await uiConfirm({ title: 'Delete song?', message: `Delete “${s.title}” (${songLibBytes(s.bytes)}) from this device?${kept} This can’t be undone.`, confirmLabel: 'Delete', danger: true })) return;
+            const r = await fetch(`/api/songs/${encodeURIComponent(file)}`, { method: 'DELETE',
+                headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ snapshots: true }) });
+            const d = await r.json().catch(() => ({}));
+            songLibStatus(d.success ? `Deleted; ${songLibBytes(d.freed_bytes)} freed.` : (d.error || 'Couldn’t delete it'), !d.success);
+            songLibLoad();
+        }
+
+        async function songLibPrune() {
+            const disk = songLib.data && songLib.data.disk;
+            if (!disk || !disk.unused_count) return;
+            if (!await uiConfirm({ title: 'Delete unused songs?', message: `Delete ${disk.unused_count} song${disk.unused_count === 1 ? '' : 's'} no timeline uses and no snapshot recorded (${songLibBytes(disk.unused_bytes)})? This can’t be undone.`, confirmLabel: 'Delete', danger: true })) return;
+            const r = await fetch('/api/songs/prune', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+            const d = await r.json().catch(() => ({}));
+            songLibStatus(d.success ? `Deleted ${d.deleted.length}; ${songLibBytes(d.freed_bytes)} freed.` : (d.error || 'Couldn’t delete them'), !d.success);
+            songLibLoad();
+        }
+
+        async function songLibBrowse(path) {
+            const list = document.getElementById('songLibFolderList');
+            const label = document.getElementById('songLibFolderPath');
+            let d;
+            try {
+                const r = await fetch('/api/songs/music_folder?' + new URLSearchParams({ path: path || '' }));
+                d = await r.json();
+                if (!d.success) {
+                    const mf = d.music_folder || {};
+                    label.textContent = mf.path ? `${mf.path} (not there)` : 'No music folder set';
+                    list.innerHTML = `<p class="empty-state">${escHtml(mf.path ? `${mf.path} isn’t there. Plug in the stick, or choose another folder.` : 'Choose a folder to copy songs in from: a USB stick (under /media) or a music folder in the home folder.')}</p>`;
+                    return;
+                }
+            } catch (e) {
+                list.innerHTML = `<p class="empty-state">Couldn’t read the folder: ${escHtml(e.message)}</p>`;
+                return;
+            }
+            songLib.path = d.path;
+            label.textContent = d.music_folder.path + (d.path ? ` / ${d.path}` : '');
+            const rows = [];
+            if (d.parent !== null) rows.push(`<div class="song-row"><button class="song-dir" onclick="songLibBrowse(${escHtml(JSON.stringify(d.parent))})">↑ Up</button></div>`);
+            for (const e of d.entries) {
+                const rel = (d.path ? d.path + '/' : '') + e.name;
+                if (e.dir) {
+                    rows.push(`<div class="song-row"><button class="song-dir" onclick="songLibBrowse(${escHtml(JSON.stringify(rel))})">📁 ${escHtml(e.name)}</button></div>`);
+                    continue;
+                }
+                const use = tl ? `<button class="btn-secondary btn-tiny" onclick="songLibImport(${escHtml(JSON.stringify(rel))}, true)">Use</button>` : '';
+                rows.push(`<div class="song-row"><div class="song-main"><div class="song-title">${escHtml(e.name)}</div>
+                    <div class="song-meta">${songLibBytes(e.bytes)}</div></div>
+                    <button class="btn-ghost btn-tiny" onclick="songLibImport(${escHtml(JSON.stringify(rel))}, false)" title="Copy it onto this device without using it yet">Copy in</button>${use}</div>`);
+            }
+            if (d.truncated) rows.push('<p class="hint">Only the first 500 entries are listed.</p>');
+            list.innerHTML = rows.join('') || '<p class="empty-state">No songs or folders here.</p>';
+        }
+
+        async function songLibImport(rel, use) {
+            if (songLib.busy) return;
+            const ed = use ? tl : null;
+            if (ed && ed.dirty) { songLibStatus('Save the timeline first: picking a song saves it on the Pi.', true); return; }
+            songLib.busy = true;
+            songLibStatus(`Copying ${rel.split('/').pop()} onto this device…`);
+            try {
+                const body = { path: rel };
+                if (ed) body.cue_list = ed.id;
+                const r = await fetch('/api/songs/music_folder/import', { method: 'POST',
+                    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+                const d = await r.json().catch(() => ({}));
+                if (!d.success) throw new Error(d.error || `HTTP ${r.status}`);
+                if (ed) await songLibAfterPick(ed, d);
+                else songLibStatus(`Copied ${d.title} (${songLibBytes(d.bytes)}). It’s in On this device now.`);
+            } catch (e) {
+                songLibStatus(`Couldn’t copy it: ${e.message}`, true);
+            } finally { songLib.busy = false; }
+        }
+
+        async function songLibSetFolder() {
+            const now = (songLib.data && songLib.data.music_folder && songLib.data.music_folder.path) || '';
+            const path = await uiPrompt({ title: 'Music folder', value: now, placeholder: '/media/usb or /home/pi/Music',
+                message: 'The full path of a folder on this device to copy songs in from. It is only read. Leave it empty for none.' });
+            if (path === null) return;
+            const r = await fetch('/api/songs/music_folder', { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ path: path.trim() || null }) });
+            const d = await r.json().catch(() => ({}));
+            if (!d.success) { songLibStatus(d.error || 'Couldn’t set the folder', true); return; }
+            if (songLib.data) songLib.data.music_folder = d.music_folder;
+            songLibStatus('');
+            songLib.path = '';
+            songLibBrowse('');
+        }
+
+        document.getElementById('songLibModal').addEventListener('keydown', e => { if (e.key === 'Escape') songLibClose(); });
 
         /* ── suggest cues from the audio ──
            Everything here runs in this browser: the analysis (static/js/audio_cues.js)

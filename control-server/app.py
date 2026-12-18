@@ -44,6 +44,7 @@ import urllib.parse
 import uuid
 import wave
 import xml.etree.ElementTree as ET
+import zipfile
 from datetime import timedelta
 from pathlib import Path
 
@@ -115,6 +116,7 @@ import scene_gen
 import scene_templates
 import show_snapshot
 import show_state
+import song_library
 import stage_names
 import support_bundle
 import system_checks
@@ -13378,12 +13380,13 @@ def update_cue_list(cl_id_or_name):
         else:
             cl.pop("audio_offset_ms", None)
 
+    dropped_song = None
     if "audio_file" in body:
         new_audio = _text_field(body, "audio_file") or None
         if new_audio != cl.get("audio_file"):
             # A waveform drawn from the old file would now be wrong, and so would its song.
             _waveform_sidecar_path(cl["id"]).unlink(missing_ok=True)
-            _drop_stored_audio(cl)
+            dropped_song = _drop_stored_audio(cl)
         cl["audio_file"] = new_audio
         if new_audio is None:
             cl.pop("audio_offset_ms", None)     # no song, nothing to start later
@@ -13415,6 +13418,7 @@ def update_cue_list(cl_id_or_name):
         cl["duration_ms"] = cues[-1]["at_ms"] if cues else 0
 
     _save_cue_lists(data)
+    _release_songs([dropped_song], data)
     _cue_list_live_update(cl)
     return jsonify({"success": True, "cue_list": _serialize_cue_list(cl)})
 
@@ -13521,9 +13525,10 @@ def delete_cue_list(cl_id_or_name):
         return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
     _stop_cue_list(cl["id"])
     _waveform_sidecar_path(cl["id"]).unlink(missing_ok=True)
-    _drop_stored_audio(cl)
+    dropped = _drop_stored_audio(cl)
     data["cue_lists"] = [c for c in data["cue_lists"] if c["id"] != cl["id"]]
     _save_cue_lists(data)
+    _release_songs([dropped], data)
     with _rehearsal_marks_lock:
         marks_store = _load_rehearsal_marks()
         if rehearsal_marks.drop_list(marks_store, cl["id"]):
@@ -14570,7 +14575,6 @@ def cue_list_waveform(cl_id_or_name):
 # file, never plays it, and the live cue list runner doesn't touch audio.
 CUE_AUDIO_MAX_BYTES = int(float(os.environ.get("CUE_AUDIO_MAX_MB", "100")) * 1024 * 1024)
 CUE_AUDIO_MIN_FREE_BYTES = 256 * 1024 * 1024    # keep this much of the SD card free
-_STORED_AUDIO_RE = re.compile(r"^cue_list_\d+\.song\.(mp3|wav|flac|ogg|m4a|aac|webm)$")
 
 
 def _sniff_audio(head: bytes) -> str | None:
@@ -14597,20 +14601,138 @@ def _sniff_audio(head: bytes) -> str | None:
 
 
 def _stored_audio_path(cl: dict) -> Path | None:
-    """The song uploaded for this cue list, if there is one on disk."""
+    """The stored song this cue list uses, if it is on disk. Several
+    timelines may share one file (song_library: songs are stored once, by
+    their content)."""
     name = cl.get("audio_stored")
-    if not name or not _STORED_AUDIO_RE.match(name) or not name.startswith(f"cue_list_{int(cl['id'])}."):
+    if not song_library.is_stored_name(name):
         return None
     path = CUE_AUDIO_DIR / name
     return path if path.is_file() else None
 
 
-def _drop_stored_audio(cl: dict) -> None:
-    """Delete the uploaded song (the waveform and file name are separate)."""
-    path = _stored_audio_path(cl)
-    if path is not None:
-        path.unlink(missing_ok=True)
-    cl.pop("audio_stored", None)
+def _drop_stored_audio(cl: dict) -> str | None:
+    """Let go of the cue list's stored song (the waveform and file name are
+    separate). Returns the file's name: after saving the cue lists, pass it
+    to _release_songs, which deletes it only when nothing else uses it."""
+    return cl.pop("audio_stored", None)
+
+
+# Stored names being written right now: a prune running beside an upload
+# must not take a file whose timeline hasn't been saved yet.
+_songs_in_flight: set = set()
+_song_meta_lock = threading.Lock()
+
+
+def _song_meta_path() -> Path:
+    return CUE_AUDIO_DIR / "library.json"
+
+
+def _song_meta_load() -> dict:
+    """{stored file: {"title", "duration_ms", "keep", "added"}}: what the
+    library remembers of a song beyond its file (a kept song has no timeline
+    left to name it)."""
+    try:
+        data = json.loads(_song_meta_path().read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items() if song_library.is_stored_name(k) and isinstance(v, dict)}
+
+
+def _song_meta_change(file: str | None = None, drop=(), **fields) -> None:
+    """Update one song's entry (fields set to None are removed) and drop
+    the entries of *drop*."""
+    with _song_meta_lock:
+        meta = _song_meta_load()
+        if file:
+            entry = meta.setdefault(file, {"added": int(time.time())})
+            for k, v in fields.items():
+                if v is None:
+                    entry.pop(k, None)
+                else:
+                    entry[k] = v
+        for name in drop:
+            meta.pop(name, None)
+        CUE_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+        _atomic_write_text(_song_meta_path(), json.dumps(meta, indent=1, sort_keys=True))
+
+
+def _stored_song_paths() -> list:
+    if not CUE_AUDIO_DIR.is_dir():
+        return []
+    return sorted(p for p in CUE_AUDIO_DIR.iterdir() if song_library.is_stored_name(p.name) and p.is_file())
+
+
+def _snapshot_song_refs() -> list:
+    """[{"file", "name", "songs"}] for every saved snapshot: the songs each
+    recorded (read from the manifest only, not the whole zip)."""
+    out = []
+    for path in sorted(SNAPSHOT_DIR.glob("*.zip")) if SNAPSHOT_DIR.is_dir() else []:
+        if not show_snapshot.safe_file(path.name):
+            continue
+        manifest = show_snapshot.read_manifest(path)
+        if manifest is None:
+            continue
+        out.append({"file": path.name, "name": manifest.get("name") or path.name,
+                    "songs": show_snapshot.recorded_songs(manifest) or {}})
+    return out
+
+
+def _release_songs(names, data: dict | None = None) -> list:
+    """Delete the stored songs among *names* that nothing uses any more:
+    no timeline (in *data*, else as saved), no saved snapshot, not added to
+    the library on purpose, not being written. Returns the names deleted.
+    Call it after saving the cue lists that let go of them."""
+    names = [n for n in names or () if song_library.is_stored_name(n)]
+    if not names:
+        return []
+    lists = (data or _load_cue_lists()).get("cue_lists") or []
+    snapshot_shas = set(song_library.snapshot_hashes(_snapshot_song_refs()))
+
+    def sha_of(name):
+        identity = _song_identity(CUE_AUDIO_DIR / name)
+        return identity["sha256"] if identity else None
+
+    gone = song_library.releasable(names, lists, snapshot_shas, _song_meta_load(), _songs_in_flight, sha_of)
+    for name in gone:
+        (CUE_AUDIO_DIR / name).unlink(missing_ok=True)
+        log.info("song_deleted", file=name, reason="unused")
+    if gone:
+        _song_meta_change(drop=gone)
+    return gone
+
+
+def _prune_songs() -> list:
+    """Delete every stored song nothing uses (after a snapshot goes)."""
+    return _release_songs([p.name for p in _stored_song_paths()])
+
+
+def _hash_file(path: Path) -> str:
+    def work() -> str:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    return _run_blocking(work)
+
+
+def _store_song(tmp: Path, sha256: str, ext: str) -> str:
+    """Move a written, fsynced temp file into the library under its content
+    name, or drop it when that song is already stored. The name is marked
+    in flight: the caller removes it from _songs_in_flight once a timeline
+    names it (or it was given up)."""
+    name = song_library.stored_name(sha256, ext)
+    _songs_in_flight.add(name)
+    dest = CUE_AUDIO_DIR / name
+    if dest.is_file() and dest.stat().st_size == tmp.stat().st_size:
+        tmp.unlink(missing_ok=True)     # the same song is here already: share it
+    else:
+        os.replace(tmp, dest)
+        _disk_io(atomic_file.fsync_dir, CUE_AUDIO_DIR)
+    return name
 
 
 def _cue_list_audio_source(cl: dict) -> Path | None:
@@ -14678,7 +14800,8 @@ def put_cue_list_audio(cl_id_or_name):
         return jsonify({"success": False, "error": msg}), 507
     request.max_content_length = CUE_AUDIO_MAX_BYTES
     tmp = CUE_AUDIO_DIR / f".upload-{int(cl['id'])}-{uuid.uuid4().hex}.part"
-    written, head = 0, b""
+    written, head, digest = 0, b"", hashlib.sha256()
+    name = None
     try:
         with open(tmp, "wb") as out:
             while True:
@@ -14690,6 +14813,7 @@ def put_cue_list_audio(cl_id_or_name):
                 written += len(chunk)
                 if written > CUE_AUDIO_MAX_BYTES:
                     raise ValueError(f"The song is larger than {limit_mb} MB (CUE_AUDIO_MAX_MB)")
+                digest.update(chunk)
                 out.write(chunk)
             if written == length:
                 # On disk before it replaces the old song (a power cut
@@ -14704,27 +14828,36 @@ def put_cue_list_audio(cl_id_or_name):
             tmp.unlink(missing_ok=True)
             msg = "That doesn't look like a WAV, MP3, AAC/M4A, FLAC, Ogg or WebM file"
             return jsonify({"success": False, "error": msg}), 415
-        name = f"cue_list_{int(cl['id'])}.song.{ext}"
-        old = _stored_audio_path(cl)
-        os.replace(tmp, CUE_AUDIO_DIR / name)
-        _disk_io(atomic_file.fsync_dir, CUE_AUDIO_DIR)
-        if old is not None and old.name != name:
-            old.unlink(missing_ok=True)
+        # Stored once, by content: a song another timeline or a snapshot
+        # uses is never written over, and the same song uploaded again is
+        # shared rather than copied.
+        name = _store_song(tmp, digest.hexdigest(), ext)
     except ValueError as e:
         tmp.unlink(missing_ok=True)
         return jsonify({"success": False, "error": str(e)}), 400
     except OSError as e:
         tmp.unlink(missing_ok=True)
+        if name:
+            _songs_in_flight.discard(name)
         log.warning("cue_audio_store_failed", cue_list_id=cl["id"], error=str(e))
         return jsonify({"success": False, "error": f"Couldn't store the song: {e}"}), 500
-    # The upload took a while and other requests ran meanwhile: save onto the
-    # cue lists as they are now, not the copy read before it.
-    data, cl = _find_cue_list(cl["id"])
-    if cl is None:
-        (CUE_AUDIO_DIR / name).unlink(missing_ok=True)
-        return jsonify({"success": False, "error": "The cue list was deleted during the upload"}), 404
-    cl["audio_stored"] = name
-    _save_cue_lists(data)
+    try:
+        # The upload took a while and other requests ran meanwhile: save onto the
+        # cue lists as they are now, not the copy read before it.
+        data, cl = _find_cue_list(cl["id"])
+        if cl is None:
+            _songs_in_flight.discard(name)
+            _release_songs([name])
+            return jsonify({"success": False, "error": "The cue list was deleted during the upload"}), 404
+        old = cl.get("audio_stored")
+        cl["audio_stored"] = name
+        _save_cue_lists(data)
+        if cl.get("audio_file") and "title" not in _song_meta_load().get(name, {}):
+            _song_meta_change(name, title=str(cl["audio_file"]), duration_ms=_waveform_duration_ms(cl["id"]))
+    finally:
+        _songs_in_flight.discard(name)
+    if old != name:
+        _release_songs([old], data)
     log.info("cue_audio_stored", cue_list_id=cl["id"], bytes=written, format=ext)
     return jsonify({"success": True, "bytes": written, "format": ext, "audio_version": _audio_version(cl)})
 
@@ -14736,8 +14869,9 @@ def delete_cue_list_audio(cl_id_or_name):
     data, cl = _find_cue_list(cl_id_or_name)
     if cl is None:
         return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
-    _drop_stored_audio(cl)
+    dropped = _drop_stored_audio(cl)
     _save_cue_lists(data)
+    _release_songs([dropped], data)
     return jsonify({"success": True})
 
 
@@ -14903,10 +15037,15 @@ def put_cue_list_waveform(cl_id_or_name):
         return jsonify({"success": False, "error": err}), 400
     CUE_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     _atomic_write_text(_waveform_sidecar_path(cl["id"]), json.dumps(clean))
+    dropped = None
     if clean["audio_file"] != cl.get("audio_file"):
-        _drop_stored_audio(cl)      # a different song: the browser uploads the new one next
+        dropped = _drop_stored_audio(cl)      # a different song: the browser uploads the new one next
     cl["audio_file"] = clean["audio_file"]
     _save_cue_lists(data)
+    _release_songs([dropped], data)
+    stored = cl.get("audio_stored")
+    if stored and song_library.is_stored_name(stored):
+        _song_meta_change(stored, duration_ms=clean["audio_duration_ms"])
     _cue_list_live_update(cl)
     return jsonify({
         "success": True,
@@ -14923,10 +15062,11 @@ def delete_cue_list_waveform(cl_id_or_name):
     if cl is None:
         return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
     _waveform_sidecar_path(cl["id"]).unlink(missing_ok=True)
-    _drop_stored_audio(cl)
+    dropped = _drop_stored_audio(cl)
     cl["audio_file"] = None
     cl.pop("audio_offset_ms", None)
     _save_cue_lists(data)
+    _release_songs([dropped], data)
     _cue_list_live_update(cl)
     return jsonify({"success": True, "audio_file": None})
 
@@ -15005,9 +15145,13 @@ def _check_audio_room(length: int) -> None:
     limit_mb = CUE_AUDIO_MAX_BYTES // (1024 * 1024)
     if length > CUE_AUDIO_MAX_BYTES:
         raise _AttachError(f"The song is larger than {limit_mb} MB (CUE_AUDIO_MAX_MB)", 413)
+    _check_free_room(length)
+
+
+def _check_free_room(length: int) -> None:
     free = shutil.disk_usage(CUE_AUDIO_DIR).free
     if free - length < CUE_AUDIO_MIN_FREE_BYTES:
-        raise _AttachError(f"Not enough space on the Pi for this song ({free // (1024 * 1024)} MB free)", 507)
+        raise _AttachError(f"Not enough space on the Pi for this ({free // (1024 * 1024)} MB free)", 507)
 
 
 def _write_chunks(tmp: Path, chunks) -> int:
@@ -15138,15 +15282,19 @@ def attach_cue_list_audio(cl_id_or_name):
         data, cl = _find_cue_list(cl["id"])
         if cl is None:
             raise _AttachError(f"Cue list not found: {cl_id_or_name}", 404)
-        song = f"cue_list_{int(cl['id'])}.song.{ext}"
-        old = _stored_audio_path(cl)
+        sha = _hash_file(tmp)
+        old = cl.get("audio_stored")
         _atomic_write_text(_waveform_sidecar_path(cl["id"]), json.dumps(clean))
-        os.replace(tmp, CUE_AUDIO_DIR / song)
-        if old is not None and old.name != song:
-            old.unlink(missing_ok=True)
-        cl["audio_file"] = clean["audio_file"]
-        cl["audio_stored"] = song
-        _save_cue_lists(data)
+        song = _store_song(tmp, sha, ext)
+        try:
+            cl["audio_file"] = clean["audio_file"]
+            cl["audio_stored"] = song
+            _save_cue_lists(data)
+            _song_meta_change(song, title=clean["audio_file"], duration_ms=clean["audio_duration_ms"])
+        finally:
+            _songs_in_flight.discard(song)
+        if old != song:
+            _release_songs([old], data)
     except _AttachError as e:
         return jsonify({"success": False, "error": str(e)}), e.status
     except OSError as e:
@@ -15201,6 +15349,377 @@ def _cue_list_audio_info(cl: dict) -> dict:
         info["resolution_ms"] = wave_data["resolution_ms"]
         info["waveform_buckets"] = wave_data["buckets"]
     return info
+
+
+# -----------------------------------------------------------------------------
+# The song library (#489): every song stored on this device, picking one for
+# a timeline without uploading it again, deleting the ones nothing uses, and
+# copying songs in from a read-only music folder. See song_library.py.
+# -----------------------------------------------------------------------------
+
+SONG_SETTINGS_FILE = data_path("songs.json")
+
+
+def _song_title(raw) -> str:
+    """A song's display name as PUT /waveform keeps it, so a waveform sent
+    later with the same name doesn't count as another song."""
+    return Path(str(raw or "").strip()).name[:200]
+
+
+def _song_library_rows(data: dict | None = None) -> list:
+    lists = (data or _load_cue_lists()).get("cue_lists") or []
+    files = [i for i in (_song_identity(p) for p in _stored_song_paths()) if i is not None]
+    durations = {}
+    for cl in lists:
+        if cl.get("audio_stored"):
+            length = _waveform_duration_ms(cl["id"])
+            if length:
+                durations[str(cl["id"])] = length
+    return song_library.library(files, lists, _snapshot_song_refs(), _song_meta_load(), durations)
+
+
+def _find_stored_song(ref) -> Path | None:
+    """A stored song by its file name or its SHA-256."""
+    if not isinstance(ref, str) or not ref.strip():
+        return None
+    ref = ref.strip()
+    if song_library.is_stored_name(ref):
+        path = CUE_AUDIO_DIR / ref
+        return path if path.is_file() else None
+    if song_library.SHA256.match(ref.lower()):
+        for path in _stored_song_paths():
+            identity = _song_identity(path)
+            if identity and identity["sha256"] == ref.lower():
+                return path
+    return None
+
+
+def _decode_stored_song(path: Path, title: str) -> dict:
+    """The waveform of a stored song, computed on the Pi (one at a time)."""
+    ext = song_library.name_ext(path.name) or ""
+    if not _cue_audio_decode_lock.acquire(blocking=False):
+        raise _AttachError("Another song is being decoded; try again when it finishes", 409)
+    try:
+        try:
+            wave_data = _decode_waveform(path, ext)
+        except waveform.DecodeError as e:
+            raise _AttachError(str(e), 422) from None
+        clean, err = _run_blocking(_validate_waveform, {"audio_file": title, **wave_data})
+        if err:
+            raise _AttachError(err, 422)
+        return clean
+    finally:
+        _cue_audio_decode_lock.release()
+
+
+def _use_stored_song(cl_id, path: Path, title: str | None, decode: bool) -> tuple[dict, int]:
+    """Point a timeline at a song already stored: the file is shared, not
+    copied. Its waveform comes from another timeline that uses the song,
+    else from decoding it here when *decode*, else the browser sends one."""
+    data, cl = _find_cue_list(cl_id)
+    if cl is None:
+        return {"success": False, "error": f"Cue list not found: {cl_id}"}, 404
+    name = path.name
+    sharing = [c for c in data["cue_lists"] if c.get("audio_stored") == name and c["id"] != cl["id"]]
+    title = _song_title(title) or _song_title(_song_meta_load().get(name, {}).get("title")) \
+        or _song_title(next((c.get("audio_file") for c in sharing if c.get("audio_file")), "")) or name
+    old = cl.get("audio_stored")
+    sidecar = _waveform_sidecar_path(cl["id"])
+    have_wave = False
+    if old != name or _waveform_meta(cl["id"]) is None:
+        clean = None
+        for other in sharing:
+            got = _read_waveform_sidecar(other["id"]) if _waveform_meta(other["id"]) else None
+            if got is None:
+                continue
+            try:
+                clean, err = _validate_waveform({**json.loads(got[0]), "audio_file": title})
+            except ValueError:
+                clean, err = None, "not JSON"
+            if err is None:
+                break
+            clean = None
+        if clean is None and decode:
+            try:
+                clean = _decode_stored_song(path, title)
+            except _AttachError as e:
+                if e.status != 501:     # no ffmpeg: the browser decodes it instead
+                    return {"success": False, "error": str(e)}, e.status
+        # The old waveform drew the old song: replace it or drop it.
+        CUE_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+        if clean is not None:
+            _atomic_write_text(sidecar, json.dumps(clean))
+            have_wave = True
+        else:
+            sidecar.unlink(missing_ok=True)
+        # The decode can take a while: save onto the lists as they are now.
+        data, cl = _find_cue_list(cl["id"])
+        if cl is None:
+            sidecar.unlink(missing_ok=True)
+            return {"success": False, "error": f"Cue list not found: {cl_id}"}, 404
+        if clean is not None:
+            _song_meta_change(name, duration_ms=clean["audio_duration_ms"])
+    else:
+        have_wave = True
+    old = cl.get("audio_stored")
+    cl["audio_stored"] = name
+    cl["audio_file"] = title
+    _save_cue_lists(data)
+    if old != name:
+        _release_songs([old], data)
+    _cue_list_live_update(cl)
+    log.info("song_picked", cue_list_id=cl["id"], file=name, waveform=have_wave)
+    return {
+        "success": True,
+        "cue_list": {"id": cl["id"], "name": cl["name"]},
+        "audio": _cue_list_audio_info(cl),
+        "needs_waveform": not have_wave,
+    }, 200
+
+
+@app.route("/api/cue_lists/<cl_id_or_name>/audio/library", methods=["POST"])
+def use_stored_song(cl_id_or_name):
+    """Use a song already on this device for a timeline, instead of uploading
+    it again. Body: {"song": stored file name or SHA-256, "name": shown name
+    (optional), "decode": true to compute the waveform here when no other
+    timeline has one}. Answers needs_waveform when the browser should decode
+    the song (GET /audio) and PUT /waveform with the same name."""
+    body = request.get_json(silent=True) or {}
+    _, cl = _find_cue_list(cl_id_or_name)
+    if cl is None:
+        return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
+    path = _find_stored_song(body.get("song"))
+    if path is None:
+        return jsonify({"success": False, "error": "No such song on this device (GET /api/songs lists them)"}), 404
+    result, status = _use_stored_song(cl["id"], path, body.get("name"), body.get("decode") is True)
+    return jsonify(result), status
+
+
+def _music_folder_setting() -> str | None:
+    """The music folder as set (None: none). Without a setting, CUE_MUSIC_DIR,
+    and on a desktop install the user's ~/Music."""
+    try:
+        settings = json.loads(SONG_SETTINGS_FILE.read_text())
+    except (OSError, ValueError):
+        settings = {}
+    if isinstance(settings, dict) and "music_folder" in settings:
+        value = settings["music_folder"]
+        return value if isinstance(value, str) and value else None
+    env = os.environ.get("CUE_MUSIC_DIR")
+    if env:
+        return env
+    if HOST.name == "desktop":
+        return str(Path.home() / "Music")
+    return None
+
+
+def _music_folder() -> tuple[str | None, Path | None]:
+    """(the folder as set, the resolved folder when it is there and allowed)."""
+    raw = _music_folder_setting()
+    if not raw:
+        return None, None
+    path = Path(raw).expanduser()
+    if not song_library.folder_allowed(path, CUE_AUDIO_IMPORT_ROOTS):
+        return raw, None
+    return raw, path.resolve()
+
+
+def _music_folder_info() -> dict:
+    raw, root = _music_folder()
+    return {"path": raw, "available": root is not None,
+            "allowed_roots": [str(r) for r in CUE_AUDIO_IMPORT_ROOTS]}
+
+
+@app.route("/api/songs", methods=["GET"])
+def list_songs():
+    """Every song stored on this device: its name, length, size, the
+    timelines that use it and the snapshots that recorded it. state is
+    in_use, kept (only snapshots name it) or unused. Also the disk use and
+    the music folder."""
+    rows = _song_library_rows()
+    try:
+        usage = shutil.disk_usage(CUE_AUDIO_DIR if CUE_AUDIO_DIR.is_dir() else CUE_AUDIO_DIR.parent)
+        free, total = usage.free, usage.total
+    except OSError:
+        free = total = None
+    return jsonify({
+        "success": True,
+        "songs": rows,
+        "disk": song_library.disk_use(rows, free, total),
+        "max_bytes": CUE_AUDIO_MAX_BYTES,
+        "music_folder": _music_folder_info(),
+    })
+
+
+@app.route("/api/songs/<file>/audio", methods=["GET"])
+def song_file(file):
+    """Stream a stored song (to listen before picking it)."""
+    path = _find_stored_song(file) if song_library.is_stored_name(file) else None
+    if path is None:
+        return jsonify({"success": False, "error": "No such song on this device"}), 404
+    resp = send_file(path, conditional=True, max_age=0)
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@app.route("/api/songs/<file>", methods=["DELETE"])
+def delete_song(file):
+    """Delete a stored song. Refused while a timeline uses it, and while a
+    saved snapshot recorded it unless the body says {"snapshots": true}."""
+    body = request.get_json(silent=True) or {}
+    if not song_library.is_stored_name(file):
+        return jsonify({"success": False, "error": "No such song on this device"}), 404
+    row = next((r for r in _song_library_rows() if r["file"] == file), None)
+    if row is None:
+        return jsonify({"success": False, "error": "No such song on this device"}), 404
+    refusal = song_library.delete_refusal(row, body.get("snapshots") is True)
+    if refusal is None and (file in _songs_in_flight
+                            or any(cl.get("audio_stored") == file for cl in _load_cue_lists()["cue_lists"])):
+        refusal = "A timeline has just started using this song"
+    if refusal:
+        return jsonify({"success": False, "error": refusal, "song": row}), 409
+    (CUE_AUDIO_DIR / file).unlink(missing_ok=True)
+    _song_meta_change(drop=[file])
+    log.info("song_deleted", file=file, reason="asked", bytes=row["bytes"])
+    return jsonify({"success": True, "deleted": file, "freed_bytes": row["bytes"]})
+
+
+@app.route("/api/songs/prune", methods=["POST"])
+def prune_songs():
+    """Delete every unused song: no timeline uses it and no saved snapshot
+    recorded it (songs copied in from the music folder included). Body
+    {"kept": true} also deletes kept songs, the ones only snapshots name."""
+    body = request.get_json(silent=True) or {}
+    states = {"unused", "kept"} if body.get("kept") is True else {"unused"}
+    rows = _song_library_rows()
+    lists = _load_cue_lists()["cue_lists"]
+    used = {cl.get("audio_stored") for cl in lists} | set(_songs_in_flight)
+    gone, freed = [], 0
+    for row in rows:
+        if row["state"] in states and row["file"] not in used:
+            (CUE_AUDIO_DIR / row["file"]).unlink(missing_ok=True)
+            gone.append(row["file"])
+            freed += row["bytes"]
+    if gone:
+        _song_meta_change(drop=gone)
+        log.info("songs_pruned", count=len(gone), bytes=freed)
+    return jsonify({"success": True, "deleted": gone, "freed_bytes": freed})
+
+
+@app.route("/api/songs/music_folder", methods=["PUT"])
+def set_music_folder():
+    """Set the read-only folder songs can be copied in from: {"path":
+    "/media/usb"} (a USB stick, ~/Music), or {"path": null} for none. It
+    must be under one of the folders an attach may read from."""
+    body = request.get_json(silent=True) or {}
+    raw = body.get("path")
+    if raw is not None and not isinstance(raw, str):
+        return jsonify({"success": False, "error": "path must be a string or null"}), 400
+    raw = (raw or "").strip() or None
+    if raw is not None:
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            return jsonify({"success": False, "error": "Give the folder's full path"}), 400
+        if not song_library.folder_allowed(path, CUE_AUDIO_IMPORT_ROOTS):
+            roots = ", ".join(str(r) for r in CUE_AUDIO_IMPORT_ROOTS)
+            return jsonify({"success": False,
+                            "error": f"Not a folder on this device under one of: {roots}"}), 400
+    SONG_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write_text(SONG_SETTINGS_FILE, json.dumps({"music_folder": raw}))
+    return jsonify({"success": True, "music_folder": _music_folder_info()})
+
+
+@app.route("/api/songs/music_folder", methods=["GET"])
+def browse_music_folder():
+    """One folder of the music folder: ?path=sub/folder (relative to it).
+    Lists sub-folders and audio files only; never leaves the folder."""
+    raw, root = _music_folder()
+    if root is None:
+        msg = "No music folder is set" if raw is None else f"The music folder isn't there: {raw}"
+        return jsonify({"success": False, "error": msg, "music_folder": _music_folder_info()}), 404
+    rel = request.args.get("path", "")
+    clean = song_library.clean_relative(rel)
+    here = song_library.resolve_in(root, rel)
+    if clean is None or here is None or not here.is_dir():
+        return jsonify({"success": False, "error": "No such folder in the music folder"}), 404
+    entries = []
+    try:
+        with os.scandir(here) as it:
+            for entry in it:
+                try:
+                    is_dir = entry.is_dir()
+                    size = 0 if is_dir else entry.stat().st_size
+                except OSError:
+                    continue
+                entries.append({"name": entry.name, "dir": is_dir, "bytes": size})
+    except OSError as e:
+        return jsonify({"success": False, "error": f"Couldn't read the folder: {e}"}), 500
+    out = song_library.listing(entries)
+    path = clean.as_posix() if clean.parts else ""
+    return jsonify({"success": True, "music_folder": _music_folder_info(), "path": path,
+                    "parent": None if not path else (clean.parent.as_posix() if len(clean.parts) > 1 else ""),
+                    **out})
+
+
+@app.route("/api/songs/music_folder/import", methods=["POST"])
+def import_music_folder_song():
+    """Copy a song in from the music folder, so the show doesn't depend on
+    the stick staying plugged in. Body: {"path": "Album/track.mp3"}
+    (relative to the folder), optional "cue_list" to use it there at once
+    and "name". The song stays in the library until it is deleted."""
+    body = request.get_json(silent=True) or {}
+    raw, root = _music_folder()
+    if root is None:
+        return jsonify({"success": False, "error": "No music folder is set, or it isn't there"}), 404
+    rel = body.get("path")
+    src = song_library.resolve_in(root, rel) if isinstance(rel, str) and rel.strip() else None
+    if src is None or not src.is_file() or not song_library.browsable_song(src.name):
+        return jsonify({"success": False, "error": "No such song in the music folder"}), 404
+    if body.get("cue_list") is not None:
+        _, cl = _find_cue_list(body["cue_list"])
+        if cl is None:
+            return jsonify({"success": False, "error": f"Cue list not found: {body['cue_list']}"}), 404
+    CUE_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = CUE_AUDIO_DIR / f".import-{uuid.uuid4().hex}.part"
+    digest = hashlib.sha256()
+    name = None
+
+    def hashed(chunks):
+        for chunk in chunks:
+            digest.update(chunk)
+            yield chunk
+    try:
+        _check_audio_room(src.stat().st_size)
+        written = _write_chunks(tmp, hashed(_read_file_chunks(src)))
+        with open(tmp, "rb") as f:
+            ext = _sniff_audio(f.read(16))
+            _disk_io(os.fsync, f.fileno())
+        if ext is None:
+            raise _AttachError("That doesn't look like a WAV, MP3, AAC/M4A, FLAC, Ogg or WebM file", 415)
+        name = _store_song(tmp, digest.hexdigest(), ext)
+        title = _song_title(body.get("name")) or _song_title(src.name)
+        _song_meta_change(name, keep=True, title=title)
+    except _AttachError as e:
+        tmp.unlink(missing_ok=True)
+        return jsonify({"success": False, "error": str(e)}), e.status
+    except OSError as e:
+        tmp.unlink(missing_ok=True)
+        if name:
+            _songs_in_flight.discard(name)
+        log.warning("song_import_failed", error=str(e))
+        return jsonify({"success": False, "error": f"Couldn't copy the song: {e}"}), 500
+    try:
+        log.info("song_imported", file=name, bytes=written, format=ext)
+        result = {"success": True, "song": name, "bytes": written, "format": ext, "title": title}
+        if body.get("cue_list") is not None:
+            used, status = _use_stored_song(body["cue_list"], CUE_AUDIO_DIR / name, title,
+                                            body.get("decode") is True)
+            if status != 200:
+                return jsonify({**used, "song": name}), status
+            result.update({k: used[k] for k in ("cue_list", "audio", "needs_waveform")})
+        return jsonify(result)
+    finally:
+        _songs_in_flight.discard(name)
 
 
 # =============================================================================
@@ -18140,6 +18659,10 @@ def _preshow_facts() -> dict:
     facts["clock"] = _clock_check()
     facts["storage"] = _storage_check()
     facts["snapshot"] = _run_blocking(_snapshot_check)     # reads and unpacks snapshot zips
+    try:
+        facts["songs"] = _song_check(facts["snapshot"])
+    except Exception as e:  # noqa: BLE001 - nor one song check
+        log.warning("preshow_songs_failed", error=str(e))
     facts["ai_cues"] = _ai_cues()
     facts["extensions"] = EXTENSIONS.preshow_lines()
     return facts
@@ -18532,6 +19055,20 @@ def _snapshot_check(now: float | None = None) -> dict:
             break
     verdict = system_checks.snapshot_verdict(newest, matched, changed, now)
     return {**verdict, "newest": newest, "matched": matched, "changed": [] if matched else changed}
+
+
+def _song_check(snapshot: dict | None) -> dict | None:
+    """The pre-show Songs line: a timeline whose stored song isn't on disk,
+    or isn't the one recorded in the snapshot the show matches. Hashing a
+    song is cached per file version (_song_identity), and songs stored by
+    content carry their hash in the name."""
+    lists = _load_cue_lists().get("cue_lists") or []
+    matched = (snapshot or {}).get("matched") or {}
+    recorded = None
+    if matched.get("file") and show_snapshot.safe_file(matched["file"]):
+        manifest = show_snapshot.read_manifest(SNAPSHOT_DIR / matched["file"])
+        recorded = show_snapshot.recorded_songs(manifest) if manifest else None
+    return song_library.song_line(lists, _songs_on_disk(lists), recorded, matched.get("name"))
 
 
 def _deploy_stamp(run=None) -> dict | None:
@@ -19092,6 +19629,9 @@ def _song_identity(path: Path) -> dict | None:
         st = path.stat()
     except OSError:
         return None
+    named = song_library.name_sha(path.name)
+    if named:       # stored by content: the name is the hash
+        return {"file": path.name, "bytes": st.st_size, "sha256": named}
     key = (str(path), st.st_size, st.st_mtime_ns)
     digest = _song_hashes.get(key)
     if digest is None:
@@ -19236,6 +19776,11 @@ def _snapshot_prune_auto() -> None:
     autos = [s for s in _snapshot_list() if s["auto"]]
     for old in autos[SNAPSHOT_KEEP_AUTO:]:
         (SNAPSHOT_DIR / old["file"]).unlink(missing_ok=True)
+    # Songs kept only for those snapshots can go now. Only on the hub: this
+    # also runs in eventlet's pool (an extension's snapshot), where logging
+    # mustn't be touched; the next prune catches what this one skips.
+    if autos[SNAPSHOT_KEEP_AUTO:] and not _must_defer_to_hub():
+        _prune_songs()
 
 
 def _snapshot_list() -> list:
@@ -19277,7 +19822,20 @@ def _snapshot_restore(manifest: dict, files: dict, keep_output_patch: bool = Tru
     the show as it was saved. The DMX output setup stays this device's own
     unless *keep_output_patch* is false, and the snapshot's custom fixture
     definitions are installed (none are removed)."""
-    before = _snapshot_save(f"Before restoring {manifest.get('name') or 'a snapshot'}", auto=True)
+    # The songs this snapshot recorded are held while it is restored: saving
+    # "before" can prune the oldest automatic snapshot, which may be this one.
+    by_hash = _songs_by_hash()
+    held = {by_hash[s["sha256"]] for s in (show_snapshot.recorded_songs(manifest) or {}).values()
+            if s["sha256"] in by_hash} - _songs_in_flight
+    _songs_in_flight.update(held)
+    try:
+        before = _snapshot_save(f"Before restoring {manifest.get('name') or 'a snapshot'}", auto=True)
+        return _snapshot_restore_held(manifest, files, before, keep_output_patch)
+    finally:
+        _songs_in_flight.difference_update(held)
+
+
+def _snapshot_restore_held(manifest: dict, files: dict, before: dict, keep_output_patch: bool) -> dict:
     _show_changed_hold[0] += 1
     try:
         return _snapshot_restore_files(manifest, files, before, keep_output_patch)
@@ -19292,6 +19850,38 @@ def _snapshot_restore(manifest: dict, files: dict, keep_output_patch: bool = Tru
         _show_changed(*show_snapshot.MEMBERS, show_snapshot.STAGE_BACKGROUND,
                       *([show_snapshot.FIXTURE_PREFIX] if any(
                           m.startswith(show_snapshot.FIXTURE_PREFIX) for m in files) else []))
+
+
+def _songs_by_hash() -> dict:
+    """{sha256: stored file name} for the songs on this device."""
+    out = {}
+    for path in _stored_song_paths():
+        identity = _song_identity(path)
+        if identity is not None:
+            out.setdefault(identity["sha256"], path.name)
+    return out
+
+
+def _relink_restored_songs(cue_lists: list, recorded: dict | None) -> list:
+    """Point each restored timeline whose song is missing or another one at
+    the stored file the snapshot recorded, when it is still on this device
+    (kept for the snapshot, or imported with an exported show). Returns
+    [{"id", "name", "song"}] for the timelines put back."""
+    if not recorded or not isinstance(cue_lists, list):
+        return []
+    links = song_library.relinks(cue_lists, recorded, _songs_on_disk(cue_lists), _songs_by_hash())
+    if not links:
+        return []
+    data = _load_cue_lists()
+    out = []
+    for cl in data["cue_lists"]:
+        name = links.get(str(cl.get("id")))
+        if name:
+            cl["audio_stored"] = name
+            out.append({"id": cl["id"], "name": cl.get("name"), "song": cl.get("audio_file") or name})
+    _save_cue_lists(data)
+    log.info("songs_relinked", count=len(out))
+    return out
 
 
 class SnapshotRestoreFailed(OSError):
@@ -19400,14 +19990,18 @@ def _snapshot_restore_files(manifest: dict, files: dict, before: dict, keep_outp
         cue_lists = json.loads(files.get("cue_lists.json") or b"{}").get("cue_lists")
     except (ValueError, AttributeError):
         cue_lists = []
-    songs = show_snapshot.song_problems(cue_lists, show_snapshot.recorded_songs(manifest),
-                                        _songs_on_disk(cue_lists))
+    recorded = show_snapshot.recorded_songs(manifest)
+    relinked = _relink_restored_songs(cue_lists, recorded)
+    if relinked:
+        cue_lists = _load_cue_lists()["cue_lists"]
+    songs = show_snapshot.song_problems(cue_lists, recorded, _songs_on_disk(cue_lists))
     return {
         "restored": manifest.get("name"),
         "workspace_name": ws_name,
         "before": before,
         "stopped": stopped,
         "songs": songs,
+        "songs_put_back": relinked,
         "songs_note": show_snapshot.song_problem_text(songs),
         "output_patch_kept": patch_kept,
         "fixtures_installed": fixtures_installed,
@@ -19476,13 +20070,222 @@ def download_snapshot(file):
     return send_file(str(path), mimetype="application/zip", as_attachment=True, download_name=file)
 
 
+class _ZipSink(io.RawIOBase):
+    """A write-only, unseekable stream zipfile writes into; take() hands out
+    what was written since the last call (a streamed download)."""
+
+    def __init__(self):
+        super().__init__()
+        self._buf = bytearray()
+
+    def writable(self):
+        return True
+
+    def write(self, b):
+        self._buf += b
+        return len(b)
+
+    def take(self) -> bytes:
+        out = bytes(self._buf)
+        self._buf.clear()
+        return out
+
+
+# An exported show with its songs: any size (songs are up to CUE_AUDIO_MAX_MB
+# each), so it is streamed out and in, never held in memory.
+SHOW_IMPORT_MAX_BYTES = int(float(os.environ.get("SHOW_IMPORT_MAX_MB", "2048")) * 1024 * 1024)
+
+
+@app.route("/api/snapshots/<file>/export", methods=["GET"])
+def export_snapshot_with_songs(file):
+    """Download a snapshot together with the songs it recorded, to move the
+    show to another device: one zip holding snapshot.zip and songs/<sha256>.<ext>.
+    Songs the snapshot recorded that aren't on this device are listed in its
+    bundle.json as missing. Import it with POST /api/snapshots/import."""
+    path = _snapshot_path_or_404(file)
+    if path is None:
+        return jsonify({"success": False, "error": "Snapshot not found"}), 404
+    manifest = show_snapshot.read_manifest(path)
+    if manifest is None:
+        return jsonify({"success": False, "error": "The snapshot is damaged"}), 400
+    recorded = show_snapshot.recorded_songs(manifest) or {}
+    by_hash = _songs_by_hash()
+    songs, missing = {}, []
+    for entry in recorded.values():
+        sha = entry.get("sha256")
+        if sha in by_hash:
+            songs[sha] = CUE_AUDIO_DIR / by_hash[sha]
+        elif sha not in missing:
+            missing.append(sha)
+    snapshot_bytes = path.read_bytes()
+    info = {"format": song_library.BUNDLE_FORMAT, "version": 1, "snapshot": file,
+            "songs": sorted(songs), "missing": missing}
+
+    def stream():
+        sink = _ZipSink()
+        with zipfile.ZipFile(sink, "w", zipfile.ZIP_STORED, allowZip64=True) as zf:
+            zf.writestr(song_library.BUNDLE_MANIFEST, json.dumps(info, indent=1))
+            zf.writestr(song_library.BUNDLE_SNAPSHOT, snapshot_bytes)
+            yield sink.take()
+            for sha, song in sorted(songs.items()):
+                member = song_library.bundle_song_member(sha, song_library.name_ext(song.name))
+                try:
+                    with zf.open(member, "w", force_zip64=True) as out:
+                        for chunk in _read_file_chunks(song):
+                            out.write(chunk)
+                            yield sink.take()
+                except OSError as e:        # deleted meanwhile: the rest still goes
+                    log.warning("show_export_song_failed", file=song.name, error=str(e))
+        yield sink.take()
+
+    download = file[:-len(".zip")] + "-with-songs.zip"
+    resp = Response(stream_with_context(stream()), mimetype="application/zip")
+    resp.headers["Content-Disposition"] = f'attachment; filename="{download}"'
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+def _import_bundle_song(zf: zipfile.ZipFile, info: zipfile.ZipInfo, sha: str, ext: str) -> str:
+    """Copy one song out of an exported show into the library, checking it
+    is the song its name says. Returns the stored name (in flight)."""
+    if info.file_size > CUE_AUDIO_MAX_BYTES:
+        raise _AttachError(f"A song in the export is larger than {CUE_AUDIO_MAX_BYTES // (1024 * 1024)} MB", 413)
+    existing = CUE_AUDIO_DIR / song_library.stored_name(sha, ext)
+    if existing.is_file():
+        _songs_in_flight.add(existing.name)
+        return existing.name
+    tmp = CUE_AUDIO_DIR / f".import-{uuid.uuid4().hex}.part"
+    digest = hashlib.sha256()
+    try:
+        with zf.open(info) as src:
+            def chunks():
+                while True:
+                    chunk = src.read(256 * 1024)
+                    if not chunk:
+                        return
+                    digest.update(chunk)
+                    yield chunk
+            _write_chunks(tmp, chunks())
+        if digest.hexdigest() != sha:
+            raise _AttachError("A song in the export is damaged (its checksum doesn't match)", 400)
+        with open(tmp, "rb") as f:
+            sniffed = _sniff_audio(f.read(16))
+            _disk_io(os.fsync, f.fileno())
+        if sniffed is None:
+            raise _AttachError("A file in the export's songs isn't audio", 415)
+        return _store_song(tmp, sha, sniffed)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+@app.route("/api/snapshots/import", methods=["POST"])
+def import_snapshot_with_songs():
+    """Add a show exported with its songs (GET /api/snapshots/<file>/export):
+    the body is the zip itself, streamed. The snapshot joins the list (not
+    restored) and its songs join the library, so restoring it puts every
+    timeline's song back. Up to SHOW_IMPORT_MAX_MB (2048)."""
+    length = request.content_length
+    if not length:
+        return jsonify({"success": False, "error": "Send the export as the request body, with a Content-Length"}), 411
+    if length > SHOW_IMPORT_MAX_BYTES:
+        return jsonify({"success": False, "error": "The export is too large (SHOW_IMPORT_MAX_MB)"}), 413
+    CUE_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        _check_free_room(length * 2)        # the upload, then the songs out of it
+    except _AttachError as e:
+        return jsonify({"success": False, "error": str(e)}), e.status
+    request.max_content_length = SHOW_IMPORT_MAX_BYTES
+    tmp = CUE_AUDIO_DIR / f".show-import-{uuid.uuid4().hex}.part"
+    stored: list = []
+    try:
+        written = 0
+        with open(tmp, "wb") as out:
+            while True:
+                chunk = request.stream.read(256 * 1024)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > SHOW_IMPORT_MAX_BYTES:
+                    raise _AttachError("The export is too large (SHOW_IMPORT_MAX_MB)", 413)
+                out.write(chunk)
+        if written != length:
+            raise _AttachError("The upload was cut short")
+        try:
+            zf = zipfile.ZipFile(tmp)
+        except (zipfile.BadZipFile, OSError):
+            raise _AttachError("That isn't a zip file") from None
+        with zf:
+            names = zf.namelist()
+            err = song_library.bundle_error(names)
+            if err:
+                raise _AttachError(err)
+            snap_info = zf.getinfo(song_library.BUNDLE_SNAPSHOT)
+            if snap_info.file_size > SNAPSHOT_MAX_UPLOAD_BYTES:
+                raise _AttachError("The snapshot in the export is too large", 413)
+            with zf.open(snap_info) as f:
+                snapshot_bytes = f.read(SNAPSHOT_MAX_UPLOAD_BYTES + 1)
+            if len(snapshot_bytes) > SNAPSHOT_MAX_UPLOAD_BYTES:
+                raise _AttachError("The snapshot in the export is too large", 413)
+            manifest, files, err = show_snapshot.unpack(snapshot_bytes)
+            if err:
+                raise _AttachError(err)
+            try:
+                lists = json.loads(files.get("cue_lists.json") or b"{}").get("cue_lists") or []
+            except (ValueError, AttributeError):
+                lists = []
+            recorded = show_snapshot.recorded_songs(manifest) or {}
+            titles = {v.get("sha256"): next((cl.get("audio_file") for cl in lists if isinstance(cl, dict)
+                                             and str(cl.get("id")) == k and cl.get("audio_file")), None)
+                      for k, v in recorded.items()}
+            for info in zf.infolist():
+                song = song_library.bundle_song(info.filename)
+                if song is None:
+                    continue
+                name = _import_bundle_song(zf, info, *song)
+                stored.append(name)
+                title = _song_title(titles.get(song[0]))
+                if title and "title" not in _song_meta_load().get(name, {}):
+                    _song_meta_change(name, title=title)
+        snap_name = show_snapshot.clean_name(manifest.get("name")) or "Imported show"
+        created = manifest.get("created") if isinstance(manifest.get("created"), (int, float)) else time.time()
+        file = show_snapshot.file_name(snap_name, created)
+        path = SNAPSHOT_DIR / file
+        existed = path.exists()
+        if not existed:
+            _write_file_atomic(path, snapshot_bytes)
+        snap = show_snapshot.describe(manifest, file, len(snapshot_bytes))
+    except _AttachError as e:
+        for name in stored:
+            _songs_in_flight.discard(name)
+        _release_songs(stored)
+        return jsonify({"success": False, "error": str(e)}), e.status
+    except OSError as e:
+        for name in stored:
+            _songs_in_flight.discard(name)
+        _release_songs(stored)
+        log.warning("show_import_failed", error=str(e))
+        return jsonify({"success": False, "error": f"Couldn't import the show: {e}"}), 500
+    finally:
+        tmp.unlink(missing_ok=True)
+    for name in stored:
+        _songs_in_flight.discard(name)
+    if not existed:
+        _snapshot_saved(snap, auto=False, uploaded=True)
+    have = {song_library.name_sha(n) for n in stored}
+    missing = sorted({v["sha256"] for v in recorded.values()} - have - set(_songs_by_hash()))
+    log.info("show_imported", file=file, songs=len(stored))
+    return jsonify({"success": True, "snapshot": snap, "already_here": existed,
+                    "songs": len(stored), "songs_missing": len(missing)})
+
+
 @app.route("/api/snapshots/<file>", methods=["DELETE"])
 def delete_snapshot(file):
     path = _snapshot_path_or_404(file)
     if path is None:
         return jsonify({"success": False, "error": "Snapshot not found"}), 404
     path.unlink()
-    return jsonify({"success": True})
+    pruned = _prune_songs()        # songs kept only for this snapshot
+    return jsonify({"success": True, "songs_deleted": pruned})
 
 
 @app.route("/api/snapshots/<file>/restore", methods=["POST"])

@@ -136,14 +136,27 @@ A snapshot is one `.zip` holding the whole show:
 - audio chases, palettes and effects,
 - rehearsal marks and the timelines' waveforms.
 
-**Songs are not in a snapshot** (one can be 100 MB, and a snapshot is kept
+**Songs are not inside a snapshot** (one can be 100 MB, and a snapshot is kept
 small enough to download and upload). The snapshot records each stored
-song's name, size and checksum instead. After a restore, the answer names
-every timeline whose song is missing on this device or is not the one the
-show was saved with; attach the right song again before running it.
-`./lightsctl.sh backup` and the timer backup do include the songs. Show
-mode settings, the grand master and the audio-react settings belong to the
-device and stay as they are.
+song's name, size and checksum instead, and the device keeps every song a
+saved snapshot recorded: replacing a timeline's song, or deleting the
+timeline, leaves the old file in place while a snapshot still names it, and
+deletes it with the last such snapshot. A restore puts each timeline's saved
+song back when it is on this device (found by its checksum), and its answer
+names any timeline whose song is still missing or different; attach the
+right song again before running it. Show mode settings, the grand master and
+the audio-react settings belong to the device and stay as they are.
+
+**Songs** on a snapshot row downloads it together with its songs, to move
+the show to another device; **Import with songs** on the other device adds
+the snapshot to its list and the songs to its library (streamed, so it isn't
+held to the 40 MB upload limit; `SHOW_IMPORT_MAX_MB`, 2048 by default). Each
+song's checksum is checked on the way in. `./lightsctl.sh backup` and the
+timer backup include the songs too.
+
+The pre-show check has a **Songs** line when a timeline has a stored song:
+it warns when that song isn't on the device, or isn't the one recorded in
+the snapshot the show matches.
 
 **Save snapshot** stores one on the Pi (in `~/.qlcplus/snapshots/`), named
 and timestamped. **Restore** asks first, then:
