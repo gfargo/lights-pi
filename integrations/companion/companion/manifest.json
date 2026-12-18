@@ -5,7 +5,7 @@
   "shortname": "lights-pi",
   "description": "Lights Pi studio lighting controller: scenes, palettes, effects, cue stacks, flashes and tempo, with live feedback",
   "version": "0.0.0",
-  "license": "AGPL-3.0-only",
+  "license": "MIT",
   "repository": "git+https://github.com/gfargo/lights-pi.git",
   "bugs": "https://github.com/gfargo/lights-pi/issues",
   "maintainers": [{ "name": "Griffen Fargo", "github": "gfargo" }],

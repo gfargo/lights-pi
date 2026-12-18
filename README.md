@@ -500,3 +500,6 @@ published by the Free Software Foundation. See [LICENSE](LICENSE).
 In short: you can run, study, change and share it. If you distribute a
 modified version, or let people use one over a network, you must offer them
 its source code under the same licence.
+
+The Bitfocus Companion module in `integrations/companion/` is licensed
+separately under the MIT License; see its own LICENSE file.

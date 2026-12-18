@@ -146,3 +146,9 @@ src/api.ts, catalog.ts   HTTP client and the lists the pickers show
 test/                    node --test suites
 scripts/fake-companion.mjs  Boots the module over Companion's IPC, for testing
 ```
+
+## License
+
+This folder, the Companion module, is licensed under the MIT License: see
+[LICENSE](LICENSE). Bitfocus asks for MIT for modules shipped with Companion.
+The rest of Lights Pi stays under the AGPL-3.0 licence in the repository root.
