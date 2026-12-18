@@ -452,13 +452,14 @@ def _parse_qxf(path: Path) -> FixtureDefinition | None:
 
 
 def _cache_key(manufacturer: str, model: str) -> str:
-    return f"{manufacturer.strip().lower()}|{model.strip().lower()}"
+    # Exact, as QLC+ matches: "SLIMPAR 56" does not override "SlimPAR 56".
+    return f"{manufacturer}|{model}"
 
 
 def _scan(base: Path) -> dict[str, FixtureDefinition]:
     found: dict[str, FixtureDefinition] = {}
     if base.exists():
-        for qxf_path in base.rglob("*.qxf"):
+        for qxf_path in sorted(base.rglob("*.qxf")):
             definition = _parse_qxf(qxf_path)
             if definition is not None:
                 found.setdefault(_cache_key(definition.manufacturer, definition.model), definition)
@@ -596,7 +597,7 @@ def missing_definitions(workspace: bytes, lookup=None, also_present=()) -> list[
     port. Check a workspace with this before starting QLC+ on it.
 
     *lookup* is ``(manufacturer, model) -> FixtureDefinition | None``
-    (default: what QLC+ itself reads). *also_present* holds lower-cased
+    (default: what QLC+ itself reads). *also_present* holds exact
     ``(manufacturer, model)`` pairs that will be installed before QLC+ starts,
     such as a snapshot's custom definitions; their modes aren't checked.
 
@@ -617,7 +618,7 @@ def missing_definitions(workspace: bytes, lookup=None, also_present=()) -> list[
         mode = fixture.findtext(f"{{{WORKSPACE_NS}}}Mode") or ""
         if model in BUILT_IN_MODELS:
             continue
-        if (manufacturer.strip().lower(), model.strip().lower()) in present:
+        if (manufacturer, model) in present:
             continue
         definition = lookup(manufacturer, model)
         if definition is None or (definition.manufacturer, definition.model) != (manufacturer, model):

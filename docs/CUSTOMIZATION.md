@@ -188,7 +188,7 @@ package and says so.
 The `scripts/debug/` directory has tools for workspace diagnostics:
 - `fix_qlc_workspace_autoload.sh` — Ensures autostart.qxw is a real file
 - `fix_qlc_service.sh` — Updates the service config for reliable loading
-- `push_workspace.sh` — Deploys and verifies a workspace
+- `push_workspace.sh` — Sends a workspace through the control server and verifies it
 
 ### Deploying Workspaces
 

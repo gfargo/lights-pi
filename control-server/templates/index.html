@@ -18583,7 +18583,15 @@
                             <span class="qxf-sub">Deleted, can be restored${p.error ? ` · ${qxfEsc(p.error)}` : ` · ${qxfEsc(p.type)} · ${p.modes.map(m => `${qxfEsc(m.name)} (${m.channels} ch)`).join(', ')}`}</span>
                         </span>
                         ${p.error ? '' : qxfRestoreButton({ ...p, restorable: true }, 'Restore', 'btn-secondary', true)}
-                    </li>`).join('')
+                    </li>`).join('') + (data.unfinished || []).map(p => `
+                    <li class="qxf-gone">
+                        <span class="qxf-what">${p.manufacturer ? `${qxfEsc(p.manufacturer)} ${qxfEsc(p.model)}` : qxfEsc(p.id)}
+                            <span class="qxf-sub">A restore didn’t finish. ${qxfEsc(p.id)}.restoring holds the version from before it${p.error ? ` · ${qxfEsc(p.error)}` : ''}</span>
+                        </span>
+                        <button class="btn-secondary btn-tiny" data-id="${qxfEsc(p.id)}" onclick="qxfPutBack(this.dataset.id)" title="Make ${qxfEsc(p.id)}.restoring the profile again">Put back</button>
+                    </li>`).join('') + ((data.deleted || []).length ? `
+                    <li class="qxf-gone"><span class="qxf-what qxf-sub">Deleted profiles are kept for 90 days.</span>
+                        <button class="btn-ghost btn-tiny" onclick="qxfEmptyDeleted()" title="Delete the kept copies of deleted profiles for good">Empty deleted</button></li>` : '')
                     || '<li><span class="qxf-what qxf-sub">No profiles of your own yet.</span></li>';
             } catch (e) {
                 list.innerHTML = `<li><span class="qxf-what qxf-sub">Couldn't load profiles: ${qxfEsc(e.message)}</span></li>`;
@@ -18593,6 +18601,30 @@
         const qxfRestoreButton = (p, label, style, deleted = false) => p.restorable
             ? `<button class="${style} btn-tiny" data-id="${qxfEsc(p.id)}" onclick="qxfRestore(this.dataset.id, ${deleted})" title="Swap in the copy kept as ${qxfEsc(p.id)}.bak">${label}</button>`
             : '';
+
+        async function qxfPutBack(id) {
+            const yes = await askConfirm({
+                title: 'Put this version back?', ok: 'Put back',
+                html: `<p>${qxfEsc(id)}.restoring is the version from before a restore that crashed. It becomes the profile again; the version there now is kept as the .bak.</p>`,
+            });
+            if (!yes) return;
+            const { ok, error } = await qxfRequest('/api/fixture_profiles/put_back', { method: 'POST', json: { id } });
+            if (!ok) { toast(`Couldn’t put it back: ${error}`, 'err'); return; }
+            toast('Profile put back');
+            loadFixtureProfiles();
+        }
+
+        async function qxfEmptyDeleted() {
+            const yes = await askConfirm({
+                title: 'Empty deleted?', ok: 'Delete for good',
+                html: '<p>The kept copies of every deleted profile are deleted for good. This can’t be undone.</p>',
+            });
+            if (!yes) return;
+            const { ok, data, error } = await qxfRequest('/api/fixture_profiles/empty_deleted', { method: 'POST', json: {} });
+            if (!ok) { toast(`Couldn’t empty it: ${error}`, 'err'); return; }
+            toast(`${data.removed.length} deleted profile${data.removed.length === 1 ? '' : 's'} removed`);
+            loadFixtureProfiles();
+        }
 
         async function qxfRestore(id, deleted) {
             const yes = await askConfirm({
@@ -19015,6 +19047,7 @@
             ['Dimensions', 'Weight', 'Weight (kg)', '0'], ['Dimensions', 'Width', 'Width (mm)', '0'], ['Dimensions', 'Height', 'Height (mm)', '0'], ['Dimensions', 'Depth', 'Depth (mm)', '0'],
             ['Lens', 'Name', 'Lens', 'Other'], ['Lens', 'DegreesMin', 'Beam angle, min (°)', '0'], ['Lens', 'DegreesMax', 'Beam angle, max (°)', '0'],
             ['Focus', 'Type', 'Focus type', 'Fixed'], ['Focus', 'PanMax', 'Pan range (°)', '0'], ['Focus', 'TiltMax', 'Tilt range (°)', '0'],
+            ['Layout', 'Width', 'Pixel layout width', ''], ['Layout', 'Height', 'Pixel layout height', ''],
             ['Technical', 'PowerConsumption', 'Power (W)', '0'], ['Technical', 'DmxConnector', 'DMX connector', '3-pin'],
         ];
 

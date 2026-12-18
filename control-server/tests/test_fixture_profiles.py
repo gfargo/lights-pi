@@ -30,7 +30,10 @@ def test_write_list_and_find(tmp_path):
     assert broken == []
     assert profiles == [{"id": profile_id, "manufacturer": "Acme", "model": "Par", "type": "Dimmer",
                          "modes": [{"name": "m", "channels": 2}]}]
-    assert fixture_profiles.find(base, "acme", " PAR ") == profile_id
+    assert fixture_profiles.find(base, "Acme", "Par") == profile_id
+    # QLC+ matches exactly, so a different case or spacing is another fixture
+    assert fixture_profiles.find(base, "acme", " PAR ") is None
+    assert fixture_profiles.find(base, "ACME", "Par") is None
     assert fixture_profiles.find(base, "Acme", "Par", exclude=profile_id) is None
 
 

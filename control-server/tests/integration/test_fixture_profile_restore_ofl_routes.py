@@ -226,3 +226,34 @@ def test_a_new_profile_doesnt_take_a_deleted_ones_file_name(editor):
     assert second != first and second.endswith("-2.qxf")
     listing = editor.get("/api/fixture_profiles").json
     assert not next(p for p in listing["profiles"] if p["id"] == second)["restorable"]
+
+
+def test_empty_deleted_removes_the_kept_copies_for_good(editor):
+    gone = editor.post("/api/fixture_profiles", json=_body("Gone")).json["id"]
+    kept = editor.post("/api/fixture_profiles", json=_body("Kept")).json["id"]
+    editor.put(f"/api/fixture_profiles/files/{kept}", json=_body("Kept", channels=("Red",)))
+    editor.delete(f"/api/fixture_profiles/files/{gone}")
+    assert [d["id"] for d in editor.get("/api/fixture_profiles").json["deleted"]] == [gone]
+
+    assert editor.post("/api/fixture_profiles/empty_deleted", json={"ids": "all"}).status_code == 400
+    done = editor.post("/api/fixture_profiles/empty_deleted", json={})
+    assert done.status_code == 200 and done.json["removed"] == [gone]
+    listed = editor.get("/api/fixture_profiles").json
+    assert listed["deleted"] == [] and listed["profiles"][0]["restorable"] is True   # a previous version stays
+
+
+def test_a_crashed_restore_is_shown_and_put_back(editor):
+    base = fixture_definitions.USER_FIXTURE_DIR
+    profile_id = editor.post("/api/fixture_profiles", json=_body()).json["id"]
+    leftover = base / f"{profile_id}.restoring"
+    shutil.copy(base / profile_id, leftover)
+    editor.put(f"/api/fixture_profiles/files/{profile_id}", json=_body(channels=("Red",)))
+
+    listed = editor.get("/api/fixture_profiles").json
+    assert [(u["id"], u["model"]) for u in listed["unfinished"]] == [(profile_id, "Par")]
+    assert editor.post("/api/fixture_profiles/put_back", json={"id": "nope.qxf"}).status_code == 404
+
+    done = editor.post("/api/fixture_profiles/put_back", json={"id": profile_id})
+    assert done.status_code == 200 and len(done.json["profile"]["channels"]) == 2
+    assert not leftover.exists()
+    assert editor.get("/api/fixture_profiles").json["unfinished"] == []

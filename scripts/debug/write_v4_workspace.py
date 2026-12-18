@@ -3,8 +3,13 @@
 Generate a QLC+ 4.14.x compatible workspace from the fixtures
 previously extracted from the v5.2.0 default.qxw.
 
-Run on the Pi:
-  python3 write_v4_workspace.py
+Writes the file where you run it (default v4_workspace.qxw, or the path given)
+and leaves the Pi alone: send it through the control server, which checks it
+and restarts QLC+, with
+
+  ./lightsctl.sh set-default-workspace v4_workspace.qxw
+
+  python3 write_v4_workspace.py [output.qxw]
 """
 
 WORKSPACE = """\
@@ -97,15 +102,10 @@ WORKSPACE = """\
 </Workspace>
 """
 
-import os
+import sys
 
-qlcdir = os.path.expanduser("~/.qlcplus")
-os.makedirs(qlcdir, exist_ok=True)
-
-for fname in ("default.qxw", "autostart.qxw"):
-    path = os.path.join(qlcdir, fname)
-    with open(path, "w") as f:
-        f.write(WORKSPACE)
-    print(f"Wrote {path} ({len(WORKSPACE)} bytes)")
-
-print("Done. Restart QLC+: sudo systemctl restart qlcplus-web.service")
+path = sys.argv[1] if len(sys.argv) > 1 else "v4_workspace.qxw"
+with open(path, "w") as f:
+    f.write(WORKSPACE)
+print(f"Wrote {path} ({len(WORKSPACE)} bytes)")
+print(f"Send it with: ./lightsctl.sh set-default-workspace {path}")

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # push_workspace.sh
 #
-# Copies studio.qxw to the Pi as both default.qxw AND autostart.qxw (real files,
-# not symlinks — QLC+ 4.14.1 doesn't follow symlinks for autostart).
-# Then restarts QLC+ and verifies fixtures loaded.
+# Sends studio.qxw to the control server on the Pi (lightsctl.sh
+# set-default-workspace), which writes it as both default.qxw AND autostart.qxw
+# (real files, not symlinks: QLC+ 4.14.1 doesn't follow symlinks for
+# autostart) and restarts QLC+. Never copies into ~/.qlcplus behind the
+# server's back. Then verifies fixtures loaded.
 #
 # Usage (from repo root):
 #   bash scripts/debug/push_workspace.sh
@@ -29,7 +31,6 @@ fi
 # bash 3.2 (macOS /bin/bash) treats an empty array as unset under set -u,
 # so expand it only when it has elements.
 SSH_CMD=(ssh ${SSH_OPTIONS[@]+"${SSH_OPTIONS[@]}"})
-SCP_CMD=(scp ${SSH_OPTIONS[@]+"${SSH_OPTIONS[@]}"})
 
 if [ ! -f "$WORKSPACE" ]; then
   echo "✗ $WORKSPACE not found. Run from repo root."
@@ -39,11 +40,19 @@ fi
 echo "=== Pushing workspace to ${PI_USER}@${PI_HOST} ==="
 echo ""
 
-# Copy as both default.qxw and autostart.qxw (real copies, not symlinks)
-echo "--- Copying workspace files ---"
-"${SCP_CMD[@]}" "$WORKSPACE" "${PI_USER}@${PI_HOST}:~/.qlcplus/default.qxw"
-"${SCP_CMD[@]}" "$WORKSPACE" "${PI_USER}@${PI_HOST}:~/.qlcplus/autostart.qxw"
-echo "✓ Copied as default.qxw and autostart.qxw"
+# The control server saves it, checks its fixture definitions and restarts QLC+
+echo "--- Sending the workspace through the control server ---"
+# 2: switched but QLC+ didn't restart; 3: switched, but the boot unit doesn't
+# open default.qxw. Both are worth reading about, not stopping for: the checks
+# below show what state QLC+ is in.
+send_status=0
+bash ./lightsctl.sh set-default-workspace "$WORKSPACE" || send_status=$?
+case "$send_status" in
+  0) echo "✓ Workspace sent" ;;
+  2|3) echo "! Workspace sent, with a warning above (exit $send_status). Checking anyway." ;;
+  *) echo "✗ The workspace was not sent (exit $send_status)."; exit "$send_status" ;;
+esac
+sleep 6   # QLC+ restarts after the switch
 
 # Verify on Pi
 "${SSH_CMD[@]}" "${PI_USER}@${PI_HOST}" "
@@ -66,9 +75,7 @@ for f in fixtures:
     print(f'    - {name.text}  addr={addr.text}  ch={chs.text}')
 \"
   echo ''
-  echo '--- Restarting QLC+ ---'
-  sudo systemctl restart qlcplus-web.service
-  sleep 6
+  echo '--- QLC+ service ---'
   systemctl is-active qlcplus-web.service && echo '✓ Service active' || echo '✗ Service failed'
   echo ''
   echo '--- Checking journalctl for workspace load ---'

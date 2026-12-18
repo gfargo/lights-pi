@@ -415,3 +415,50 @@ def test_an_alias_capability_name_loses_another_writers_indent():
     element = ET.fromstring('<Capability Min="0" Max="9">\n      Wide\n      '
                             '<Alias Mode="m" Channel="A" With="B"/>\n    </Capability>')
     assert qxf._read_capability(element)["name"] == "Wide"
+
+
+_PHYS = {"Bulb": {"Type": "LED", "Lumens": "0", "ColourTemperature": "0"},
+         "Dimensions": {"Weight": "1", "Width": "1", "Height": "1", "Depth": "1"},
+         "Lens": {"Name": "Other", "DegreesMin": "0", "DegreesMax": "0"},
+         "Focus": {"Type": "Fixed", "PanMax": "0", "TiltMax": "0"}}
+
+
+def _bar(fixture_layout, mode_layout):
+    """A 24-pixel bar with a mode that lights 8 of them."""
+    channels = [{"name": f"R{i}", "preset": "IntensityRed"} for i in range(24)]
+    heads = lambda n: [[i] for i in range(n)]  # noqa: E731
+    fixture = {**_PHYS, **({"Layout": fixture_layout} if fixture_layout else {})}
+    own = {**_PHYS, "Layout": mode_layout} if mode_layout else None
+    return qxf.normalize({
+        "manufacturer": "Acme", "model": "Bar", "type": "LED Bar (Pixels)", "channels": channels,
+        "modes": [{"name": "24px", "channels": [c["name"] for c in channels], "heads": heads(24)},
+                  {"name": "8px", "channels": [c["name"] for c in channels[:8]], "heads": heads(8),
+                   "physical": own}],
+        "physical": fixture})
+
+
+def _layout_warnings(profile):
+    return [w["message"] for w in qxf.validate(profile) if "Layout" in w["message"]]
+
+
+def test_mode_layout_round_trips_and_matches_its_heads():
+    profile = _bar({"Width": "24", "Height": "1"}, {"Width": "4", "Height": "2"})
+    assert _layout_warnings(profile) == []
+    again = qxf.parse(qxf.serialize(profile))
+    assert again["modes"][1]["physical"]["Layout"] == {"Width": "4", "Height": "2"}
+    assert again["physical"]["Layout"] == {"Width": "24", "Height": "1"}
+
+
+def test_layout_that_misses_the_head_count_is_warned():
+    # The mode copied the fixture's Layout, as "override this mode's physical data" does
+    warned = _layout_warnings(_bar({"Width": "24", "Height": "1"}, {"Width": "24", "Height": "1"}))
+    assert len(warned) == 1 and "8 heads" in warned[0] and "its own Layout" in warned[0]
+    # A mode without data of its own uses the fixture's
+    warned = _layout_warnings(_bar({"Width": "12", "Height": "2"}, None))
+    assert len(warned) == 1 and "8 heads" in warned[0] and "fixture's Layout" in warned[0]
+
+
+def test_layout_left_empty_is_not_written():
+    profile = _bar({"Width": "", "Height": ""}, None)
+    assert "Layout" not in (profile["physical"] or {})
+    assert _layout_warnings(profile) == []

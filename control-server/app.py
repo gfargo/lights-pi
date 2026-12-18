@@ -3269,15 +3269,53 @@ def qlc_readable_channel(channel: int) -> bool:
     return 1 <= channel <= _qlc_universe_limit * 512
 
 
+_qlc_universe_refused_at = None     # when a read was last refused for want of QLC+'s count
+UNIVERSE_NOTICE = ("QLC+ hasn't said how many universes it has yet (it answers a moment after it "
+                   "connects), so levels past universe 1 can't be read. Try again in a few seconds; "
+                   "if it keeps happening, check that QLC+ is running.")
+
+
+def _universe_notice() -> str | None:
+    """Why a read of levels came back empty, if it was refused for want of
+    QLC+'s universe count in the last half minute."""
+    at = _qlc_universe_refused_at
+    return UNIVERSE_NOTICE if at is not None and time.monotonic() - at < 30 else None
+
+
+UNIVERSE_COUNT_WAIT_S = 2.5     # how long a read past universe 1 waits for QLC+'s count
+
+
+async def _wait_for_universe_count() -> bool:
+    """Whether QLC+ has said how many universes it has (always true off a
+    real QLC+). Waits a moment after a (re)connect, which takes about a
+    second; the probe loop asks again each tick until QLC+ answers."""
+    if MOCK_DMX:
+        return True
+    deadline = time.monotonic() + UNIVERSE_COUNT_WAIT_S
+    while _qlc_universe_live is None:
+        if time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(0.25)
+    return True
+
+
 async def _fetch_channel_values(max_ch):
     """Fetch live channel values via the persistent QLC+ WebSocket. Never
     past the universes QLC+ has: that read would hang it."""
     values = {}
-    limit = _qlc_universe_limit * 512
     try:
         max_ch = int(max_ch)
     except (TypeError, ValueError):
         return values
+    if max_ch > _qlc_universe_limit * 512 and await _wait_for_universe_count() is False:
+        # Past universe 1 right after a (re)connect, before QLC+ has said how
+        # many universes it has: a cut read would hand its caller zeros for
+        # universes 2+, and a save would record them. Fail the read instead.
+        global _qlc_universe_refused_at
+        _qlc_universe_refused_at = time.monotonic()
+        print(f"channel_values: read of {max_ch} channels refused; QLC+ hasn't said how many universes it has")
+        return values
+    limit = _qlc_universe_limit * 512
     if max_ch > limit:
         global _qlc_universe_cut_logged
         if _qlc_universe_cut_logged != _qlc_universe_limit:
@@ -7456,8 +7494,9 @@ def _fixture_definitions_changed() -> None:
 def list_fixture_profiles():
     """The user's own fixture definitions, and the options a profile can use."""
     base = fixture_definitions.USER_FIXTURE_DIR
-    profiles, unreadable = fixture_profiles.listing(base)
-    previous = fixture_profiles.backups(base)
+    found = fixture_profiles.scan(base)       # one walk of the folder for all of it
+    profiles, unreadable = fixture_profiles.listing(base, found)
+    previous = found.backups
     fixtures = get_workspace_fixtures()
     for entry in profiles:
         entry["patched"] = [f["name"] for f in fixture_profiles.patched(
@@ -7466,7 +7505,9 @@ def list_fixture_profiles():
     for entry in unreadable:
         entry["restorable"] = entry["id"] in previous
     return jsonify({
-        "profiles": profiles, "unreadable": unreadable, "deleted": fixture_profiles.deleted_listing(base),
+        "profiles": profiles, "unreadable": unreadable,
+        "deleted": fixture_profiles.deleted_listing(base, found),
+        "unfinished": fixture_profiles.leftover_listing(base, found),
         "folder": str(base),
         "options": {"types": qxf.TYPES, "groups": qxf.GROUPS, "colours": qxf.COLOURS,
                     "channel_presets": qxf.CHANNEL_PRESETS, "capability_presets": qxf.CAPABILITY_PRESETS,
@@ -7677,6 +7718,39 @@ def restore_fixture_profile():
     return jsonify({**_profile_detail(profile_id, profile), "backup": kept})
 
 
+@app.route("/api/fixture_profiles/put_back", methods=["POST"])
+def put_back_fixture_profile():
+    """Finish a restore that crashed: {"id"}. The <name>.qxf.restoring file it
+    left holds the version from before that restore; this makes it the
+    profile again, keeping what is there now as the .bak."""
+    profile_id = (request.get_json(silent=True) or {}).get("id")
+    base = fixture_definitions.USER_FIXTURE_DIR
+    with _fixture_profile_lock:
+        if not isinstance(profile_id, str) or profile_id not in fixture_profiles.scan(base).leftovers:
+            return _profile_error("There's no unfinished restore of that profile", 404)
+        try:
+            fixture_profiles.put_back(base, profile_id)
+            profile = qxf.normalize(fixture_profiles.read(fixture_profiles.files(base)[profile_id]))
+        except FileExistsError as e:
+            return _profile_error(str(e), 409)
+        except (qxf.ProfileError, OSError, KeyError) as e:
+            return _profile_error(f"Couldn't put the profile back: {getattr(e, 'strerror', None) or e}", 500)
+    _fixture_definitions_changed()
+    return jsonify(_profile_detail(profile_id, profile))
+
+
+@app.route("/api/fixture_profiles/empty_deleted", methods=["POST"])
+def empty_deleted_fixture_profiles():
+    """Delete deleted profiles' kept .bak files for good: {"ids": [...]} for
+    some, or no ids for all of them. Cannot be undone."""
+    ids = (request.get_json(silent=True) or {}).get("ids")
+    if ids is not None and not (isinstance(ids, list) and all(isinstance(i, str) for i in ids)):
+        return _profile_error("ids must be a list of profile ids")
+    with _fixture_profile_lock:
+        removed = fixture_profiles.prune_deleted(fixture_definitions.USER_FIXTURE_DIR, ids)
+    return jsonify({"success": True, "removed": removed})
+
+
 @app.route("/api/fixture_profiles/files/<path:profile_id>", methods=["DELETE"])
 def delete_fixture_profile(profile_id):
     """Remove a user profile (kept as .qxf.bak). A profile patched fixtures
@@ -7695,7 +7769,9 @@ def delete_fixture_profile(profile_id):
             return _profile_error("Patched fixtures use this profile: " + ", ".join(names), 409, patched=names)
     with _fixture_profile_lock:
         try:
-            backup = fixture_profiles.remove(path)
+            backup = fixture_profiles.remove(path, base)
+            # Nothing else clears them: drop what was deleted long ago
+            fixture_profiles.prune_deleted(base, older_than_days=fixture_profiles.DELETED_KEEP_DAYS)
         except OSError as e:
             return _profile_error(f"Couldn't delete the profile: {e.strerror or e}", 500)
     _fixture_definitions_changed()
@@ -7986,6 +8062,8 @@ def get_channel_values():
 
     try:
         values = {str(k): v for k, v in get_current_channel_values(max_ch).items()}
+        if not values and _universe_notice():
+            return jsonify({"values": values, "error": _universe_notice()})
         return jsonify({"values": values})
     except Exception as e:
         return jsonify({"values": {}, "error": str(e)})
@@ -9390,7 +9468,8 @@ def record_scene(scene_id):
     fixtures = {str(f["id"]): f for f in get_workspace_fixtures()}
     values = get_current_channel_values()
     if not values:
-        return jsonify({"success": False, "error": "Could not read current channel values"}), 503
+        return jsonify({"success": False,
+                        "error": _universe_notice() or "Could not read current channel values"}), 503
     try:
         with _WORKSPACE_LOCK:
             tree = ET.parse(WORKSPACE_PATH)
@@ -19502,7 +19581,7 @@ def restore_snapshot(file):
     manifest, files, err = show_snapshot.unpack(path.read_bytes())
     if err:
         return jsonify({"success": False, "error": err}), 400
-    bundled = {show_snapshot.fixture_identity(content) for member, content in files.items()
+    bundled = {show_snapshot.fixture_identity(content, exact=True) for member, content in files.items()
                if member.startswith(show_snapshot.FIXTURE_PREFIX)}
     missing = _workspace_missing_fixtures(files["workspace.qxw"], also_present=bundled - {None})
     if missing and body.get("force") is not True:

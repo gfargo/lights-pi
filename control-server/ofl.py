@@ -107,11 +107,31 @@ def failure_message(exc: Exception) -> OflError:
 # Requests
 # ---------------------------------------------------------------------------
 
+class _TooSlow(Exception):
+    """The whole reply took longer than TOTAL_S."""
+
+
+def _eventlet_timeout():
+    """An eventlet.Timeout for the whole read when the worker is green, else
+    None. A green socket can sit in recv() with no chunk arriving for the
+    clock check below to run in, so the deadline has to interrupt it."""
+    try:
+        from eventlet import Timeout
+        from eventlet.patcher import is_monkey_patched
+    except ImportError:
+        return None
+    return Timeout(TOTAL_S, _TooSlow) if is_monkey_patched("socket") else None
+
+
 def _read(resp, limit: int, clock=time.monotonic) -> bytes:
     import requests
 
+    declared = (getattr(resp, "headers", None) or {}).get("Content-Length", "")
+    if str(declared).isdigit() and int(declared) > limit:
+        raise OflError("The Open Fixture Library sent more than expected", 502)
     deadline = clock() + TOTAL_S
     data = b""
+    timeout = _eventlet_timeout()
     try:
         for chunk in resp.iter_content(64 * 1024):
             data += chunk
@@ -119,9 +139,14 @@ def _read(resp, limit: int, clock=time.monotonic) -> bytes:
                 raise OflError("The Open Fixture Library sent more than expected", 502)
             if clock() > deadline:
                 raise OflError("The Open Fixture Library didn't finish its answer in time. Try again.", 504)
+    except _TooSlow:
+        raise OflError("The Open Fixture Library didn't finish its answer in time. Try again.", 504) from None
     except requests.RequestException as e:
         # A read timeout part-way through comes back as a ConnectionError.
         raise OflError("The Open Fixture Library stopped answering part-way through. Try again.", 504) from e
+    finally:
+        if timeout is not None:
+            timeout.cancel()
     return data
 
 

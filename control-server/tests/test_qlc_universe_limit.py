@@ -132,6 +132,7 @@ def test_a_read_never_asks_past_qlcs_universes(app_module, monkeypatch):
         return "QLC+API|getChannelsValues|" + "|".join(f"{i}|7|0|0" for i in range(1, n + 1))
 
     monkeypatch.setattr(app_module, "_qlc_request_reply", reply)
+    monkeypatch.setattr(app_module, "_qlc_universe_live", 1)      # QLC+ has said it has one
     values = asyncio.run(app_module._fetch_channel_values(1030))
     assert asked == ["QLC+API|getChannelsValues|1|1|512"]
     assert max(values) == 512
@@ -197,3 +198,49 @@ def test_until_qlc_answers_no_systemctl_call(live_rig, monkeypatch):
     monkeypatch.setattr(app_module, "_qlc_service_started_at", lambda: calls.append(1) or "run-1")
     app_module._check_qlc_universes()                # QLC+ not answering
     assert calls == [] and app_module._qlc_universe_limit == 1
+
+
+def test_a_read_past_universe_one_waits_for_qlcs_count_after_a_reconnect(app_module, monkeypatch):
+    """Cut to universe 1, a save would record universes 2+ as 0."""
+    asked = []
+
+    async def reply(command, response_marker=None, timeout=2.0):
+        asked.append(command)
+        n = int(command.rsplit("|", 1)[1])
+        return "QLC+API|getChannelsValues|" + "|".join(f"{i}|7|0|0" for i in range(1, n + 1))
+
+    monkeypatch.setattr(app_module, "_qlc_request_reply", reply)
+    monkeypatch.setattr(app_module, "MOCK_DMX", False)
+    monkeypatch.setattr(app_module, "_qlc_universe_live", None)
+    monkeypatch.setattr(app_module, "_qlc_universe_limit", 1)
+    monkeypatch.setattr(app_module, "UNIVERSE_COUNT_WAIT_S", 0.3)
+
+    # QLC+ hasn't said: a read past universe 1 fails rather than return a cut one
+    assert asyncio.run(app_module._fetch_channel_values(1030)) == {} and asked == []
+    # A read inside universe 1 needs no count
+    assert len(asyncio.run(app_module._fetch_channel_values(20))) == 20
+
+    # QLC+ answers while the read waits
+    async def answered_during_wait():
+        async def answer():
+            await asyncio.sleep(0.1)
+            monkeypatch.setattr(app_module, "_qlc_universe_live", 3)
+            monkeypatch.setattr(app_module, "_qlc_universe_limit", 3)
+        task = asyncio.ensure_future(answer())
+        values = await app_module._fetch_channel_values(1030)
+        await task
+        return values
+
+    asked.clear()
+    assert len(asyncio.run(answered_during_wait())) == 1030
+
+
+def test_a_refused_read_says_why(app_module, monkeypatch):
+    monkeypatch.setattr(app_module, "MOCK_DMX", False)
+    monkeypatch.setattr(app_module, "_qlc_universe_live", None)
+    monkeypatch.setattr(app_module, "_qlc_universe_limit", 1)
+    monkeypatch.setattr(app_module, "UNIVERSE_COUNT_WAIT_S", 0.0)
+    monkeypatch.setattr(app_module, "_qlc_universe_refused_at", None)
+    assert app_module._universe_notice() is None
+    assert asyncio.run(app_module._fetch_channel_values(1030)) == {}
+    assert "how many universes" in app_module._universe_notice()
