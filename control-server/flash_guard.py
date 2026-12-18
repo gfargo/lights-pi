@@ -869,6 +869,7 @@ HARMLESS = frozenset({
     ("DELETE", "delete_scene"), ("DELETE", "delete_workspace"), ("DELETE", "remove_fixtures_from_group"),
     ("PATCH", "rename_scene"), ("PATCH", "update_group"), ("PATCH", "update_palette"),
     ("POST", "add_fixtures_to_group"), ("POST", "attach_cue_list_audio"), ("POST", "create_group"),
+    ("POST", "prune_songs"), ("POST", "use_stored_song"),
     ("POST", "create_palette"), ("POST", "create_palettes"), ("POST", "create_workspace"),
     ("POST", "diagnostics_rf_scan"), ("POST", "diagnostics_test_dmx"), ("POST", "duplicate_scene"),
     ("POST", "load_workspace"), ("POST", "preshow_walk"), ("POST", "record_cue"), ("POST", "record_palette"),

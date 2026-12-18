@@ -31,6 +31,16 @@ def _audio_settings_in_tmp(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _song_settings_in_tmp(monkeypatch, tmp_path):
+    """The music folder setting: keep it out of ~/.qlcplus, and start with none
+    (a desktop host would otherwise offer ~/Music)."""
+    app = sys.modules.get("app")
+    if app is not None and hasattr(app, "SONG_SETTINGS_FILE"):
+        monkeypatch.setattr(app, "SONG_SETTINGS_FILE", tmp_path / "songs.json")
+    monkeypatch.delenv("CUE_MUSIC_DIR", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _fresh_qlc_service_status():
     """/api/status keeps the QLC+ service check for a few seconds; one test's
     answer must not be the next one's."""

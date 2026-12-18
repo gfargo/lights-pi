@@ -45,7 +45,7 @@ English and re-running it through another LLM would be wasted latency.
 
 ## Tool Catalog
 
-All 99 tools are defined in [mcp-server/server.py](../mcp-server/server.py).
+All 102 tools are defined in [mcp-server/server.py](../mcp-server/server.py).
 
 ### The in-app Chat agent uses this catalog (#201)
 
@@ -59,7 +59,7 @@ tools Chat gets is a setting: Settings → **Chat tools**, or
 | Preset | What Chat can use |
 |---|---|
 | **Operator** (default) | Read anything; run scenes, cue lists, cue stacks, chases, effects, palettes, audio; pre-show check and snapshot saving. No deletes, no create/update of show structure, no workspace switching, no raw DMX. |
-| **Show builder** | All 99 tools. |
+| **Show builder** | All 102 tools. |
 | **Custom** | Per-section and per-tool choices. A tool with no saved choice follows its operator-safe flag. |
 
 `PUT /api/chat/tools` takes `{"preset": "operator" | "builder" | "custom",
@@ -184,6 +184,15 @@ cue at its time. Sync-mode only: the user runs their audio in OBS / Logic
 | `stop_cue_list`       | Halt playback; fixtures hold their last fired state           |
 | `attach_cue_list_audio` | Attach a song: the Pi stores it and computes its waveform    |
 | `detach_cue_list_audio` | Remove the song and waveform (`keep_waveform=True`: song only) |
+| `list_songs`            | Songs stored on the Pi: name, length, size, the timelines and snapshots using each, disk use |
+| `use_stored_song`       | Give a timeline a song already on the Pi (`song`: its file or SHA-256); shared, not copied |
+| `delete_unused_songs`   | Delete stored songs nothing uses (`include_kept=True`: also those only snapshots recorded) |
+
+**The song library** (#489). A song is stored once, by its content, and
+timelines that use the same song share the file. `list_songs` shows them
+with their state: `in_use`, `kept` (no timeline uses it, but a saved
+snapshot recorded it, so restoring that snapshot puts it back) or `unused`.
+Nothing is deleted while a timeline or snapshot uses it.
 
 **Attaching a song over MCP** (#224). `attach_cue_list_audio(cue_list, file)`
 does in one call what the timeline's **Audio → Attach…** does in a browser:

@@ -272,9 +272,10 @@ def extension_line(line: dict) -> dict:
 def evaluate(facts: dict) -> dict:
     """The whole check. *facts* keys: health, fixtures, walk, power, temp_c,
     disk, services, wifi, addresses, power_events, qlc_web, readback, integrity,
-    response_times, power_supply, storage, clock, snapshot (missing ones are treated as unknown;
+    response_times, power_supply, storage, clock, snapshot, songs (missing ones are treated as unknown;
     power_supply, storage, clock and snapshot add their lines only when the key is present, and
-    only a Pi 5 has power_supply; readback None means "not run"), ai_cues (a line only when
+    only a Pi 5 has power_supply; readback None means "not run"; songs adds a line only when a
+    timeline has a stored song), ai_cues (a line only when
     there are some), and extensions (lines installed extensions add, warnings at most)."""
     health = facts.get("health") or {}
     fixtures = facts.get("fixtures") or []
@@ -295,6 +296,7 @@ def evaluate(facts: dict) -> dict:
         check_services(facts.get("services")),
         check_wifi(facts.get("wifi"), facts.get("addresses") or [], facts.get("port")),
         *([check_verdict("snapshot", "Snapshot", facts["snapshot"])] if "snapshot" in facts else []),
+        *([check_verdict("songs", "Songs", facts["songs"])] if facts.get("songs") else []),
         *([check_ai_cues(facts["ai_cues"])] if facts.get("ai_cues") else []),
         *[extension_line(c) for c in facts.get("extensions") or []],
         check_walk(fixtures, facts.get("walk") or {}),

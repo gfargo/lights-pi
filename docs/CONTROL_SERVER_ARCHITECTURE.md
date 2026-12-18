@@ -665,8 +665,14 @@ Extension routes under `/api/ext/` read their own bodies.
 | POST | `/api/cue_lists/<id>/preview` | Apply the cue active at `at_ms` without starting playback; optional `cues` previews unsaved edits |
 | POST | `/api/preview/frames` | Read-only: simulate `cues` (or a `cue_list`, or a cue stack's GOs with `stack`/`cue_stack` and `gos`) on a virtual rig, from dark or (`initial: "live"`) from the rig's current levels, read via `getChannelsValues`, and return each fixture's colour, level and strobe rate over time, for the virtual rig drawer, with the Stage tab's `stage_edge` (or null). Never writes to QLC+. See [VIRTUAL_RIG_PREVIEW.md](VIRTUAL_RIG_PREVIEW.md) |
 | GET | `/api/cue_lists/<id>/audio` | The cue list's song: the one uploaded with PUT, else a file placed by hand in `~/.qlcplus/audio/`. Byte ranges; 404 when only the waveform is stored. For the virtual rig drawer to play along in the browser; the Pi never plays it |
-| PUT | `/api/cue_lists/<id>/audio` | Store the song (the file as the body, streamed to disk) as `~/.qlcplus/audio/cue_list_<id>.song.<ext>`. Up to `CUE_AUDIO_MAX_MB` (100), past the usual 1 MB limit; format sniffed from content; refused when the SD card would drop under 256 MB free |
-| DELETE | `/api/cue_lists/<id>/audio` | Delete the stored song only; the waveform and audio name stay |
+| PUT | `/api/cue_lists/<id>/audio` | Store the song (the file as the body, streamed to disk) once, by content, as `~/.qlcplus/audio/song_<sha256>.<ext>`; the same song is shared, never copied or written over. Up to `CUE_AUDIO_MAX_MB` (100), past the usual 1 MB limit; format sniffed from content; refused when the SD card would drop under 256 MB free |
+| DELETE | `/api/cue_lists/<id>/audio` | Let go of the stored song; the file goes only when no timeline uses it and no snapshot recorded it (`song_library.py`). The waveform and audio name stay |
+| POST | `/api/cue_lists/<id>/audio/library` | Use a stored song (`song`: file name or SHA-256, optional `name`, `decode`): the file is shared; the waveform is copied from a timeline using it, decoded on the Pi with `decode`, else `needs_waveform` asks the browser for one |
+| GET | `/api/songs` | The song library: every stored song with title, length, size, timelines using it, snapshots that recorded it, `state` (`in_use` / `kept` / `unused`), plus disk use and the music folder |
+| GET/DELETE | `/api/songs/<file>/audio`, `/api/songs/<file>` | Stream a stored song / delete it: refused while a timeline uses it, and while a snapshot recorded it unless `{"snapshots": true}` |
+| POST | `/api/songs/prune` | Delete every unused song (`{"kept": true}`: kept ones too) |
+| GET/PUT | `/api/songs/music_folder` | Browse the read-only music folder (`?path=` inside it; folders and audio only, no way out) / set it (`{"path"}`, under the attach roots; device admin) |
+| POST | `/api/songs/music_folder/import` | Copy a song in from the music folder (`path`, optional `cue_list`, `name`); it stays in the library until deleted |
 | GET | `/static/vendor/<path>` | Vendored JS/CSS (three.js), gzipped once and cached in memory, with an ETag; other files as plain static |
 | GET | `/api/cue_lists/<id>/waveform` | Waveform peaks for the timeline (stored browser-decoded peaks, else a WAV in `~/.qlcplus/audio`) |
 | PUT | `/api/cue_lists/<id>/waveform` | Store peaks the browser decoded from the show's audio, and the file name |
@@ -702,7 +708,9 @@ Extension routes under `/api/ext/` read their own bodies.
 | GET | `/api/diagnostics/summary` | The cheap pre-show checks as compact data for anything that polls (`diag_summary.py`): `v`, `seq` (status changes since start), `status`, `boot_id`, `uptime_s`, `clock_synced`, `app_version`, `checked_at` per tier, `signals` as `[status, value, since]`, and `show`. Answers from the background gatherer's last pass (fast checks every minute, disk, Wi-Fi, SD card and clock every 5, show data every 15); no DMX read-back, no QLC+ request. `?detail=1` adds each signal's sentence and the last pass's cost. 503 until the first pass |
 | GET/POST | `/api/snapshots` | List / save show snapshots (`name`, `note`) |
 | POST | `/api/snapshots/upload` | Add a snapshot file (multipart `file`, up to 40 MB) |
-| GET/DELETE | `/api/snapshots/<file>` | Download / delete a snapshot |
+| GET/DELETE | `/api/snapshots/<file>` | Download / delete a snapshot (deleting also deletes the songs only it kept) |
+| GET | `/api/snapshots/<file>/export` | The snapshot with the songs it recorded, streamed: `snapshot.zip`, `bundle.json`, `songs/<sha256>.<ext>` |
+| POST | `/api/snapshots/import` | Add an export (the zip as the body, streamed, up to `SHOW_IMPORT_MAX_MB`, 2048): the snapshot joins the list, its songs the library, each checked against its hash |
 | POST | `/api/snapshots/<file>/restore` | Replace the whole show (`{"confirm": true}`); saves the current show first. Keeps this device's `InputOutputMap` unless `"keep_output_patch": false`, and installs the snapshot's `fixtures/*.qxf` into `~/.qlcplus/fixtures` (a replaced file is kept as `.qxf.bak`) |
 | GET | `/api/show/running` | Is a show running: a cue stack on a cue, or a cue list playing or paused (`running`, `cue_stack`, `cue_lists`) |
 | GET/POST | `/api/show/resume` | After a restart: what was interrupted / resume it (`{"dismiss": true}` forgets it). The GET also carries `show_settings`, so an open Show mode page follows a settings change |

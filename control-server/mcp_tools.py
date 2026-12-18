@@ -449,6 +449,44 @@ def detach_cue_list_audio(cue_list: str, keep_waveform: bool = False) -> dict:
     return _delete(f"/api/cue_lists/{_q(cue_list)}/waveform")
 
 
+def list_songs() -> dict:
+    """List the songs stored on the Pi: name, length, size, format, which
+    timelines use each one and which saved snapshots recorded it. state is
+    "in_use" (a timeline uses it), "kept" (only snapshots name it: restoring
+    one puts it back) or "unused". Also how much space songs take and how
+    much the SD card has left, and the music folder if one is set.
+    """
+    return _get("/api/songs")
+
+
+def use_stored_song(cue_list: str, song: str, name: str | None = None) -> dict:
+    """Give a cue list (timeline) a song that is already stored on the Pi,
+    without uploading it again: the file is shared, not copied. Replaces
+    the timeline's song; the cues are untouched.
+
+    Args:
+        cue_list: Name or numeric ID.
+        song:     The song's "file" or "sha256" from list_songs.
+        name:     Name to show for the song; defaults to the library's.
+
+    The waveform comes from another timeline using the same song, else the
+    Pi decodes it (non-WAV songs need ffmpeg there).
+    """
+    payload: dict[str, Any] = {"song": song, "decode": True}
+    if name:
+        payload["name"] = name
+    return _post(f"/api/cue_lists/{_q(cue_list)}/audio/library", payload, timeout=900)
+
+
+def delete_unused_songs(include_kept: bool = False) -> dict:
+    """Free space on the Pi: delete every stored song no timeline uses and
+    no saved snapshot recorded. include_kept=True also deletes songs only
+    snapshots name (restoring those snapshots then can't bring the song
+    back). Returns the files deleted and the bytes freed.
+    """
+    return _post("/api/songs/prune", {"kept": include_kept})
+
+
 def list_cue_stacks() -> dict:
     """List cue stacks, plus the active stack's position (current cue, next
     cue, any fade running)."""
@@ -1608,4 +1646,4 @@ def batch_action(
     })
 
 
-TOOLS = [get_status, list_fixtures, get_fixture_channels, list_groups, list_scenes, list_templates, get_channel_values, list_workspaces, get_current_workspace, load_workspace, create_workspace, delete_workspace, activate_scene, apply_template, adjust_brightness, adjust_color, list_cue_lists, describe_cue_list, get_active_cue_lists, create_cue_list, update_cue_list, suggest_cue_edit, delete_cue_list, go_cue_list, pause_cue_list, resume_cue_list, seek_cue_list, stop_cue_list, attach_cue_list_audio, detach_cue_list_audio, list_cue_stacks, describe_cue_stack, create_cue_stack, update_cue_stack, delete_cue_stack, record_cue, cue_stack_go, cue_stack_back, cue_stack_release, list_effects, create_effect, describe_effect, update_effect, reshuffle_effect, tap_tempo, start_effect, stop_effect, delete_effect, set_effect_speed, flash, release_flash, list_flashes, list_palettes, create_palette, create_palettes, update_palette, apply_palette, delete_palette, preshow_check, record_fixture_walk, resume_show, list_show_snapshots, save_show_snapshot, restore_show_snapshot, list_chases, describe_chase, create_chase, delete_chase, start_chase, stop_chase, strobe, palette, color_temperature, fade, generate_scene, set_channel, save_scene, snapshot_scene, create_group, delete_group, update_group, add_fixtures_to_group, remove_fixtures_from_group, describe_scene, delete_scene, rename_scene, update_scene, duplicate_scene, identify_fixture, blackout, get_audio_state, enable_audio_react, disable_audio_react, set_audio_sensitivity, test_dmx, get_logs, get_system_info, rf_scan, batch_action]
+TOOLS = [get_status, list_fixtures, get_fixture_channels, list_groups, list_scenes, list_templates, get_channel_values, list_workspaces, get_current_workspace, load_workspace, create_workspace, delete_workspace, activate_scene, apply_template, adjust_brightness, adjust_color, list_cue_lists, describe_cue_list, get_active_cue_lists, create_cue_list, update_cue_list, suggest_cue_edit, delete_cue_list, go_cue_list, pause_cue_list, resume_cue_list, seek_cue_list, stop_cue_list, attach_cue_list_audio, detach_cue_list_audio, list_songs, use_stored_song, delete_unused_songs, list_cue_stacks, describe_cue_stack, create_cue_stack, update_cue_stack, delete_cue_stack, record_cue, cue_stack_go, cue_stack_back, cue_stack_release, list_effects, create_effect, describe_effect, update_effect, reshuffle_effect, tap_tempo, start_effect, stop_effect, delete_effect, set_effect_speed, flash, release_flash, list_flashes, list_palettes, create_palette, create_palettes, update_palette, apply_palette, delete_palette, preshow_check, record_fixture_walk, resume_show, list_show_snapshots, save_show_snapshot, restore_show_snapshot, list_chases, describe_chase, create_chase, delete_chase, start_chase, stop_chase, strobe, palette, color_temperature, fade, generate_scene, set_channel, save_scene, snapshot_scene, create_group, delete_group, update_group, add_fixtures_to_group, remove_fixtures_from_group, describe_scene, delete_scene, rename_scene, update_scene, duplicate_scene, identify_fixture, blackout, get_audio_state, enable_audio_react, disable_audio_react, set_audio_sensitivity, test_dmx, get_logs, get_system_info, rf_scan, batch_action]
