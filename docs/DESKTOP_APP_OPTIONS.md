@@ -507,9 +507,8 @@ whether they need one. Three ways to handle it:
    everyday name of the Pi edition and the repo name for a while. This is the
    recommended option.
 3. **A studio brand umbrella:** "Riversway Lights", with "Lights Pi" and
-   "Lights Desktop" under it. It reuses a name already in the LICENSE
-   ("Riversway Studios"), but a studio name reads as one studio's internal
-   tool.
+   "Lights Desktop" under it. It reuses the studio's name ("Riversway"),
+   but a studio name reads as one studio's internal tool.
 
 Candidates for option 2, with what a quick check found on 2026-12-06:
 
