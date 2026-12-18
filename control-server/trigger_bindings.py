@@ -177,26 +177,70 @@ def _parse_from(key: str, kind: str, value: Mapping[str, Any], tparams: Mapping[
 
 
 def load(data: Any) -> list[dict]:
-    """The bindings in a stored file's JSON. A malformed entry is left out,
-    not fatal; one naming a trigger or an action that isn't there now (an
+    """The bindings in a stored file's JSON (a restored snapshot's, say),
+    checked again: what the trigger declares can't be known here, so every
+    value is checked for its shape (text, a number, true or false, or a
+    well-formed value from the trigger). A malformed entry is left out, not
+    fatal. One naming a trigger or an action that isn't there now (an
     extension that was removed) is kept, and doesn't run."""
     items = data.get("bindings") if isinstance(data, Mapping) else None
     if not isinstance(items, list):
         return []
     out = []
     for b in items[:MAX_BINDINGS]:
-        if (isinstance(b, Mapping) and isinstance(b.get("id"), str) and _BINDING_ID_RE.match(b["id"])
-                and isinstance(b.get("trigger"), Mapping) and isinstance(b.get("action"), Mapping)
-                and isinstance(b["trigger"].get("id"), str) and _REF_RE.match(b["trigger"]["id"])
-                and isinstance(b["action"].get("id"), str) and _REF_RE.match(b["action"]["id"])
-                and isinstance(b["trigger"].get("match", {}), Mapping)
-                and isinstance(b["action"].get("values", {}), Mapping)):
-            out.append({"id": b["id"], "name": connections.one_line(b.get("name") or "", MAX_NAME),
-                        "enabled": b.get("enabled") is not False,
-                        "trigger": {"id": b["trigger"]["id"], "match": dict(b["trigger"].get("match") or {})},
-                        "action": {"id": b["action"]["id"], "values": dict(b["action"].get("values") or {})},
-                        "cooldown_s": _cooldown(b.get("cooldown_s"))})
+        try:
+            out.append(_stored(b))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            continue
     return out
+
+
+def _stored(b: Any) -> dict:
+    """One stored binding, checked. Raises ValueError."""
+    if not (isinstance(b, Mapping) and isinstance(b.get("id"), str) and _BINDING_ID_RE.match(b["id"])
+            and isinstance(b.get("trigger"), Mapping) and isinstance(b.get("action"), Mapping)
+            and isinstance(b["trigger"].get("id"), str) and _REF_RE.match(b["trigger"]["id"])
+            and isinstance(b["action"].get("id"), str) and _REF_RE.match(b["action"]["id"])):
+        raise ValueError("not a binding")
+    match_raw = b["trigger"].get("match") or {}
+    values_raw = b["action"].get("values") or {}
+    if not isinstance(match_raw, Mapping) or not isinstance(values_raw, Mapping):
+        raise ValueError("match and values must be objects")
+    match = {_key(k): _plain(k, v) for k, v in match_raw.items()}
+    values = {}
+    for key, value in values_raw.items():
+        _key(key)
+        if isinstance(value, Mapping):
+            source = value.get("from")
+            if not isinstance(source, str) or not _KEY_RE.match(source):
+                raise ValueError("bad from")
+            kind = "number" if value.get("scale") is not None else "text"
+            values[key] = _parse_from(key, kind, value, {source: kind})
+        else:
+            values[key] = _plain(key, value)
+    return {"id": b["id"], "name": connections.one_line(b.get("name") or "", MAX_NAME),
+            "enabled": b.get("enabled") is not False,
+            "trigger": {"id": b["trigger"]["id"], "match": match},
+            "action": {"id": b["action"]["id"], "values": values},
+            "cooldown_s": _cooldown(b.get("cooldown_s"))}
+
+
+_KEY_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+
+
+def _key(key: Any) -> str:
+    if not isinstance(key, str) or not _KEY_RE.match(key):
+        raise ValueError(f"bad value id {key!r}")
+    return key
+
+
+def _plain(key: str, value: Any) -> Any:
+    """A stored fixed value: text, true or false, or a finite number."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value[:connections.MAX_RAW]
+    return connections._number(key, value)
 
 
 def _cooldown(value: Any) -> float:
@@ -242,6 +286,8 @@ def event_id(event: Mapping[str, Any]) -> str:
 
 def scaled(value: float, scale: list) -> float:
     in_lo, in_hi, out_lo, out_hi = scale
+    if in_hi == in_lo:          # refused when saved and loaded; never a division by zero here
+        return out_lo
     t = (value - in_lo) / (in_hi - in_lo)
     t = min(1.0, max(0.0, t))
     out = out_lo + t * (out_hi - out_lo)
@@ -350,14 +396,19 @@ class Runner:
 
     *start(fn)* runs ``fn()`` on a worker of its own (a green thread under
     eventlet). *run(binding, values)* does the action; it raises or returns
-    ``(ok, message)``. Each binding keeps its count and last result, in memory.
+    ``(ok, message)``. *wanted(binding, mark)* is asked just before each run
+    from the queue: False drops it (the binding was deleted or turned off, or
+    a blackout came after it fired; *mark* is what :meth:`fire` was given).
+    Each binding keeps its count and last result, in memory.
     """
 
     def __init__(self, start: Callable[[Callable[[], None]], None],
                  run: Callable[[dict, dict], Any], clock: Callable[[], float] = time.monotonic,
-                 wall: Callable[[], float] = time.time):
+                 wall: Callable[[], float] = time.time,
+                 wanted: Callable[[dict, Any], bool] | None = None):
         self._start = start
         self._run = run
+        self._wanted = wanted
         self._clock = clock
         self._wall = wall
         self._lock = threading.Lock()
@@ -366,7 +417,7 @@ class Runner:
         self._last_run: dict[str, float] = {}
         self.results: dict[str, dict] = {}     # binding id -> {"at", "ok", "message", "count"}
 
-    def fire(self, binding: dict, values: dict) -> bool:
+    def fire(self, binding: dict, values: dict, mark: Any = None) -> bool:
         """Queue one run. False when the cooldown skipped it."""
         bid = binding["id"]
         now = self._clock()
@@ -375,7 +426,7 @@ class Runner:
             if cooldown and now - self._last_run.get(bid, -math.inf) < cooldown:
                 return False
             self._last_run[bid] = now
-            self._pending.setdefault(bid, collections.deque(maxlen=PENDING_KEPT)).append((binding, values))
+            self._pending.setdefault(bid, collections.deque(maxlen=PENDING_KEPT)).append((binding, values, mark))
             if bid in self._busy:
                 return True
             self._busy.add(bid)
@@ -390,8 +441,13 @@ class Runner:
                     self._busy.discard(bid)
                     self._pending.pop(bid, None)
                     return
-                binding, values = queue.popleft()
-            self.run_now(binding, values)
+                binding, values, mark = queue.popleft()
+            try:
+                wanted = self._wanted is None or self._wanted(binding, mark)
+            except Exception:       # noqa: BLE001 - can't tell: don't run it
+                wanted = False
+            if wanted:
+                self.run_now(binding, values)
 
     def run_now(self, binding: dict, values: dict) -> dict:
         """Run the action here and note how it went. Never raises."""
@@ -407,10 +463,20 @@ class Runner:
             self.results[binding["id"]] = result
         return result
 
+    def drop(self, binding_id: str) -> None:
+        """Drop the firings of a binding still waiting to run."""
+        with self._lock:
+            queue = self._pending.get(binding_id)
+            if queue:
+                queue.clear()
+
     def forget(self, keep: Iterable[str]) -> None:
-        """Drop what is kept for bindings that are gone."""
+        """Drop what is kept for bindings that are gone, waiting firings
+        included."""
         keep = set(keep)
         with self._lock:
+            for queue in [q for b, q in self._pending.items() if b not in keep]:
+                queue.clear()
             for store in (self.results, self._last_run):
                 for bid in [b for b in store if b not in keep]:
                     store.pop(bid, None)

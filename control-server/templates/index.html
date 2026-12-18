@@ -16542,13 +16542,13 @@
         }
 
         function bindValueText(v, from = {}) {
-            if (v && typeof v === 'object') return `from ${(from[v.from] || v.from).toLowerCase()}${v.scale ? ` (${v.scale[0]}–${v.scale[1]} → ${v.scale[2]}–${v.scale[3]})` : ''}`;
+            if (v && typeof v === 'object') return `from ${String(Object.prototype.hasOwnProperty.call(from, v.from) ? from[v.from] : v.from).toLowerCase()}${v.scale ? ` (${v.scale[0]}–${v.scale[1]} → ${v.scale[2]}–${v.scale[3]})` : ''}`;
             return typeof v === 'boolean' ? (v ? 'yes' : 'no') : String(v);
         }
 
         function bindSummary(b) {
             const t = bindTrigger(b.trigger.id), a = bindAction(b.action.id);
-            const label = (params, id) => ((params || []).find(p => p.id === id) || {}).label || id;
+            const label = (params, id) => String(((params || []).find(p => p.id === id) || {}).label || id);
             const when = (t ? t.label : b.trigger.id) + (Object.keys(b.trigger.match).length
                 ? ` (${Object.entries(b.trigger.match).map(([k, v]) => `${label(t && t.params, k)}: ${bindValueText(v)}`).join(', ')})` : '');
             const from = Object.fromEntries(((t && t.params) || []).map(p => [p.id, p.label]));

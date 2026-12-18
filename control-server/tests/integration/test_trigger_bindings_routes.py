@@ -185,3 +185,77 @@ def test_bindings_are_in_a_show_snapshot_and_come_back_with_it(editor):
     r = client.post(f"/api/snapshots/{file}/restore", json={"confirm": True})
     assert r.get_json()["success"], r.get_json()
     assert [x["id"] for x in client.get("/api/bindings").get_json()["bindings"]] == [b["id"]]
+
+
+@pytest.fixture
+def held(editor, monkeypatch):
+    """As editor, with the runner's workers held until run, and the real
+    re-check before each queued run."""
+    client, app_module, blackouts = editor
+    started = []
+    monkeypatch.setattr(app_module, "_bindings_runner", trigger_bindings.Runner(
+        started.append, app_module._run_bound_action, wanted=app_module._binding_still_wanted))
+
+    def run():
+        while started:
+            started.pop(0)()
+    return client, app_module, blackouts, run
+
+
+def test_turning_a_binding_off_drops_its_waiting_firings(held, monkeypatch):
+    client, app_module, _, run = held
+    calls = []
+    monkeypatch.setattr(app_module, "_binding_core_call", lambda *a: calls.append(a) or (True, ""))
+    b = add(client, action={"id": "scene", "values": {"scene": "Warm"}})
+    for _ in range(3):
+        note(app_module)
+    client.put(f"/api/bindings/{b['id']}", json={**b, "enabled": False})
+    run()
+    assert calls == []
+
+
+def test_a_full_blackout_drops_firings_still_waiting(held, monkeypatch):
+    client, app_module, _, run = held
+    calls = []
+    monkeypatch.setattr(app_module, "_binding_core_call", lambda *a: calls.append(a) or (True, ""))
+    add(client, action={"id": "scene", "values": {"scene": "Warm"}})
+    note(app_module)
+    monkeypatch.setattr(app_module, "_blackout_seq", app_module._blackout_seq + 1)   # a blackout came in
+    note(app_module)                    # pressed after it: runs
+    run()
+    assert len(calls) == 1
+
+
+def test_saving_a_binding_needs_what_its_action_needs():
+    import route_capabilities as rc
+    assert rc.required("create_binding", "POST", {"action": {"id": "blackout"}}) == {rc.SHOW_EDIT, rc.SHOW_RUN}
+    assert rc.required("update_binding", "PUT", {"action": {"id": "scene"}}) == {rc.SHOW_EDIT, rc.LOOK_RECALL}
+    assert rc.DEVICE_ADMIN in rc.required("create_binding", "POST", {"action": {"id": "obs.mute"}})
+    assert rc.required("test_binding", "POST", {"action": {"id": "grand_master"}}) == {rc.SHOW_RUN}
+    assert rc.required("test_binding", "POST", "junk") == {rc.DEVICE_ADMIN}
+
+
+def test_learn_strikes_an_extensions_secrets(editor, monkeypatch, tmp_path):
+    import extensions as ext
+    from flask import Flask
+    client, app_module, _ = editor
+
+    class EP:
+        name, dist = "box", None
+
+        @staticmethod
+        def load():
+            def register(ctx):
+                ctx.add_setting("password", label="Password", type="secret")
+                ctx.add_trigger("said", "Said", params=[{"id": "text"}])
+                held["ctx"] = ctx
+            return register
+    held = {}
+    registry = ext.load_all(Flask("scratch"), ext.Core(data_dir=tmp_path), {}, entry_points=[EP()])
+    registry.core.triggers.listen(app_module._on_trigger_fired)
+    monkeypatch.setattr(app_module, "EXTENSIONS", registry)
+    assert client.put("/api/extensions/box/settings", json={"password": "correct-horse"}).get_json()["success"]
+    client.post("/api/bindings/learn")
+    held["ctx"].fire_trigger("said", text="pw is correct-horse")
+    found = client.get("/api/bindings/learn").get_json()["found"]
+    assert found["id"] == "box.said" and "correct-horse" not in json.dumps(found)

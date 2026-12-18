@@ -22215,12 +22215,13 @@ def _run_bound_action(binding: dict, values: dict) -> tuple:
     except ValueError as e:
         return False, str(e)
     [(outcome, result)] = _call_all_timed([lambda: action.run(values)], extensions.ACTION_TIMEOUT_S)
+    strike = EXTENSIONS.strike(action.extension)    # an extension's secrets never reach the page
     if outcome == "timeout":
         return False, f"Didn't finish within {extensions.ACTION_TIMEOUT_S:g} s"
     if outcome == "error":
-        return False, f"{type(result).__name__}: {result}" if str(result) else type(result).__name__
+        return False, strike(f"{type(result).__name__}: {result}" if str(result) else type(result).__name__)
     if isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], bool):
-        return result[0], connections.raw_text(result[1])
+        return result[0], strike(connections.raw_text(result[1]))
     return True, ""
 
 
@@ -22229,22 +22230,45 @@ def _start_binding_worker(fn) -> None:
     threading.Thread(target=fn, daemon=True, name="trigger-binding").start()
 
 
-_bindings_runner = trigger_bindings.Runner(_start_binding_worker, _run_bound_action)
+def _binding_still_wanted(binding: dict, blackout_mark) -> bool:
+    """Just before a queued run: the binding is still saved and on, and no
+    full blackout came after it fired (as a queued timeline cue, #510)."""
+    if blackout_mark is not None and _blackout_seq != blackout_mark:
+        return False
+    return any(b["id"] == binding["id"] and b["enabled"] for b in _bindings_for_dispatch())
+
+
+_bindings_runner = trigger_bindings.Runner(_start_binding_worker, _run_bound_action, wanted=_binding_still_wanted)
 _bindings_learn = trigger_bindings.Learn()
+
+
+def _struck_event(event: dict) -> dict:
+    """*event* with its extension's secrets taken out of its text values."""
+    strike = EXTENSIONS.strike(event.get("extension"))
+    values = {k: strike(v) if isinstance(v, str) else v for k, v in (event.get("values") or {}).items()}
+    return {**event, "values": values}
 
 
 def _on_trigger_fired(event: dict) -> None:
     """TriggerHook listener, on the hub: Learn first, then every binding the
-    trigger sets off. Never raises into the trigger's caller."""
-    _bindings_learn.heard(event)
+    trigger sets off. Never raises into the trigger's caller, and one
+    binding that fails doesn't keep the others from running."""
+    try:
+        _bindings_learn.heard(_struck_event(event))
+    except Exception as e:
+        log.warning("binding_learn_failed", error=str(e))
     try:
         bindings = _bindings_for_dispatch()
     except Exception as e:
         log.warning("bindings_read_failed", error=str(e))
         return
     for binding in bindings:
-        if trigger_bindings.matches(binding, event):
-            _bindings_runner.fire(binding, trigger_bindings.action_values(binding, event.get("values")))
+        try:
+            if trigger_bindings.matches(binding, event):
+                _bindings_runner.fire(binding, trigger_bindings.action_values(binding, event.get("values")),
+                                      mark=_blackout_seq)
+        except Exception as e:
+            log.warning("binding_failed", binding=binding.get("id"), error=f"{type(e).__name__}: {e}")
 
 
 EXTENSIONS.core.triggers.listen(_on_trigger_fired)
@@ -22308,6 +22332,7 @@ def update_binding(binding_id):
             return jsonify({"success": False, "error": f"No binding {binding_id}"}), 404
         bindings[at] = binding
         _save_bindings(bindings)
+    _bindings_runner.drop(binding_id)      # what waits was fired for the binding as it was
     return jsonify({"success": True, "binding": binding})
 
 

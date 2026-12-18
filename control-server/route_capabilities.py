@@ -365,6 +365,35 @@ ACTIONS: dict[str, frozenset[str]] = {
 }
 
 
+# The trigger editor's core actions (app._CORE_ACTIONS). An extension's
+# action (an id with a dot) or one not listed is device.admin: the core
+# can't know what it does.
+BINDING_ACTIONS: dict[str, frozenset[str]] = {
+    "scene": frozenset({LOOK_RECALL}),
+    "palette": frozenset({LOOK_RECALL}),
+    "effect_start": frozenset({LOOK_RECALL}),
+    "effect_stop": frozenset({LOOK_RECALL}),
+    "chase_start": frozenset({LOOK_RECALL}),
+    "chase_stop": frozenset({LOOK_RECALL}),
+    "cue_stack_go": frozenset({SHOW_RUN}),
+    "cue_stack_back": frozenset({SHOW_RUN}),
+    "cue_list_go": frozenset({SHOW_RUN}),
+    "cue_list_stop": frozenset({SHOW_RUN}),
+    "blackout": frozenset({SHOW_RUN}),
+    "grand_master": frozenset({SHOW_RUN}),
+}
+# Routes whose body is a binding: Test runs its action now, and saving one
+# lets it run later, so each needs what the action needs too.
+_BINDING_ROUTES = frozenset({"test_binding", "create_binding", "update_binding"})
+
+
+def binding_action_capabilities(body: object) -> frozenset[str]:
+    action = body.get("action") if isinstance(body, dict) else None
+    action_id = action.get("id") if isinstance(action, dict) else None
+    known = BINDING_ACTIONS.get(action_id) if isinstance(action_id, str) else None
+    return known or frozenset({UNKNOWN})
+
+
 def capability(endpoint: str | None, method: str) -> str:
     """The tag of one route and method. Unlisted (an extension's route, a
     path that matches nothing, a new route nobody tagged) is device.admin."""
@@ -383,7 +412,8 @@ def required(endpoint: str | None, method: str, body: object = None) -> frozense
     """Every capability one request needs. The route's tag, except for the
     routes that carry actions: those need what each of their actions needs,
     so a batch with one blackout and one colour needs both show.run and
-    look.recall."""
+    look.recall. The trigger editor's Test needs what its action needs, and
+    saving a binding needs that as well as show.edit."""
     tag = capability(endpoint, method)
     data = body if isinstance(body, dict) else {}
     if endpoint == "handle_action" and tag != UNKNOWN:
@@ -394,4 +424,8 @@ def required(endpoint: str | None, method: str, body: object = None) -> frozense
             return frozenset({tag})            # refused with a 400: nothing runs
         return frozenset().union(*(
             action_capabilities(step.get("action") if isinstance(step, dict) else None) for step in steps))
+    if endpoint in _BINDING_ROUTES and tag != UNKNOWN:
+        if endpoint == "test_binding":
+            return binding_action_capabilities(data)
+        return frozenset({tag}) | binding_action_capabilities(data)
     return frozenset({tag})

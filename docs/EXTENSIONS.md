@@ -602,7 +602,11 @@ Return `(ok, message)` to say how it went; anything else that doesn't raise
 counts as done, and an exception is a failure that shows on the binding.
 While one run of a binding is going, later firings wait, and only the last
 four are kept, so a fast fader ends where it stopped and an action that sets
-off its own trigger can't run away.
+off its own trigger can't run away. Firings still waiting are dropped when
+the binding is changed, turned off or deleted, and when a full blackout
+comes in after them. The message an action returns or raises has the
+extension's `secret` values struck from it before it is shown, as do the
+values Learn fills in from its triggers.
 
 `connection=` on a trigger or an action names the connection, declared before
 it, that it belongs to.
@@ -615,7 +619,9 @@ maps a MIDI fader to a percent). Learn fills the trigger in from the next one
 that fires; Test runs the action once. The core's own actions (recall a
 scene, apply a palette, cue stack GO and Back, timeline GO and stop, effects,
 chases, blackout, the grand master) are requests to its own routes as a local
-command, so a trigger may do what any local command may. Bindings are stored
+command, so a trigger may do what any local command may. Test needs what its
+action needs (`route_capabilities.required`), and saving a binding needs that
+too: an extension's action needs `device.admin`. Bindings are stored
 in `triggers.json` and saved in show snapshots. The MIDI tab's mappings and
 OSC's own addresses keep running beside them.
 

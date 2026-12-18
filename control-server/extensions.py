@@ -1369,6 +1369,15 @@ class Registry:
         """Every declared trigger by its full id, built-in ones first."""
         return {t.id: t for ctx in self._connection_contexts() for t in ctx.triggers.values()}
 
+    def strike(self, extension: str | None) -> Callable[[str], str]:
+        """What takes *extension*'s secrets out of a text (None: the core's
+        own, which has none). Never raises: unknown is left as it is."""
+        ctx = next((c for c in self._connection_contexts() if (c.name or None) == extension), None)
+        try:
+            return ctx._strike() if ctx is not None else str
+        except Exception:   # noqa: BLE001 - its settings can't be read: hide what could be one
+            return lambda text: "(hidden: the extension's settings couldn't be read)" if text else text
+
     def find_actions(self) -> dict[str, connections.Action]:
         """Every declared action by its full id, built-in ones first."""
         return {a.id: a for ctx in self._connection_contexts() for a in ctx.actions}

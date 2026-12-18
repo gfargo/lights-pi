@@ -212,3 +212,55 @@ def test_a_failing_action_is_noted_not_raised():
     assert runner2.run_now(b, {})["message"] == "No such scene"
     runner2.forget([])
     assert runner2.results == {}
+
+
+# ── stored bindings are checked again ────────────────────────────────────
+
+@pytest.mark.parametrize("values", [
+    {"percent": {"from": "value", "scale": [5, 5, 0, 100]}},
+    {"percent": {"from": ["value"]}},
+    {"percent": {"from": "constructor", "scale": [0, "x", 0, 1]}},
+    {"percent": {"from": "value", "extra": 1}},
+    {"percent": [1, 2]},
+    {"percent": float("nan")},
+    {"Bad Key": 1},
+])
+def test_load_leaves_out_malformed_values(values):
+    b = {"id": "b00000001", "trigger": {"id": "midi_note", "match": {}}, "action": {"id": "grand_master", "values": values}}
+    assert tb.load({"bindings": [b]}) == []
+
+
+def test_load_leaves_out_a_malformed_match_and_keeps_good_ones():
+    good = binding(action={"id": "grand_master", "values": {"percent": {"from": "value", "scale": [0, 127, 0, 100]}}})
+    bad = {**good, "id": "b00000002", "trigger": {"id": "midi_note", "match": {"number": {"x": 1}}}}
+    assert [b["id"] for b in tb.load({"bindings": [bad, good]})] == [good["id"]]
+    assert tb.load({"bindings": [good]})[0] == good
+
+
+def test_scaled_never_divides_by_zero():
+    assert tb.scaled(5, [5, 5, 10, 100]) == 10
+
+
+# ── waiting firings are dropped ──────────────────────────────────────────
+
+def test_wanted_is_asked_before_each_queued_run_and_drop_clears_the_queue():
+    workers, ran, marks = Workers(), [], []
+
+    def wanted(b, mark):
+        marks.append(mark)
+        return mark != "dark"
+    runner = tb.Runner(workers.start, lambda b, v: ran.append(v["n"]), wanted=wanted)
+    b = binding()
+    runner.fire(b, {"n": 1}, mark="lit")
+    runner.fire(b, {"n": 2}, mark="dark")
+    runner.fire(b, {"n": 3}, mark="lit")
+    workers.run()
+    assert ran == [1, 3] and marks == ["lit", "dark", "lit"]
+    runner.fire(b, {"n": 4})
+    runner.drop(b["id"])
+    workers.run()
+    assert ran == [1, 3]
+    runner.fire(b, {"n": 5})
+    runner.forget([])
+    workers.run()
+    assert ran == [1, 3]
