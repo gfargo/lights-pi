@@ -70,6 +70,7 @@ class TestParseFilter:
         assert parse_filter("master") == {"grand_master"}
         assert parse_filter("chases") == {"chase_started", "chase_stopped"}
         assert parse_filter("cues") == {"cue_stack", "cue_stack_modified"}
+        assert parse_filter("show") == {"show_changed"}
 
     def test_multiple_tokens(self):
         result = parse_filter("scenes,channels")

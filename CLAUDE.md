@@ -110,6 +110,7 @@ docs/                   Architecture + roadmap + MCP server docs.
 .github/workflows/      CI (test.yml) and the release-triggered www deploy.
 landing/                Static landing page served by nginx on the Pi.
 examples/               Example extension package (hello-extension).
+integrations/companion/ Bitfocus Companion module (TypeScript; own README, npm test).
 workspaces/             Versioned `.qxw` workspace files.
 scenes/                 AI-saved / hand-built scene library.
 studio.qxw              Canonical studio workspace used by default.
@@ -130,7 +131,7 @@ Sibling repos (not in this tree):
 
 ## Continuous integration
 
-`.github/workflows/test.yml` runs four jobs; all must pass before merge:
+`.github/workflows/test.yml` runs five jobs; all must pass before merge:
 
 1. **Python** on 3.11, 3.12 and 3.13 (3.13 is what the Pi runs): ruff,
    pytest (`control-server/tests/`), and a syntax check of
@@ -144,6 +145,8 @@ Sibling repos (not in this tree):
 4. **HTML tag balance** — counts opening vs closing `<div>`, `<script>`,
    `<style>`, `<button>`, `<select>` tags to catch the most common
    template-merging breakage.
+5. **Companion module** — `npm ci && npm test` in
+   `integrations/companion/` (TypeScript build + `node --test`).
 
 Run locally before committing:
 

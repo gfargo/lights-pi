@@ -178,6 +178,9 @@ show, live.
 - **MIDI and OSC.** Learn MIDI controls by moving them, run GO and Back from a
   pedal, and drive the rig from TouchOSC or QLab, with feedback. Timelines can
   follow QLab's clock.
+- **Stream Deck and Companion.** A [Bitfocus Companion module](integrations/companion/README.md)
+  puts scenes, cue stack GO and Back, flashes, tap tempo and the grand master on
+  Stream Deck, X-keys or Loupedeck keys, lit by what's live on the rig.
 - **Audio react.** A USB mic can flash lights on kicks and snares, colour them
   by loudness, split bass, mids and highs across fixtures, or lock effects to a
   beat clock.
@@ -327,6 +330,7 @@ health check. Hard-refresh open browsers afterwards (⌘⇧R or Ctrl⇧R).
 | Audio react | [docs/AUDIO_REACTIVE.md](docs/AUDIO_REACTIVE.md) |
 | MIDI | [docs/MIDI.md](docs/MIDI.md) |
 | OSC, TouchOSC and QLab | [docs/OSC.md](docs/OSC.md) |
+| Bitfocus Companion (Stream Deck) | [integrations/companion/README.md](integrations/companion/README.md) |
 | MCP server | [docs/MCP_SERVER.md](docs/MCP_SERVER.md) |
 | AI scene generation | [docs/AI_SCENE_GENERATION.md](docs/AI_SCENE_GENERATION.md) |
 | Branding: name, colour, logo, CSS | [docs/CUSTOMIZATION.md](docs/CUSTOMIZATION.md) |
@@ -496,3 +500,6 @@ published by the Free Software Foundation. See [LICENSE](LICENSE).
 In short: you can run, study, change and share it. If you distribute a
 modified version, or let people use one over a network, you must offer them
 its source code under the same licence.
+
+The Bitfocus Companion module in `integrations/companion/` is licensed
+separately under the MIT License; see its own LICENSE file.

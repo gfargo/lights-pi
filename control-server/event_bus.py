@@ -52,6 +52,7 @@ _FILTER_MAP: dict[str, set[str]] = {
     "tempo":    {"tempo_source"},
     "chases":   {"chase_started", "chase_stopped"},
     "cues":     {"cue_stack", "cue_stack_modified"},
+    "show":     {"show_changed"},
 }
 
 

@@ -112,6 +112,30 @@ jobs:
         run: bash scripts/test_backup_restore.sh
 
   # ──────────────────────────────────────────────────────────────────
+  # Bitfocus Companion module (integrations/companion): build + unit tests
+  # ──────────────────────────────────────────────────────────────────
+  companion:
+    name: Companion module
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: integrations/companion
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"   # what Companion runs modules on (manifest runtime node22)
+          cache: npm
+          cache-dependency-path: integrations/companion/package-lock.json
+
+      - run: npm ci
+
+      - name: Build and test
+        run: npm test
+
+  # ──────────────────────────────────────────────────────────────────
   # HTML structural sanity — balanced tags
   # ──────────────────────────────────────────────────────────────────
   html:
