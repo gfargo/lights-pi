@@ -183,3 +183,30 @@ def test_a_timeout_part_way_through_says_so():
     with pytest.raises(ofl.OflError) as e:
         ofl._read(FakeResponse(200, broken()), ofl.MAX_EXPORT_BYTES)
     assert e.value.status == 504 and "part-way" in str(e.value)
+
+
+def test_a_stalled_green_read_is_cut_off_by_the_deadline(monkeypatch):
+    """Under eventlet a recv() that never returns has no chunk for the clock
+    check to run on; the eventlet timeout interrupts it."""
+    eventlet = pytest.importorskip("eventlet")
+    from eventlet import patcher
+
+    monkeypatch.setattr(patcher, "is_monkey_patched", lambda name: True)
+    monkeypatch.setattr(ofl, "TOTAL_S", 0.1)
+
+    def stalled():
+        yield b"<Fixture"
+        eventlet.sleep(5)
+        yield b"never"
+
+    with pytest.raises(ofl.OflError) as e:
+        ofl._read(FakeResponse(200, stalled()), ofl.MAX_EXPORT_BYTES)
+    assert e.value.status == 504 and "in time" in str(e.value)
+
+
+def test_a_declared_length_over_the_cap_is_refused_before_reading():
+    resp = FakeResponse(200, [b"x"])
+    resp.headers = {"Content-Length": str(ofl.MAX_EXPORT_BYTES + 1)}
+    with pytest.raises(ofl.OflError) as e:
+        ofl._read(resp, ofl.MAX_EXPORT_BYTES)
+    assert e.value.status == 502
