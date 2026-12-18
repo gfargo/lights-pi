@@ -452,13 +452,14 @@ def _parse_qxf(path: Path) -> FixtureDefinition | None:
 
 
 def _cache_key(manufacturer: str, model: str) -> str:
-    return f"{manufacturer.strip().lower()}|{model.strip().lower()}"
+    # Exact, as QLC+ matches: "SLIMPAR 56" does not override "SlimPAR 56".
+    return f"{manufacturer}|{model}"
 
 
 def _scan(base: Path) -> dict[str, FixtureDefinition]:
     found: dict[str, FixtureDefinition] = {}
     if base.exists():
-        for qxf_path in base.rglob("*.qxf"):
+        for qxf_path in sorted(base.rglob("*.qxf")):
             definition = _parse_qxf(qxf_path)
             if definition is not None:
                 found.setdefault(_cache_key(definition.manufacturer, definition.model), definition)

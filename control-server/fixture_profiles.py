@@ -15,7 +15,12 @@ LIBRARY_RESULTS = 50
 
 
 def _key(manufacturer: str, model: str) -> tuple:
-    return manufacturer.strip().lower(), model.strip().lower()
+    """Exact, as QLC+ matches a fixture to its definition."""
+    return manufacturer, model
+
+
+def _sort_key(manufacturer: str, model: str) -> tuple:
+    return manufacturer.strip().lower(), model.strip().lower(), manufacturer, model
 
 
 # ---------------------------------------------------------------------------
@@ -50,7 +55,7 @@ def listing(base: Path) -> tuple[list, list]:
             profiles.append({"id": profile_id, **summary(read(path))})
         except (qxf.ProfileError, OSError) as e:
             broken.append({"id": profile_id, "error": str(e)})
-    profiles.sort(key=lambda p: _key(p["manufacturer"], p["model"]))
+    profiles.sort(key=lambda p: _sort_key(p["manufacturer"], p["model"]))
     return profiles, broken
 
 
@@ -169,7 +174,7 @@ def deleted_listing(base: Path) -> list:
         except (qxf.ProfileError, OSError) as e:
             entry["error"] = str(e)
         deleted.append(entry)
-    deleted.sort(key=lambda p: _key(p.get("manufacturer") or p["id"], p.get("model") or ""))
+    deleted.sort(key=lambda p: _sort_key(p.get("manufacturer") or p["id"], p.get("model") or ""))
     return deleted
 
 
@@ -236,7 +241,7 @@ def search(definitions: list, query: str, limit: int = LIBRARY_RESULTS) -> list:
     """Library definitions whose manufacturer and model hold every word."""
     words = query.lower().split()
     matches = [d for d in definitions if all(w in f"{d.manufacturer} {d.model}".lower() for w in words)]
-    matches.sort(key=lambda d: _key(d.manufacturer, d.model))
+    matches.sort(key=lambda d: _sort_key(d.manufacturer, d.model))
     return [{"manufacturer": d.manufacturer, "model": d.model, "type": d.type,
              "modes": [{"name": m.name, "channels": m.channel_count()} for m in d.modes.values()]}
             for d in matches[:limit]]

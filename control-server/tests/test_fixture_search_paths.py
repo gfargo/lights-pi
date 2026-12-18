@@ -170,3 +170,21 @@ def test_a_reload_during_the_first_build_still_reads_the_user_folder(definitions
     monkeypatch.setattr(definitions, "_reload_user_now", lambda: calls.append("reload"))
     definitions.reload_user_definitions()
     assert calls == ["build", "reload"]
+
+
+def test_names_match_exactly_like_qlcplus(definitions, tmp_path):
+    write_fixture(definitions.SYSTEM_FIXTURE_DIR, model="Lamp")
+    write_fixture(definitions.USER_FIXTURE_DIR / "x", model="LAMP")
+    # A user copy named "LAMP" does not override QLC+'s "Lamp"
+    assert definitions.get_qlc_definition("Example", "Lamp").source_path.parent == definitions.SYSTEM_FIXTURE_DIR
+    assert definitions.library_definition("Example", "LAMP") is None
+    assert definitions.get_definition("Example", "lamp") is None
+    assert definitions.get_definition("Example", "LAMP") is not None
+
+
+def test_same_name_in_two_folders_picks_the_first_path(definitions, tmp_path):
+    first = write_fixture(definitions.USER_FIXTURE_DIR / "a")
+    write_fixture(definitions.USER_FIXTURE_DIR / "b")
+    for _ in range(3):
+        definitions.reload_definitions()
+        assert definitions.get_definition("Example", "Lamp").source_path == first
