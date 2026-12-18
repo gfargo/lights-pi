@@ -587,6 +587,7 @@ Extension routes under `/api/ext/` read their own bodies.
 | POST | `/api/output/patch` | Patch or unpatch a universe, in QLC+ and the workspace; 409 in preview |
 | GET | `/api/templates` | List built-in scene templates |
 | GET | `/api/scenes` | List Engine scenes from workspace |
+| GET | `/api/scenes/active` | The scene last activated (`{"scene": {"id", "name"}}` or null); cleared by a full blackout, a workspace switch or a QLC+ restart |
 | GET | `/api/scenes/<id>` | Describe a scene — per-fixture channel breakdown |
 | POST | `/api/scenes/<id>/activate` | Apply existing workspace scene live. Optional `fade_ms` crossfades (default: the scene's own fade-in) |
 | POST | `/api/scenes/<id>/record` | Update a scene from the live output (its own fixtures, or `all`) |
@@ -596,7 +597,7 @@ Extension routes under `/api/ext/` read their own bodies.
 | POST | `/api/scenes/<id>/duplicate` | Clone a scene under a new name |
 | PATCH | `/api/scenes/<id>` | Rename a scene and/or move its folder Path |
 | DELETE | `/api/scenes/<id>` | Delete a scene from the workspace |
-| GET | `/api/groups` | List fixture groups |
+| GET | `/api/groups` | List fixture groups; `?brightness=1` adds each group's level (0-255, brightest brightness channel, null if unreadable) from one read of the output |
 | POST | `/api/groups` | Create a fixture group |
 | PATCH | `/api/groups/<name>` | Rename / re-describe / replace fixture list |
 | DELETE | `/api/groups/<name>` | Delete a fixture group |
@@ -643,7 +644,7 @@ Extension routes under `/api/ext/` read their own bodies.
 | GET | `/api/diagnostics/logs/<service>` | Tail systemd journal for an allowlisted service |
 | POST | `/api/diagnostics/support_bundle` | A zip for a bug report, secrets struck out: `{"snapshot"?: true, "chat"?: true}`. 429 while another is being made |
 | GET | `/api/diagnostics/system` | Pi-level health JSON (temp, load, memory, disk, uptime, USB) |
-| GET | `/api/chases` | List chases in the workspace |
+| GET | `/api/chases` | List chases in the workspace; each has `running` (started by the server and not stopped since; a QLC+ chase that ends by itself stays true until stopped) |
 | GET | `/api/chases/<id>` | Describe a chase (full step list, scene names, timing) |
 | POST | `/api/chases` | Create a new chase from name + ordered step list |
 | DELETE | `/api/chases/<id>` | Remove a chase from the workspace (a running one is stopped first) |
