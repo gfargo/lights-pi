@@ -5782,6 +5782,12 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
             scene_xml_content = _filter_scene_xml_fixtures(scene_xml_content, keep_ids)
         if not live:
             return _generated_scene_result(result, scene_xml_content)
+        mark = _blackout_mark.get()
+        if mark is not None and _blackout_seq != mark:
+            # A cue's scene that took the AI long enough for a full
+            # blackout to come in meanwhile: the blackout is the later word.
+            return {"success": False, "output": "", "scene_xml": scene_xml_content,
+                    "error": "The scene didn't go on: a blackout came in first"}
         apply_result = apply_scene_xml_live(scene_xml_content)
         result["success"] = apply_result["success"]
         result["output"] = (result.get("output", "") + "\n" + apply_result["output"]).strip()
@@ -9589,7 +9595,12 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
             # carries the count from before. Not for a timeline's own
             # blackout cue, which is part of the show.
             for cl_id, entry in list(_active_cue_lists.items()):
-                if "clock" in entry and not entry["clock"]["paused"]:
+                if "clock" not in entry:
+                    continue
+                # Held until a hand resumes, seeks or GOes, paused already
+                # or not: another app's playhead (OSC) mustn't play it on.
+                entry["blackout_hold"] = True
+                if not entry["clock"]["paused"]:
                     _cue_list_transport(cl_id, "pause")
             _blackout_seq += 1
         # A full blackout stops everything that could bring the rig back up a
@@ -12983,8 +12994,11 @@ def _fire_cue(cue_list_id, idx, action, action_data, groups, late_ms: float = 0)
     eventlet): a list's cues run in order on its hub lane, and a 30 s AI call
     there would hold back every later cue of the list until it returned."""
     if action in SLOW_CUE_ACTIONS:
+        # In this context: the thread keeps the blackout mark the cue was
+        # queued with (_before_blackout), and checks it before its look goes on.
         threading.Thread(
-            target=_fire_cue_now, args=(cue_list_id, idx, action, action_data, groups, late_ms),
+            target=contextvars.copy_context().run,
+            args=(_fire_cue_now, cue_list_id, idx, action, action_data, groups, late_ms),
             daemon=True, name=f"cue-{action}",
         ).start()
         return
@@ -13072,6 +13086,7 @@ def _cue_list_transport(cl_id: int, op: str, at_ms: float | None = None) -> dict
         entry["origin"] = _request_origin()    # what it fires from here on is the model's doing
     if op != "pause":
         entry["external"] = False          # a hand on the transport takes over from the clock
+        entry.pop("blackout_hold", None)
     return _cue_list_runtime(entry, now)
 
 
@@ -13084,6 +13099,8 @@ def _cue_list_external_time(cue_list: dict, seconds: float) -> str:
     if entry is None or "clock" not in entry:
         _go_cue_list(cue_list, pos, external=True)
         return "started"
+    if entry.get("blackout_hold"):
+        return "held"                      # paused by a blackout: a hand takes it on
     entry["external"] = True
     entry["last_ext"] = now
     clock = entry["clock"]

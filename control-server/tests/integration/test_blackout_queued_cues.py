@@ -162,3 +162,100 @@ class TestStackTimelineFollow:
         queued, gone = self.follow(app_module, monkeypatch)
         run(queued)
         assert gone == [(3, "next")]
+
+
+class TestSlowCue:
+    """A generate_scene cue runs on its own thread, waiting on the AI. A
+    blackout while it waits keeps the scene it gets back off the rig."""
+
+    @pytest.fixture
+    def slow(self, flask_client, monkeypatch):
+        import threading
+
+        import app as app_module
+        monkeypatch.setattr(app_module, "_qlc_submit", lambda coro: coro.close())
+        answer, done, applied = threading.Event(), threading.Event(), []
+
+        def generate(*_a, **_k):
+            assert answer.wait(5)
+            return {"success": True, "provider": "test", "model": "m", "scene_xml": "<Function/>"}
+
+        def apply(xml):
+            applied.append(xml)
+            return {"success": True, "output": "applied", "error": ""}
+
+        real_now = app_module._fire_cue_now
+
+        def fire_now(*a, **k):
+            try:
+                return real_now(*a, **k)
+            finally:
+                done.set()
+        monkeypatch.setattr(app_module, "_generate_scene_xml", generate)
+        monkeypatch.setattr(app_module, "apply_scene_xml_live", apply)
+        monkeypatch.setattr(app_module, "_fire_cue_now", fire_now)
+        monkeypatch.setattr(app_module.scene_gen, "inventory", lambda *a, **k: [])
+        assert "generate_scene" in app_module.SLOW_CUE_ACTIONS
+        yield app_module, answer, done, applied
+        answer.set()
+        app_module._do_blackout()
+
+    def test_a_blackout_while_the_ai_answers_keeps_the_scene_off(self, slow):
+        app_module, answer, done, applied = slow
+        run(queue(app_module, [cue("generate_scene", {"description": "sunset"})]))   # past the lane
+        app_module._do_blackout()
+        answer.set()
+        assert done.wait(5)
+        assert applied == []
+
+    def test_without_one_the_scene_goes_on(self, slow):
+        app_module, answer, done, applied = slow
+        run(queue(app_module, [cue("generate_scene", {"description": "sunset"})]))
+        answer.set()
+        assert done.wait(5)
+        assert applied == ["<Function/>"]
+
+
+class TestExternalClock:
+    """A list following another app's playhead (OSC) stays paused after a
+    blackout until a hand resumes it or GOes."""
+
+    @pytest.fixture
+    def external(self, flask_client, monkeypatch):
+        import app as app_module
+        monkeypatch.setattr(app_module, "_qlc_submit", lambda coro: coro.close())
+        cl = {"id": 9, "name": "Song", "cues": [cue("activate_scene", {"scene": "Warm"}, at_ms=5000)]}
+        app_module._cue_list_external_time(cl, 1.0)          # starts it, following
+        assert app_module._active_cue_lists[9]["external"]
+        yield app_module, cl
+        app_module._stop_cue_list(9) if 9 in app_module._active_cue_lists else None
+        app_module._do_blackout()
+
+    @pytest.mark.parametrize("seconds", [1.05, 30.0], ids=["drift", "jump"])
+    def test_the_next_time_message_doesnt_unpause_it(self, external, seconds):
+        app_module, cl = external
+        app_module._do_blackout()
+        app_module._cue_list_external_time(cl, seconds)
+        assert app_module._active_cue_lists[9]["clock"]["paused"] is True
+
+    def test_one_paused_by_hand_before_it_is_held_too(self, external):
+        app_module, cl = external
+        app_module._cue_list_transport(9, "pause")
+        app_module._do_blackout()
+        app_module._cue_list_external_time(cl, 1.05)
+        assert app_module._active_cue_lists[9]["clock"]["paused"] is True
+
+    def test_a_resume_lets_the_playhead_lead_again(self, external):
+        app_module, cl = external
+        app_module._do_blackout()
+        app_module._cue_list_transport(9, "resume")
+        app_module._cue_list_external_time(cl, 30.0)
+        clock = app_module._active_cue_lists[9]["clock"]
+        assert clock["paused"] is False and clock["pos_ms"] == 30000
+
+    def test_a_pause_by_hand_still_follows_the_playhead(self, external):
+        """Unchanged: only a blackout holds it."""
+        app_module, cl = external
+        app_module._cue_list_transport(9, "pause")
+        app_module._cue_list_external_time(cl, 1.05)
+        assert app_module._active_cue_lists[9]["clock"]["paused"] is False
