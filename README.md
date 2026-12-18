@@ -487,7 +487,7 @@ The software stays free and open source either way.
 
 ## License
 
-Copyright (C) 2025–2026 Riversway Studios.
+Copyright (C) 2025–2026 Griffen Fargo ([@gfargo](https://github.com/gfargo)).
 
 lights-pi is free software: you can redistribute it and/or modify it under
 the terms of the GNU Affero General Public License, version 3 (AGPL-3.0), as
