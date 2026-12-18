@@ -2899,6 +2899,7 @@ def _restart_qlc_now(recover: bool, fresh: bool) -> dict:
     global _qlc_service_status_cache
     _qlc_service_status_cache = None
     _qlc_started_chases.clear()     # a restarted QLC+ runs nothing until told to
+    _clear_active_scene()
     # QLC+ reads the even-master marks when it loads the workspace, so put
     # them in first (a switched or restored workspace may not have them).
     try:
@@ -3113,6 +3114,23 @@ def _scene_fade_in_ms(scene) -> int:
     return 0
 
 
+# The scene last put on the rig by apply_existing_scene_live, so a screen that
+# opens later can light it (GET /api/scenes/active). A full blackout, a
+# workspace switch and a QLC+ restart clear it. Only what the server did:
+# a console fader moved afterwards doesn't change it.
+_active_scene: dict | None = None
+
+
+def _set_active_scene(scene_id, scene_name) -> None:
+    global _active_scene
+    _active_scene = {"id": scene_id, "name": scene_name}
+
+
+def _clear_active_scene() -> None:
+    global _active_scene
+    _active_scene = None
+
+
 def apply_existing_scene_live(scene_id_or_name, fade_ms=None):
     """Put a scene on the rig. *fade_ms* crossfades from the current look
     (None: the scene's own fade-in time; 0: snap)."""
@@ -3135,6 +3153,7 @@ def apply_existing_scene_live(scene_id_or_name, fade_ms=None):
     success = _look_fade(updates, fade_ms) if fade_ms and fade_ms > 0 else set_channel_values(updates)
     scene_name = scene.get("Name", str(scene_id_or_name))
     if success:
+        _set_active_scene(scene.get("ID"), scene_name)
         _emit("scene_activated", {
             "scene_id": scene.get("ID"),
             "scene_name": scene_name,
@@ -6979,6 +6998,14 @@ def list_scenes():
         return jsonify({"error": str(e), "scenes": []}), 500
 
 
+@app.route("/api/scenes/active", methods=["GET"])
+def get_active_scene():
+    """The scene last activated, or null: cleared by a full blackout.
+
+    Read from what the server already holds; nothing is asked of QLC+."""
+    return jsonify({"scene": dict(_active_scene) if _active_scene else None})
+
+
 @app.route("/api/scenes/<path:scene_id>/activate", methods=["POST"])
 def activate_scene(scene_id):
     """Apply an existing workspace scene live.
@@ -7323,12 +7350,36 @@ def _inject_scene_into_workspace(scene_xml: str, scene_id: int) -> bool:
         return False
 
 
+def _group_brightness(fixtures, group_fixture_ids, values) -> int | None:
+    """A group's level, 0-255: the brightest of its fixtures' brightness
+    channels in *values* ({absolute channel: level}). None when the group has
+    no brightness channel or none of them was read. Pure."""
+    ids = {str(i) for i in group_fixture_ids}
+    levels = []
+    for fixture in fixtures:
+        if str(fixture["id"]) not in ids:
+            continue
+        for offset in _fixture_roles(fixture).get("brightness", []):
+            level = values.get(_absolute_channel(fixture, offset))
+            if level is not None:
+                levels.append(int(level))
+    return max(levels) if levels else None
+
+
 @app.route("/api/groups", methods=["GET"])
 def list_groups():
-    """List fixture groups"""
+    """List fixture groups.
+
+    ?brightness=1 adds "brightness" (0-255, or null when it can't be told) to
+    each group: one read of the output for all of them, so group faders can
+    start from the real level. Off by default, which costs a QLC+ round trip."""
     try:
         # The active workspace's groups, the same file every save writes to.
         groups_dict = _load_groups()
+        values = fixtures = None
+        if request.args.get("brightness") and groups_dict:
+            fixtures = get_workspace_fixtures()
+            values = get_current_channel_values()
         groups = []
         for group_name, group_info in groups_dict.items():
             groups.append({
@@ -7336,6 +7387,9 @@ def list_groups():
                 "fixtures": _normalize_fixture_ids(group_info.get("fixtures", [])),
                 "description": group_info.get("description", "")
             })
+            if fixtures is not None:
+                groups[-1]["brightness"] = (
+                    _group_brightness(fixtures, groups[-1]["fixtures"], values) if values else None)
 
         return jsonify({"groups": groups})
     except Exception as e:
@@ -8726,6 +8780,7 @@ def load_workspace(name):
     _show_changed("workspace.qxw", "fixture_groups.json")
 
     _qlc_started_chases.clear()     # the old workspace's chase ids mean nothing now
+    _clear_active_scene()
     _preshow_forget()               # and nor do its fixture ids
     restart_result = _restart_qlc()
     return jsonify({
@@ -9738,6 +9793,7 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
         _emit("chase_stopped", {"chase_id": int(chase_id),
                                 "chase_name": chase.get("Name") if chase is not None else None})
     if target_groups is None and success:
+        _clear_active_scene()
         # Show mode shows BLACKOUT until a GO, a restore or any light comes
         # back; only once the blackout has reached QLC+.
         _stack_rt["blackout"] = True
@@ -11395,6 +11451,17 @@ def _find_function_element(id_or_name, function_type: str | None = None):
     return None
 
 
+def _chase_running(fid) -> bool:
+    """Whether the server has this chase running: a tap runner, a chase it
+    started in QLC+ and hasn't stopped, or an audio chase. A QLC+ chase that
+    ends by itself (single shot) still counts until stopped: QLC+ isn't asked."""
+    key = str(fid)
+    if key in _tap_runners or (key.isdigit() and int(key) in _qlc_started_chases):
+        return True
+    with _active_audio_chases_lock:
+        return bool(_active_audio_chases.get(key, {}).get("running"))
+
+
 def get_workspace_chases() -> list[dict]:
     """Return chase summaries from the loaded workspace."""
     if not WORKSPACE_PATH.exists():
@@ -11931,6 +11998,8 @@ def list_chases():
     every tap."""
     try:
         chases = get_workspace_chases()
+        for c in chases:
+            c["running"] = _chase_running(c["id"])
         if request.args.get("colors") and chases:
             root = _workspace_root()
             engine = _engine_element(root)

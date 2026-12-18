@@ -149,6 +149,7 @@ ROUTES: dict[tuple[str, str], str] = {
     # Scenes
     ("GET", "list_templates"): VIEW,
     ("GET", "list_scenes"): VIEW,
+    ("GET", "get_active_scene"): VIEW,
     ("GET", "describe_scene"): VIEW,
     ("POST", "save_scene"): SHOW_EDIT,
     ("POST", "snapshot_scene"): SHOW_EDIT,
