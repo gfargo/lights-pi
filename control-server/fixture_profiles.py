@@ -27,12 +27,44 @@ def _sort_key(manufacturer: str, model: str) -> tuple:
 # User profiles
 # ---------------------------------------------------------------------------
 
+RESTORING_SUFFIX = ".restoring"   # a restore in progress (see restore)
+BACKUP_SUFFIX = ".bak"
+DELETED_KEEP_DAYS = 90            # a deleted profile's .bak is pruned after this
+
+
+class Scan:
+    """What the user fixtures folder holds, from one walk of it: profiles
+    (.qxf), previous versions (.qxf.bak) and restores that didn't finish
+    (.qxf.restoring). Each maps an id (the path within the folder, minus the
+    .bak/.restoring suffix) to its path; the id is the only way a request
+    can name a file."""
+
+    def __init__(self, profiles: dict, backups: dict, leftovers: dict):
+        self.profiles, self.backups, self.leftovers = profiles, backups, leftovers
+
+
+def scan(base: Path) -> Scan:
+    profiles, backed, leftovers = {}, {}, {}
+    if base.is_dir():
+        for path in sorted(base.rglob("*.qxf*")):
+            name = path.name
+            if name.endswith(".qxf"):
+                target, ident = profiles, path.relative_to(base).as_posix()
+            elif name.endswith(f".qxf{BACKUP_SUFFIX}"):
+                target, ident = backed, path.relative_to(base).as_posix()[:-len(BACKUP_SUFFIX)]
+            elif name.endswith(f".qxf{RESTORING_SUFFIX}"):
+                target, ident = leftovers, path.relative_to(base).as_posix()[:-len(RESTORING_SUFFIX)]
+            else:
+                continue
+            if path.is_file():
+                target[ident] = path
+    return Scan(profiles, backed, leftovers)
+
+
 def files(base: Path) -> dict:
     """{id: path} for every .qxf under the user fixtures folder; the id is the
     path within it, and the only way a request can name a file."""
-    if not base.is_dir():
-        return {}
-    return {path.relative_to(base).as_posix(): path for path in sorted(base.rglob("*.qxf")) if path.is_file()}
+    return scan(base).profiles
 
 
 def read(path: Path) -> dict:
@@ -47,14 +79,39 @@ def summary(profile: dict) -> dict:
     }
 
 
-def listing(base: Path) -> tuple[list, list]:
+_summary_cache: dict = {}    # path -> ((mtime_ns, size), summary dict or error text)
+
+
+def read_summary(path: Path) -> tuple[dict | None, str | None]:
+    """(summary, error) of a profile file, parsed again only when the file
+    changed: the list is asked for often and the Pi parses slowly."""
+    try:
+        st = path.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+        cached = _summary_cache.get(path)
+        if cached and cached[0] == stamp:
+            return cached[1], cached[2]
+        try:
+            result = (summary(read(path)), None)
+        except qxf.ProfileError as e:
+            result = (None, str(e))
+    except OSError as e:
+        return None, str(e)
+    if len(_summary_cache) > 2000:
+        _summary_cache.clear()
+    _summary_cache[path] = (stamp, *result)
+    return result
+
+
+def listing(base: Path, found: Scan | None = None) -> tuple[list, list]:
     """(profiles, unreadable) in the user fixtures folder."""
     profiles, broken = [], []
-    for profile_id, path in files(base).items():
-        try:
-            profiles.append({"id": profile_id, **summary(read(path))})
-        except (qxf.ProfileError, OSError) as e:
-            broken.append({"id": profile_id, "error": str(e)})
+    for profile_id, path in (found or scan(base)).profiles.items():
+        info, error = read_summary(path)
+        if info is None:
+            broken.append({"id": profile_id, "error": error})
+        else:
+            profiles.append({"id": profile_id, **info})
     profiles.sort(key=lambda p: _sort_key(p["manufacturer"], p["model"]))
     return profiles, broken
 
@@ -76,12 +133,13 @@ def write(base: Path, profile: dict, profile_id: str | None = None) -> str:
     """Save a profile over *profile_id*, or as a new file. A replaced file is
     kept beside it as <name>.qxf.bak. Returns the id."""
     data = qxf.serialize(profile)
-    existing = files(base)
+    found = scan(base)
+    existing = found.profiles
     if profile_id is None:
         stem = qxf.file_name(profile["manufacturer"], profile["model"])[:-len(".qxf")]
         # A deleted profile's .bak under that name would attach to the new
         # one (its "Restore previous", and its first save would overwrite it).
-        taken = {name.lower() for name in existing} | {name.lower() for name in backups(base)}
+        taken = {name.lower() for name in existing} | {name.lower() for name in found.backups}
         profile_id, n = f"{stem}.qxf", 1
         while profile_id.lower() in taken:
             n += 1
@@ -98,6 +156,7 @@ def remove(path: Path) -> str:
     """Take a profile out of QLC+'s sight, keeping it as <name>.qxf.bak."""
     backup = path.with_name(f"{path.name}.bak")
     os.replace(path, backup)
+    os.utime(backup)        # the age of a deleted profile counts from now, not from its last save
     return backup.name
 
 
@@ -144,38 +203,88 @@ def gobo_path(folder: Path, name: str) -> Path | None:
 # Previous versions (<name>.qxf.bak)
 # ---------------------------------------------------------------------------
 
-RESTORING_SUFFIX = ".restoring"   # a restore in progress (see restore)
-BACKUP_SUFFIX = ".bak"
-
-
 def backups(base: Path) -> dict:
     """{id: path} for every <name>.qxf.bak under the user fixtures folder,
     keyed by the id of the profile it was (which may no longer exist). As
     with files(), the id is the only way a request can name one."""
-    if not base.is_dir():
-        return {}
-    found = {}
-    for path in sorted(base.rglob(f"*.qxf{BACKUP_SUFFIX}")):
-        if path.is_file():
-            found[path.relative_to(base).as_posix()[:-len(BACKUP_SUFFIX)]] = path
-    return found
+    return scan(base).backups
 
 
-def deleted_listing(base: Path) -> list:
+def deleted_listing(base: Path, found: Scan | None = None) -> list:
     """Deleted profiles that can be restored: a .bak with no profile beside it."""
-    current = files(base)
+    found = found or scan(base)
     deleted = []
-    for profile_id, path in backups(base).items():
-        if profile_id in current:
+    for profile_id, path in found.backups.items():
+        if profile_id in found.profiles:
             continue
         entry = {"id": profile_id}
-        try:
-            entry.update(summary(read(path)))
-        except (qxf.ProfileError, OSError) as e:
-            entry["error"] = str(e)
+        info, error = read_summary(path)
+        if info is None:
+            entry["error"] = error
+        else:
+            entry.update(info)
         deleted.append(entry)
     deleted.sort(key=lambda p: _sort_key(p.get("manufacturer") or p["id"], p.get("model") or ""))
     return deleted
+
+
+def leftover_listing(base: Path, found: Scan | None = None) -> list:
+    """Restores that didn't finish: a <name>.qxf.restoring left by a crash.
+    It holds the version from before that restore, which may be the only
+    copy of it. put_back() makes it the profile again."""
+    found = found or scan(base)
+    entries = []
+    for profile_id, path in found.leftovers.items():
+        entry = {"id": profile_id, "profile_exists": profile_id in found.profiles}
+        info, error = read_summary(path)
+        if info is None:
+            entry["error"] = error
+        else:
+            entry.update(info)
+        entries.append(entry)
+    entries.sort(key=lambda p: p["id"].lower())
+    return entries
+
+
+def put_back(base: Path, profile_id: str) -> None:
+    """Make the version a crashed restore left in <name>.qxf.restoring the
+    profile again. What is there now is kept as the .bak (unless a .bak
+    exists, which then stays). Raises KeyError for an id with no leftover,
+    OSError when the files can't be moved."""
+    found = scan(base)
+    swap = found.leftovers[profile_id]
+    path = swap.with_name(swap.name[:-len(RESTORING_SUFFIX)])
+    backup = path.with_name(f"{path.name}{BACKUP_SUFFIX}")
+    if path.exists() and not backup.exists():
+        try:
+            os.link(path, backup)
+        except OSError:
+            shutil.copy2(path, backup)
+    os.replace(swap, path)
+
+
+def prune_deleted(base: Path, ids=None, older_than_days: float | None = None, now: float | None = None) -> list:
+    """Delete the .bak files of deleted profiles for good: those named in
+    *ids* (None: all), and only the ones older than *older_than_days* if
+    given. A .bak with a profile beside it is a previous version, never
+    pruned. Returns the ids removed."""
+    import time
+
+    found = scan(base)
+    cutoff = (now if now is not None else time.time()) - older_than_days * 86400 if older_than_days else None
+    removed = []
+    for profile_id, path in found.backups.items():
+        if profile_id in found.profiles or (ids is not None and profile_id not in ids):
+            continue
+        try:
+            if cutoff is not None and path.stat().st_mtime > cutoff:
+                continue
+            path.unlink()
+        except OSError:
+            continue
+        _summary_cache.pop(path, None)
+        removed.append(profile_id)
+    return removed
 
 
 def restore(base: Path, profile_id: str) -> bool:
@@ -191,7 +300,7 @@ def restore(base: Path, profile_id: str) -> bool:
     swap = path.with_name(f"{path.name}{RESTORING_SUFFIX}")
     if swap.exists():
         raise FileExistsError(f"{swap.name} is left over from a restore that didn't finish. "
-                              "Check it, then move or delete it, and try again.")
+                              "Put it back from the profile list first, then try again.")
     # The profile file exists at every step, so a crash (the Pi loses power)
     # can't leave patched fixtures without a definition: at worst a
     # .restoring copy of the current version is left, and the .bak is gone.

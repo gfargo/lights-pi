@@ -7456,8 +7456,9 @@ def _fixture_definitions_changed() -> None:
 def list_fixture_profiles():
     """The user's own fixture definitions, and the options a profile can use."""
     base = fixture_definitions.USER_FIXTURE_DIR
-    profiles, unreadable = fixture_profiles.listing(base)
-    previous = fixture_profiles.backups(base)
+    found = fixture_profiles.scan(base)       # one walk of the folder for all of it
+    profiles, unreadable = fixture_profiles.listing(base, found)
+    previous = found.backups
     fixtures = get_workspace_fixtures()
     for entry in profiles:
         entry["patched"] = [f["name"] for f in fixture_profiles.patched(
@@ -7466,7 +7467,9 @@ def list_fixture_profiles():
     for entry in unreadable:
         entry["restorable"] = entry["id"] in previous
     return jsonify({
-        "profiles": profiles, "unreadable": unreadable, "deleted": fixture_profiles.deleted_listing(base),
+        "profiles": profiles, "unreadable": unreadable,
+        "deleted": fixture_profiles.deleted_listing(base, found),
+        "unfinished": fixture_profiles.leftover_listing(base, found),
         "folder": str(base),
         "options": {"types": qxf.TYPES, "groups": qxf.GROUPS, "colours": qxf.COLOURS,
                     "channel_presets": qxf.CHANNEL_PRESETS, "capability_presets": qxf.CAPABILITY_PRESETS,
@@ -7677,6 +7680,37 @@ def restore_fixture_profile():
     return jsonify({**_profile_detail(profile_id, profile), "backup": kept})
 
 
+@app.route("/api/fixture_profiles/put_back", methods=["POST"])
+def put_back_fixture_profile():
+    """Finish a restore that crashed: {"id"}. The <name>.qxf.restoring file it
+    left holds the version from before that restore; this makes it the
+    profile again, keeping what is there now as the .bak."""
+    profile_id = (request.get_json(silent=True) or {}).get("id")
+    base = fixture_definitions.USER_FIXTURE_DIR
+    with _fixture_profile_lock:
+        if not isinstance(profile_id, str) or profile_id not in fixture_profiles.scan(base).leftovers:
+            return _profile_error("There's no unfinished restore of that profile", 404)
+        try:
+            fixture_profiles.put_back(base, profile_id)
+            profile = qxf.normalize(fixture_profiles.read(fixture_profiles.files(base)[profile_id]))
+        except (qxf.ProfileError, OSError, KeyError) as e:
+            return _profile_error(f"Couldn't put the profile back: {getattr(e, 'strerror', None) or e}", 500)
+    _fixture_definitions_changed()
+    return jsonify(_profile_detail(profile_id, profile))
+
+
+@app.route("/api/fixture_profiles/empty_deleted", methods=["POST"])
+def empty_deleted_fixture_profiles():
+    """Delete deleted profiles' kept .bak files for good: {"ids": [...]} for
+    some, or no ids for all of them. Cannot be undone."""
+    ids = (request.get_json(silent=True) or {}).get("ids")
+    if ids is not None and not (isinstance(ids, list) and all(isinstance(i, str) for i in ids)):
+        return _profile_error("ids must be a list of profile ids")
+    with _fixture_profile_lock:
+        removed = fixture_profiles.prune_deleted(fixture_definitions.USER_FIXTURE_DIR, ids)
+    return jsonify({"success": True, "removed": removed})
+
+
 @app.route("/api/fixture_profiles/files/<path:profile_id>", methods=["DELETE"])
 def delete_fixture_profile(profile_id):
     """Remove a user profile (kept as .qxf.bak). A profile patched fixtures
@@ -7696,6 +7730,8 @@ def delete_fixture_profile(profile_id):
     with _fixture_profile_lock:
         try:
             backup = fixture_profiles.remove(path)
+            # Nothing else clears them: drop what was deleted long ago
+            fixture_profiles.prune_deleted(base, older_than_days=fixture_profiles.DELETED_KEEP_DAYS)
         except OSError as e:
             return _profile_error(f"Couldn't delete the profile: {e.strerror or e}", 500)
     _fixture_definitions_changed()

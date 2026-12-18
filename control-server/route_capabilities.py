@@ -279,6 +279,8 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "import_fixture_profile"): DEVICE_ADMIN,
     ("POST", "import_open_fixture_library"): DEVICE_ADMIN,
     ("POST", "restore_fixture_profile"): DEVICE_ADMIN,
+    ("POST", "put_back_fixture_profile"): DEVICE_ADMIN,
+    ("POST", "empty_deleted_fixture_profiles"): DEVICE_ADMIN,
     ("POST", "apply_fixture_profiles"): DEVICE_ADMIN,       # restarts QLC+
     ("POST", "start_channel_test"): DEVICE_ADMIN,           # the profile editor's live test
     ("DELETE", "release_channel_test"): DEVICE_ADMIN,
