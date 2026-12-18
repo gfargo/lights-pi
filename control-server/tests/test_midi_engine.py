@@ -488,6 +488,7 @@ class _FakeRtMidi:
 
             def ignore_types(self, **kwargs):
                 self.timing = not kwargs["timing"]
+                self.sysex = not kwargs["sysex"]
 
             def set_callback(self, cb):
                 self.callback = cb
@@ -623,4 +624,67 @@ class TestClockPort:
         listener.set_clock_port("DAW 24:0", old)
         listener.set_clock_port("Pad 20:0", _Clock())
         listener._ports["DAW 24:0"].callback(([0xF8], 0.0))
+        assert old.seen == []
+
+
+class TestTimecodePort:
+    """Quarter-frames and SysEx go to the timecode sink, from its port alone."""
+
+    @pytest.fixture
+    def rig(self):
+        dispatched = []
+        fake = _FakeRtMidi(ports=["Pad 20:0", "QLab 24:0"])
+        listener = MidiListener(dispatch_fn=lambda port, msg: dispatched.append((port, msg)))
+        listener._sync_ports(fake)
+        return fake, listener, dispatched
+
+    @staticmethod
+    def on(listener, flag):
+        return {name for name, midi_in in listener._ports.items() if getattr(midi_in, flag, False)}
+
+    def test_timing_and_sysex_on_for_its_port_only(self, rig):
+        _fake, listener, _d = rig
+        assert self.on(listener, "sysex") == set() and listener.timecode_port() is None
+        listener.set_timecode_port("QLab 24:0", _Clock())
+        assert self.on(listener, "timing") == {"QLab 24:0"} and self.on(listener, "sysex") == {"QLab 24:0"}
+        assert listener.timecode_port() == "QLab 24:0"
+        listener.set_timecode_port(None)
+        assert self.on(listener, "timing") == set() and self.on(listener, "sysex") == set()
+
+    def test_beside_a_clock_on_another_port(self, rig):
+        _fake, listener, _d = rig
+        listener.set_clock_port("Pad 20:0", _Clock())
+        listener.set_timecode_port("QLab 24:0", _Clock())
+        assert self.on(listener, "timing") == {"Pad 20:0", "QLab 24:0"}
+        assert self.on(listener, "sysex") == {"QLab 24:0"}
+
+    def test_messages_go_to_the_sink_and_nowhere_else(self, rig):
+        _fake, listener, dispatched = rig
+        sink, clock = _Clock(), _Clock()
+        listener.set_clock_port("QLab 24:0", clock)
+        listener.set_timecode_port("QLab 24:0", sink)
+        full = [0xF0, 0x7F, 0x7F, 0x01, 0x01, 0x21, 0x02, 0x03, 0x04, 0xF7]
+        for data in ([0xF1, 0x05], full, [0xF8]):
+            listener._ports["QLab 24:0"].callback((data, 0.0))
+            listener._ports["Pad 20:0"].callback((data, 0.0))
+        assert sink.seen == [[0xF1, 0x05], full] and clock.seen == [[0xF8]] and dispatched == []
+
+    def test_a_port_that_goes_resets_the_sink(self, rig):
+        fake, listener, _d = rig
+        sink = _Clock()
+        listener.set_timecode_port("QLab 24:0", sink)
+        before = sink.resets
+        fake.ports = ["Pad 20:0"]
+        listener._sync_ports(fake)
+        assert listener.timecode_port() is None and sink.resets == before + 1
+        fake.ports = ["Pad 20:0", "QLab 28:0"]
+        listener._sync_ports(fake)
+        assert listener.timecode_port() == "QLab 28:0"
+
+    def test_the_old_sink_hears_nothing_more(self, rig):
+        _fake, listener, _d = rig
+        old = _Clock()
+        listener.set_timecode_port("QLab 24:0", old)
+        listener.set_timecode_port(None)
+        listener._ports["QLab 24:0"].callback(([0xF1, 0x05], 0.0))
         assert old.seen == []

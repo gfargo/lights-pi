@@ -65,6 +65,14 @@ comes first. The same list sets what takes over if the clock stops coming
 A Pi gets MIDI clock from a USB MIDI interface, or from a computer through
 one; it doesn't appear to a computer as a MIDI device itself.
 
+## MIDI timecode
+
+The server ignores MIDI timecode (quarter-frames and full-frame SysEx) on
+every port. An extension may listen for it on one port it names
+([EXTENSIONS.md](EXTENSIONS.md#midi-timecode)); nothing else on that port
+changes. Without one, a cue list can still follow another app's time over
+OSC or HTTP (`/cue_list/<id>/time`, see [OSC.md](OSC.md)).
+
 ## Trying it without a controller
 
 On a Mac, a script can stand in for a controller: python-rtmidi can open a

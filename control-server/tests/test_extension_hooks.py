@@ -117,6 +117,32 @@ def test_clock_status_comes_from_the_core(tmp_path):
     assert seen["ctx"].clock_status() == verdict
 
 
+class _Sink:
+    def message(self, data, t):
+        pass
+
+    def reset(self):
+        pass
+
+
+def test_midi_timecode_reaches_the_core(tmp_path):
+    seen, calls = {}, []
+    _load(tmp_path, lambda ctx: seen.setdefault("ctx", ctx), midi_timecode=lambda port, sink: calls.append((port, sink)))
+    sink = _Sink()
+    seen["ctx"].listen_midi_timecode("QLab", sink)
+    seen["ctx"].listen_midi_timecode("QLab", None)       # no sink: no port either
+    assert calls == [("QLab", sink), (None, None)]
+    with pytest.raises(ext.ExtensionError):
+        seen["ctx"].listen_midi_timecode("QLab", object())
+
+
+def test_midi_timecode_missing_on_this_server(tmp_path):
+    seen = {}
+    _load(tmp_path, lambda ctx: seen.setdefault("ctx", ctx))
+    with pytest.raises(ext.ExtensionError):
+        seen["ctx"].listen_midi_timecode("QLab", _Sink())
+
+
 # ---------------------------------------------------------------------------
 # ctx.on_restore
 # ---------------------------------------------------------------------------

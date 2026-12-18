@@ -416,6 +416,11 @@ class MidiListener:
     ``set_clock_port`` names, and go to its clock without passing
     ``dispatch_fn``: no monitor, no Learn, no hub.
 
+    MIDI timecode works the same way: ``set_timecode_port`` turns timing and
+    SysEx on for one port, and its quarter-frames (0xF1) and SysEx messages go
+    straight to the sink given. A quarter-frame comes 96 to 120 times a
+    second, so the sink only stores it.
+
     Usage::
 
         listener = MidiListener(dispatch_fn=my_handler)
@@ -436,6 +441,9 @@ class MidiListener:
         self._clock = None                     # a midi_clock.MidiClock
         self._clock_wanted: str | None = None  # the port picked
         self._clock_port: str | None = None    # the open port that is
+        self._timecode = None                  # a sink: .message(data, t), .reset()
+        self._timecode_wanted: str | None = None
+        self._timecode_port: str | None = None
 
         self.available: bool = self._check_deps()
 
@@ -485,17 +493,39 @@ class MidiListener:
         """The open port the clock is taken from, or None."""
         return self._clock_port
 
-    def _find_clock_port(self) -> None:
-        """Turn timing messages on for the clock's port and off for the rest."""
-        found = find_port(self._clock_wanted, self._ports)
-        if found not in self._ports:
+    def set_timecode_port(self, name: str | None, sink=None) -> None:
+        """Send MIDI timecode from the port called *name* to *sink*: its
+        quarter-frames and SysEx messages (a full-frame locate is one), as
+        ``sink.message(data, time.monotonic())``, from rtmidi's thread.
+        ``sink.reset()`` is called when the port goes. None for no port."""
+        self._timecode_port = None             # nothing goes to the old sink from here on
+        self._timecode, self._timecode_wanted = sink, name if sink is not None else None
+        self._find_clock_port()
+
+    def timecode_port(self) -> str | None:
+        """The open port timecode is taken from, or None."""
+        return self._timecode_port
+
+    @staticmethod
+    def _open_port(wanted, ports, current, sink) -> str | None:
+        found = find_port(wanted, ports)
+        if found not in ports:
             found = None
-        if found != self._clock_port and self._clock is not None:
-            self._clock.reset()                # a port that went takes its clock with it
-        self._clock_port = found
+        if found != current and sink is not None:
+            sink.reset()                       # a port that went takes its state with it
+        return found
+
+    def _find_clock_port(self) -> None:
+        """Turn timing messages on for the clock's and the timecode's ports,
+        SysEx for the timecode's, and both off for the rest."""
+        self._clock_port = self._open_port(self._clock_wanted, self._ports, self._clock_port, self._clock)
+        self._timecode_port = self._open_port(self._timecode_wanted, self._ports, self._timecode_port,
+                                              self._timecode)
         for name, midi_in in list(self._ports.items()):
             try:
-                midi_in.ignore_types(sysex=True, timing=name != found, active_sense=True)
+                midi_in.ignore_types(sysex=name != self._timecode_port,
+                                     timing=name not in (self._clock_port, self._timecode_port),
+                                     active_sense=True)
             except Exception as exc:
                 print(f"[midi-listener] could not set timing on {name}: {exc}")
 
@@ -519,6 +549,7 @@ class MidiListener:
             _release(midi_in)
         self._ports.clear()
         self._clock_port = None
+        self._timecode_port = None
 
     def _poll_loop(self) -> None:
         import rtmidi
@@ -578,10 +609,15 @@ class MidiListener:
         def _callback(event, _data=None):
             message, _deltatime = event
             try:
-                # Clock ticks come 24 a beat, so they take the shortest way.
-                # The other System messages map to nothing.
-                if message and message[0] > 0xF0:
-                    if port_name == self._clock_port:
+                # Clock ticks come 24 a beat and quarter-frames 4 a frame,
+                # so they take the shortest way. The other System messages
+                # map to nothing.
+                if message and message[0] >= 0xF0:
+                    if message[0] in (0xF0, 0xF1):
+                        sink = self._timecode
+                        if sink is not None and port_name == self._timecode_port:
+                            sink.message(message, time.monotonic())
+                    elif port_name == self._clock_port:
                         self._clock.message(message, time.monotonic())
                     return
                 self._dispatch_fn(port_name, list(message))

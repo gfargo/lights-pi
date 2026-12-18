@@ -125,6 +125,7 @@ nothing it declared is mounted.
 | `ctx.snapshot_bytes(file)` | A saved snapshot's bytes, by file name. |
 | `ctx.paths` | Where the show's files live: `data_root`, `snapshot_dir`, `audio_dir`, `chat_db`, `user_fixtures_dir`. Read-only. |
 | `ctx.clock_status()` | The clock check the pre-show check shows: `status`, `detail`, and `info` (what `timedatectl` said, or None). |
+| `ctx.listen_midi_timecode(port, sink)` | Hear MIDI timecode on one MIDI input. See [MIDI timecode](#midi-timecode). |
 | `ctx.call_on_hub(fn, ...)` | Hand work from a native thread to the eventlet hub. |
 | `ctx.run_blocking(fn, ...)` | Run a blocking call in eventlet's thread pool and wait for it without freezing other greenlets. |
 | `ctx.data_dir` | `~/.qlcplus/extensions/<name>/`, created on first use (`LIGHTS_DATA_DIR` moves `~/.qlcplus`; `LIGHTS_EXTENSIONS_DATA_DIR` moves just the parent). |
@@ -689,6 +690,41 @@ The built-in sources have the same shape (`tempo_sources.py`). Corrections
 are spread over the next beat, so lights don't jump. The clock counts beats,
 not bars. `GET /api/tempo` has the order, every source and the one driving.
 
+### MIDI timecode
+
+The server leaves timecode and SysEx off on every MIDI input. An extension
+that reads timecode turns them on for one:
+
+```python
+class Sink:
+    latest = None
+
+    def message(self, data, t):      # rtmidi's thread, up to 120 times a second
+        ...                          # store it; swap one tuple whole
+
+    def reset(self):                 # the port went, or another was picked
+        self.latest = None
+
+ctx.listen_midi_timecode("QLab Timecode", Sink())
+```
+
+- Quarter-frames (`0xF1 nn`) and SysEx messages (a full-frame locate is
+  `F0 7F <device> 01 01 hh mm ss ff F7`) from that port reach
+  `sink.message(data, t)`, with *t* on `time.monotonic()`. Nothing else
+  sees them: no MIDI monitor, no Learn, no hub.
+- `message` runs on the MIDI library's thread. Store and return: no hub
+  calls, no locks, no logging ([threads](#threads-eventlet-and-the-qlc-loop)).
+  Do the work in a [service](#background-services) that reads what was stored.
+- The port is a name from `GET /api/midi/devices`, found again after a
+  replug. One port and one sink for the server; the last call wins, and
+  `listen_midi_timecode(None)` stops it.
+- To move a cue list with the time, post it to
+  `/api/cue_lists/<id>/time` through `ctx.call_core`, as OSC's
+  `/cue_list/<id>/time` does ([OSC](OSC.md)). A few times a second is
+  enough: the list runs on its own clock between posts and holds half a
+  second after they stop. The answer's `state` is `held` while a blackout
+  holds the list; only a hand on the list (resume, seek or GO) lets it go.
+
 ### Socket.IO
 
 Pages that time things (a tap, a flash) are better served by the page's
@@ -720,7 +756,7 @@ Two core routes go with these:
 
 `paths`, `snapshot`, `snapshot_bytes`, `clock_status`, `on_restore`,
 `add_preshow_check`, `add_socket_handler`, `add_connection`, `add_trigger`,
-`fire_trigger`, `add_action` and `add_clock_source` are additions to contract
+`fire_trigger`, `add_action`, `add_clock_source` and `listen_midi_timecode` are additions to contract
 version 1, so `LIGHTS_API` stays 1. An extension that should also load on an
 older server checks `hasattr(ctx, "on_restore")` (and so on) first.
 
