@@ -6771,7 +6771,7 @@ def sse_events():
     """Server-Sent Events stream for real-time rig state changes.
 
     Optional query param:
-        ?filter=scenes,channels,groups,qlc,status,audio,effects,flash,master,chases,cues
+        ?filter=scenes,channels,groups,qlc,status,audio,effects,flash,master,chases,cues,show
     Omit *filter* (or leave empty) to receive all event types; event_bus.py
     says which types each word selects.
 
@@ -6789,6 +6789,7 @@ def sse_events():
         grand_master    — {value, percent}, ?filter=master
         chase_started / chase_stopped — {chase_id, chase_name}, ?filter=chases
         cue_stack / cue_stack_modified — ?filter=cues
+        show_changed    — {members}: parts of the show just written, ?filter=show
     """
     allowed = parse_filter(request.args.get("filter"))
 

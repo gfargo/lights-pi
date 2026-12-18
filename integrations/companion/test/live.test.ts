@@ -50,7 +50,7 @@ before(async () => {
 	if (!url) return
 	host.catalog = await loadCatalog(api)
 	await new Promise<void>((resolve, reject) => {
-		close = openSse(`${url}/api/events?filter=scenes,qlc,status,effects,flash,master,tempo,chases,cues,groups`, api.headers(), {
+		close = openSse(`${url}/api/events?filter=scenes,qlc,status,effects,flash,master,tempo,chases,cues,groups,show`, api.headers(), {
 			onOpen: () => resolve(),
 			onEvent: (e) => {
 				events.push(e)

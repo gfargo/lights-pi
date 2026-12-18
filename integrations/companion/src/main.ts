@@ -147,7 +147,7 @@ export class LightsPiInstance extends InstanceBase<ModuleConfig> implements Modu
 		}
 		if (gen !== this.generation) return
 		this.closeSse = openSse(
-			`${api.base}/api/events?filter=scenes,qlc,status,effects,flash,master,tempo,chases,cues,groups`,
+			`${api.base}/api/events?filter=scenes,qlc,status,effects,flash,master,tempo,chases,cues,groups,show`,
 			api.headers(),
 			{
 				onOpen: () => {
