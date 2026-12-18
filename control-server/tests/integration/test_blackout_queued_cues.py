@@ -25,6 +25,16 @@ LIGHTING_CUES = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def no_lists_left_behind():
+    """Every list a test starts or holds is gone when it ends."""
+    import app as app_module
+    before = dict(app_module._active_cue_lists)
+    yield
+    app_module._active_cue_lists.clear()
+    app_module._active_cue_lists.update(before)
+
+
 @pytest.fixture
 def rig(flask_client, monkeypatch):
     import app as app_module
@@ -174,7 +184,7 @@ class TestSlowCue:
 
         import app as app_module
         monkeypatch.setattr(app_module, "_qlc_submit", lambda coro: coro.close())
-        answer, done, applied = threading.Event(), threading.Event(), []
+        answer, done, applied, started = threading.Event(), threading.Event(), [], []
 
         def generate(*_a, **_k):
             assert answer.wait(5)
@@ -187,6 +197,7 @@ class TestSlowCue:
         real_now = app_module._fire_cue_now
 
         def fire_now(*a, **k):
+            started.append(threading.current_thread())
             try:
                 return real_now(*a, **k)
             finally:
@@ -198,6 +209,9 @@ class TestSlowCue:
         assert "generate_scene" in app_module.SLOW_CUE_ACTIONS
         yield app_module, answer, done, applied
         answer.set()
+        for thread in started:                  # the cue's thread has ended
+            thread.join(5)
+            assert not thread.is_alive()
         app_module._do_blackout()
 
     def test_a_blackout_while_the_ai_answers_keeps_the_scene_off(self, slow):
@@ -228,7 +242,7 @@ class TestExternalClock:
         app_module._cue_list_external_time(cl, 1.0)          # starts it, following
         assert app_module._active_cue_lists[9]["external"]
         yield app_module, cl
-        app_module._stop_cue_list(9) if 9 in app_module._active_cue_lists else None
+        app_module._stop_cue_list(9)
         app_module._do_blackout()
 
     @pytest.mark.parametrize("seconds", [1.05, 30.0], ids=["drift", "jump"])

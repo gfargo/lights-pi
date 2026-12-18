@@ -54,10 +54,23 @@ def test_a_fast_tool_returns_while_a_slow_one_is_waiting(monkeypatch):
                              call("blackout", {}), tick())
         return loop_thread, started, ticks
 
-    loop_thread, started, ticks = asyncio.run(both())
+    import gc  # PROBE (temporary): what stalls the loop on CI
+    pauses, t0 = [], [0.0]
+
+    def gc_cb(phase, info):
+        if phase == "start":
+            t0[0] = time.perf_counter()
+        else:
+            pauses.append((info["generation"], round(time.perf_counter() - t0[0], 3), info["collected"]))
+    gc.callbacks.append(gc_cb)
+    try:
+        loop_thread, started, ticks = asyncio.run(both())
+    finally:
+        gc.callbacks.remove(gc_cb)
     assert done == ["blackout", "fade"]
     assert loop_thread not in client.threads
-    assert ticks[-1] - started < client.fade_seconds     # ticked during the fade
+    assert ticks[-1] - started < client.fade_seconds, (    # ticked during the fade
+        f"PROBE gc={pauses} ticks={[round(t - started, 3) for t in ticks]} threads={threading.active_count()}")
 
 
 def test_tools_are_listed_as_they_were_written():
