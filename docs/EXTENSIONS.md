@@ -586,20 +586,51 @@ after a restart.
 **A trigger** is something that can happen. `params` lists the values it
 carries, as `{"id", "label", "type"}` with type `text` (default), `number` or
 `bool`. `ctx.fire_trigger(id, **values)` says that it happened: the page shows
-when it last did, with what values and how many times, and the core's own
-listeners hear of it. Nothing can be bound to a trigger yet.
+when it last did, with what values and how many times, and the trigger
+editor can bind it to an action (see below).
 
 - Call it once the extension has loaded, not in `register`.
 - A value that is left out, or None, wasn't known. One that isn't declared, or
   is of the wrong type, is an `ExtensionError` in the caller, as is a trigger
   that isn't declared.
 
-**An action** is something that can be done. `run(values)` does it, on the
-hub, given a dict of its params. The page lists actions; nothing runs them
-yet.
+**An action** is something that can be done. `run(values)` does it, given a
+dict of its params, when a trigger bound to it fires or the editor's Test is
+pressed. It runs on the hub, in a worker of its own, with 10 seconds
+(`extensions.ACTION_TIMEOUT_S`) to finish; one that hasn't is given up on.
+Return `(ok, message)` to say how it went; anything else that doesn't raise
+counts as done, and an exception is a failure that shows on the binding.
+While one run of a binding is going, later firings wait, and only the last
+four are kept, so a fast fader ends where it stopped and an action that sets
+off its own trigger can't run away. Firings still waiting are dropped when
+the binding is changed, turned off or deleted, and when a full blackout
+comes in after them. The message an action returns or raises has the
+extension's `secret` values struck from it before it is shown, as do the
+values Learn fills in from its triggers.
 
 `connection=` on a trigger or an action names the connection, declared before
 it, that it belongs to.
+
+**The trigger editor** (Connections, "When this happens, do that") ties a
+trigger to an action. A binding names the trigger and the values it must
+carry (any left out match anything), and the action with its values: fixed,
+or taken from the trigger's (`{"from": "value", "scale": [0, 127, 0, 100]}`
+maps a MIDI fader to a percent). Learn fills the trigger in from the next one
+that fires; Test runs the action once. The core's own actions (recall a
+scene, apply a palette, cue stack GO and Back, timeline GO and stop, effects,
+chases, blackout, the grand master) are requests to its own routes as a local
+command, so a trigger may do what any local command may. Test needs what its
+action needs (`route_capabilities.required`), and saving a binding needs that
+too: an extension's action needs `device.admin`. Bindings are stored
+in `triggers.json` and saved in show snapshots. The MIDI tab's mappings and
+OSC's own addresses keep running beside them.
+
+| Route | |
+|---|---|
+| `GET /api/bindings` | The bindings, each with its last run, anything it names that isn't declared now (`missing`), and `midi_tab_too` when a MIDI tab mapping answers the same control |
+| `POST /api/bindings`, `PUT` / `DELETE /api/bindings/<id>` | Add, replace and delete |
+| `POST /api/bindings/test` | Run a binding's action now; values from the trigger use the ones it last fired with |
+| `POST` / `GET` / `DELETE /api/bindings/learn` | Wait for the next trigger (30 s), read what came, stop waiting |
 
 `GET /api/connections` answers with all of it:
 
@@ -612,7 +643,7 @@ it, that it belongs to.
  "triggers": [{"id": "osc_message", "extension": null, "connection": "osc", "label": "OSC message",
                "params": [{"id": "address", "label": "Address", "type": "text"}],
                "count": 3, "last": {"at": 1765900000.1, "values": {"address": "/blackout"}}}],
- "actions": []}
+ "actions": [{"id": "blackout", "extension": null, "connection": null, "label": "Blackout", "params": []}]}
 ```
 
 Messages are newest first. `POST /api/connections/<id>/pair` is the Pair

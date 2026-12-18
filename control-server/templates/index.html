@@ -2347,6 +2347,31 @@
         .conn-list li.err .conn-note { color: var(--signal-red); }
         .conn-label { color: var(--paper); overflow-wrap: anywhere; }
         .secret-row { display: flex; gap: 0.5rem; align-items: center; margin-bottom: 0.75rem; }
+        /* ── Trigger editor (Connections) ── */
+        .bind-list { margin-bottom: 0.5rem; }
+        .bind-list li { grid-template-columns: minmax(0, 1fr) auto; }
+        .bind-list li.off .conn-label { color: var(--paper-50); }
+        .bind-list .bind-btns { display: flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+        .bind-list .bind-warn { grid-column: 1 / -1; color: var(--signal-amber); font-size: var(--fs-meta); }
+        .bind-add-row { margin-bottom: 1rem; }
+        .bind-editor { margin-bottom: 2rem; max-width: 46rem; }
+        .bind-row { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin-bottom: 0.6rem; }
+        .bind-row select { flex: 1 1 14rem; }
+        .bind-fields { display: grid; grid-template-columns: minmax(8rem, auto) minmax(0, 1fr); gap: 0.4rem 0.75rem; align-items: center; margin: 0.2rem 0 0.9rem; }
+        .bind-fields:empty { display: none; }
+        .bind-fields > label { font-size: var(--fs-small); color: var(--paper-80); }
+        .bind-field { display: flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; min-width: 0; }
+        .bind-field > .field-input { flex: 1 1 8rem; min-width: 0; margin: 0; }
+        .bind-field .bind-from { flex: 0 1 13rem; }
+        .bind-num { width: 5.5rem; flex: 0 0 5.5rem; display: inline-block; margin: 0; }
+        .bind-scale { font-size: var(--fs-meta); color: var(--paper-60); display: flex; gap: 0.3rem; align-items: center; flex-wrap: wrap; }
+        .bind-scale .field-input { width: 4.5rem; flex: 0 0 4.5rem; margin: 0; }
+        .bind-check { display: inline-flex; gap: 0.4rem; align-items: center; font-size: var(--fs-small); color: var(--paper-80); }
+        .bind-learn-note { margin: -0.2rem 0 0.6rem; }
+        @media (max-width: 600px) {
+            .bind-fields { grid-template-columns: 1fr; }
+            .bind-scale .field-input { width: 3.6rem; flex-basis: 3.6rem; }
+        }
         .secret-row .field-input { flex: 1; min-width: 0; }
         /* ── OSC panel (Tools) ── */
         .osc-where { font-size: var(--fs-body); color: var(--paper-80); margin: 0 0 0.9rem; }
@@ -3835,6 +3860,36 @@
             <div class="section-title">Connections</div>
             <p class="hint" id="connNote" role="status">Loading…</p>
             <div class="panel-grid" id="connCards"></div>
+            <div class="section-title">When this happens, do that</div>
+            <p class="hint" id="bindNote">Tie a trigger (a MIDI button or fader, an OSC message, or one an extension adds) to an action. They run as commands from this server, and are saved with the show.</p>
+            <ul class="conn-list bind-list" id="bindList"></ul>
+            <div class="tool-actions bind-add-row"><button class="btn-secondary btn-tiny" id="bindAddBtn" onclick="bindEdit(null)">Add a trigger</button></div>
+            <div class="tool-panel bind-editor" id="bindEditor" hidden>
+                <div class="tool-header"><span class="tool-title" id="bindEditorTitle">New trigger</span></div>
+                <label class="field-label" for="bindName">Name (optional)</label>
+                <input type="text" id="bindName" class="field-input" maxlength="60" autocomplete="off" placeholder="GO on pad 1">
+                <div class="field-label">When</div>
+                <div class="bind-row">
+                    <select id="bindTrigger" class="field-input" aria-label="Trigger" onchange="bindTriggerChanged()"></select>
+                    <button type="button" class="btn-secondary btn-tiny" id="bindLearnBtn" onclick="bindLearn()">Learn</button>
+                </div>
+                <p class="hint bind-learn-note" id="bindLearnNote" role="status" hidden></p>
+                <div class="bind-fields" id="bindMatch"></div>
+                <div class="field-label">Do</div>
+                <select id="bindAction" class="field-input" aria-label="Action" onchange="bindActionChanged()"></select>
+                <div class="bind-fields" id="bindValues"></div>
+                <div class="bind-row bind-opts">
+                    <label class="bind-check"><input type="checkbox" id="bindEnabled" checked> On</label>
+                    <label class="bind-check">At most once every <input type="number" id="bindCooldown" class="field-input bind-num" min="0" max="3600" step="0.1" value="0"> s</label>
+                </div>
+                <div class="tool-actions">
+                    <button type="button" class="btn-primary btn-tiny" onclick="bindSave()">Save</button>
+                    <button type="button" class="btn-secondary btn-tiny" onclick="bindTest()" title="Run the action now, without the trigger">Test</button>
+                    <button type="button" class="btn-secondary btn-tiny" onclick="bindClose()">Cancel</button>
+                </div>
+                <div class="result-bar" id="bindResult" role="status"></div>
+            </div>
+            <datalist id="bindNames"></datalist>
             <div id="connTriggersBox" hidden>
                 <div class="section-title">Triggers</div>
                 <p class="hint">What these connections report, and when each last happened.</p>
@@ -4727,7 +4782,10 @@
                 try { if (stage.picking) stopStageAimPick(); } catch (e) { /* not set up yet */ }
             }
             if (tabName !== 'midi') stopMidiPolling();
-            if (tabName !== 'connections') stopConnPolling();
+            if (tabName !== 'connections') {
+                stopConnPolling();
+                if (typeof bind !== 'undefined' && bind && bind.learnTimer) bindStopLearning();
+            }
             if (tabName !== 'tools') fxLiveStop();
             // The mic's event stream (ten level events a second) is only for the Audio tab.
             if (tabName !== 'audio') { tempoPollStop(); try { _closeAudioSocket(); } catch (e) { /* not set up yet */ } }
@@ -16333,6 +16391,11 @@
                 document.getElementById('connCards').replaceChildren(...d.connections.map(connCard));
             }
             d.connections.forEach(connUpdate);
+            bind = bind || bindFresh();
+            bind.triggers = d.triggers;
+            bind.actions = d.actions;
+            if (!bind.editing) bindFillPickers();
+            await loadBindings(round);
             const titles = Object.fromEntries(d.connections.map(c => [c.id, c.title]));
             connRows('connTriggers', d.triggers, t => connTriggerRow(t, titles));
             connRows('connActions', d.actions, a => connRow({
@@ -16433,6 +16496,347 @@
                 result.className = 'result-bar err';
                 result.textContent = `Not paired: ${e.message}`;
             } finally { btn.disabled = false; }
+        }
+
+        /* ── Trigger editor: "when this happens, do that" (GET/POST /api/bindings) ──
+           A binding is a trigger, the values it must carry, and an action with
+           its values: fixed, or taken from the trigger (a fader's value,
+           scaled). Learn fills the trigger in from the next one that fires;
+           Test runs the action once. The MIDI tab's mappings and OSC's own
+           addresses keep running beside these. */
+        function bindFresh() { return { triggers: [], actions: [], list: [], drawn: '', editing: null, learnTimer: null, names: {} }; }
+        var bind = bind || bindFresh();   // var: the Connections poll can run before this line does
+        // Which list a core action's text value names, for suggestions.
+        const BIND_NAME_LISTS = {
+            scene: ['/api/scenes', 'scenes'], palette: ['/api/palettes', 'palettes'], stack: ['/api/cue_stacks', 'cue_stacks'],
+            cue_list: ['/api/cue_lists', 'cue_lists'], effect: ['/api/effects', 'effects'], chase: ['/api/chases', 'chases'],
+        };
+        // A number taken from a trigger: its usual range, mapped to 0-100.
+        const BIND_SCALES = { midi_note: [0, 127, 0, 100], midi_control: [0, 127, 0, 100] };
+
+        function bindTrigger(id) { return bind.triggers.find(t => t.id === id); }
+        function bindAction(id) { return bind.actions.find(a => a.id === id); }
+
+        async function loadBindings(round) {
+            let d;
+            try {
+                const r = await fetch('/api/bindings');
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                d = await r.json();
+            } catch (e) {
+                if (round === undefined || round === conn.round) document.getElementById('bindList').replaceChildren(extEl('li', 'conn-none', `Could not read the triggers: ${e.message}`));
+                return;
+            }
+            if (round !== undefined && round !== conn.round) return;
+            bind.list = d.bindings;
+            bind.midiMappings = d.midi_mappings;
+            const now = JSON.stringify([d, bind.triggers.map(t => t.id + t.label), bind.actions.map(a => a.id + a.label)]);
+            if (now === bind.drawn) return;
+            bind.drawn = now;
+            const list = document.getElementById('bindList');
+            const rows = d.bindings.map(bindRow);
+            if (d.midi_mappings) rows.push(Object.assign(extEl('li', 'conn-none',
+                `The MIDI tab's ${d.midi_mappings} mapping${d.midi_mappings === 1 ? '' : 's'} and OSC's own addresses still run as before.`)));
+            list.replaceChildren(...(rows.length ? rows : [extEl('li', 'conn-none', 'Nothing yet. Add a trigger, then press Learn and move a control.')]));
+            document.getElementById('bindAddBtn').disabled = d.bindings.length >= d.max;
+        }
+
+        function bindValueText(v, from = {}) {
+            if (v && typeof v === 'object') return `from ${String(Object.prototype.hasOwnProperty.call(from, v.from) ? from[v.from] : v.from).toLowerCase()}${v.scale ? ` (${v.scale[0]}–${v.scale[1]} → ${v.scale[2]}–${v.scale[3]})` : ''}`;
+            return typeof v === 'boolean' ? (v ? 'yes' : 'no') : String(v);
+        }
+
+        function bindSummary(b) {
+            const t = bindTrigger(b.trigger.id), a = bindAction(b.action.id);
+            const label = (params, id) => String(((params || []).find(p => p.id === id) || {}).label || id);
+            const when = (t ? t.label : b.trigger.id) + (Object.keys(b.trigger.match).length
+                ? ` (${Object.entries(b.trigger.match).map(([k, v]) => `${label(t && t.params, k)}: ${bindValueText(v)}`).join(', ')})` : '');
+            const from = Object.fromEntries(((t && t.params) || []).map(p => [p.id, p.label]));
+            const vals = Object.entries(b.action.values).map(([k, v]) => `${label(a && a.params, k)}: ${bindValueText(v, from)}`);
+            const does = (a ? a.label : b.action.id) + (vals.length ? ` (${vals.join(', ')})` : '');
+            return `${when} → ${does}`;
+        }
+
+        function bindRow(b) {
+            const li = extEl('li', b.enabled ? '' : 'off');
+            const text = extEl('span', 'conn-label', b.name ? `${b.name}: ` : '');
+            text.append(bindSummary(b));
+            const btns = extEl('span', 'bind-btns');
+            const at = extEl('span', 'conn-at', b.last ? `${b.last.ok ? 'ran' : 'failed'} ${new Date(b.last.at * 1000).toLocaleTimeString()}${b.last.count > 1 ? ` ×${b.last.count}` : ''}` : (b.enabled ? 'not run yet' : 'off'));
+            const edit = extEl('button', 'btn-secondary btn-tiny', 'Edit');
+            edit.addEventListener('click', () => bindEdit(b));
+            const test = extEl('button', 'btn-secondary btn-tiny', 'Test');
+            test.addEventListener('click', () => bindTestSaved(b, test));
+            const del = extEl('button', 'btn-secondary btn-tiny', 'Delete');
+            del.addEventListener('click', () => bindDelete(b));
+            btns.append(at, edit, test, del);
+            li.append(text, btns);
+            if (b.last && !b.last.ok && b.last.message) li.append(Object.assign(extEl('span', 'conn-note', b.last.message), { style: 'color: var(--signal-red)' }));
+            if (b.missing.length) li.append(extEl('span', 'bind-warn', `Its ${b.missing.join(' and ')} isn't there now (an extension that was removed?), so it doesn't run.`));
+            if (b.midi_tab_too) li.append(extEl('span', 'bind-warn', 'A MIDI tab mapping answers this control too: both run.'));
+            return li;
+        }
+
+        function bindFillPickers() {
+            const fill = (sel, items) => {
+                const keep = sel.value;
+                sel.replaceChildren(...items.map(x => Object.assign(extEl('option', '', x.label + (x.extension ? ` (${x.extension})` : '')), { value: x.id })));
+                if (items.some(x => x.id === keep)) sel.value = keep;
+            };
+            fill(document.getElementById('bindTrigger'), bind.triggers);
+            fill(document.getElementById('bindAction'), bind.actions);
+        }
+
+        function bindEdit(b) {
+            bindStopLearning();
+            bind.editing = b ? b.id : 'new';
+            bindFillPickers();
+            document.getElementById('bindEditorTitle').textContent = b ? 'Edit trigger' : 'New trigger';
+            document.getElementById('bindName').value = b ? b.name : '';
+            document.getElementById('bindEnabled').checked = b ? b.enabled : true;
+            document.getElementById('bindCooldown').value = b ? b.cooldown_s : 0;
+            document.getElementById('bindResult').textContent = '';
+            const trig = document.getElementById('bindTrigger'), act = document.getElementById('bindAction');
+            if (b) { trig.value = b.trigger.id; act.value = b.action.id; }
+            else if (!bindAction(act.value) || act.value === 'blackout') act.value = (bind.actions[0] || {}).id || '';
+            bindDrawMatch(b ? b.trigger.match : {});
+            bindDrawValues(b ? b.action.values : {});
+            const ed = document.getElementById('bindEditor');
+            ed.hidden = false;
+            ed.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+            document.getElementById('bindName').focus({ preventScroll: true });
+        }
+
+        function bindClose() {
+            bindStopLearning();
+            bind.editing = null;
+            document.getElementById('bindEditor').hidden = true;
+        }
+
+        function bindTriggerChanged() { bindDrawMatch({}); bindDrawValues(bindReadValues()); }
+        function bindActionChanged() { bindDrawValues({}); }
+
+        function bindInput(p, value) {
+            let el;
+            if (p.type === 'bool') {
+                el = extEl('select', 'field-input');
+                [['', 'Any'], ['true', 'Yes'], ['false', 'No']].forEach(([v, t]) => el.append(Object.assign(extEl('option', '', t), { value: v })));
+                el.value = value === true ? 'true' : value === false ? 'false' : '';
+            } else {
+                el = extEl('input', 'field-input');
+                el.type = p.type === 'number' ? 'number' : 'text';
+                if (p.type === 'number') el.step = 'any';
+                el.autocomplete = 'off';
+                el.value = value == null || typeof value === 'object' ? '' : value;
+            }
+            el.dataset.param = p.id;
+            el.dataset.type = p.type;
+            return el;
+        }
+
+        function bindRead(el) {
+            const raw = el.value.trim();
+            if (raw === '') return null;
+            if (el.dataset.type === 'bool') return raw === 'true';
+            if (el.dataset.type === 'number') return Number(raw);
+            return raw;
+        }
+
+        function bindDrawMatch(match) {
+            const t = bindTrigger(document.getElementById('bindTrigger').value);
+            const box = document.getElementById('bindMatch');
+            box.replaceChildren();
+            (t ? t.params : []).forEach(p => {
+                const id = `bindMatch_${p.id}`;
+                const input = bindInput(p, match[p.id]);
+                input.id = id;
+                if (p.type !== 'bool') input.placeholder = 'Any';
+                const field = extEl('div', 'bind-field');
+                field.append(input);
+                box.append(Object.assign(extEl('label', '', p.label), { htmlFor: id }), field);
+            });
+        }
+
+        function bindDrawValues(values) {
+            const a = bindAction(document.getElementById('bindAction').value);
+            const t = bindTrigger(document.getElementById('bindTrigger').value);
+            const box = document.getElementById('bindValues');
+            box.replaceChildren();
+            (a ? a.params : []).forEach(p => {
+                const id = `bindValue_${p.id}`;
+                const v = values[p.id];
+                const input = bindInput(p, v);
+                input.id = id;
+                if (BIND_NAME_LISTS[p.id] && !a.extension) { input.setAttribute('list', 'bindNames'); input.addEventListener('focus', () => bindSuggest(p.id)); }
+                const field = extEl('div', 'bind-field');
+                const sources = (t ? t.params : []).filter(tp => tp.type === p.type || (p.type === 'text' && tp.type !== 'bool'));
+                const from = extEl('select', 'field-input bind-from');
+                from.setAttribute('aria-label', `${p.label}: fixed or from the trigger`);
+                from.append(Object.assign(extEl('option', '', 'Fixed'), { value: '' }),
+                    ...sources.map(tp => Object.assign(extEl('option', '', `From: ${tp.label}`), { value: tp.id })));
+                const fromNow = v && typeof v === 'object' && sources.some(tp => tp.id === v.from) ? v.from : '';
+                from.value = fromNow;
+                const scale = extEl('span', 'bind-scale');
+                const ends = (v && typeof v === 'object' && v.scale) || BIND_SCALES[t && t.id] || [0, 1, 0, 100];
+                const nums = ends.map((n, i) => {
+                    const x = Object.assign(extEl('input', 'field-input'), { type: 'number', step: 'any', value: n });
+                    x.setAttribute('aria-label', ['From', 'to', 'maps to', 'to'][i]);
+                    return x;
+                });
+                scale.append(nums[0], '–', nums[1], '→', nums[2], '–', nums[3]);
+                const show = () => {
+                    input.hidden = !!from.value;
+                    scale.hidden = !(from.value && p.type === 'number');
+                };
+                from.addEventListener('change', show);
+                field.append(input);
+                if (sources.length) field.append(from, scale);
+                field.bindValue = () => {
+                    if (from.value) {
+                        const out = { from: from.value };
+                        if (p.type === 'number') out.scale = nums.map(x => Number(x.value));
+                        return out;
+                    }
+                    return bindRead(input);
+                };
+                show();
+                box.append(Object.assign(extEl('label', '', p.label), { htmlFor: id }), field);
+            });
+        }
+
+        async function bindSuggest(kind) {
+            const [url, key] = BIND_NAME_LISTS[kind];
+            const list = document.getElementById('bindNames');
+            if (!bind.names[kind]) {
+                try {
+                    const d = await (await fetch(url)).json();
+                    bind.names[kind] = [...new Set((d[key] || []).map(x => x.name).filter(Boolean))];
+                } catch (e) { bind.names[kind] = []; }
+            }
+            list.replaceChildren(...bind.names[kind].map(n => Object.assign(extEl('option'), { value: n })));
+        }
+
+        function bindReadValues() {
+            const out = {};
+            document.querySelectorAll('#bindValues .bind-field').forEach(f => {
+                const id = f.querySelector('[data-param]').dataset.param;
+                const v = f.bindValue();
+                if (v !== null && !(typeof v === 'number' && Number.isNaN(v))) out[id] = v;
+            });
+            return out;
+        }
+
+        function bindForm() {
+            const match = {};
+            document.querySelectorAll('#bindMatch [data-param]').forEach(el => {
+                const v = bindRead(el);
+                if (v !== null) match[el.dataset.param] = v;
+            });
+            return {
+                name: document.getElementById('bindName').value.trim(),
+                enabled: document.getElementById('bindEnabled').checked,
+                cooldown_s: Number(document.getElementById('bindCooldown').value) || 0,
+                trigger: { id: document.getElementById('bindTrigger').value, match },
+                action: { id: document.getElementById('bindAction').value, values: bindReadValues() },
+            };
+        }
+
+        function bindSay(ok, text) {
+            const r = document.getElementById('bindResult');
+            r.className = `result-bar ${ok ? 'ok' : 'err'}`;
+            r.textContent = text;
+        }
+
+        async function bindSave() {
+            const body = bindForm();
+            const editing = bind.editing;
+            const url = editing && editing !== 'new' ? `/api/bindings/${encodeURIComponent(editing)}` : '/api/bindings';
+            try {
+                const r = await fetch(url, { method: editing && editing !== 'new' ? 'PUT' : 'POST',
+                    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok || !d.success) throw new Error(d.error || `HTTP ${r.status}`);
+            } catch (e) { bindSay(false, `Not saved: ${e.message}`); return; }
+            bindClose();
+            toast('Trigger saved');
+            bind.drawn = '';
+            await loadBindings();
+        }
+
+        async function bindRunTest(body) {
+            const r = await fetch('/api/bindings/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+            const d = await r.json().catch(() => ({}));
+            if (!d.success) throw new Error(d.error || `HTTP ${r.status}`);
+        }
+
+        async function bindTest() {
+            const body = bindForm();
+            if (bind.editing && bind.editing !== 'new') body.id = bind.editing;
+            try { await bindRunTest(body); bindSay(true, 'Ran it.'); }
+            catch (e) { bindSay(false, `Didn't work: ${e.message}`); }
+            bind.drawn = '';
+            loadBindings();
+        }
+
+        async function bindTestSaved(b, btn) {
+            btn.disabled = true;
+            try { await bindRunTest(b); toast('Ran it'); }
+            catch (e) { toast(`Didn't work: ${e.message}`, 'err'); }
+            finally { btn.disabled = false; }
+            bind.drawn = '';
+            loadBindings();
+        }
+
+        async function bindDelete(b) {
+            if (!await uiConfirm({ title: 'Delete this trigger?', message: bindSummary(b), confirmLabel: 'Delete', danger: true })) return;
+            try {
+                const r = await fetch(`/api/bindings/${encodeURIComponent(b.id)}`, { method: 'DELETE' });
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            } catch (e) { uiAlert({ title: 'Not deleted', message: e.message }); return; }
+            if (bind.editing === b.id) bindClose();
+            bind.drawn = '';
+            loadBindings();
+        }
+
+        async function bindLearn() {
+            if (bind.learnTimer) { bindStopLearning(); return; }
+            const note = document.getElementById('bindLearnNote'), btn = document.getElementById('bindLearnBtn');
+            try {
+                const r = await fetch('/api/bindings/learn', { method: 'POST' });
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            } catch (e) { note.hidden = false; note.textContent = `Can't learn: ${e.message}`; return; }
+            btn.textContent = 'Stop';
+            note.hidden = false;
+            note.textContent = 'Listening: press the button, move the fader, or send the message…';
+            const poll = async () => {
+                let d;
+                try { d = await (await fetch('/api/bindings/learn')).json(); } catch (e) { d = null; }
+                if (!bind.learnTimer) return;
+                if (d && d.found) {
+                    bindStopLearning(false);
+                    if (!bindTrigger(d.found.id)) { note.textContent = `Heard ${d.found.id}, which isn't on the list.`; return; }
+                    const values = bindReadValues();
+                    document.getElementById('bindTrigger').value = d.found.id;
+                    bindDrawMatch(d.found.match);
+                    bindDrawValues(values);
+                    note.textContent = `Heard: ${bindTrigger(d.found.id).label}. Clear a value to match any.`;
+                } else if (d && !d.learning) {
+                    bindStopLearning(false);
+                    note.textContent = 'Nothing came in. Press Learn to try again.';
+                } else bind.learnTimer = setTimeout(poll, 400);
+            };
+            bind.learnTimer = setTimeout(poll, 400);
+        }
+
+        function bindStopLearning(tell = true) {
+            const was = !!bind.learnTimer;
+            clearTimeout(bind.learnTimer);
+            bind.learnTimer = null;
+            document.getElementById('bindLearnBtn').textContent = 'Learn';
+            if (tell) {
+                document.getElementById('bindLearnNote').hidden = true;
+                if (was) fetch('/api/bindings/learn', { method: 'DELETE' }).catch(() => {});
+            }
         }
 
         async function loadOscStatus() {

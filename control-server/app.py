@@ -119,6 +119,7 @@ import stage_names
 import support_bundle
 import system_checks
 import tempo_sources
+import trigger_bindings
 import waveform
 import workspace_file
 from audio_engine import _engine as _audio_engine
@@ -1139,6 +1140,7 @@ STAGE_LAYOUT_FILE = data_path("stage_layout.json")
 GRAND_MASTER_FILE = data_path("grand_master.json")
 SHOW_SETTINGS_FILE = data_path("show_settings.json")
 MIDI_MAPPINGS_FILE = data_path("midi_mappings.json")
+TRIGGERS_FILE = data_path("triggers.json")     # the trigger editor's bindings
 
 # Registry of audio-BPM-driven chases currently running.
 # Shape: { chase_key: { 'task': concurrent.futures.Future, 'react_to': str } }
@@ -19151,6 +19153,7 @@ def _snapshot_paths() -> dict:
         "fixture_groups.json": _groups_file(),
         "midi_mappings.json": MIDI_MAPPINGS_FILE,
         "osc.json": OSC_SETTINGS_FILE,
+        "triggers.json": TRIGGERS_FILE,
         "stage_layout.json": STAGE_LAYOUT_FILE,
         "audio_chases.json": AUDIO_CHASES_FILE,
         "effects.json": EFFECTS_FILE,
@@ -22156,6 +22159,307 @@ def _add_builtin_connections(ctx) -> tuple:
 
 
 _midi_connection, _osc_connection = _add_builtin_connections(EXTENSIONS.builtin)
+
+
+
+# =============================================================================
+# Trigger editor: "when this happens, do that" (trigger_bindings.py)
+# =============================================================================
+#
+# A binding ties a trigger (MIDI, OSC, or one an extension declares) to an
+# action (the core's own below, or an extension's). The MIDI tab's mappings
+# and OSC's fixed addresses keep working beside them, unchanged.
+#
+# A fired trigger reaches _on_trigger_fired on the hub. Matching bindings run
+# through _bindings_runner, each on a worker of its own, so a slow action
+# holds up neither the MIDI lane nor the trigger's other listeners. The core's
+# actions are requests to the core's own routes as a local origin: what any
+# local command may do, a trigger may, with the same limits.
+
+_bindings_lock = threading.Lock()
+_bindings_cache: tuple | None = None        # (file identity, bindings)
+
+
+def _load_bindings() -> list:
+    try:
+        data = json.loads(TRIGGERS_FILE.read_text())
+    except (OSError, ValueError):
+        return []
+    return trigger_bindings.load(data)
+
+
+def _bindings_for_dispatch() -> list:
+    """The bindings, READ ONLY, read from disk once per version of the file
+    (a fader is dozens of triggers a second). A restored snapshot replaces
+    the file, so it is read again."""
+    global _bindings_cache
+    try:
+        st = os.stat(TRIGGERS_FILE)
+    except OSError:
+        return []
+    key = (str(TRIGGERS_FILE), st.st_ino, st.st_mtime_ns, st.st_size)
+    cached = _bindings_cache
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    bindings = _load_bindings()
+    _bindings_cache = (key, bindings)
+    return bindings
+
+
+def _save_bindings(bindings: list) -> None:
+    TRIGGERS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write_text(TRIGGERS_FILE, json.dumps({"bindings": bindings}, indent=2))
+
+
+def _binding_core_call(method: str, path: str, body: dict | None = None) -> tuple:
+    """One of the core's actions: a local request to its own route.
+    (ok, message)."""
+    result = _call_self(method, path, body, with_status=True)
+    ok = result.get("status_code", 500) < 400 and result.get("success") is not False
+    return ok, "" if ok else str(result.get("error") or f"HTTP {result.get('status_code')}")
+
+
+def _ref(values: dict, key: str) -> str:
+    ref = str(values.get(key) or "").strip()
+    if not ref:
+        raise ValueError(f"Say which {key.replace('_', ' ')}")
+    return urllib.parse.quote(ref, safe="")
+
+
+def _fade_body(values: dict) -> dict:
+    return {"fade": values["fade"]} if values.get("fade") not in (None, "") else {}
+
+
+# id, label, params, (values -> (method, path, body))
+_CORE_ACTIONS = (
+    ("scene", "Recall a scene", [{"id": "scene", "label": "Scene"}, {"id": "fade", "label": "Fade (e.g. 2s)"}],
+     lambda v: ("POST", f"/api/scenes/{_ref(v, 'scene')}/activate", _fade_body(v))),
+    ("palette", "Apply a palette", [{"id": "palette", "label": "Palette"}, {"id": "fade", "label": "Fade (e.g. 2s)"}],
+     lambda v: ("POST", f"/api/palettes/{_ref(v, 'palette')}/apply", _fade_body(v))),
+    ("cue_stack_go", "Cue stack: GO", [{"id": "stack", "label": "Cue stack"}],
+     lambda v: ("POST", f"/api/cue_stacks/{_ref(v, 'stack')}/go", {})),
+    ("cue_stack_back", "Cue stack: Back", [{"id": "stack", "label": "Cue stack"}],
+     lambda v: ("POST", f"/api/cue_stacks/{_ref(v, 'stack')}/back", {})),
+    ("cue_list_go", "Timeline: GO", [{"id": "cue_list", "label": "Timeline"}],
+     lambda v: ("POST", f"/api/cue_lists/{_ref(v, 'cue_list')}/go", {})),
+    ("cue_list_stop", "Timeline: stop", [{"id": "cue_list", "label": "Timeline"}],
+     lambda v: ("POST", f"/api/cue_lists/{_ref(v, 'cue_list')}/stop", {})),
+    ("effect_start", "Start an effect", [{"id": "effect", "label": "Effect"}],
+     lambda v: ("POST", f"/api/effects/{_ref(v, 'effect')}/start", {})),
+    ("effect_stop", "Stop an effect", [{"id": "effect", "label": "Effect"}],
+     lambda v: ("POST", f"/api/effects/{_ref(v, 'effect')}/stop", {})),
+    ("chase_start", "Start a chase", [{"id": "chase", "label": "Chase"}],
+     lambda v: ("POST", f"/api/chases/{_ref(v, 'chase')}/start", {})),
+    ("chase_stop", "Stop a chase", [{"id": "chase", "label": "Chase"}],
+     lambda v: ("POST", f"/api/chases/{_ref(v, 'chase')}/stop", {})),
+    ("blackout", "Blackout", [],
+     lambda v: ("POST", "/api/blackout", {})),
+    ("grand_master", "Set the grand master", [{"id": "percent", "label": "Level (0-100 %)", "type": "number"}],
+     lambda v: ("POST", "/api/grand_master",
+                {"percent": max(0, min(100, round(v["percent"])))} if v.get("percent") is not None
+                else {"error": "Say what level"})),
+)
+
+
+def _add_core_actions(ctx) -> None:
+    """The core's own actions, declared as an extension declares its own."""
+    def runner(to_request):
+        def run(values):
+            try:
+                method, path, body = to_request(values)
+            except ValueError as e:
+                return False, str(e)
+            if body.get("error"):
+                return False, body["error"]
+            return _binding_core_call(method, path, body)
+        return run
+    for action_id, label, params, to_request in _CORE_ACTIONS:
+        ctx.add_action(action_id, label, params=params, run=runner(to_request))
+
+
+_add_core_actions(EXTENSIONS.builtin)
+
+
+def _run_bound_action(binding: dict, values: dict) -> tuple:
+    """Run *binding*'s action with *values*, with a time limit. (ok,
+    message); raises nothing an action raised."""
+    action = EXTENSIONS.find_actions().get(binding["action"]["id"])
+    if action is None:
+        return False, f"No action named {binding['action']['id']} (was its extension removed?)"
+    texts = {p.id for p in action.params if p.type == "text"}
+    values = {k: str(v) if k in texts and isinstance(v, int | float) and not isinstance(v, bool) else v
+              for k, v in values.items()}   # a trigger's number into a text value
+    try:
+        values = connections.clean_values(action.params, values)
+    except ValueError as e:
+        return False, str(e)
+    [(outcome, result)] = _call_all_timed([lambda: action.run(values)], extensions.ACTION_TIMEOUT_S)
+    strike = EXTENSIONS.strike(action.extension)    # an extension's secrets never reach the page
+    if outcome == "timeout":
+        return False, f"Didn't finish within {extensions.ACTION_TIMEOUT_S:g} s"
+    if outcome == "error":
+        return False, strike(f"{type(result).__name__}: {result}" if str(result) else type(result).__name__)
+    if isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], bool):
+        return result[0], strike(connections.raw_text(result[1]))
+    return True, ""
+
+
+def _start_binding_worker(fn) -> None:
+    # A green thread under the eventlet worker, a real one in tests.
+    threading.Thread(target=fn, daemon=True, name="trigger-binding").start()
+
+
+def _binding_still_wanted(binding: dict, blackout_mark) -> bool:
+    """Just before a queued run: the binding is still saved and on, and no
+    full blackout came after it fired (as a queued timeline cue, #510)."""
+    if blackout_mark is not None and _blackout_seq != blackout_mark:
+        return False
+    return any(b["id"] == binding["id"] and b["enabled"] for b in _bindings_for_dispatch())
+
+
+_bindings_runner = trigger_bindings.Runner(_start_binding_worker, _run_bound_action, wanted=_binding_still_wanted)
+_bindings_learn = trigger_bindings.Learn()
+
+
+def _struck_event(event: dict) -> dict:
+    """*event* with its extension's secrets taken out of its text values."""
+    strike = EXTENSIONS.strike(event.get("extension"))
+    values = {k: strike(v) if isinstance(v, str) else v for k, v in (event.get("values") or {}).items()}
+    return {**event, "values": values}
+
+
+def _on_trigger_fired(event: dict) -> None:
+    """TriggerHook listener, on the hub: Learn first, then every binding the
+    trigger sets off. Never raises into the trigger's caller, and one
+    binding that fails doesn't keep the others from running."""
+    try:
+        _bindings_learn.heard(_struck_event(event))
+    except Exception as e:
+        log.warning("binding_learn_failed", error=str(e))
+    try:
+        bindings = _bindings_for_dispatch()
+    except Exception as e:
+        log.warning("bindings_read_failed", error=str(e))
+        return
+    for binding in bindings:
+        try:
+            if trigger_bindings.matches(binding, event):
+                _bindings_runner.fire(binding, trigger_bindings.action_values(binding, event.get("values")),
+                                      mark=_blackout_seq)
+        except Exception as e:
+            log.warning("binding_failed", binding=binding.get("id"), error=f"{type(e).__name__}: {e}")
+
+
+EXTENSIONS.core.triggers.listen(_on_trigger_fired)
+
+
+def _bindings_declared() -> tuple:
+    """({trigger id: params}, {action id: params}) of what is declared now."""
+    return ({t.id: t.params for t in EXTENSIONS.find_triggers().values()},
+            {a.id: a.params for a in EXTENSIONS.find_actions().values()})
+
+
+def _binding_view(binding: dict, triggers: dict, actions: dict, mappings: list) -> dict:
+    missing = [what for what, known in (("trigger", binding["trigger"]["id"] in triggers),
+                                       ("action", binding["action"]["id"] in actions)) if not known]
+    return {**binding, "last": _bindings_runner.results.get(binding["id"]), "missing": missing,
+            "midi_tab_too": trigger_bindings.midi_mapping_overlap(binding, mappings)}
+
+
+@app.route("/api/bindings", methods=["GET"])
+def list_bindings():
+    """The trigger editor's bindings, each with how its last run went,
+    anything it names that isn't declared now, and whether a MIDI tab
+    mapping answers the same control."""
+    triggers, actions = _bindings_declared()
+    mappings = _midi_mappings_for_dispatch()
+    return jsonify({"success": True,
+                    "bindings": [_binding_view(b, triggers, actions, mappings) for b in _load_bindings()],
+                    "midi_mappings": len(mappings), "max": trigger_bindings.MAX_BINDINGS})
+
+
+@app.route("/api/bindings", methods=["POST"])
+def create_binding():
+    """Body: a binding without an id (trigger_bindings.py)."""
+    triggers, actions = _bindings_declared()
+    try:
+        binding = trigger_bindings.parse_binding(request.get_json(silent=True), triggers, actions)
+    except ValueError as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+    with _bindings_lock:
+        bindings = _load_bindings()
+        if len(bindings) >= trigger_bindings.MAX_BINDINGS:
+            return jsonify({"success": False, "error": f"At most {trigger_bindings.MAX_BINDINGS} bindings"}), 400
+        bindings.append(binding)
+        _save_bindings(bindings)
+    return jsonify({"success": True, "binding": binding}), 201
+
+
+@app.route("/api/bindings/<binding_id>", methods=["PUT"])
+def update_binding(binding_id):
+    """Replace a binding; body as for POST."""
+    triggers, actions = _bindings_declared()
+    try:
+        binding = trigger_bindings.parse_binding(request.get_json(silent=True), triggers, actions,
+                                                 binding_id=binding_id)
+    except ValueError as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+    with _bindings_lock:
+        bindings = _load_bindings()
+        at = next((i for i, b in enumerate(bindings) if b["id"] == binding_id), None)
+        if at is None:
+            return jsonify({"success": False, "error": f"No binding {binding_id}"}), 404
+        bindings[at] = binding
+        _save_bindings(bindings)
+    _bindings_runner.drop(binding_id)      # what waits was fired for the binding as it was
+    return jsonify({"success": True, "binding": binding})
+
+
+@app.route("/api/bindings/<binding_id>", methods=["DELETE"])
+def delete_binding(binding_id):
+    with _bindings_lock:
+        bindings = _load_bindings()
+        kept = [b for b in bindings if b["id"] != binding_id]
+        if len(kept) == len(bindings):
+            return jsonify({"success": False, "error": f"No binding {binding_id}"}), 404
+        _save_bindings(kept)
+    _bindings_runner.forget(b["id"] for b in kept)
+    return jsonify({"success": True})
+
+
+@app.route("/api/bindings/test", methods=["POST"])
+def test_binding():
+    """Test: run a binding's action now, without its trigger. Body: the
+    binding as being edited (saved or not; an "id" also notes the result on
+    the saved one). Values taken from the trigger use the values it last
+    fired with, and are left out if it hasn't fired."""
+    body = request.get_json(silent=True)
+    triggers, actions = _bindings_declared()
+    saved = {b["id"] for b in _bindings_for_dispatch()}
+    body_id = body.get("id") if isinstance(body, dict) else None
+    try:
+        binding = trigger_bindings.parse_binding(
+            {k: v for k, v in body.items() if k != "id"} if isinstance(body, dict) else body,
+            triggers, actions, binding_id=body_id if body_id in saved else "test")
+    except ValueError as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+    trigger = EXTENSIONS.find_triggers().get(binding["trigger"]["id"])
+    sample = (trigger.last or {}).get("values") if trigger is not None else None
+    result = _bindings_runner.run_now(binding, trigger_bindings.action_values(binding, sample))
+    return jsonify({"success": result["ok"], "result": result,
+                    **({} if result["ok"] else {"error": result["message"] or "The action failed"})})
+
+
+@app.route("/api/bindings/learn", methods=["GET", "POST", "DELETE"])
+def learn_binding():
+    """Learn: POST waits for the next trigger (any of them), GET says whether
+    one came and what it was ({"learning", "seconds_left", "found"}), DELETE
+    stops waiting."""
+    if request.method == "POST":
+        _bindings_learn.start()
+    elif request.method == "DELETE":
+        _bindings_learn.cancel()
+    return jsonify({"success": True, **_bindings_learn.state()})
 
 
 @app.route("/api/connections", methods=["GET"])
