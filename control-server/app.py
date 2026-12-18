@@ -3269,15 +3269,38 @@ def qlc_readable_channel(channel: int) -> bool:
     return 1 <= channel <= _qlc_universe_limit * 512
 
 
+UNIVERSE_COUNT_WAIT_S = 2.5     # how long a read past universe 1 waits for QLC+'s count
+
+
+async def _wait_for_universe_count() -> bool:
+    """Whether QLC+ has said how many universes it has (always true off a
+    real QLC+). Waits a moment after a (re)connect, which takes about a
+    second; the probe loop asks again each tick until QLC+ answers."""
+    if MOCK_DMX:
+        return True
+    deadline = time.monotonic() + UNIVERSE_COUNT_WAIT_S
+    while _qlc_universe_live is None:
+        if time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(0.25)
+    return True
+
+
 async def _fetch_channel_values(max_ch):
     """Fetch live channel values via the persistent QLC+ WebSocket. Never
     past the universes QLC+ has: that read would hang it."""
     values = {}
-    limit = _qlc_universe_limit * 512
     try:
         max_ch = int(max_ch)
     except (TypeError, ValueError):
         return values
+    if max_ch > _qlc_universe_limit * 512 and await _wait_for_universe_count() is False:
+        # Past universe 1 right after a (re)connect, before QLC+ has said how
+        # many universes it has: a cut read would hand its caller zeros for
+        # universes 2+, and a save would record them. Fail the read instead.
+        print(f"channel_values: read of {max_ch} channels refused; QLC+ hasn't said how many universes it has")
+        return values
+    limit = _qlc_universe_limit * 512
     if max_ch > limit:
         global _qlc_universe_cut_logged
         if _qlc_universe_cut_logged != _qlc_universe_limit:
