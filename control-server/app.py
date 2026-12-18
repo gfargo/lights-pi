@@ -14618,9 +14618,23 @@ def _drop_stored_audio(cl: dict) -> str | None:
     return cl.pop("audio_stored", None)
 
 
-# Stored names being written right now: a prune running beside an upload
-# must not take a file whose timeline hasn't been saved yet.
-_songs_in_flight: set = set()
+# Stored names being written or picked right now, with how many requests
+# hold each: a delete or prune running beside them must not take a file
+# whose timeline hasn't been saved yet. A name is free once its last holder
+# lets go (_hold_song / _unhold_song).
+_songs_in_flight: collections.Counter = collections.Counter()
+
+
+def _hold_song(name: str | None) -> None:
+    if name:
+        _songs_in_flight[name] += 1
+
+
+def _unhold_song(name: str | None) -> None:
+    if name and _songs_in_flight.get(name, 0) > 0:
+        _songs_in_flight[name] -= 1
+        if _songs_in_flight[name] <= 0:
+            del _songs_in_flight[name]
 _song_meta_lock = threading.Lock()
 
 
@@ -14722,16 +14736,20 @@ def _hash_file(path: Path) -> str:
 def _store_song(tmp: Path, sha256: str, ext: str) -> str:
     """Move a written, fsynced temp file into the library under its content
     name, or drop it when that song is already stored. The name is marked
-    in flight: the caller removes it from _songs_in_flight once a timeline
+    in flight: the caller lets go of it (_unhold_song) once a timeline
     names it (or it was given up)."""
     name = song_library.stored_name(sha256, ext)
-    _songs_in_flight.add(name)
-    dest = CUE_AUDIO_DIR / name
-    if dest.is_file() and dest.stat().st_size == tmp.stat().st_size:
-        tmp.unlink(missing_ok=True)     # the same song is here already: share it
-    else:
-        os.replace(tmp, dest)
-        _disk_io(atomic_file.fsync_dir, CUE_AUDIO_DIR)
+    _hold_song(name)
+    try:
+        dest = CUE_AUDIO_DIR / name
+        if dest.is_file() and dest.stat().st_size == tmp.stat().st_size:
+            tmp.unlink(missing_ok=True)     # the same song is here already: share it
+        else:
+            os.replace(tmp, dest)
+            _disk_io(atomic_file.fsync_dir, CUE_AUDIO_DIR)
+    except BaseException:
+        _unhold_song(name)
+        raise
     return name
 
 
@@ -14837,8 +14855,6 @@ def put_cue_list_audio(cl_id_or_name):
         return jsonify({"success": False, "error": str(e)}), 400
     except OSError as e:
         tmp.unlink(missing_ok=True)
-        if name:
-            _songs_in_flight.discard(name)
         log.warning("cue_audio_store_failed", cue_list_id=cl["id"], error=str(e))
         return jsonify({"success": False, "error": f"Couldn't store the song: {e}"}), 500
     try:
@@ -14846,8 +14862,9 @@ def put_cue_list_audio(cl_id_or_name):
         # cue lists as they are now, not the copy read before it.
         data, cl = _find_cue_list(cl["id"])
         if cl is None:
-            _songs_in_flight.discard(name)
-            _release_songs([name])
+            _unhold_song(name)
+            name_held, name = name, None        # let go once, here, then release it
+            _release_songs([name_held])
             return jsonify({"success": False, "error": "The cue list was deleted during the upload"}), 404
         old = cl.get("audio_stored")
         cl["audio_stored"] = name
@@ -14855,7 +14872,7 @@ def put_cue_list_audio(cl_id_or_name):
         if cl.get("audio_file") and "title" not in _song_meta_load().get(name, {}):
             _song_meta_change(name, title=str(cl["audio_file"]), duration_ms=_waveform_duration_ms(cl["id"]))
     finally:
-        _songs_in_flight.discard(name)
+        _unhold_song(name)
     if old != name:
         _release_songs([old], data)
     log.info("cue_audio_stored", cue_list_id=cl["id"], bytes=written, format=ext)
@@ -15154,9 +15171,15 @@ def _check_free_room(length: int) -> None:
         raise _AttachError(f"Not enough space on the Pi for this ({free // (1024 * 1024)} MB free)", 507)
 
 
-def _write_chunks(tmp: Path, chunks) -> int:
-    """Write an iterable of byte chunks to tmp, enforcing the size limit."""
-    written = 0
+_FREE_CHECK_EVERY_BYTES = 8 * 1024 * 1024
+
+
+def _write_chunks(tmp: Path, chunks, watch_free: bool = False) -> int:
+    """Write an iterable of byte chunks to tmp, enforcing the size limit.
+    *watch_free*: also stop (507) when the card would drop under
+    CUE_AUDIO_MIN_FREE_BYTES, checked every few MB, for sources whose size
+    isn't known for sure beforehand (a song unpacked from a zip)."""
+    written, checked = 0, 0
     with open(tmp, "wb") as out:
         for chunk in chunks:
             if not chunk:
@@ -15165,6 +15188,9 @@ def _write_chunks(tmp: Path, chunks) -> int:
             if written > CUE_AUDIO_MAX_BYTES:
                 raise _AttachError(
                     f"The song is larger than {CUE_AUDIO_MAX_BYTES // (1024 * 1024)} MB (CUE_AUDIO_MAX_MB)", 413)
+            if watch_free and written - checked >= _FREE_CHECK_EVERY_BYTES:
+                checked = written
+                _check_free_room(len(chunk))
             out.write(chunk)
             _cooperative_pause()
     if written == 0:
@@ -15292,7 +15318,7 @@ def attach_cue_list_audio(cl_id_or_name):
             _save_cue_lists(data)
             _song_meta_change(song, title=clean["audio_file"], duration_ms=clean["audio_duration_ms"])
         finally:
-            _songs_in_flight.discard(song)
+            _unhold_song(song)
         if old != song:
             _release_songs([old], data)
     except _AttachError as e:
@@ -15415,7 +15441,19 @@ def _decode_stored_song(path: Path, title: str) -> dict:
 def _use_stored_song(cl_id, path: Path, title: str | None, decode: bool) -> tuple[dict, int]:
     """Point a timeline at a song already stored: the file is shared, not
     copied. Its waveform comes from another timeline that uses the song,
-    else from decoding it here when *decode*, else the browser sends one."""
+    else from decoding it here when *decode*, else the browser sends one.
+    The song is held for the whole call, so a delete or prune running while
+    it decodes leaves it alone."""
+    _hold_song(path.name)
+    try:
+        if not path.is_file():
+            return {"success": False, "error": "That song is no longer on this device"}, 404
+        return _use_stored_song_held(cl_id, path, title, decode)
+    finally:
+        _unhold_song(path.name)
+
+
+def _use_stored_song_held(cl_id, path: Path, title: str | None, decode: bool) -> tuple[dict, int]:
     data, cl = _find_cue_list(cl_id)
     if cl is None:
         return {"success": False, "error": f"Cue list not found: {cl_id}"}, 404
@@ -15461,6 +15499,8 @@ def _use_stored_song(cl_id, path: Path, title: str | None, decode: bool) -> tupl
             _song_meta_change(name, duration_ms=clean["audio_duration_ms"])
     else:
         have_wave = True
+    if not path.is_file():      # held, so only something outside the library took it
+        return {"success": False, "error": "That song was deleted while it was being set"}, 409
     old = cl.get("audio_stored")
     cl["audio_stored"] = name
     cl["audio_file"] = title
@@ -15573,7 +15613,7 @@ def delete_song(file):
     if row is None:
         return jsonify({"success": False, "error": "No such song on this device"}), 404
     refusal = song_library.delete_refusal(row, body.get("snapshots") is True)
-    if refusal is None and (file in _songs_in_flight
+    if refusal is None and (_songs_in_flight.get(file)
                             or any(cl.get("audio_stored") == file for cl in _load_cue_lists()["cue_lists"])):
         refusal = "A timeline has just started using this song"
     if refusal:
@@ -15704,8 +15744,7 @@ def import_music_folder_song():
         return jsonify({"success": False, "error": str(e)}), e.status
     except OSError as e:
         tmp.unlink(missing_ok=True)
-        if name:
-            _songs_in_flight.discard(name)
+        _unhold_song(name)
         log.warning("song_import_failed", error=str(e))
         return jsonify({"success": False, "error": f"Couldn't copy the song: {e}"}), 500
     try:
@@ -15719,7 +15758,7 @@ def import_music_folder_song():
             result.update({k: used[k] for k in ("cue_list", "audio", "needs_waveform")})
         return jsonify(result)
     finally:
-        _songs_in_flight.discard(name)
+        _unhold_song(name)
 
 
 # =============================================================================
@@ -19832,13 +19871,15 @@ def _snapshot_restore(manifest: dict, files: dict, keep_output_patch: bool = Tru
     # "before" can prune the oldest automatic snapshot, which may be this one.
     by_hash = _songs_by_hash()
     held = {by_hash[s["sha256"]] for s in (show_snapshot.recorded_songs(manifest) or {}).values()
-            if s["sha256"] in by_hash} - _songs_in_flight
-    _songs_in_flight.update(held)
+            if s["sha256"] in by_hash}
+    for name in held:
+        _hold_song(name)
     try:
         before = _snapshot_save(f"Before restoring {manifest.get('name') or 'a snapshot'}", auto=True)
         return _snapshot_restore_held(manifest, files, before, keep_output_patch)
     finally:
-        _songs_in_flight.difference_update(held)
+        for name in held:
+            _unhold_song(name)
 
 
 def _snapshot_restore_held(manifest: dict, files: dict, before: dict, keep_output_patch: bool) -> dict:
@@ -20130,18 +20171,27 @@ def export_snapshot_with_songs(file):
     def stream():
         sink = _ZipSink()
         with zipfile.ZipFile(sink, "w", zipfile.ZIP_STORED, allowZip64=True) as zf:
-            zf.writestr(song_library.BUNDLE_MANIFEST, json.dumps(info, indent=1))
             zf.writestr(song_library.BUNDLE_SNAPSHOT, snapshot_bytes)
             yield sink.take()
+            sent, gone = [], list(info["missing"])
             for sha, song in sorted(songs.items()):
                 member = song_library.bundle_song_member(sha, song_library.name_ext(song.name))
+                # Open the song before its entry starts: a song deleted since
+                # the export began leaves no empty entry, and is listed missing.
                 try:
-                    with zf.open(member, "w", force_zip64=True) as out:
-                        for chunk in _read_file_chunks(song):
-                            out.write(chunk)
-                            yield sink.take()
-                except OSError as e:        # deleted meanwhile: the rest still goes
+                    src = open(song, "rb")
+                except OSError as e:
                     log.warning("show_export_song_failed", file=song.name, error=str(e))
+                    gone.append(sha)
+                    continue
+                with src, zf.open(member, "w", force_zip64=True) as out:
+                    while chunk := src.read(256 * 1024):
+                        out.write(chunk)
+                        yield sink.take()
+                sent.append(sha)
+            # Written last, so it names only the songs the export holds.
+            zf.writestr(song_library.BUNDLE_MANIFEST,
+                        json.dumps({**info, "songs": sent, "missing": sorted(gone)}, indent=1))
         yield sink.take()
 
     download = file[:-len(".zip")] + "-with-songs.zip"
@@ -20158,7 +20208,7 @@ def _import_bundle_song(zf: zipfile.ZipFile, info: zipfile.ZipInfo, sha: str, ex
         raise _AttachError(f"A song in the export is larger than {CUE_AUDIO_MAX_BYTES // (1024 * 1024)} MB", 413)
     existing = CUE_AUDIO_DIR / song_library.stored_name(sha, ext)
     if existing.is_file():
-        _songs_in_flight.add(existing.name)
+        _hold_song(existing.name)
         return existing.name
     tmp = CUE_AUDIO_DIR / f".import-{uuid.uuid4().hex}.part"
     digest = hashlib.sha256()
@@ -20171,7 +20221,7 @@ def _import_bundle_song(zf: zipfile.ZipFile, info: zipfile.ZipInfo, sha: str, ex
                         return
                     digest.update(chunk)
                     yield chunk
-            _write_chunks(tmp, chunks())
+            _write_chunks(tmp, chunks(), watch_free=True)
         if digest.hexdigest() != sha:
             raise _AttachError("A song in the export is damaged (its checksum doesn't match)", 400)
         with open(tmp, "rb") as f:
@@ -20240,6 +20290,14 @@ def import_snapshot_with_songs():
             except (ValueError, AttributeError):
                 lists = []
             recorded = show_snapshot.recorded_songs(manifest) or {}
+            # The songs unpacked can be far larger than the compressed upload:
+            # check the room they say they need before writing any.
+            incoming = 0
+            for info in zf.infolist():
+                song = song_library.bundle_song(info.filename)
+                if song and not (CUE_AUDIO_DIR / song_library.stored_name(*song)).is_file():
+                    incoming += info.file_size
+            _check_free_room(incoming)
             titles = {v.get("sha256"): next((cl.get("audio_file") for cl in lists if isinstance(cl, dict)
                                              and str(cl.get("id")) == k and cl.get("audio_file")), None)
                       for k, v in recorded.items()}
@@ -20262,19 +20320,19 @@ def import_snapshot_with_songs():
         snap = show_snapshot.describe(manifest, file, len(snapshot_bytes))
     except _AttachError as e:
         for name in stored:
-            _songs_in_flight.discard(name)
+            _unhold_song(name)
         _release_songs(stored)
         return jsonify({"success": False, "error": str(e)}), e.status
     except OSError as e:
         for name in stored:
-            _songs_in_flight.discard(name)
+            _unhold_song(name)
         _release_songs(stored)
         log.warning("show_import_failed", error=str(e))
         return jsonify({"success": False, "error": f"Couldn't import the show: {e}"}), 500
     finally:
         tmp.unlink(missing_ok=True)
     for name in stored:
-        _songs_in_flight.discard(name)
+        _unhold_song(name)
     if not existed:
         _snapshot_saved(snap, auto=False, uploaded=True)
     have = {song_library.name_sha(n) for n in stored}
