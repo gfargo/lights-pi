@@ -597,7 +597,7 @@ def missing_definitions(workspace: bytes, lookup=None, also_present=()) -> list[
     port. Check a workspace with this before starting QLC+ on it.
 
     *lookup* is ``(manufacturer, model) -> FixtureDefinition | None``
-    (default: what QLC+ itself reads). *also_present* holds lower-cased
+    (default: what QLC+ itself reads). *also_present* holds exact
     ``(manufacturer, model)`` pairs that will be installed before QLC+ starts,
     such as a snapshot's custom definitions; their modes aren't checked.
 
@@ -618,7 +618,7 @@ def missing_definitions(workspace: bytes, lookup=None, also_present=()) -> list[
         mode = fixture.findtext(f"{{{WORKSPACE_NS}}}Mode") or ""
         if model in BUILT_IN_MODELS:
             continue
-        if (manufacturer.strip().lower(), model.strip().lower()) in present:
+        if (manufacturer, model) in present:
             continue
         definition = lookup(manufacturer, model)
         if definition is None or (definition.manufacturer, definition.model) != (manufacturer, model):

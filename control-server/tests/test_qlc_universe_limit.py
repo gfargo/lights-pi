@@ -233,3 +233,14 @@ def test_a_read_past_universe_one_waits_for_qlcs_count_after_a_reconnect(app_mod
 
     asked.clear()
     assert len(asyncio.run(answered_during_wait())) == 1030
+
+
+def test_a_refused_read_says_why(app_module, monkeypatch):
+    monkeypatch.setattr(app_module, "MOCK_DMX", False)
+    monkeypatch.setattr(app_module, "_qlc_universe_live", None)
+    monkeypatch.setattr(app_module, "_qlc_universe_limit", 1)
+    monkeypatch.setattr(app_module, "UNIVERSE_COUNT_WAIT_S", 0.0)
+    monkeypatch.setattr(app_module, "_qlc_universe_refused_at", None)
+    assert app_module._universe_notice() is None
+    assert asyncio.run(app_module._fetch_channel_values(1030)) == {}
+    assert "how many universes" in app_module._universe_notice()

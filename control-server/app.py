@@ -3269,6 +3269,19 @@ def qlc_readable_channel(channel: int) -> bool:
     return 1 <= channel <= _qlc_universe_limit * 512
 
 
+_qlc_universe_refused_at = None     # when a read was last refused for want of QLC+'s count
+UNIVERSE_NOTICE = ("QLC+ hasn't said how many universes it has yet (it answers a moment after it "
+                   "connects), so levels past universe 1 can't be read. Try again in a few seconds; "
+                   "if it keeps happening, check that QLC+ is running.")
+
+
+def _universe_notice() -> str | None:
+    """Why a read of levels came back empty, if it was refused for want of
+    QLC+'s universe count in the last half minute."""
+    at = _qlc_universe_refused_at
+    return UNIVERSE_NOTICE if at is not None and time.monotonic() - at < 30 else None
+
+
 UNIVERSE_COUNT_WAIT_S = 2.5     # how long a read past universe 1 waits for QLC+'s count
 
 
@@ -3298,6 +3311,8 @@ async def _fetch_channel_values(max_ch):
         # Past universe 1 right after a (re)connect, before QLC+ has said how
         # many universes it has: a cut read would hand its caller zeros for
         # universes 2+, and a save would record them. Fail the read instead.
+        global _qlc_universe_refused_at
+        _qlc_universe_refused_at = time.monotonic()
         print(f"channel_values: read of {max_ch} channels refused; QLC+ hasn't said how many universes it has")
         return values
     limit = _qlc_universe_limit * 512
@@ -7716,6 +7731,8 @@ def put_back_fixture_profile():
         try:
             fixture_profiles.put_back(base, profile_id)
             profile = qxf.normalize(fixture_profiles.read(fixture_profiles.files(base)[profile_id]))
+        except FileExistsError as e:
+            return _profile_error(str(e), 409)
         except (qxf.ProfileError, OSError, KeyError) as e:
             return _profile_error(f"Couldn't put the profile back: {getattr(e, 'strerror', None) or e}", 500)
     _fixture_definitions_changed()
@@ -7752,7 +7769,7 @@ def delete_fixture_profile(profile_id):
             return _profile_error("Patched fixtures use this profile: " + ", ".join(names), 409, patched=names)
     with _fixture_profile_lock:
         try:
-            backup = fixture_profiles.remove(path)
+            backup = fixture_profiles.remove(path, base)
             # Nothing else clears them: drop what was deleted long ago
             fixture_profiles.prune_deleted(base, older_than_days=fixture_profiles.DELETED_KEEP_DAYS)
         except OSError as e:
@@ -8045,6 +8062,8 @@ def get_channel_values():
 
     try:
         values = {str(k): v for k, v in get_current_channel_values(max_ch).items()}
+        if not values and _universe_notice():
+            return jsonify({"values": values, "error": _universe_notice()})
         return jsonify({"values": values})
     except Exception as e:
         return jsonify({"values": {}, "error": str(e)})
@@ -9449,7 +9468,8 @@ def record_scene(scene_id):
     fixtures = {str(f["id"]): f for f in get_workspace_fixtures()}
     values = get_current_channel_values()
     if not values:
-        return jsonify({"success": False, "error": "Could not read current channel values"}), 503
+        return jsonify({"success": False,
+                        "error": _universe_notice() or "Could not read current channel values"}), 503
     try:
         with _WORKSPACE_LOCK:
             tree = ET.parse(WORKSPACE_PATH)
@@ -19561,7 +19581,7 @@ def restore_snapshot(file):
     manifest, files, err = show_snapshot.unpack(path.read_bytes())
     if err:
         return jsonify({"success": False, "error": err}), 400
-    bundled = {show_snapshot.fixture_identity(content) for member, content in files.items()
+    bundled = {show_snapshot.fixture_identity(content, exact=True) for member, content in files.items()
                if member.startswith(show_snapshot.FIXTURE_PREFIX)}
     missing = _workspace_missing_fixtures(files["workspace.qxw"], also_present=bundled - {None})
     if missing and body.get("force") is not True:

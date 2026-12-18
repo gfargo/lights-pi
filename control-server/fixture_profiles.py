@@ -4,8 +4,10 @@ patch, and what the live channel test may drive.
 Everything takes the folder or the fixture list it works on, so app.py owns
 the state and this stays testable.
 """
+import json
 import os
 import shutil
+import time
 from pathlib import Path
 
 import atomic_file
@@ -152,11 +154,19 @@ def write(base: Path, profile: dict, profile_id: str | None = None) -> str:
     return profile_id
 
 
-def remove(path: Path) -> str:
-    """Take a profile out of QLC+'s sight, keeping it as <name>.qxf.bak."""
+def remove(path: Path, base: Path | None = None) -> str:
+    """Take a profile out of QLC+'s sight, keeping it as <name>.qxf.bak.
+    With *base* (the fixtures folder) the time is recorded for the age limit."""
     backup = path.with_name(f"{path.name}.bak")
     os.replace(path, backup)
-    os.utime(backup)        # the age of a deleted profile counts from now, not from its last save
+    now = time.time()
+    if base is not None and now >= CLOCK_SYNCED_AFTER:     # the file's own time is its last save
+        try:
+            record = _read_deleted_at(base)
+            record[path.relative_to(base).as_posix()] = now
+            _write_deleted_at(base, record)
+        except (OSError, ValueError):
+            pass
     return backup.name
 
 
@@ -248,42 +258,84 @@ def leftover_listing(base: Path, found: Scan | None = None) -> list:
 
 def put_back(base: Path, profile_id: str) -> None:
     """Make the version a crashed restore left in <name>.qxf.restoring the
-    profile again. What is there now is kept as the .bak (unless a .bak
-    exists, which then stays). Raises KeyError for an id with no leftover,
-    OSError when the files can't be moved."""
-    found = scan(base)
-    swap = found.leftovers[profile_id]
+    profile again. What is there now is kept as the .bak, so nothing is
+    lost: if that .bak holds something else (not a copy of the .restoring
+    version), this refuses with FileExistsError and changes nothing. Raises
+    KeyError for an id with no leftover, OSError when the files can't be moved."""
+    swap = scan(base).leftovers[profile_id]
     path = swap.with_name(swap.name[:-len(RESTORING_SUFFIX)])
     backup = path.with_name(f"{path.name}{BACKUP_SUFFIX}")
-    if path.exists() and not backup.exists():
-        try:
-            os.link(path, backup)
-        except OSError:
-            shutil.copy2(path, backup)
+    if path.exists():
+        held, current = swap.read_bytes(), path.read_bytes()
+        if current != held:
+            if backup.exists() and backup.read_bytes() != held:
+                raise FileExistsError(
+                    f"{path.name} was saved since the restore crashed, and {backup.name} holds another "
+                    f"version, so putting {swap.name} back would lose one. Move or delete one of them, "
+                    "or restore from the profile list, and try again.")
+            _replace(backup, current)
     os.replace(swap, path)
+
+
+DELETED_AT_FILE = ".deleted-profiles.json"    # {id: when it was deleted, epoch seconds}
+CLOCK_SYNCED_AFTER = 1767225600               # 2026-01-01: an earlier clock hasn't had NTP (the Pi has no RTC)
+
+
+def _read_deleted_at(base: Path) -> dict:
+    try:
+        data = json.loads((base / DELETED_AT_FILE).read_text())
+    except (OSError, ValueError):
+        return {}
+    return {k: float(v) for k, v in data.items()
+            if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool)} \
+        if isinstance(data, dict) else {}
+
+
+def _write_deleted_at(base: Path, record: dict) -> None:
+    path = base / DELETED_AT_FILE
+    if record:
+        _replace(path, json.dumps(record, sort_keys=True).encode())
+    else:
+        path.unlink(missing_ok=True)
 
 
 def prune_deleted(base: Path, ids=None, older_than_days: float | None = None, now: float | None = None) -> list:
     """Delete the .bak files of deleted profiles for good: those named in
-    *ids* (None: all), and only the ones older than *older_than_days* if
-    given. A .bak with a profile beside it is a previous version, never
-    pruned. Returns the ids removed."""
-    import time
-
+    *ids* (None: all). With *older_than_days*, only those deleted that long
+    ago, by the record of when each was deleted (not the file's time, which
+    is when the profile was last saved). A .bak with no record counts as
+    deleted now, so it gets its full time; and nothing is pruned by age
+    while the clock looks unsynced, or a record is in the future. A .bak
+    with a profile beside it is a previous version, never pruned. Returns
+    the ids removed."""
     found = scan(base)
-    cutoff = (now if now is not None else time.time()) - older_than_days * 86400 if older_than_days else None
+    now = time.time() if now is None else now
+    record = _read_deleted_at(base)
+    orphans = {pid for pid in found.backups if pid not in found.profiles}
+    updated = {pid: record[pid] for pid in orphans if pid in record}
     removed = []
-    for profile_id, path in found.backups.items():
-        if profile_id in found.profiles or (ids is not None and profile_id not in ids):
+    if older_than_days is not None and now < CLOCK_SYNCED_AFTER:
+        return []
+    for profile_id in sorted(orphans):
+        path = found.backups[profile_id]
+        if ids is not None and profile_id not in ids:
             continue
-        try:
-            if cutoff is not None and path.stat().st_mtime > cutoff:
+        if older_than_days is not None:
+            deleted_at = updated.setdefault(profile_id, now)
+            if deleted_at > now or now - deleted_at < older_than_days * 86400:
                 continue
+        try:
             path.unlink()
         except OSError:
             continue
         _summary_cache.pop(path, None)
+        updated.pop(profile_id, None)
         removed.append(profile_id)
+    if updated != record:
+        try:
+            _write_deleted_at(base, updated)
+        except OSError:
+            pass
     return removed
 
 

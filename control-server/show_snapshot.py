@@ -357,8 +357,9 @@ def _model_key(manufacturer, model) -> tuple:
     return ((manufacturer or "").strip().lower(), (model or "").strip().lower())
 
 
-def fixture_identity(content: bytes) -> tuple | None:
-    """(manufacturer, model), lower-cased, of a .qxf; None if it isn't one."""
+def fixture_identity(content: bytes, exact: bool = False) -> tuple | None:
+    """(manufacturer, model), lower-cased, of a .qxf; None if it isn't one.
+    *exact*: as written in the file, which is how QLC+ matches."""
     if b"<!ENTITY" in content:
         return None
     try:
@@ -368,6 +369,9 @@ def fixture_identity(content: bytes) -> tuple | None:
     # Any or no namespace, as fixture_definitions.py reads them.
     if root.tag.rsplit("}", 1)[-1] != "FixtureDefinition":
         return None
+    if exact:
+        key = (root.findtext("{*}Manufacturer") or "", root.findtext("{*}Model") or "")
+        return key if all(k.strip() for k in key) else None
     key = _model_key(root.findtext("{*}Manufacturer"), root.findtext("{*}Model"))
     return key if all(key) else None
 

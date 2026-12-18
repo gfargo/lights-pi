@@ -42,8 +42,16 @@ echo ""
 
 # The control server saves it, checks its fixture definitions and restarts QLC+
 echo "--- Sending the workspace through the control server ---"
-bash ./lightsctl.sh set-default-workspace "$WORKSPACE"
-echo "✓ Workspace sent"
+# 2: switched but QLC+ didn't restart; 3: switched, but the boot unit doesn't
+# open default.qxw. Both are worth reading about, not stopping for: the checks
+# below show what state QLC+ is in.
+send_status=0
+bash ./lightsctl.sh set-default-workspace "$WORKSPACE" || send_status=$?
+case "$send_status" in
+  0) echo "✓ Workspace sent" ;;
+  2|3) echo "! Workspace sent, with a warning above (exit $send_status). Checking anyway." ;;
+  *) echo "✗ The workspace was not sent (exit $send_status)."; exit "$send_status" ;;
+esac
 sleep 6   # QLC+ restarts after the switch
 
 # Verify on Pi

@@ -58,7 +58,11 @@ class TestMissingDefinitions:
 
     def test_also_present_covers_definitions_installed_first(self):
         ws = _ws(("Acme", "Beam 1", "8ch", "A"))
-        assert fd.missing_definitions(ws, LOOKUP, also_present={("acme", "beam 1")}) == []
+        assert fd.missing_definitions(ws, LOOKUP, also_present={("Acme", "Beam 1")}) == []
+
+    def test_also_present_is_exact_case_too(self):
+        ws = _ws(("Acme", "Beam 1", "8ch", "A"))
+        assert fd.missing_definitions(ws, LOOKUP, also_present={("acme", "beam 1")}) != []
 
     def test_unparseable_workspace_is_not_judged(self):
         assert fd.missing_definitions(b"<not xml", LOOKUP) == []
