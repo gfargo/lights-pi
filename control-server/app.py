@@ -5824,6 +5824,12 @@ def execute_lighting_action(action_data, target_groups=None, *, from_cue_list=Fa
             scene_xml_content = _filter_scene_xml_fixtures(scene_xml_content, keep_ids)
         if not live:
             return _generated_scene_result(result, scene_xml_content)
+        mark = _blackout_mark.get()
+        if mark is not None and _blackout_seq != mark:
+            # A cue's scene that took the AI long enough for a full
+            # blackout to come in meanwhile: the blackout is the later word.
+            return {"success": False, "output": "", "scene_xml": scene_xml_content,
+                    "error": "The scene didn't go on: a blackout came in first"}
         apply_result = apply_scene_xml_live(scene_xml_content)
         result["success"] = apply_result["success"]
         result["output"] = (result.get("output", "") + "\n" + apply_result["output"]).strip()
@@ -9666,8 +9672,19 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
         if pause_cue_lists:
             # First, and with no wait before it: a cue stack move that is
             # part-way through, or queued behind one, sees this and leaves
-            # the rig dark (#457). Not for a timeline's own blackout cue,
-            # which is part of the show the move is starting.
+            # the rig dark (#457), and so does a cue a running list has
+            # queued (_unless_blacked_out). The lists pause first: a cue
+            # the player queues on a clock read before the pause then
+            # carries the count from before. Not for a timeline's own
+            # blackout cue, which is part of the show.
+            for cl_id, entry in list(_active_cue_lists.items()):
+                if "clock" not in entry:
+                    continue
+                # Held until a hand resumes, seeks or GOes, paused already
+                # or not: another app's playhead (OSC) mustn't play it on.
+                entry["blackout_hold"] = True
+                if not entry["clock"]["paused"]:
+                    _cue_list_transport(cl_id, "pause")
             _blackout_seq += 1
         # A full blackout stops everything that could bring the rig back up a
         # moment later (#161): a cue stack fade or follow, effects, look and
@@ -9691,10 +9708,6 @@ def _do_blackout(target_groups=None, *, pause_cue_lists=True):
             audio_chases = list(_active_audio_chases)
         for chase_key in audio_chases:
             _stop_audio_chase(chase_key)
-        if pause_cue_lists:
-            for cl_id, entry in list(_active_cue_lists.items()):
-                if "clock" in entry and not entry["clock"]["paused"]:
-                    _cue_list_transport(cl_id, "pause")
     else:
         # A group blackout lets go of held flashes first, so none of them
         # keeps a blacked-out fixture lit.
@@ -12947,7 +12960,7 @@ async def _run_cue_list_async(
     ordered = [cue for _, cue in pairs]
     original = [idx for idx, _ in pairs]
 
-    def fire(i, pos=None):
+    def fire(i, seen, pos=None):
         cue = ordered[i]
         action_data = {"action": cue["action"], "parameters": cue["parameters"]}
         # A replay (a start or a jump part-way in) fires cues after their
@@ -12957,8 +12970,8 @@ async def _run_cue_list_async(
         # its channel writes, so on the loop thread it must run on the hub
         # instead (deferred, fire-and-forget), on this list's own lane: in
         # order, without holding up MIDI or other lists (#412). Elsewhere it
-        # runs inline.
-        _call_on_hub_in_order(("cue_list", cue_list_id), _if_still_running, entry, _before_blackout, _blackout_seq,
+        # runs inline. A full blackout before it runs drops it (*seen*).
+        _call_on_hub_in_order(("cue_list", cue_list_id), _if_still_running, entry, _unless_blacked_out, seen,
                               _fire_cue, cue_list_id, original[i], cue["action"], action_data, cue.get("groups"),
                               late)
         fired_indexes.append(original[i])
@@ -12968,6 +12981,10 @@ async def _run_cue_list_async(
     applied = None
     try:
         while True:
+            # Before the clock: a blackout pauses the list first and counts
+            # after, so a cue due on a clock read before the pause carries
+            # the count from before the blackout, and is dropped.
+            seen = _blackout_seq
             t = now()
             clock = entry["clock"]
             # Saved while running or paused (#live edits): take the new cues.
@@ -13000,12 +13017,12 @@ async def _run_cue_list_async(
                     _call_on_hub_in_order(("cue_list", cue_list_id), _if_still_running, entry, _fx_reconcile,
                                           cue_transport.effects_at(ordered, pos))
                 for i in cue_transport.replay_indexes(ordered, pos):
-                    fire(i, pos)
+                    fire(i, seen, pos)
                 nxt = cue_transport.next_index(ordered, pos)
             elif not clock["paused"]:
                 due = cue_transport.due_indexes(ordered, nxt, pos)
                 for i in due:
-                    fire(i)
+                    fire(i, seen)
                 nxt += len(due)
             entry["next"] = nxt
             # Done once every cue has fired and the song (if any) has ended:
@@ -13044,13 +13061,27 @@ def _if_still_running(entry: dict, fn, *args) -> None:
             fn(*args)
 
 
+def _unless_blacked_out(seen: int, fn, *args) -> None:
+    """Run a cue a running list queued when *seen* full blackouts had been,
+    unless another has come in since. The blackout paused the list; a cue
+    still waiting on its lane (behind a slow QLC+) would light the rig again.
+    A GO or resume after it queues its cues afresh, and a timeline's own
+    blackout cue isn't counted, so the cues behind it still run."""
+    if _blackout_seq != seen:
+        return
+    _before_blackout(seen, fn, *args)
+
+
 def _fire_cue(cue_list_id, idx, action, action_data, groups, late_ms: float = 0) -> None:
     """Fire one cue. A slow action gets its own greenlet (a thread without
     eventlet): a list's cues run in order on its hub lane, and a 30 s AI call
     there would hold back every later cue of the list until it returned."""
     if action in SLOW_CUE_ACTIONS:
+        # In this context: the thread keeps the blackout mark the cue was
+        # queued with (_before_blackout), and checks it before its look goes on.
         threading.Thread(
-            target=_fire_cue_now, args=(cue_list_id, idx, action, action_data, groups, late_ms),
+            target=contextvars.copy_context().run,
+            args=(_fire_cue_now, cue_list_id, idx, action, action_data, groups, late_ms),
             daemon=True, name=f"cue-{action}",
         ).start()
         return
@@ -13138,6 +13169,7 @@ def _cue_list_transport(cl_id: int, op: str, at_ms: float | None = None) -> dict
         entry["origin"] = _request_origin()    # what it fires from here on is the model's doing
     if op != "pause":
         entry["external"] = False          # a hand on the transport takes over from the clock
+        entry.pop("blackout_hold", None)
     return _cue_list_runtime(entry, now)
 
 
@@ -13150,6 +13182,8 @@ def _cue_list_external_time(cue_list: dict, seconds: float) -> str:
     if entry is None or "clock" not in entry:
         _go_cue_list(cue_list, pos, external=True)
         return "started"
+    if entry.get("blackout_hold"):
+        return "held"                      # paused by a blackout: a hand takes it on
     entry["external"] = True
     entry["last_ext"] = now
     clock = entry["clock"]
@@ -16245,7 +16279,7 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
             rt["following"] = False
             if rt["run"] == run:
                 # Resolving the next look reads the workspace: do it on the hub.
-                _call_on_hub_in_order("cue_stack", _cue_stack_follow, run)
+                _call_on_hub_in_order("cue_stack", _cue_stack_follow, run, _blackout_seq)
                 return
         _call_on_hub(_emit_cue_stack_state)  # reads the stack file: hub side
     except asyncio.CancelledError:
@@ -16256,10 +16290,15 @@ async def _run_cue_stack_fade_async(run: int, cue: dict, target: dict) -> None:
 
 
 @_stack_move
-def _cue_stack_follow(run: int) -> None:
+def _cue_stack_follow(run: int, blackout_seen: int | None = None) -> None:
     """Hub side of a follow: GO the next cue if nothing else happened since
-    (checked once any move it arrived during has finished)."""
+    (checked once any move it arrived during has finished). A full blackout
+    since it was queued (*blackout_seen*) drops it too: a stack cue's
+    timeline keeps its run through one, and its follow can wait on the
+    timeline's lane behind its cues."""
     if _stack_rt["run"] != run or _stack_rt["stack_id"] is None:
+        return
+    if blackout_seen is not None and _blackout_seq != blackout_seen:
         return
     with _played_for(_stack_rt.get("origin", flash_limits.LOCAL)):
         _cue_stack_go(_stack_rt["stack_id"], "next")
@@ -16661,7 +16700,7 @@ async def _run_cue_stack_timeline_async(run: int, cue: dict, entry: dict, length
                 # hands it on to the stack's.
                 tl = rt.get("timeline") or {}
                 _call_on_hub_in_order(("cue_list", tl.get("cue_list_id")), _call_on_hub_in_order,
-                                      "cue_stack", _cue_stack_follow, run)
+                                      "cue_stack", _cue_stack_follow, run, _blackout_seq)
                 return
         _call_on_hub(_emit_cue_stack_state)
     except asyncio.CancelledError:

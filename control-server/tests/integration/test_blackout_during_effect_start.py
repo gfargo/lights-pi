@@ -177,7 +177,9 @@ class TestTimeline:
         black_out_in(app_module, monkeypatch, "read")
         self.run(app_module, names)
         stays_dark(app_module)
-        assert capsys.readouterr().out.count("a blackout came in first") == 2
+        # The first is refused part-way; the one queued behind it is dropped
+        # before it runs (test_blackout_queued_cues.py).
+        assert capsys.readouterr().out.count("a blackout came in first") == 1
         self.run(app_module, names)             # cues after it, once the timeline goes on
         assert len(app_module._fx_running) == 2
 

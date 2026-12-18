@@ -4,6 +4,7 @@ FastMCP runs a plain function on its event loop, and every tool waits on the
 control server, so a long fade used to keep a blackout from even being sent.
 """
 import asyncio
+import gc
 import sys
 import threading
 import time
@@ -54,7 +55,14 @@ def test_a_fast_tool_returns_while_a_slow_one_is_waiting(monkeypatch):
                              call("blackout", {}), tick())
         return loop_thread, started, ticks
 
-    loop_thread, started, ticks = asyncio.run(both())
+    # A full garbage collection stops the loop too, and isn't what this
+    # measures: have it now, and none during the window.
+    gc.collect()
+    gc.disable()
+    try:
+        loop_thread, started, ticks = asyncio.run(both())
+    finally:
+        gc.enable()
     assert done == ["blackout", "fade"]
     assert loop_thread not in client.threads
     assert ticks[-1] - started < client.fade_seconds     # ticked during the fade
