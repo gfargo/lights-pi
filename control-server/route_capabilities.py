@@ -89,6 +89,7 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "pause_cue_list"): SHOW_RUN,
     ("POST", "resume_cue_list"): SHOW_RUN,
     ("POST", "seek_cue_list"): SHOW_RUN,
+    ("POST", "cue_list_time_route"): SHOW_RUN,
     ("GET", "cue_stack_active"): VIEW,
     ("POST", "cue_stack_go"): SHOW_RUN,
     ("POST", "cue_stack_back"): SHOW_RUN,

@@ -47,7 +47,7 @@ network.
 | `/blackout` | none, or 1 | Blackout |
 | `/cue/go`, `/cue/stop` | optional cue-list name | Start the cue list from the top, or stop it. Without a name, works when there is one cue list |
 | `/cue/pause`, `/cue/resume` | optional cue-list name | Pause or resume; the look and the time hold while paused. Without a name: every cue list that's playing |
-| `/cue_list/<id or name>/time` | seconds | Follow another app's playhead (QLab, a DAW): starts the list at that time, keeps it in step, jumps when the time jumps, and holds when the messages stop for half a second. Send it a few times a second |
+| `/cue_list/<id or name>/time` | seconds | Follow another app's playhead (QLab, a DAW): starts the list at that time, keeps it in step, jumps when the time jumps, and holds when the messages stop for half a second. Send it a few times a second. Over HTTP: `POST /api/cue_lists/<id>/time` with `{"seconds": …}` |
 | `/stack/go`, `/stack/back`, `/stack/release` | none or 1; optional stack name | Cue stack GO, Back or Release. Without a name: the active stack, or the only one ([CUE_STACKS.md](CUE_STACKS.md)) |
 | `/effect/<id or name>` | none or 1 starts, 0 stops | Starts or stops a saved effect ([EFFECTS.md](EFFECTS.md)) |
 | `/effects/stop` | none, or 1 | Stops every effect |

@@ -329,7 +329,8 @@ class Core:
     the show's files live now; ``snapshot(name, note, keep)`` packs one;
     ``clock_status`` is the clock check's verdict; ``socket_on(event, fn)``
     adds a Socket.IO handler; ``call_all`` runs the pre-show checks with a
-    time limit.
+    time limit; ``midi_timecode(port, sink)`` sends one MIDI port's timecode
+    to *sink*.
     """
     data_dir: Path
     call_core: Callable[[str, str, dict | None], dict] = lambda method, path, body=None: {}
@@ -346,6 +347,7 @@ class Core:
     snapshot: Callable[[str, str, bool], bytes] | None = None
     clock_status: Callable[[], dict] | None = None
     socket_on: Callable[[str, Callable[..., Any]], None] | None = None
+    midi_timecode: Callable[[str | None, Any], None] | None = None
     # call_all(fns, timeout): run them side by side and wait *timeout* s in
     # all; one ("ok", value), ("error", exc) or ("timeout", None) per fn.
     call_all: Callable[[list, float], list] = _call_all_direct
@@ -1003,6 +1005,23 @@ class ExtensionContext:
         if self._core.clock_status is None:
             raise ExtensionError("the clock check isn't available on this server")
         return self._core.clock_status()
+
+    def listen_midi_timecode(self, port: str | None, sink: Any = None) -> None:
+        """Hear MIDI timecode on the MIDI input called *port* (a name from
+        ``GET /api/midi/devices``; the number ALSA adds may change): its
+        quarter-frames (``0xF1 nn``) and SysEx messages, a full-frame locate
+        among them, reach ``sink.message(data, t)`` with *t* on
+        ``time.monotonic()``. That runs on the MIDI library's own thread up to
+        120 times a second, so store and return: no hub calls, no locks the
+        hub holds, no logging. ``sink.reset()`` is called when the port goes
+        or another is chosen. One port and one sink for the whole server: the
+        last call wins. None stops it."""
+        if self._core.midi_timecode is None:
+            raise ExtensionError("MIDI timecode isn't available on this server")
+        if sink is not None and not (callable(getattr(sink, "message", None))
+                                     and callable(getattr(sink, "reset", None))):
+            raise ExtensionError("listen_midi_timecode() needs a sink with message(data, t) and reset()")
+        self._core.midi_timecode(port if sink is not None else None, sink)
 
     @property
     def log(self) -> Any:

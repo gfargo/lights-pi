@@ -13203,6 +13203,7 @@ def _cue_list_runtime(entry: dict | None, now: float | None = None) -> dict:
         "running": True,
         "paused": entry["clock"]["paused"],
         "external": bool(entry.get("external")),
+        "held": bool(entry.get("blackout_hold")),
         "elapsed_ms": pos,
         "elapsed": _format_time_ms(pos),
         "cues_fired": entry.get("next", len(entry.get("cues_fired", []))),
@@ -13947,6 +13948,28 @@ def seek_cue_list(cl_id_or_name):
     if err or at_ms is None:
         return jsonify({"success": False, "error": err or "at_ms (or at) is required"}), 400
     return _cue_list_transport_route(cl_id_or_name, "seek", at_ms)
+
+
+@app.route("/api/cue_lists/<cl_id_or_name>/time", methods=["POST"])
+def cue_list_time_route(cl_id_or_name):
+    """Follow another app's playhead: ``{"seconds": 83.5}``, as OSC
+    ``/cue_list/<id>/time`` does. Starts the list if it isn't running, keeps
+    it in step, jumps when the time jumps; it holds when these stop for half
+    a second. ``state`` is started, following, jumped, or held (a blackout
+    holds it until a hand resumes it)."""
+    body = request.get_json(silent=True) or {}
+    seconds = body.get("seconds")
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 <= seconds < 360000:
+        return jsonify({"success": False, "error": "seconds must be a number from 0 to 360000"}), 400
+    _, cl = _find_cue_list(cl_id_or_name)
+    if cl is None:
+        return jsonify({"success": False, "error": f"Cue list not found: {cl_id_or_name}"}), 404
+    if not cl.get("cues"):
+        return jsonify({"success": False, "error": f"{cl['name']} has no cues"}), 409
+    state = _cue_list_external_time(cl, float(seconds))
+    entry = _active_cue_lists.get(cl["id"])
+    return jsonify({"success": True, "state": state, "cue_list": {"id": cl["id"], "name": cl["name"]},
+                    "runtime": _cue_list_runtime(entry)})
 
 
 @app.route("/api/cue_lists/<cl_id_or_name>/preview", methods=["POST"])
@@ -23039,6 +23062,7 @@ EXTENSIONS = extensions.load_all(
                     ai_messages=_ai_messages, paths=lambda: _extension_paths(),
                     snapshot=lambda name, note, keep: _extension_snapshot(name, note, keep),
                     clock_status=lambda: _clock_check(), socket_on=socketio.on_event,
+                    midi_timecode=_midi_listener.set_timecode_port,
                     call_all=_call_all_timed),
     os.environ,
 )

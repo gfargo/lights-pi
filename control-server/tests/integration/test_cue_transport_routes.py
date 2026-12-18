@@ -100,3 +100,38 @@ def test_osc_external_clock_starts_follows_and_jumps(rig):
     actions.cue_resume(None)
     assert not _clock(app_module, cl_id)["paused"]
     assert entry["external"] is False                 # a hand on the transport takes over
+
+
+def test_time_route_follows_like_osc(rig):
+    client, app_module, cl_id, handles = rig
+    body = _ok(client.post("/api/cue_lists/Song/time", json={"seconds": 30.0}))
+    assert body["state"] == "started" and body["runtime"]["external"] and len(handles) == 1
+    assert _ok(client.post(f"/api/cue_lists/{cl_id}/time", json={"seconds": 30.1}))["state"] == "following"
+    assert _ok(client.post(f"/api/cue_lists/{cl_id}/time", json={"seconds": 170}))["state"] == "jumped"
+    assert _clock(app_module, cl_id)["pos_ms"] == 170_000
+
+
+def test_time_route_is_held_by_a_blackout(rig):
+    client, app_module, cl_id, _handles = rig
+    _ok(client.post(f"/api/cue_lists/{cl_id}/time", json={"seconds": 30.0}))
+    app_module._do_blackout()
+    try:
+        body = _ok(client.post(f"/api/cue_lists/{cl_id}/time", json={"seconds": 31.0}))
+        assert body["state"] == "held" and body["runtime"]["held"] and body["runtime"]["paused"]
+        _ok(client.post(f"/api/cue_lists/{cl_id}/resume"))
+        body = _ok(client.post(f"/api/cue_lists/{cl_id}/time", json={"seconds": 32.0}))
+        assert body["state"] in ("following", "jumped") and not body["runtime"]["held"]
+    finally:
+        app_module._stop_cue_list(cl_id)
+
+
+@pytest.mark.parametrize("seconds", [None, "30", True, -1, 1e9, float("nan")])
+def test_time_route_wants_a_time(rig, seconds):
+    client, _app_module, cl_id, handles = rig
+    _ok(client.post(f"/api/cue_lists/{cl_id}/time", json={"seconds": seconds}), 400)
+    assert handles == []
+
+
+def test_time_route_unknown_list(rig):
+    client, *_ = rig
+    _ok(client.post("/api/cue_lists/nope/time", json={"seconds": 1}), 404)
