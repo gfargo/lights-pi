@@ -536,6 +536,30 @@ def _check_heads(mode: dict, defined: dict, where: str, label: str, found: list)
                             f"{label} has a single head; QLC+ treats a mode without heads as one head"))
 
 
+def _layout_size(physical: dict | None) -> tuple | None:
+    """(width, height) of a physical block's Layout, if both are given and
+    positive whole numbers."""
+    layout = (physical or {}).get("Layout") or {}
+    try:
+        width, height = int(layout["Width"].strip()), int(layout["Height"].strip())
+    except (KeyError, ValueError, AttributeError):
+        return None
+    return (width, height) if width > 0 and height > 0 else None
+
+
+def _check_layout(profile: dict, mode: dict, where: str, label: str, found: list) -> None:
+    """A pixel matrix should have a cell for each head. A mode without
+    physical data of its own uses the fixture's Layout."""
+    own = mode["physical"] is not None
+    size = _layout_size(mode["physical"] if own else profile["physical"])
+    heads = len(mode["heads"]) or 1
+    if size and size[0] * size[1] != heads:
+        source = "its own Layout" if own else "the fixture's Layout"
+        found.append(_issue("warning", f"{where}.physical" if own else "physical",
+                            f"{label}: {source} is {size[0]} × {size[1]} = {size[0] * size[1]} pixels, "
+                            f"but the mode has {heads} head{'s' if heads != 1 else ''}"))
+
+
 def _check_aliases(profile: dict, found: list) -> None:
     """An alias swaps one of a mode's channels for another while the range is
     set. QLC+ does it only for a channel with an Alias range, in that mode."""
@@ -660,6 +684,7 @@ def validate(profile: dict) -> list:
             elif acts_on == j:
                 found.append(_issue("warning", ewhere, f"{label}: channel {j + 1} acts on itself; leave it blank"))
         _check_heads(mode, defined, where, label, found)
+        _check_layout(profile, mode, where, label, found)
         if mode["physical"] is not None:
             _check_physical(mode["physical"], f"{where}.physical", label, found)
 
