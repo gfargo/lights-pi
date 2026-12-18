@@ -19061,8 +19061,14 @@ def _song_check(snapshot: dict | None) -> dict | None:
     """The pre-show Songs line: a timeline whose stored song isn't on disk,
     or isn't the one recorded in the snapshot the show matches. Hashing a
     song is cached per file version (_song_identity), and songs stored by
-    content carry their hash in the name."""
-    lists = _load_cue_lists().get("cue_lists") or []
+    content carry their hash in the name. Reads the file as it is, like
+    _ai_cues: the pre-show check only reads."""
+    try:
+        data = json.loads(CUE_LISTS_FILE.read_text())
+    except (OSError, ValueError):
+        return None
+    lists = data.get("cue_lists") if isinstance(data, dict) else None
+    lists = [cl for cl in lists if isinstance(cl, dict) and "id" in cl] if isinstance(lists, list) else []
     matched = (snapshot or {}).get("matched") or {}
     recorded = None
     if matched.get("file") and show_snapshot.safe_file(matched["file"]):
