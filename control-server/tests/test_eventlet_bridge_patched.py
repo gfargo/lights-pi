@@ -78,6 +78,13 @@ def test_connection_messages_from_native_threads_reach_the_hub():
     assert proc.returncode == 0, _result_line(proc)
 
 
+def test_trigger_bindings_run_on_the_hub_and_keep_up():
+    """Bindings set off by MIDI from rtmidi's thread run on the hub, a fader
+    ends where it stopped, and a slow action can't pile up runs."""
+    proc = _run("bindings")
+    assert proc.returncode == 0, _result_line(proc)
+
+
 def test_midi_clock_never_waits_for_the_hub():
     """Clock ticks from rtmidi's thread, while effects follow them and the
     tempo's order is changed over HTTP."""

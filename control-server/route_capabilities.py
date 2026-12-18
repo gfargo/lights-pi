@@ -314,6 +314,15 @@ ROUTES: dict[tuple[str, str], str] = {
     # Connections, OSC and extensions
     ("GET", "list_connections"): DEVICE_ADMIN,              # addresses, and what the messages hold
     ("POST", "pair_connection"): DEVICE_ADMIN,
+    # The trigger editor.
+    ("GET", "list_bindings"): VIEW,
+    ("POST", "create_binding"): SHOW_EDIT,
+    ("PUT", "update_binding"): SHOW_EDIT,
+    ("DELETE", "delete_binding"): SHOW_EDIT,
+    ("POST", "test_binding"): SHOW_RUN,
+    ("GET", "learn_binding"): SHOW_EDIT,
+    ("POST", "learn_binding"): SHOW_EDIT,
+    ("DELETE", "learn_binding"): SHOW_EDIT,
     ("GET", "osc_status"): DEVICE_ADMIN,
     ("GET", "osc_addresses"): VIEW,
     ("POST", "osc_settings"): DEVICE_ADMIN,

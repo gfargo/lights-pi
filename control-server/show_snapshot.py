@@ -40,6 +40,7 @@ MEMBERS = {
     "fixture_groups.json": ("Fixture groups", True),
     "midi_mappings.json": ("MIDI bindings", True),
     "osc.json": ("OSC settings", True),
+    "triggers.json": ("Triggers", True),
     "stage_layout.json": ("Stage plan", True),
     "audio_chases.json": ("Audio chases", True),
     "effects.json": ("Effects", True),
@@ -55,7 +56,7 @@ _WAVEFORM_MEMBER = re.compile(r"audio/cue_list_\d{1,9}\.peaks\.json")
 # What a snapshot from before the manifest listed "covers" could hold. Such a
 # snapshot says nothing about the kinds added since, so a restore leaves
 # those as they are and "is the show saved?" doesn't count them.
-LEGACY_COVERS = frozenset(MEMBERS) - {"rehearsal_marks.json"}
+LEGACY_COVERS = frozenset(MEMBERS) - {"rehearsal_marks.json", "triggers.json"}
 # Saved and restored, but not part of "is the show saved?": a mark made
 # during a run is a note about the show, and shouldn't turn the pre-show
 # check amber before the next one.

@@ -95,6 +95,7 @@ PRESHOW_CHECK_TIMEOUT_S = 1.0
 RESTORE_HOOK_TIMEOUT_S = 10.0
 # How long one press of a connection's Pair button may take.
 PAIR_TIMEOUT_S = 30.0
+ACTION_TIMEOUT_S = 10.0       # a bound action's run(), before it is given up on
 
 try:
     from greenlet import GreenletExit as _GreenletExit
@@ -900,8 +901,11 @@ class ExtensionContext:
     def add_action(self, action_id: str, label: str, *, run: Callable[[dict], Any],
                    params: Iterable[Mapping[str, Any]] | None = None, connection: str | None = None) -> None:
         """Something that can be done ("Switch scene"). ``run(values)`` does
-        it, given a dict of its *params* (as in :meth:`add_trigger`). The
-        server lists actions today and runs none."""
+        it, given a dict of its *params* (as in :meth:`add_trigger`), when a
+        trigger bound to it fires or the trigger editor's Test is pressed:
+        on the hub, in a worker of its own, with ``ACTION_TIMEOUT_S`` to
+        finish. Return ``(ok, message)`` to say how it went; anything else
+        that doesn't raise counts as done."""
         full = self._own_id("action", action_id, (a.id for a in self.actions))
         label = self._label("an action needs a label", label)
         if not callable(run):
@@ -1360,6 +1364,14 @@ class Registry:
 
     def _connection_contexts(self) -> list[ExtensionContext]:
         return [self._builtin] + [r.context for r in self.loaded if not r.context._unloaded]
+
+    def find_triggers(self) -> dict[str, connections.Trigger]:
+        """Every declared trigger by its full id, built-in ones first."""
+        return {t.id: t for ctx in self._connection_contexts() for t in ctx.triggers.values()}
+
+    def find_actions(self) -> dict[str, connections.Action]:
+        """Every declared action by its full id, built-in ones first."""
+        return {a.id: a for ctx in self._connection_contexts() for a in ctx.actions}
 
     def connections_view(self, timeout: float = connections.STATUS_TIMEOUT_S) -> dict[str, list]:
         """``GET /api/connections``: every connection with its state and last

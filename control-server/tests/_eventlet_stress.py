@@ -1315,6 +1315,76 @@ def _connections():
 EXTRA_SCENARIOS["connections"] = _connections
 
 
+# bindings: a native thread (as rtmidi's is) moves a fader and presses a pad
+# bound in the trigger editor, whose actions each take 20 ms. Every run must
+# be on the hub, the fader's binding must end on the value it stopped at, the
+# pad's runs must be fewer than its presses (the ones that came while it ran
+# were dropped, not queued without end), and the hub must never stall.
+BINDINGS_MAX_GAP_MS = 250
+
+
+def _bindings():
+    import json as _json
+    import tempfile
+    from pathlib import Path
+
+    native_threading = eventlet.patcher.original("threading")
+    stats.update(off_hub=0, fader=[], pad=0, max_gap_ms=0, failed=0)
+    app.TRIGGERS_FILE = Path(tempfile.mkdtemp()) / "triggers.json"
+    app.TRIGGERS_FILE.write_text(_json.dumps({"bindings": [
+        {"id": "b00000001", "trigger": {"id": "midi_control", "match": {"number": 7, "channel": 1}},
+         "action": {"id": "grand_master", "values": {"percent": {"from": "value", "scale": [0, 127, 0, 100]}}}},
+        {"id": "b00000002", "trigger": {"id": "midi_note", "match": {"number": 60, "pressed": True}},
+         "action": {"id": "blackout", "values": {}}},
+    ]}))
+    app._midi_mappings_for_dispatch = lambda: []
+
+    def core_call(method, path, body=None):
+        stats["off_hub"] += app._native_ident() != app._hub_thread_ident
+        eventlet.sleep(0.02)
+        if path == "/api/grand_master":
+            stats["fader"].append(body["percent"])
+        else:
+            stats["pad"] += 1
+        return True, ""
+    app._binding_core_call = core_call
+
+    def controller():
+        for n in range(300):
+            app._on_midi_message("Stress port", [0xB0, 7, n % 128])
+            if n % 3 == 0:
+                app._on_midi_message("Stress port", [0x90, 60, 100])
+                app._on_midi_message("Stress port", [0x80, 60, 0])
+            native_time.sleep(0.001)
+        app._on_midi_message("Stress port", [0xB0, 7, 127])
+    native_threading.Thread(target=controller, daemon=True).start()
+    done = []
+
+    def watch():
+        for _ in range(200):
+            eventlet.sleep(0.05)
+            if stats["fader"] and stats["fader"][-1] == 100 and not app._bindings_runner._busy:
+                break
+        eventlet.sleep(0.2)
+        stats["failed"] = sum(not r["ok"] for r in app._bindings_runner.results.values())
+        stats["fader_runs"], stats["fader"] = len(stats["fader"]), stats["fader"][-1:]
+        stats["ok"] = 1
+        done.append(1)
+
+    def ticker():
+        last = time.monotonic()
+        while not done:
+            eventlet.sleep(0.01)
+            now = time.monotonic()
+            stats["max_gap_ms"] = max(stats["max_gap_ms"], round((now - last) * 1000))
+            last = now
+
+    return [eventlet.spawn(watch), eventlet.spawn(ticker)]
+
+
+EXTRA_SCENARIOS["bindings"] = _bindings
+
+
 # clock: MIDI clock at 300 BPM from a native thread, through the listener's
 # own callback, while effects follow it on the QLC+ loop, requests read and
 # change the tempo's order, and the clock comes and goes. The callback must
@@ -1461,6 +1531,10 @@ if scenario == "connections":
               and stats["last_message"] == f"tick {CONNECTIONS_FIRES - 1}" and stats["midi"] == 500
               and stats["hung"] == 1 and stats["slow_views"] == 1 and stats["views"] == 40
               and stats["max_gap_ms"] < CONNECTIONS_MAX_GAP_MS)
+if scenario == "bindings":
+    passed = (passed and stats["ok"] == 1 and not stats["off_hub"] and not stats["failed"]
+              and stats["fader"] == [100] and 0 < stats["fader_runs"] < 301
+              and 0 < stats["pad"] < 100 and stats["max_gap_ms"] < BINDINGS_MAX_GAP_MS)
 if scenario == "clock":
     passed = (passed and stats["ok"] == 1 and stats["ticks"] > 200 and not stats["monitored"] and not stats["failed"]
               and {"midi_clock", "fixed"} <= set(stats["sources"]) and stats["slowest_tick_ms"] < CLOCK_MAX_TICK_MS)

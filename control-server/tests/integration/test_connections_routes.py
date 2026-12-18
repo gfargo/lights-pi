@@ -37,7 +37,9 @@ def test_midi_and_osc_are_always_there(flask_client):
     assert list(cards)[:2] == ["midi", "osc"]
     assert all(c["extension"] is None and not c["can_pair"] for c in cards.values())
     assert [t["id"] for t in body["triggers"]] == ["midi_note", "midi_control", "osc_message"]
-    assert body["actions"] == []
+    actions = [a["id"] for a in body["actions"]]
+    assert actions[:2] == ["scene", "palette"] and "blackout" in actions and "grand_master" in actions
+    assert all(a["extension"] is None for a in body["actions"])
 
 
 def test_midi_messages_show_up(flask_client, fresh_builtins, monkeypatch):
