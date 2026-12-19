@@ -221,3 +221,196 @@ def test_without_a_workspace_there_is_nothing_to_add_to(client, rig):
     workspace.unlink()
     response = client.post("/api/fixtures", json=BODY)
     assert response.status_code == 409 and "no workspace" in response.get_json()["error"]
+
+
+# ── Renaming, moving and removing ──
+
+RIG = b"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE Workspace>
+<Workspace xmlns="http://www.qlcplus.org/Workspace" CurrentWindow="VirtualConsole">
+ <Engine>
+  <InputOutputMap>
+   <Universe Name="Universe 1" ID="0"/>
+  </InputOutputMap>
+  <Fixture>
+   <Manufacturer>Generic</Manufacturer>
+   <Model>Generic RGB</Model>
+   <Mode>RGB</Mode>
+   <ID>3</ID>
+   <Name>Wash</Name>
+   <Universe>0</Universe>
+   <Address>9</Address>
+   <Channels>3</Channels>
+  </Fixture>
+  <Fixture>
+   <Manufacturer>Generic</Manufacturer>
+   <Model>Generic RGB</Model>
+   <Mode>RGB</Mode>
+   <ID>4</ID>
+   <Name>Back</Name>
+   <Universe>0</Universe>
+   <Address>20</Address>
+   <Channels>3</Channels>
+  </Fixture>
+  <FixtureGroup ID="0">
+   <Name>All</Name>
+   <Head X="0" Y="0" Fixture="3">0</Head>
+   <Head X="1" Y="0" Fixture="4">0</Head>
+  </FixtureGroup>
+  <ChannelsGroup ID="0" Name="Reds" Value="0">3,0,4,0</ChannelsGroup>
+  <Function ID="1" Type="Scene" Name="Warm">
+   <FixtureVal ID="3">0,255,1,128</FixtureVal>
+   <FixtureVal ID="4">0,10</FixtureVal>
+  </Function>
+  <Function ID="2" Type="Scene" Name="Only wash">
+   <FixtureVal ID="3">2,255</FixtureVal>
+  </Function>
+  <Function ID="3" Type="EFX" Name="Circle">
+   <Fixture>
+    <ID>3</ID>
+    <Head>0</Head>
+   </Fixture>
+   <Fixture>
+    <ID>4</ID>
+    <Head>0</Head>
+   </Fixture>
+  </Function>
+ </Engine>
+ <VirtualConsole>
+  <Frame>
+   <Slider ID="7">
+    <Level>
+     <ChannelValue Fixture="3">0</ChannelValue>
+     <ChannelValue Fixture="4">0</ChannelValue>
+    </Level>
+   </Slider>
+  </Frame>
+ </VirtualConsole>
+</Workspace>
+"""
+
+BACK = {"id": 4, "name": "Back", "universe": 0, "address": 20, "channels": 3,
+        "manufacturer": "Generic", "model": "Generic RGB", "mode": "RGB"}
+
+
+def test_an_edit_needs_something_to_change():
+    assert fp.parse_edit_request({"name": " Stage left ", "address": 40}) == {"name": "Stage left", "address": 40}
+    for body in ({}, {"mode": "RGBW"}, {"address": 0}, {"name": ""}, []):
+        with pytest.raises(PatchError):
+            fp.parse_edit_request(body)
+
+
+def test_a_fixture_is_renamed_and_moved_and_the_rest_stays():
+    updated, fixture = fp.edit_in_workspace(RIG, [WASH, BACK], 3, {"name": "Front", "address": 1})
+    assert fixture == {**WASH, "name": "Front", "address": 0}
+    after = {f["id"]: f for f in app.get_workspace_fixtures(ET.fromstring(updated))}
+    assert after[3]["name"] == "Front" and after[3]["address"] == 0 and after[4] == BACK
+    assert b'<FixtureVal ID="3">0,255,1,128</FixtureVal>' in updated
+
+
+def test_a_fixture_can_move_onto_its_own_channels():
+    _, fixture = fp.edit_in_workspace(RIG, [WASH, BACK], 3, {"address": 11})
+    assert fixture["address"] == 10
+
+
+@pytest.mark.parametrize("change, status, words", [
+    ({"address": 19}, 409, "overlaps Back"),
+    ({"address": 511}, 409, "runs past 512"),
+    ({"universe": 2}, 404, "universes 1 to 1"),
+])
+def test_an_edit_that_doesnt_fit_is_refused(change, status, words):
+    with pytest.raises(PatchError) as refused:
+        fp.edit_in_workspace(RIG, [WASH, BACK], 3, change, universes=1)
+    assert refused.value.status == status and words in str(refused.value)
+
+
+def test_editing_or_removing_a_fixture_that_isnt_there_is_refused():
+    with pytest.raises(PatchError) as refused:
+        fp.edit_in_workspace(RIG, [WASH, BACK], 9, {"name": "x"})
+    assert refused.value.status == 404
+    with pytest.raises(PatchError) as refused:
+        fp.remove_from_workspace(RIG, 9)
+    assert refused.value.status == 404
+
+
+def test_removing_a_fixture_takes_everything_that_pointed_at_it():
+    updated, removed = fp.remove_from_workspace(RIG, 3)
+    assert removed == {"scenes": 2, "effects": 1, "groups": 1, "channel_groups": 1, "sliders": 1}
+    assert [f["id"] for f in app.get_workspace_fixtures(ET.fromstring(updated))] == [4]
+    text = updated.decode()
+    assert 'ID="3">' not in text.split("<Function")[1]          # no level left for fixture 3
+    assert '<FixtureVal ID="4">0,10</FixtureVal>' in text
+    assert 'Fixture="3"' not in text and 'Fixture="4"' in text
+    assert ">4,0</ChannelsGroup>" in text
+    efx = ET.fromstring(updated).find(f".//{NS}Function[@Type='EFX']")
+    assert [f.findtext(f"{NS}ID") for f in efx.findall(f"{NS}Fixture")] == ["4"]
+    # The scene left with no levels is still a scene, and the file still reads.
+    assert ET.fromstring(updated).find(f".//{NS}Function[@ID='2']") is not None
+
+
+def test_removing_keeps_the_rest_of_the_file_as_it_was():
+    updated, _ = fp.remove_from_workspace(WORKSPACE, 3)
+    assert b"  </InputOutputMap>\n  <Function" in updated
+    assert b'<Function ID="1" Type="Scene" Name="Warm">\n  </Function>' in updated
+
+
+def test_a_new_fixture_after_a_removal_gets_no_old_levels():
+    updated, _ = fp.remove_from_workspace(RIG, 4)
+    left = app.get_workspace_fixtures(ET.fromstring(updated))
+    new = fp.place(left, {**wanted(), "address": 30}, 3)
+    assert new[0]["id"] == 4 and b'ID="4"' not in updated
+
+
+# ── PATCH and DELETE /api/fixtures/<id> ──
+
+@pytest.fixture
+def full_rig(rig, monkeypatch, tmp_path):
+    workspace, reloads = rig
+    workspace.write_bytes(RIG)
+    (tmp_path / "autostart.qxw").write_bytes(RIG)
+    groups = tmp_path / "groups.json"
+    groups.write_text('{"groups": {"Front": {"fixtures": [3, 4]}, "Back": {"fixtures": [4]}}}')
+    monkeypatch.setattr(app, "_groups_file", lambda: groups)
+    layout = tmp_path / "stage_layout.json"
+    layout.write_text('{"room": {}, "positions": {"3": {"x": 1, "y": 2}, "4": {"x": 3, "y": 4}},'
+                      ' "labels": {"3": "L1"}}')
+    monkeypatch.setattr(app, "STAGE_LAYOUT_FILE", layout)
+    return workspace, reloads, groups, layout
+
+
+def test_patch_moves_a_fixture_and_reloads(client, full_rig):
+    workspace, reloads, _, _ = full_rig
+    response = client.patch("/api/fixtures/3", json={"address": 1, "name": "Front"})
+    assert response.status_code == 200, response.get_json()
+    body = response.get_json()
+    assert body["applied"] and body["fixture"]["address"] == 0 and body["fixture"]["name"] == "Front"
+    assert reloads == [workspace.read_bytes()] == [(workspace.parent / "autostart.qxw").read_bytes()]
+
+
+def test_patch_that_overlaps_changes_nothing(client, full_rig):
+    workspace, reloads, _, _ = full_rig
+    response = client.patch("/api/fixtures/3", json={"address": 21})
+    assert response.status_code == 409 and "overlaps Back" in response.get_json()["error"]
+    assert workspace.read_bytes() == RIG and reloads == []
+
+
+def test_delete_clears_the_fixture_from_groups_and_the_stage(client, full_rig):
+    import json
+    workspace, reloads, groups, layout = full_rig
+    response = client.delete("/api/fixtures/3")
+    assert response.status_code == 200, response.get_json()
+    body = response.get_json()
+    assert body["applied"] and body["removed"]["scenes"] == 2 and body["removed"]["groups"] == 2
+    assert [f["id"] for f in app.get_workspace_fixtures(ET.fromstring(workspace.read_bytes()))] == [4]
+    assert json.loads(groups.read_text())["groups"]["Front"]["fixtures"] == [4]
+    stored = json.loads(layout.read_text())
+    assert stored["positions"] == {"4": {"x": 3, "y": 4}} and stored["labels"] == {}
+    assert len(reloads) == 1
+
+
+def test_delete_of_a_fixture_that_isnt_there_changes_nothing(client, full_rig):
+    workspace, reloads, groups, _ = full_rig
+    before = groups.read_text()
+    response = client.delete("/api/fixtures/9")
+    assert response.status_code == 404
+    assert workspace.read_bytes() == RIG and reloads == [] and groups.read_text() == before

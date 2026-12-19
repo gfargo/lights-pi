@@ -73,5 +73,20 @@
         return `Added ${added.length} fixtures at ${first.address + 1}–${last.address + width(last)}, universe ${universe}.`;
     }
 
-    return { DMX_CHANNELS, label, rangeText, where, sorted, nextFree, addedText };
+    // "Removed Wash, and its levels in 2 scenes and its place in 1 group."
+    function removedText(name, removed) {
+        const r = removed || {};
+        const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+        const parts = [];
+        if (r.scenes) parts.push(`its levels in ${count(r.scenes, 'scene', 'scenes')}`);
+        const places = [];
+        if (r.effects) places.push(count(r.effects, 'effect', 'effects'));
+        const groups = (r.groups || 0) + (r.channel_groups || 0);
+        if (groups) places.push(count(groups, 'group', 'groups'));
+        if (r.sliders) places.push(count(r.sliders, 'slider', 'sliders'));
+        if (places.length) parts.push(`its place in ${places.join(', ')}`);
+        return parts.length ? `Removed ${name}, and ${parts.join(' and ')}.` : `Removed ${name}.`;
+    }
+
+    return { DMX_CHANNELS, label, rangeText, where, sorted, nextFree, addedText, removedText };
 });

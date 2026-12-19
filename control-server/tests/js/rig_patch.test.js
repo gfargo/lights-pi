@@ -47,3 +47,11 @@ test('addedText says what went where', () => {
         'Added 2 fixtures at 1–14, universe 2.');
     assert.equal(RP.addedText([]), 'Nothing was added.');
 });
+
+test('removedText says what went with the fixture', () => {
+    assert.equal(RP.removedText('Wash', { scenes: 0, effects: 0, groups: 0, channel_groups: 0, sliders: 0 }), 'Removed Wash.');
+    assert.equal(RP.removedText('Wash', { scenes: 2, groups: 1, channel_groups: 1, effects: 1, sliders: 0 }),
+        'Removed Wash, and its levels in 2 scenes and its place in 1 effect, 2 groups.');
+    assert.equal(RP.removedText('Wash', { scenes: 1 }), 'Removed Wash, and its levels in 1 scene.');
+    assert.equal(RP.removedText('Wash'), 'Removed Wash.');
+});

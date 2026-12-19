@@ -2,8 +2,11 @@
 
 Pure: no Flask, no files, no QLC+. ``POST /api/fixtures`` reads the request
 with ``parse_add_request``, works out where each fixture goes with
-``place``, and writes them with ``add_to_workspace``. A request that can't be
-done raises ``output_patch.PatchError`` with the HTTP status to answer.
+``place``, and writes them with ``add_to_workspace``. ``PATCH`` renames or
+moves one (``parse_edit_request``, ``edit_in_workspace``) and ``DELETE``
+takes one out with everything in the workspace that points at it
+(``remove_from_workspace``). A request that can't be done raises
+``output_patch.PatchError`` with the HTTP status to answer.
 
 Addresses are 1 to 512 here, as people say them; the workspace stores them
 from 0, as QLC+ does.
@@ -133,3 +136,113 @@ def add_to_workspace(workspace: bytes, fixtures: list) -> bytes:
             element.tail, engine.text = engine.text, _SIBLING
         engine.insert(index, element)
     return _serialize(root)
+
+
+def parse_edit_request(body) -> dict:
+    """Any of {"name", "universe" (from 0), "address" (1 to 512)}, at least
+    one. The mode stays: changing it would leave the scenes' levels on the
+    wrong channels, so that is a remove and an add."""
+    if not isinstance(body, dict):
+        raise PatchError('Send JSON with any of "name", "universe", "address"')
+    changes = {}
+    if "name" in body:
+        changes["name"] = _text(body, "name")
+    if "universe" in body:
+        changes["universe"] = _whole(body, "universe", 0, 63)
+    if "address" in body:
+        changes["address"] = _whole(body, "address", 1, DMX_CHANNELS)
+    if not changes:
+        raise PatchError('Send any of "name", "universe", "address"')
+    return changes
+
+
+def _fixture_element(engine, fixture_id: int):
+    for child in engine:
+        if child.tag == _tag("Fixture") and (child.findtext(_tag("ID")) or "").strip() == str(fixture_id):
+            return child
+    return None
+
+
+def edit_in_workspace(workspace: bytes, existing: list, fixture_id: int, changes: dict,
+                      universes: int = DEFAULT_UNIVERSES) -> tuple[bytes, dict]:
+    """*workspace* with fixture *fixture_id* renamed or moved, and the
+    fixture as it is now (address from 0). Refused like ``place`` when the
+    new address overlaps another fixture or runs past 512. *existing* is the
+    workspace's fixtures, as ``get_workspace_fixtures`` gives them."""
+    fixture = next((f for f in existing if f["id"] == fixture_id), None)
+    root, engine = _parse(workspace)
+    element = _fixture_element(engine, fixture_id) if engine is not None else None
+    if fixture is None or element is None:
+        raise PatchError(f"There is no fixture {fixture_id}", 404)
+    updated = {**fixture, **{k: v for k, v in changes.items() if k != "address"}}
+    if "address" in changes:
+        updated["address"] = changes["address"] - 1
+    channels = max(1, fixture["channels"])
+    if updated["universe"] >= universes:
+        raise PatchError(f"There are universes 1 to {universes}", 404)
+    if updated["address"] + channels > DMX_CHANNELS:
+        raise PatchError(f"{channels} channels from address {updated['address'] + 1} runs past 512", 409)
+    others = [f for f in existing if f["id"] != fixture_id]
+    clash = _overlap(others, updated["universe"], updated["address"], channels)
+    if clash:
+        raise PatchError(f"Address {updated['address'] + 1} overlaps {clash['name'] or 'fixture ' + str(clash['id'])}, "
+                         f"which uses {clash['address'] + 1} to {clash['address'] + clash['channels']}", 409)
+    for tag in ("Name", "Universe", "Address"):
+        child = element.find(_tag(tag))
+        if child is None:
+            child = ET.SubElement(element, _tag(tag))
+        child.text = str(updated[tag.lower()])
+    return _serialize(root), updated
+
+
+def _drop(parent, child) -> None:
+    """Take *child* out of *parent* and keep the indentation around it."""
+    children = list(parent)
+    i = children.index(child)
+    if i == len(children) - 1:          # the last one: what followed it closes the parent
+        if i:
+            children[i - 1].tail = child.tail
+        else:
+            parent.text = child.tail
+    parent.remove(child)
+
+
+def remove_from_workspace(workspace: bytes, fixture_id: int) -> tuple[bytes, dict]:
+    """*workspace* without fixture *fixture_id*, and how many places that
+    pointed at it went too: its levels in scenes, its place in an EFX, a
+    fixture group or a channel group, and Virtual Console sliders aimed at
+    its channels. A later fixture can be given the same id, and these would
+    otherwise reach it."""
+    root, engine = _parse(workspace)
+    if engine is None:
+        raise PatchError("The workspace can't be read, so the fixture can't be removed", 409)
+    element = _fixture_element(engine, fixture_id)
+    if element is None:
+        raise PatchError(f"There is no fixture {fixture_id}", 404)
+    _drop(engine, element)
+    fid = str(fixture_id)
+    removed = {"scenes": 0, "effects": 0, "groups": 0, "channel_groups": 0, "sliders": 0}
+    scenes = set()
+    for parent in list(root.iter()):
+        for child in list(parent):
+            tag = child.tag.rsplit("}", 1)[-1] if isinstance(child.tag, str) else ""
+            if tag == "FixtureVal" and child.get("ID") == fid:
+                scenes.add(id(parent))
+                _drop(parent, child)
+            elif tag == "Head" and child.get("Fixture") == fid:
+                removed["groups"] += 1
+                _drop(parent, child)
+            elif tag == "ChannelValue" and child.get("Fixture") == fid:
+                removed["sliders"] += 1
+                _drop(parent, child)
+            elif tag == "Fixture" and parent.get("Type") == "EFX" and (child.findtext(_tag("ID")) or "").strip() == fid:
+                removed["effects"] += 1
+                _drop(parent, child)
+            elif tag == "ChannelsGroup" and child.text:
+                pairs = [p.strip() for p in child.text.split(",")]
+                kept = [pairs[i:i + 2] for i in range(0, len(pairs) - 1, 2) if pairs[i] != fid]
+                if len(kept) * 2 != len(pairs) - len(pairs) % 2:
+                    removed["channel_groups"] += 1
+                    child.text = ",".join(",".join(pair) for pair in kept)
+    removed["scenes"] = len(scenes)
+    return _serialize(root), removed

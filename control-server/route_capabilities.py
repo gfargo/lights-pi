@@ -278,6 +278,8 @@ ROUTES: dict[tuple[str, str], str] = {
     # The rig: fixtures, their definitions, the DMX output
     ("GET", "list_fixtures"): VIEW,
     ("POST", "add_fixtures"): DEVICE_ADMIN,
+    ("PATCH", "edit_fixture"): DEVICE_ADMIN,
+    ("DELETE", "remove_fixture"): DEVICE_ADMIN,
     ("GET", "fixture_channels"): VIEW,
     ("POST", "reload_fixture_definitions"): DEVICE_ADMIN,
     ("GET", "list_fixture_profiles"): VIEW,

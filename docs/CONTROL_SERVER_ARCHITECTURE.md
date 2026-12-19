@@ -624,6 +624,8 @@ Extension routes under `/api/ext/` read their own bodies.
 | GET | `/api/fixtures` | List fixtures with `channel_info` and `stage_label`; `?order=stage` lists them left to right on the Stage plan |
 | POST | `/api/fixtures` | Add fixtures from a definition QLC+ has: `{"manufacturer", "model", "mode", "universe" (from 0), "address" (1 to 512), "count", "name"}`, one after another from the address, then reload QLC+. 409 when one would overlap a patched fixture or pass channel 512, or with no workspace (`fixture_patch.py`) |
 | GET | `/api/fixture_channels/<id>` | Per-fixture channel breakdown |
+| PATCH | `/api/fixtures/<id>` | Rename a fixture or move it: any of `{"name", "universe", "address"}`, then reload QLC+. 409 on an overlap or past 512. The mode stays (remove and add to change it) |
+| DELETE | `/api/fixtures/<id>` | Remove a fixture with its levels in scenes, its place in EFX, fixture and channel groups and Virtual Console sliders, its core groups and its Stage position and label, then reload QLC+. Answers what went in `removed` |
 | POST | `/api/fixtures/<id>/identify` | Pulse a fixture so the operator can locate it |
 | POST | `/api/fixture_definitions/reload` | Rebuild `.qxf` cache |
 | GET, POST | `/api/fixture_profiles` | List your own definitions (and the values a profile can use); create one from `{"profile": {...}}` (shape in `qxf.py`) |

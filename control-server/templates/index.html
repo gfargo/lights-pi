@@ -2687,6 +2687,8 @@
         .rig-picked { margin: 0 0 0.5rem; font-weight: 600; }
         .rig-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: 0.5rem; margin-bottom: 0.6rem; }
         .rig-grid .field-label { display: grid; gap: 0.25rem; margin: 0; }
+        .rig-row-end { display: flex; align-items: center; gap: 0.4rem; flex-shrink: 0; }
+        #rigList li.rig-edit { display: block; }
         .qxf-list { list-style: none; margin: 0 0 0.75rem; padding: 0; border-top: 1px solid var(--rule); }
         .qxf-list li { display: flex; align-items: center; gap: 0.75rem; padding: 0.45rem 0; border-bottom: 1px solid var(--rule); }
         .qxf-list .qxf-what { flex: 1; min-width: 0; }
@@ -19308,12 +19310,83 @@
                 return;
             }
             document.getElementById('rigTotal').textContent = rigFixtures.length ? String(rigFixtures.length) : '';
-            list.innerHTML = RigPatch.sorted(rigFixtures).map(f => `
-                <li><span class="qxf-what">${escHtml(f.name || RigPatch.label(f.manufacturer, f.model))}
-                    <span class="qxf-sub">${escHtml(RigPatch.label(f.manufacturer, f.model))}${f.mode ? ` · ${escHtml(f.mode)}` : ''}</span>
-                </span><span class="qxf-sub">${escHtml(RigPatch.where(f))}</span></li>`).join('')
-                || '<li><span class="qxf-what qxf-sub">No fixtures yet. Search the library below for your first one.</span></li>';
+            renderRig();
             rigSuggest();
+        }
+
+        let rigEditing = null;        // the id of the fixture being edited
+
+        function renderRig() {
+            const universes = [0, 1, 2, 3];
+            document.getElementById('rigList').innerHTML = RigPatch.sorted(rigFixtures).map(f => {
+                const what = `<span class="qxf-sub">${escHtml(RigPatch.label(f.manufacturer, f.model))}${f.mode ? ` · ${escHtml(f.mode)}` : ''}</span>`;
+                if (f.id === rigEditing) return `
+                <li class="rig-edit"><div class="rig-grid">
+                    <label class="field-label">Name<input type="text" id="rigEditName" class="field-input" maxlength="120" value="${escHtml(f.name)}"></label>
+                    <label class="field-label">Universe<select id="rigEditUniverse" class="field-input">${universes.map(u =>
+                        `<option value="${u}"${u === f.universe ? ' selected' : ''}>Universe ${u + 1}</option>`).join('')}</select></label>
+                    <label class="field-label">Start address<input type="number" id="rigEditAddress" class="field-input" min="1" max="512" value="${f.address + 1}"></label>
+                </div>${what}
+                <div class="tool-actions">
+                    <button class="btn-primary btn-tiny" onclick="rigSave(${f.id})">Save</button>
+                    <button class="btn-secondary btn-tiny" onclick="rigEdit(null)">Cancel</button>
+                </div></li>`;
+                return `
+                <li><span class="qxf-what">${escHtml(f.name || RigPatch.label(f.manufacturer, f.model))}${what}</span>
+                    <span class="rig-row-end"><span class="qxf-sub">${escHtml(RigPatch.where(f))}</span>
+                    <button class="btn-secondary btn-tiny" onclick="rigEdit(${f.id})">Edit</button>
+                    <button class="btn-secondary btn-tiny" onclick="rigRemove(${f.id})">Remove</button></span></li>`;
+            }).join('') || '<li><span class="qxf-what qxf-sub">No fixtures yet. Search the library below for your first one.</span></li>';
+        }
+
+        function rigEdit(id) {
+            rigEditing = id;
+            renderRig();
+            if (id !== null) document.getElementById('rigEditName').focus();
+        }
+
+        async function rigSave(id) {
+            const body = {
+                name: document.getElementById('rigEditName').value.trim(),
+                universe: Number(document.getElementById('rigEditUniverse').value),
+                address: Number(document.getElementById('rigEditAddress').value),
+            };
+            rigSay('', 'Saving…');
+            try {
+                const r = await fetch(`/api/fixtures/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+                const data = await r.json().catch(() => ({}));
+                if (!r.ok || !data.success) { rigSay('err', data.error || `HTTP ${r.status}`); return; }
+                rigEditing = null;
+                rigSay(data.warning ? '' : 'ok', `${data.fixture.name} is at ${RigPatch.where(data.fixture)}.` + (data.warning ? ` ${data.warning}` : ''));
+                await loadRig();
+            } catch (e) {
+                rigSay('err', `Couldn't save it: ${e.message}`);
+            }
+        }
+
+        async function rigRemove(id) {
+            const f = rigFixtures.find(x => x.id === id);
+            if (!f) return;
+            const name = f.name || RigPatch.label(f.manufacturer, f.model);
+            const ok = await askConfirm({
+                title: `Remove “${name}”?`,
+                html: `<p>${escHtml(RigPatch.label(f.manufacturer, f.model))} at ${escHtml(RigPatch.where(f))}.</p>
+                    <p>Its levels in scenes, its place in effects and groups, and its spot on the Stage plan go with it. QLC+ reloads, so the lights hold their last look for a moment.</p>
+                    <p>This can't be undone.</p>`,
+                ok: 'Remove',
+            });
+            if (!ok) return;
+            rigSay('', 'Removing…');
+            try {
+                const r = await fetch(`/api/fixtures/${id}`, { method: 'DELETE' });
+                const data = await r.json().catch(() => ({}));
+                if (!r.ok || !data.success) { rigSay('err', data.error || `HTTP ${r.status}`); return; }
+                if (rigEditing === id) rigEditing = null;
+                rigSay(data.warning ? '' : 'ok', RigPatch.removedText(name, data.removed) + (data.warning ? ` ${data.warning}` : ''));
+                await loadRig();
+            } catch (e) {
+                rigSay('err', `Couldn't remove it: ${e.message}`);
+            }
         }
 
         function rigSearchLibrary() {
