@@ -2683,6 +2683,10 @@
         }
         @media (prefers-reduced-motion: reduce) { .rp-drawer { transition: none; } }
         /* ── Fixture profile editor ── */
+        .rig-form { margin: 0.25rem 0 0.75rem; }
+        .rig-picked { margin: 0 0 0.5rem; font-weight: 600; }
+        .rig-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: 0.5rem; margin-bottom: 0.6rem; }
+        .rig-grid .field-label { display: grid; gap: 0.25rem; margin: 0; }
         .qxf-list { list-style: none; margin: 0 0 0.75rem; padding: 0; border-top: 1px solid var(--rule); }
         .qxf-list li { display: flex; align-items: center; gap: 0.75rem; padding: 0.45rem 0; border-bottom: 1px solid var(--rule); }
         .qxf-list .qxf-what { flex: 1; min-width: 0; }
@@ -4281,6 +4285,38 @@
                 </label>
             </div>
 
+            <div class="tool-panel span-2" data-eyebrow="The rig" id="fixturesPanel">
+                <div class="tool-header">
+                    <span class="tool-title">Fixtures</span>
+                    <span class="tool-value" id="rigTotal">…</span>
+                </div>
+                <p class="field-hint" style="margin:0 0 0.6rem;">
+                    The lights in your rig. Find each one in QLC+'s library and give it the DMX address it is set
+                    to. Adding reloads QLC+, so the lights hold their last look for a moment.
+                </p>
+                <ul class="qxf-list" id="rigList"></ul>
+                <label class="field-label" for="rigSearch">Add from QLC+'s library</label>
+                <input type="search" id="rigSearch" class="field-input" placeholder="chauvet slimpar, generic rgb" autocomplete="off" maxlength="100" oninput="rigSearchLibrary()">
+                <ul class="qxf-list" id="rigResults"></ul>
+                <div id="rigForm" class="rig-form" hidden>
+                    <p class="rig-picked" id="rigPicked"></p>
+                    <div class="rig-grid">
+                        <label class="field-label">Mode<select id="rigMode" class="field-input" onchange="rigSuggest()"></select></label>
+                        <label class="field-label">Universe<select id="rigUniverse" class="field-input" onchange="rigSuggest()">
+                            <option value="0">Universe 1</option><option value="1">Universe 2</option>
+                            <option value="2">Universe 3</option><option value="3">Universe 4</option>
+                        </select></label>
+                        <label class="field-label">Start address<input type="number" id="rigAddress" class="field-input" min="1" max="512" value="1"></label>
+                        <label class="field-label">How many<input type="number" id="rigHowMany" class="field-input" min="1" max="64" value="1" onchange="rigSuggest()"></label>
+                        <label class="field-label">Name<input type="text" id="rigName" class="field-input" maxlength="120" placeholder="Optional" autocomplete="off"></label>
+                    </div>
+                    <div class="tool-actions">
+                        <button class="btn-primary btn-tiny" id="rigAddBtn" onclick="rigAdd()">Add</button>
+                    </div>
+                </div>
+                <div id="rigResult" class="result-bar"></div>
+            </div>
+
             <div class="tool-panel span-2" data-eyebrow="QLC+ definitions" id="fixtureProfilesPanel">
                 <div class="tool-header">
                     <span class="tool-title">Fixture profiles</span>
@@ -4552,6 +4588,7 @@
     <script src="{{ static_js('swatch_picker.js') }}"></script>
     <script src="{{ static_js('console_view.js') }}"></script>
     <script src="{{ static_js('stage_names.js') }}"></script>
+    <script src="{{ static_js('rig_patch.js') }}"></script>
     <script src="{{ static_js('stage_arrange.js') }}"></script>
     <script src="{{ static_js('view_url.js') }}"></script>
     <script src="{{ static_js('fixture_model.js') }}"></script>
@@ -4864,7 +4901,7 @@
                 loadOscStatus(); mountExtensionCards();       // OSC status is live (polled every 3 s while open)
                 loadIfStale('workspaces', loadWorkspaces); loadIfStale('show-settings', loadShowSettings);
                 loadIfStale('rf', loadRfSettings); loadIfStale('chat-tools', loadChatToolSettings);
-                loadIfStale('ai-models', loadAiModels); loadIfStale('fixture-profiles', loadFixtureProfiles);
+                loadIfStale('ai-models', loadAiModels); loadIfStale('fixture-profiles', loadFixtureProfiles); loadIfStale('rig', loadRig);
             }
             else if (tabName === 'chat')  { renderChatHistory(); loadConversations(); loadChatToolsBadge(); }
             else if (tabName.startsWith('ext-')) mountExtensionPanel(tabName);
@@ -19231,6 +19268,9 @@
             try {
                 const want = ViewUrl.parse(window.location.search, VALID_TABS);
                 if (want.tab && want.tab !== 'ai') switchTab(want.tab);
+                // ?tab=settings#fixturesPanel opens Settings at that panel.
+                const hashPanel = /^#[A-Za-z][\w-]*Panel$/.test(location.hash) && document.getElementById(location.hash.slice(1));
+                if (want.tab === 'settings' && hashPanel) requestAnimationFrame(() => holdPanelInView(hashPanel, false));
                 // The look editor drawer (&look=) opens after it, on top.
                 (want.sub ? viewOpenFromUrl(want.sub, 'replace') : Promise.resolve())
                     .then(() => { if (want.look) viewOpenLookFromUrl(want.look, 'replace'); });
@@ -19239,6 +19279,113 @@
             // Extension tabs and settings (docs/EXTENSIONS.md); nothing when none are installed.
             loadExtensions();
         })();
+
+        /* ══════════════════════════════════════
+           Fixtures (Settings): add the rig's lights from QLC+'s library
+           (POST /api/fixtures, fixture_patch.py). What is shown and the
+           suggested address come from static/js/rig_patch.js.
+           ══════════════════════════════════════ */
+        let rigFixtures = [];
+        let rigFound = [];            // the last library search
+        let rigPickedDef = null;      // { manufacturer, model, modes: [{ name, channels }] }
+        let rigSearchTimer = null;
+
+        function rigSay(tone, text) {
+            const bar = document.getElementById('rigResult');
+            bar.className = `result-bar ${tone || ''}`;
+            bar.textContent = text || '';
+        }
+
+        async function loadRig() {
+            const list = document.getElementById('rigList');
+            try {
+                const r = await fetch('/api/fixtures');
+                const data = await r.json();
+                if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+                rigFixtures = data.fixtures || [];
+            } catch (e) {
+                list.innerHTML = `<li><span class="qxf-what qxf-sub">Couldn't read the fixtures: ${escHtml(e.message)}</span></li>`;
+                return;
+            }
+            document.getElementById('rigTotal').textContent = rigFixtures.length ? String(rigFixtures.length) : '';
+            list.innerHTML = RigPatch.sorted(rigFixtures).map(f => `
+                <li><span class="qxf-what">${escHtml(f.name || RigPatch.label(f.manufacturer, f.model))}
+                    <span class="qxf-sub">${escHtml(RigPatch.label(f.manufacturer, f.model))}${f.mode ? ` · ${escHtml(f.mode)}` : ''}</span>
+                </span><span class="qxf-sub">${escHtml(RigPatch.where(f))}</span></li>`).join('')
+                || '<li><span class="qxf-what qxf-sub">No fixtures yet. Search the library below for your first one.</span></li>';
+            rigSuggest();
+        }
+
+        function rigSearchLibrary() {
+            clearTimeout(rigSearchTimer);
+            rigSearchTimer = setTimeout(async () => {
+                const box = document.getElementById('rigSearch');
+                const results = document.getElementById('rigResults');
+                const q = box.value.trim();
+                if (q.length < 2) { results.innerHTML = ''; return; }
+                let found = [];
+                try { found = (await (await fetch(`/api/fixture_profiles/library?q=${encodeURIComponent(q)}`)).json()).fixtures || []; }
+                catch (e) { /* shown as nothing found */ }
+                if (q !== box.value.trim()) return;        // a newer search is on its way
+                rigFound = found;
+                results.innerHTML = found.map((f, i) => `
+                    <li><span class="qxf-what">${escHtml(RigPatch.label(f.manufacturer, f.model))}
+                        <span class="qxf-sub">${f.modes.map(m => `${escHtml(m.name)} (${m.channels} ch)`).join(', ')}</span>
+                    </span><button class="btn-secondary btn-tiny" onclick="rigPick(${i})">Pick</button></li>`).join('')
+                    || '<li><span class="qxf-what qxf-sub">Nothing in the library matches. Try fewer words, or the maker alone.</span></li>';
+            }, 250);
+        }
+
+        function rigPick(i) {
+            rigPickedDef = rigFound[i];
+            if (!rigPickedDef) return;
+            document.getElementById('rigPicked').textContent = RigPatch.label(rigPickedDef.manufacturer, rigPickedDef.model);
+            document.getElementById('rigMode').innerHTML = rigPickedDef.modes
+                .map(m => `<option value="${escHtml(m.name)}">${escHtml(m.name)} (${m.channels} ch)</option>`).join('');
+            document.getElementById('rigResults').innerHTML = '';
+            document.getElementById('rigForm').hidden = false;
+            rigSay('', '');
+            rigSuggest();
+        }
+
+        // Fill in the first address where the chosen fixtures fit.
+        function rigSuggest() {
+            if (!rigPickedDef) return;
+            const mode = rigPickedDef.modes.find(m => m.name === document.getElementById('rigMode').value) || rigPickedDef.modes[0];
+            if (!mode) return;
+            const universe = Number(document.getElementById('rigUniverse').value) || 0;
+            const free = RigPatch.nextFree(rigFixtures, universe, mode.channels, document.getElementById('rigHowMany').value);
+            if (free) document.getElementById('rigAddress').value = String(free);
+            else rigSay('err', `Universe ${universe + 1} has no room for that many in a row.`);
+        }
+
+        async function rigAdd() {
+            if (!rigPickedDef) return;
+            const button = document.getElementById('rigAddBtn');
+            const body = {
+                manufacturer: rigPickedDef.manufacturer, model: rigPickedDef.model,
+                mode: document.getElementById('rigMode').value,
+                universe: Number(document.getElementById('rigUniverse').value),
+                address: Number(document.getElementById('rigAddress').value),
+                count: Number(document.getElementById('rigHowMany').value) || 1,
+            };
+            const name = document.getElementById('rigName').value.trim();
+            if (name) body.name = name;
+            button.disabled = true;
+            rigSay('', 'Adding…');
+            try {
+                const r = await fetch('/api/fixtures', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+                const data = await r.json().catch(() => ({}));
+                if (!r.ok || !data.success) { rigSay('err', data.error || `HTTP ${r.status}`); return; }
+                rigSay(data.warning ? '' : 'ok', RigPatch.addedText(data.fixtures) + (data.warning ? ` ${data.warning}` : ''));
+                document.getElementById('rigName').value = '';
+                await loadRig();
+            } catch (e) {
+                rigSay('err', `Couldn't add them: ${e.message}`);
+            } finally {
+                button.disabled = false;
+            }
+        }
 
         /* ══════════════════════════════════════
            Fixture profile editor (Settings)
