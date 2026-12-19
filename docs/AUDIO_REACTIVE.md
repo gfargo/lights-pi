@@ -102,6 +102,29 @@ whenever they started. It takes a few seconds to lock on after the music
 starts or changes tempo, and through a quiet passage it carries on at the
 last tempo.
 
+### Beat offset
+
+The lights always change a little after the sound: the sound has to reach
+the mic, the sound card buffers it, and on the way out there's the frame,
+QLC+, the DMX adapter, wireless DMX and the fixture itself. So effects on
+audio speed don't wait for the beat. They run on the beat clock, a little
+ahead of it, so the light lands with the sound.
+
+- **The sound card's delay is measured.** When the mic starts, the server
+  reads how long the sound card holds each buffer and stamps the beats
+  that much earlier. The **Beat offset** panel shows the figure.
+- **The rest is the beat offset**, 50 ms to start with. Set it by eye:
+  play a track with a clear kick, start a **Dimmer pulse** on audio speed
+  and 1 beat (pick it under **Check it by eye**), and move the slider until
+  the pulses land on the kick. Raise it if the lights are late. The ±5
+  buttons step it, and the lights follow while you drag.
+- It's saved with the mic settings (`~/.qlcplus/audio.json`) and
+  survives a restart. `AUDIO_BEAT_LEAD_MS` in `.env` only sets the default
+  that **Back to default** returns to.
+- It moves effects and chases that follow the mic's beat, including the
+  shared tempo when the mic drives it. The flash on each hit can't be
+  moved earlier: it fires when the hit is heard.
+
 ### What sets the tempo
 
 Normally an effect on audio tempo follows the mic and one on tap tempo
@@ -150,15 +173,17 @@ from cues" in [CUE_STACKS.md](CUE_STACKS.md).
   runs smoothly: each correction is spread over the next beat. If it sits
   on the off-beat for a few seconds it moves over by half a beat. Effects
   on audio speed and audio-tempo chases count from that position, rendered
-  `AUDIO_BEAT_LEAD_MS` (default 50 ms, in `.env`) ahead to make up for the
-  time from the music to the lights. Tap tempo works the same way: the
+  the beat offset ahead to make up for the time from the music to the
+  lights ([Beat offset](#beat-offset)). Each hop is stamped when it was
+  heard: the time the read returned less the sound card's reported input
+  latency. Tap tempo works the same way: the
   last tap is a beat. The BPM readout shows the beat clock's tempo while it
   is locked.
 - **Beat phase is not yet heard on a real mic.** It was measured by
   replaying a show's eleven tracks through the same capture code on a
   workstation (pulses within a tenth of a beat of the beats: 50% of the
-  time, against 20% before, which is chance). The 50 ms lead is an
-  estimate; see #226.
+  time, against 20% before, which is chance). The 50 ms default offset is
+  an estimate until it's set by eye on the rig; see #226.
 - **Vibrate rate.** At ~33 frames a second the lights can only show a
   flicker up to about 16 Hz; anything faster would fold back into a slow
   wobble. So the rate is capped at 15 Hz, and each dip's depth is varied a
@@ -182,10 +207,11 @@ For agents, the MCP server has `get_audio_state`, `enable_audio_react`,
 
 | Method | Path | Body |
 |---|---|---|
-| `GET` | `/api/audio` | Current state: `available`, `enabled`, `bpm`, `level` (0–1), `bands` (low/mid/high, 0–1), `beat` (`locked`, `confidence` 0–1), `last_onset_kind`, `sensitivity`, `device`, and `react` (the running effect, or null; for spectrum it includes `fixtures_per_band`) |
+| `GET` | `/api/audio` | Current state: `available`, `enabled`, `bpm`, `level` (0–1), `bands` (low/mid/high, 0–1), `beat` (`locked`, `confidence` 0–1), `last_onset_kind`, `sensitivity`, `device`, `beat_offset_ms`, `beat_offset_default_ms`, `input_latency_ms`, and `react` (the running effect, or null; for spectrum it includes `fixtures_per_band`) |
 | `POST` | `/api/audio/enable` | All optional: `effect` (`"flash"`, `"amplitude"`, `"spectrum"` or null), `react_to` (`"any"`, `"kick"`, `"snare"`), `decay_ms` (50–2000, default 250), `groups`, `bands` (spectrum: `{"low": ["back"], "mid": ["front"], "high": [3, 4]}`, group names or fixture IDs; fixtures not named sit out; omit to split automatically), `decay_style` (flash: `"smooth"`, the default, or `"vibrate"`), `vibrate_hz` (vibrate: 4–15, default 12), `strobe` (vibrate: `true` drives strobe channels for the first part of the fade), `device`, `sensitivity`. Calling it again changes the effect without restarting the mic. `react_to` alone means `flash` |
 | `POST` | `/api/audio/disable` | Stops the effect (restoring the look underneath) and capture |
 | `POST` | `/api/audio/sensitivity` | `{"sensitivity": 0.02}`; changes the gate without restarting |
+| `POST` | `/api/audio/beat-offset` | `{"ms": 80}` (−200 to 400), or `{"reset": true}` for the default. Takes effect on the next frame and is saved. `GET /api/audio` returns it as `beat_offset_ms`, with `beat_offset_default_ms` and `input_latency_ms` (the sound card's, while capturing) |
 | `POST` | `/api/audio/calibrate` | Needs the engine enabled; returns the measured noise floor and new threshold |
 | `POST` | `/api/audio/chase/<id>/start` | Steps chase `<id>` at the detected BPM |
 | `POST` | `/api/audio/chase/<id>/stop` | Returns the chase to its own speed |
@@ -203,4 +229,4 @@ For agents, the MCP server has `get_audio_state`, `enable_audio_react`,
 | *Kick* never fires, or every hit is a kick | Room mic hearing mostly bass or mostly treble; try *Any hit*, or move the mic |
 | Colour stays blue | Loudness meter near 0: the gate is above the music; lower **Sensitivity** |
 | Tempo wanders or doubles | Room mic hearing too much; move it toward the speakers or use a line feed |
-| Pulses land just before or after the beat, every time | The time from the music to the lights differs from the 50 ms allowed for; set `AUDIO_BEAT_LEAD_MS` in the Pi's `.env` (higher if the lights are late) and restart |
+| Pulses land just before or after the beat, every time | The time from the music to the lights differs from the beat offset; move **Beat offset** on the Audio tab (higher if the lights are late) while a pulse runs |

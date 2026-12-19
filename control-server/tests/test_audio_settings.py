@@ -10,12 +10,15 @@ from pathlib import Path
 import app
 import pytest
 from audio_engine import (
+    DEFAULT_BEAT_OFFSET_MS,
     DEFAULT_SENSITIVITY,
     AudioEngine,
     RescanGate,
     device_label,
     input_device_present,
+    input_latency_s,
     parse_audio_settings,
+    parse_beat_offset_ms,
     sound_cards_fingerprint,
 )
 
@@ -25,11 +28,20 @@ HDMI = {"name": "vc4-hdmi-0: MAI PCM i2s-hifi-0 (hw:0,0)", "max_input_channels":
 
 class TestParseAudioSettings:
     def test_defaults_for_nothing(self):
-        assert parse_audio_settings(None) == {"enabled": False, "sensitivity": DEFAULT_SENSITIVITY, "device": None}
+        assert parse_audio_settings(None) == {"enabled": False, "sensitivity": DEFAULT_SENSITIVITY, "device": None,
+                                              "beat_offset_ms": DEFAULT_BEAT_OFFSET_MS}
 
     def test_keeps_good_values(self):
-        raw = {"enabled": True, "sensitivity": 0.01, "device": "hw:1,0"}
+        raw = {"enabled": True, "sensitivity": 0.01, "device": "hw:1,0", "beat_offset_ms": 120}
         assert parse_audio_settings(raw) == raw
+
+    def test_offset_default_comes_from_the_caller(self):
+        assert parse_audio_settings({}, default_offset_ms=80)["beat_offset_ms"] == 80
+        assert parse_audio_settings({"beat_offset_ms": 10}, default_offset_ms=80)["beat_offset_ms"] == 10
+
+    @pytest.mark.parametrize("offset", ["late", True, 401, -201, float("nan"), None])
+    def test_bad_offset_falls_back(self, offset):
+        assert parse_audio_settings({"beat_offset_ms": offset})["beat_offset_ms"] == DEFAULT_BEAT_OFFSET_MS
 
     def test_int_device(self):
         assert parse_audio_settings({"device": 2})["device"] == 2
@@ -44,6 +56,27 @@ class TestParseAudioSettings:
 
     def test_enabled_must_be_true(self):
         assert parse_audio_settings({"enabled": "yes"})["enabled"] is False
+
+
+class TestBeatOffset:
+    @pytest.mark.parametrize(("value", "want"), [
+        (0, 0), (80, 80), ("75", 75), (12.6, 13), (-200, -200), (400, 400),
+        (401, None), (-201, None), ("", None), (None, None), (True, None), ("soon", None), (float("inf"), None),
+    ])
+    def test_parse(self, value, want):
+        assert parse_beat_offset_ms(value) == want
+
+
+class TestInputLatency:
+    @pytest.mark.parametrize(("reported", "want"), [
+        (0.0213, 0.0213), ((0.03, 0.01), 0.03), (0, 0.0),
+        (None, 0.0), (-0.01, 0.0), (0.9, 0.0), ("x", 0.0), (True, 0.0), ((), 0.0),
+    ])
+    def test_from_portaudio(self, reported, want):
+        assert input_latency_s(reported) == pytest.approx(want)
+
+    def test_state_before_capture(self):
+        assert AudioEngine().get_state()["input_latency_ms"] is None
 
 
 class TestInputDevicePresent:
@@ -120,6 +153,9 @@ def engine(monkeypatch, tmp_path):
     monkeypatch.setattr(app, "_audio_engine", eng)
     monkeypatch.setattr(app, "AUDIO_SETTINGS_FILE", tmp_path / "audio.json")
     monkeypatch.setattr(app, "_stop_audio_react", lambda restore=True: None)
+    monkeypatch.setattr(app, "BEAT_OFFSET_DEFAULT_MS", 50)
+    monkeypatch.setattr(app, "FX_BEAT_LEAD_S", 0.05)
+    monkeypatch.setattr(app, "_emit_audio_state", lambda: None)
     return eng
 
 
@@ -131,28 +167,60 @@ class TestRoutesSave:
     def test_enable_saves_on_with_sensitivity_and_device(self, engine):
         client = app.app.test_client()
         assert client.post("/api/audio/enable", json={"sensitivity": 0.01, "device": "hw:1,0"}).status_code == 200
-        assert _saved() == {"enabled": True, "sensitivity": 0.01, "device": "hw:1,0"}
+        assert _saved() == {"enabled": True, "sensitivity": 0.01, "device": "hw:1,0", "beat_offset_ms": 50}
 
     def test_disable_saves_off_but_keeps_sensitivity(self, engine):
         client = app.app.test_client()
         client.post("/api/audio/enable", json={"sensitivity": 0.01})
         client.post("/api/audio/disable")
-        assert _saved() == {"enabled": False, "sensitivity": 0.01, "device": None}
+        assert _saved() == {"enabled": False, "sensitivity": 0.01, "device": None, "beat_offset_ms": 50}
 
     def test_sensitivity_saved_while_running(self, engine):
         client = app.app.test_client()
         client.post("/api/audio/enable", json={})
         client.post("/api/audio/sensitivity", json={"sensitivity": 0.05})
-        assert _saved() == {"enabled": True, "sensitivity": 0.05, "device": None}
+        assert _saved() == {"enabled": True, "sensitivity": 0.05, "device": None, "beat_offset_ms": 50}
 
     def test_sensitivity_saved_with_mic_off(self, engine):
         app.app.test_client().post("/api/audio/sensitivity", json={"sensitivity": 0.03})
-        assert _saved() == {"enabled": False, "sensitivity": 0.03, "device": None}
+        assert _saved() == {"enabled": False, "sensitivity": 0.03, "device": None, "beat_offset_ms": 50}
 
     def test_failed_start_saves_nothing(self, engine):
         engine.start = lambda device=None, sensitivity=None: False
         resp = app.app.test_client().post("/api/audio/enable", json={})
         assert resp.status_code == 503
+        assert not app.AUDIO_SETTINGS_FILE.exists()
+
+
+class TestBeatOffsetRoute:
+    def test_sets_saves_and_shows_it(self, engine):
+        client = app.app.test_client()
+        resp = client.post("/api/audio/beat-offset", json={"ms": 120})
+        assert resp.status_code == 200
+        assert resp.get_json()["beat_offset_ms"] == 120
+        assert app.FX_BEAT_LEAD_S == pytest.approx(0.12)
+        assert _saved()["beat_offset_ms"] == 120
+        state = client.get("/api/audio").get_json()
+        assert (state["beat_offset_ms"], state["beat_offset_default_ms"]) == (120, 50)
+
+    def test_other_saves_keep_it(self, engine):
+        client = app.app.test_client()
+        client.post("/api/audio/beat-offset", json={"ms": -30})
+        client.post("/api/audio/sensitivity", json={"sensitivity": 0.04})
+        client.post("/api/audio/enable", json={})
+        assert _saved() == {"enabled": True, "sensitivity": 0.04, "device": None, "beat_offset_ms": -30}
+
+    def test_reset(self, engine):
+        client = app.app.test_client()
+        client.post("/api/audio/beat-offset", json={"ms": 200})
+        assert client.post("/api/audio/beat-offset", json={"reset": True}).get_json()["beat_offset_ms"] == 50
+        assert _saved()["beat_offset_ms"] == 50
+
+    @pytest.mark.parametrize("body", [{}, {"ms": "late"}, {"ms": 1000}, {"ms": True}, {"reset": "yes"}])
+    def test_bad_values_change_nothing(self, engine, body):
+        resp = app.app.test_client().post("/api/audio/beat-offset", json=body)
+        assert resp.status_code == 400
+        assert app.FX_BEAT_LEAD_S == pytest.approx(0.05)
         assert not app.AUDIO_SETTINGS_FILE.exists()
 
 
@@ -164,6 +232,17 @@ class TestRestore:
         assert app._restore_audio_settings() == "off"
         assert engine.calls["start"] == 0
         assert engine.state["sensitivity"] == DEFAULT_SENSITIVITY
+
+    def test_restores_the_beat_offset(self, engine):
+        self._write(enabled=False, beat_offset_ms=90)
+        app._restore_audio_settings()
+        assert app.FX_BEAT_LEAD_S == pytest.approx(0.09)
+
+    def test_no_saved_offset_uses_the_default(self, engine, monkeypatch):
+        monkeypatch.setattr(app, "BEAT_OFFSET_DEFAULT_MS", 70)
+        self._write(enabled=False)
+        app._restore_audio_settings()
+        assert app.FX_BEAT_LEAD_S == pytest.approx(0.07)
 
     def test_off_restores_sensitivity_only(self, engine):
         self._write(enabled=False, sensitivity=0.01, device="hw:1,0")
@@ -568,6 +647,53 @@ class TestHitSpectrum:
         assert eng.get_state()["error"] is None
         assert len(kinds) == hops and set(kinds) <= {"kick", "snare", "other"}
         assert len(ffts) == hops      # was hops * 1.5: the band-level hops took two
+
+
+class TestInputLatencyStamping:
+    """The beat tracker hears each hop when it was heard, not when the read
+    returned: the stream's input latency earlier."""
+
+    def _stamps(self, monkeypatch, latency):
+        import audio_engine
+        import onset_detect
+        eng = AudioEngine()
+        sd = FakeSoundDevice(eng)
+        reads, fed = [], []
+
+        class Stream(_FakeStream):
+            def read(self, n):
+                import numpy as np
+                if len(reads) >= 3:
+                    eng._running = False
+                reads.append(time.monotonic())
+                return np.zeros((n, 1), dtype="float32"), False
+        stream = Stream()
+        stream.latency = latency
+        sd.InputStream = lambda **kw: stream
+
+        class Tracker(audio_engine.BeatTracker):
+            def feed(self, odf, low, t):
+                fed.append(t)
+                super().feed(odf, low, t)
+        monkeypatch.setattr(audio_engine, "BeatTracker", Tracker)
+        monkeypatch.setitem(sys.modules, "sounddevice", sd)
+        monkeypatch.setattr(onset_detect, "OnsetDetector", lambda *a: (lambda samples: (False, 0.0)))
+        eng._running = True
+        eng._capture_loop()
+        return eng, reads, fed
+
+    def test_beats_are_stamped_before_the_read(self, monkeypatch):
+        eng, reads, fed = self._stamps(monkeypatch, 0.03)
+        assert len(fed) == len(reads) == 4
+        for read_at, t in zip(reads, fed, strict=True):
+            assert -0.031 < t - read_at < -0.025
+        assert eng.get_state()["input_latency_ms"] == 30.0
+
+    def test_no_usable_latency_counts_as_none(self, monkeypatch):
+        eng, reads, fed = self._stamps(monkeypatch, None)
+        for read_at, t in zip(reads, fed, strict=True):
+            assert 0 <= t - read_at < 0.005
+        assert eng.get_state()["input_latency_ms"] == 0.0
 
 
 class TestShutdown:

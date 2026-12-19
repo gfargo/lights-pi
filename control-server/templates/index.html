@@ -1421,6 +1421,11 @@
             font-size: var(--fs-small); color: var(--paper-60); background: var(--ink); border-left: 2px solid var(--rule-strong);
         }
         .result-bar:empty { display: none; }
+        .beat-offset-row { display: flex; align-items: center; gap: 0.5rem; }
+        .beat-offset-row .strobe-slider { flex: 1; min-width: 0; }
+        .beat-check { margin-top: 0.8rem; }
+        .beat-check-row { display: flex; gap: 0.5rem; align-items: center; }
+        .beat-check-row select { flex: 1; min-width: 0; }
         .result-bar.ok { color: var(--signal-green); border-left-color: var(--signal-green-deep); }
         .result-bar.err { color: var(--signal-red); border-left-color: var(--signal-red-deep); }
         .result-bar.warn { color: var(--signal-amber); border-left-color: var(--signal-amber); }
@@ -3736,6 +3741,45 @@
                     <button class="btn-primary" onclick="enableAudio()">Enable mic</button>
                     <button class="btn-ghost" onclick="calibrateAudio()" title="Auto-set noise gate from ambient level">Calibrate</button>
                 </div>
+            </div>
+
+            <div class="tool-panel span-2" data-eyebrow="Timing" id="beatOffsetPanel">
+                <div class="tool-header">
+                    <span class="tool-title">Beat offset</span>
+                    <span class="tool-value" id="beatOffsetValue">— ms</span>
+                </div>
+                <p class="hint">
+                    Effects on audio speed run this far ahead of the beat the mic hears, to make up for the
+                    sound's trip to the mic and the time the lights take to change. Raise it if the lights
+                    land after the beat, lower it if they land before.
+                </p>
+                <div class="beat-offset-row">
+                    <button class="btn-ghost btn-tiny" onclick="beatOffsetNudge(-5)" aria-label="5 ms earlier">−5</button>
+                    <input type="range" id="beatOffsetSlider" class="strobe-slider" min="-100" max="300" step="5" value="50"
+                           aria-label="Beat offset, milliseconds" oninput="beatOffsetInput(this.value)">
+                    <button class="btn-ghost btn-tiny" onclick="beatOffsetNudge(5)" aria-label="5 ms later">+5</button>
+                </div>
+                <div class="tool-tick-row">
+                    <span>−100 · earlier</span>
+                    <span>0</span>
+                    <span>+300 · later</span>
+                </div>
+                <p class="hint" id="beatInLatency" hidden></p>
+                <div class="beat-check">
+                    <label class="field-label" for="beatCheckEffect">Check it by eye</label>
+                    <div class="beat-check-row">
+                        <select id="beatCheckEffect" class="field-input" onchange="beatCheckRender()"></select>
+                        <button class="btn-secondary btn-tiny" id="beatCheckBtn" onclick="beatCheckToggle()" disabled>Start</button>
+                    </div>
+                    <p class="hint" id="beatCheckHint">
+                        Play a track with a clear kick, start a pulse set to Audio speed, and move the offset until
+                        the pulses land on the kick.
+                    </p>
+                </div>
+                <div class="tool-actions">
+                    <button class="btn-ghost btn-tiny" id="beatOffsetReset" onclick="beatOffsetReset()">Back to default</button>
+                </div>
+                <div id="beatOffsetResult" class="result-bar" role="status"></div>
             </div>
 
             <div class="tool-panel" data-eyebrow="Noise gate">
@@ -18810,6 +18854,7 @@
                 if (sensVal) sensVal.textContent = parseFloat(state.sensitivity).toFixed(3);
             }
             _audioEnabled = !!state.enabled;
+            beatOffsetApply(state);
             if ('react' in state) {
                 const react = state.react;
                 const effState = document.getElementById('audioEffectState');
@@ -18894,6 +18939,109 @@
             }
         }
 
+        /* Beat offset (/api/audio/beat-offset): how far ahead of the mic's
+           beat clock audio-speed effects render. Sent while the slider moves
+           (at most every 150 ms), so the lights shift as it's dragged. */
+        let beatOffsetMs = null, beatOffsetDefault = 50, beatOffsetTimer = null, beatOffsetSending = false;
+        let beatCheckEffects = [];
+
+        function beatOffsetShow(ms) {
+            document.getElementById('beatOffsetValue').textContent = (ms > 0 ? '+' : '') + ms + ' ms';
+            const reset = document.getElementById('beatOffsetReset');
+            reset.textContent = `Back to default (${beatOffsetDefault} ms)`;
+            reset.disabled = ms === beatOffsetDefault;
+        }
+
+        function beatOffsetApply(state) {
+            if (!state || state.beat_offset_ms == null) return;
+            if (state.beat_offset_default_ms != null) beatOffsetDefault = state.beat_offset_default_ms;
+            const lat = document.getElementById('beatInLatency');
+            if (state.enabled && state.input_latency_ms != null) {
+                lat.hidden = false;
+                lat.textContent = state.input_latency_ms > 0
+                    ? `The sound card adds ${state.input_latency_ms} ms on the way in. That part is measured and taken off already.`
+                    : 'The sound card didn’t report its input delay, so none is taken off for it.';
+            } else lat.hidden = true;
+            if (beatOffsetTimer || beatOffsetSending) return;   // the slider is moving: it wins
+            beatOffsetMs = state.beat_offset_ms;
+            document.getElementById('beatOffsetSlider').value = Math.max(-100, Math.min(300, beatOffsetMs));
+            beatOffsetShow(beatOffsetMs);
+        }
+
+        function beatOffsetInput(value) {
+            beatOffsetMs = Math.round(+value);
+            beatOffsetShow(beatOffsetMs);
+            if (!beatOffsetTimer) beatOffsetTimer = setTimeout(() => { beatOffsetTimer = null; beatOffsetSend({ ms: beatOffsetMs }); }, 150);
+        }
+
+        function beatOffsetNudge(delta) {
+            const next = Math.max(-200, Math.min(400, (beatOffsetMs ?? beatOffsetDefault) + delta));
+            document.getElementById('beatOffsetSlider').value = Math.max(-100, Math.min(300, next));
+            beatOffsetInput(next);
+        }
+
+        function beatOffsetReset() { beatOffsetSend({ reset: true }); }
+
+        async function beatOffsetSend(body) {
+            const bar = document.getElementById('beatOffsetResult');
+            beatOffsetSending = true;
+            try {
+                const r = await fetch('/api/audio/beat-offset', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+                });
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok || !d.success) throw new Error(d.error || 'HTTP ' + r.status);
+                bar.className = 'result-bar'; bar.textContent = '';
+                beatOffsetSending = false;
+                if (!beatOffsetTimer) beatOffsetApply(d);
+            } catch (e) {
+                beatOffsetSending = false;
+                bar.className = 'result-bar err';
+                bar.textContent = 'Couldn’t save the offset: ' + e.message;
+            }
+        }
+
+        // The effects that follow the mic's beat, to check the offset against.
+        async function beatCheckLoad() {
+            const sel = document.getElementById('beatCheckEffect');
+            const keep = sel.value;
+            try {
+                const d = await fetch('/api/effects').then(r => r.json());
+                beatCheckEffects = (d.effects || []).filter(e => e.speed && e.speed.mode === 'audio');
+            } catch (e) { beatCheckEffects = []; }
+            sel.innerHTML = beatCheckEffects.length
+                ? beatCheckEffects.map(e => `<option value="${e.id}">${escHtml(e.name)}${e.running ? ' · running' : ''}</option>`).join('')
+                : '<option value="">No effects on audio speed yet</option>';
+            if (keep && beatCheckEffects.some(e => String(e.id) === keep)) sel.value = keep;
+            else { const on = beatCheckEffects.find(e => e.running); if (on) sel.value = String(on.id); }
+            sel.disabled = !beatCheckEffects.length;
+            beatCheckRender();
+        }
+
+        function beatCheckRender() {
+            const sel = document.getElementById('beatCheckEffect');
+            const btn = document.getElementById('beatCheckBtn');
+            const e = beatCheckEffects.find(x => String(x.id) === sel.value);
+            btn.disabled = !e;
+            btn.textContent = e && e.running ? 'Stop' : 'Start';
+            document.getElementById('beatCheckHint').textContent = beatCheckEffects.length
+                ? 'Play a track with a clear kick, start the effect, and move the offset until its pulses land on the kick.'
+                : 'Make a Dimmer pulse on the Tools tab, set to Audio speed and 1 beat, then check it here against a track with a clear kick.';
+        }
+
+        async function beatCheckToggle() {
+            const e = beatCheckEffects.find(x => String(x.id) === document.getElementById('beatCheckEffect').value);
+            if (!e) return;
+            const r = await fetch(`/api/effects/${e.id}/${e.running ? 'stop' : 'start'}`, { method: 'POST' });
+            const d = await r.json().catch(() => ({}));
+            const bar = document.getElementById('beatOffsetResult');
+            if (!r.ok) { bar.className = 'result-bar err'; bar.textContent = d.error || 'That didn’t work'; }
+            else if (!e.running && !_audioEnabled) {
+                bar.className = 'result-bar'; bar.textContent = 'Started. Enable the mic so it follows the beat.';
+            } else { bar.className = 'result-bar'; bar.textContent = ''; }
+            setTimeout(beatCheckLoad, e.running ? (e.fade_out_ms || 0) + 400 : 0);
+        }
+
         async function setAudioSensitivity(value) {
             // Saved on the Pi even with the mic off, and used when it's enabled.
             try {
@@ -18926,6 +19074,7 @@
             }
             _audioInitialized = true;
             fetch('/api/audio').then(r => r.json()).then(_applyAudioState).catch(function() {});
+            beatCheckLoad();
             fetch('/api/chases?colors=1').then(r => r.json()).then(function(data) {
                 const sel = document.getElementById('audioChaseSelect');
                 if (!sel) return;
