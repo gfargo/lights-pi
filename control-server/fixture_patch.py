@@ -1,0 +1,135 @@
+"""Adding fixtures to the workspace: the request, the addresses, the XML.
+
+Pure: no Flask, no files, no QLC+. ``POST /api/fixtures`` reads the request
+with ``parse_add_request``, works out where each fixture goes with
+``place``, and writes them with ``add_to_workspace``. A request that can't be
+done raises ``output_patch.PatchError`` with the HTTP status to answer.
+
+Addresses are 1 to 512 here, as people say them; the workspace stores them
+from 0, as QLC+ does.
+"""
+from __future__ import annotations
+
+import xml.etree.ElementTree as ET
+
+from output_patch import DEFAULT_UNIVERSES, PatchError, _parse, _serialize, _tag
+
+DMX_CHANNELS = 512
+MAX_COUNT = 64          # a request adds at most this many at once
+MAX_NAME = 120
+_SIBLING = "\n  "     # what goes before an element of the Engine
+
+
+def _whole(body: dict, key: str, low: int, high: int, default=None) -> int:
+    value = body.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise PatchError(f'"{key}" must be a whole number from {low} to {high}')
+    return value
+
+
+def _text(body: dict, key: str, required: bool = True) -> str:
+    value = body.get(key)
+    if value is None and not required:
+        return ""
+    if not isinstance(value, str) or not value.strip() or len(value) > MAX_NAME:
+        raise PatchError(f'"{key}" must be text of 1 to {MAX_NAME} characters')
+    return value.strip()
+
+
+def parse_add_request(body) -> dict:
+    """{"manufacturer", "model", "mode", "universe" (from 0), "address" (1 to
+    512), "count" (default 1), "name" (optional)}. The universe's upper bound
+    is checked against the workspace later."""
+    if not isinstance(body, dict):
+        raise PatchError("Send JSON: {\"manufacturer\", \"model\", \"mode\", \"universe\", \"address\"}")
+    return {
+        "manufacturer": _text(body, "manufacturer"),
+        "model": _text(body, "model"),
+        "mode": _text(body, "mode"),
+        "universe": _whole(body, "universe", 0, 63),
+        "address": _whole(body, "address", 1, DMX_CHANNELS),
+        "count": _whole(body, "count", 1, MAX_COUNT, default=1),
+        "name": _text(body, "name", required=False),
+    }
+
+
+def _overlap(fixtures: list, universe: int, first: int, channels: int) -> dict | None:
+    """The first fixture already in *universe* using any of the 0-based
+    channels first .. first+channels-1."""
+    for fixture in fixtures:
+        if fixture["universe"] != universe:
+            continue
+        start, width = fixture["address"], max(1, fixture["channels"])
+        if first < start + width and start < first + channels:
+            return fixture
+    return None
+
+
+def place(existing: list, wanted: dict, channels: int, universes: int = DEFAULT_UNIVERSES) -> list[dict]:
+    """The new fixtures, each a dict like ``get_workspace_fixtures`` gives
+    (address from 0), placed one after another from *wanted*'s address.
+
+    Refused when the universe isn't there, the last one would run past
+    channel 512, or one would share a channel with a fixture already patched.
+    *existing* is the workspace's fixtures."""
+    universe, count = wanted["universe"], wanted["count"]
+    if universe >= universes:
+        raise PatchError(f"There are universes 1 to {universes}", 404)
+    first = wanted["address"] - 1
+    last = first + channels * count
+    if last > DMX_CHANNELS:
+        fits = (DMX_CHANNELS - first) // channels
+        raise PatchError(f"{count} × {channels} channels from address {wanted['address']} runs past 512"
+                         + (f"; {fits} fit from there" if fits else ""), 409)
+    next_id = max((f["id"] for f in existing), default=-1) + 1
+    base = wanted["name"] or wanted["model"]
+    added = []
+    for n in range(count):
+        address = first + n * channels
+        clash = _overlap(existing, universe, address, channels)
+        if clash:
+            raise PatchError(f"Address {address + 1} overlaps {clash['name'] or 'fixture ' + str(clash['id'])}, "
+                             f"which uses {clash['address'] + 1} to {clash['address'] + clash['channels']}", 409)
+        name = base if count == 1 else f"{base} {n + 1}"
+        added.append({"id": next_id + n, "name": name, "universe": universe, "address": address,
+                      "channels": channels, "manufacturer": wanted["manufacturer"],
+                      "model": wanted["model"], "mode": wanted["mode"]})
+    return added
+
+
+def next_free_address(existing: list, universe: int, channels: int, count: int = 1) -> int | None:
+    """The lowest address (1 to 512) where *count* fixtures of *channels*
+    fit in a row in *universe* without overlapping anything, or None."""
+    need = channels * count
+    for first in range(0, DMX_CHANNELS - need + 1):
+        if _overlap(existing, universe, first, need) is None:
+            return first + 1
+    return None
+
+
+def add_to_workspace(workspace: bytes, fixtures: list) -> bytes:
+    """*workspace* with *fixtures* (from ``place``) added after the ones it
+    has, where QLC+ writes them: after the InputOutputMap, before functions."""
+    root, engine = _parse(workspace)
+    if engine is None:
+        raise PatchError("The workspace can't be read, so the fixtures can't be saved", 409)
+    children = list(engine)
+    olds = [i for i, child in enumerate(children) if child.tag == _tag("Fixture")]
+    iomap = [i for i, child in enumerate(children) if child.tag == _tag("InputOutputMap")]
+    at = olds[-1] + 1 if olds else (iomap[0] + 1 if iomap else 0)
+    # Indent only what is new: the rest of the file stays as it was.
+    for offset, fixture in enumerate(fixtures):
+        element = ET.Element(_tag("Fixture"))
+        for tag, value in (("Manufacturer", fixture["manufacturer"]), ("Model", fixture["model"]),
+                           ("Mode", fixture["mode"]), ("ID", fixture["id"]), ("Name", fixture["name"]),
+                           ("Universe", fixture["universe"]), ("Address", fixture["address"]),
+                           ("Channels", fixture["channels"])):
+            ET.SubElement(element, _tag(tag)).text = str(value)
+        ET.indent(element, space=" ", level=2)
+        index = at + offset
+        if index:
+            element.tail, engine[index - 1].tail = engine[index - 1].tail, _SIBLING
+        else:
+            element.tail, engine.text = engine.text, _SIBLING
+        engine.insert(index, element)
+    return _serialize(root)

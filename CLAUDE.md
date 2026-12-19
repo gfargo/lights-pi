@@ -89,6 +89,7 @@ control-server/         Flask app — the single writer to QLC+.
   qxf.py, fixture_profiles.py
                         Fixture profile editor: .qxf model and file rules (pure).
   output_patch.py       LIGHTS_OUTPUT mode and the DMX output patch (pure).
+  fixture_patch.py      Adding fixtures to the workspace: addresses, overlaps (pure).
   dmx_discovery.py      USB DMX adapters and the Art-Net poll.
   extensions.py         Loader for installed extension packages (docs/EXTENSIONS.md).
   connections.py        Connections, triggers and actions: the Connections tab (pure).

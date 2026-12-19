@@ -90,6 +90,7 @@ import dmx_discovery
 import effects
 import extensions
 import fixture_definitions
+import fixture_patch
 import fixture_profiles
 import flash_guard
 import flash_layer
@@ -7461,6 +7462,47 @@ def list_fixtures():
         return jsonify({"fixtures": fixtures})
     except Exception as e:
         return jsonify({"error": str(e), "fixtures": []}), 500
+
+
+@app.route("/api/fixtures", methods=["POST"])
+def add_fixtures():
+    """Add fixtures from a definition QLC+ has, one after another from an
+    address, then load the workspace into QLC+ again. See
+    fixture_patch.parse_add_request for the body. Refused (409) when one
+    would overlap a patched fixture or run past channel 512."""
+    try:
+        wanted = fixture_patch.parse_add_request(request.get_json(silent=True))
+        if not HOST.is_local or not WORKSPACE_PATH.exists():
+            raise output_patch.PatchError("There is no workspace on this machine to add fixtures to", 409)
+        definition = fixture_definitions.get_definition(wanted["manufacturer"], wanted["model"])
+        if definition is None:
+            raise output_patch.PatchError(
+                f"QLC+ has no fixture called {wanted['manufacturer']} {wanted['model']}", 404)
+        mode = definition.get_mode(wanted["mode"])
+        if mode is None:
+            raise output_patch.PatchError(
+                f"{wanted['model']} has no mode {wanted['mode']!r}; it has "
+                + ", ".join(repr(m) for m in definition.modes), 404)
+        wanted = {**wanted, "manufacturer": definition.manufacturer, "model": definition.model, "mode": mode.name}
+        with _WORKSPACE_LOCK:
+            before = WORKSPACE_PATH.read_bytes()
+            added = fixture_patch.place(get_workspace_fixtures(ET.fromstring(before)), wanted,
+                                        mode.channel_count(), output_patch.qlc_universe_count(before))
+            updated = fixture_patch.add_to_workspace(before, added)
+            _write_file_atomic(WORKSPACE_PATH, updated)
+            autostart = WORKSPACE_DIR / "autostart.qxw"
+            if autostart.exists():
+                _write_file_atomic(autostart, updated)
+    except output_patch.PatchError as e:
+        return _output_error(e)
+    _show_changed("workspace.qxw")
+    restart = _restart_qlc()        # QLC+ only learns of new fixtures from a load
+    result = {"success": True, "fixtures": added, "applied": bool(restart.get("success"))}
+    if not result["applied"]:
+        result["warning"] = "Saved. Restart QLC+ to use them."
+    log.info("fixtures_added", count=len(added), model=wanted["model"], mode=wanted["mode"],
+             universe=wanted["universe"], address=wanted["address"], applied=result["applied"])
+    return jsonify(result), 201
 
 
 @app.route("/api/fixture_channels/<int:fixture_id>", methods=["GET"])

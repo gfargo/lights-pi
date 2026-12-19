@@ -622,6 +622,7 @@ Extension routes under `/api/ext/` read their own bodies.
 | GET | `/api/connections` | The Connections tab: MIDI, OSC and what extensions add, each with its state and last ten messages each way, plus triggers (when each last fired) and actions ([EXTENSIONS.md](EXTENSIONS.md#connections-triggers-and-actions)) |
 | POST | `/api/connections/<id>/pair` | Run an extension connection's pairing; 404 when it has none, 409 while one is running |
 | GET | `/api/fixtures` | List fixtures with `channel_info` and `stage_label`; `?order=stage` lists them left to right on the Stage plan |
+| POST | `/api/fixtures` | Add fixtures from a definition QLC+ has: `{"manufacturer", "model", "mode", "universe" (from 0), "address" (1 to 512), "count", "name"}`, one after another from the address, then reload QLC+. 409 when one would overlap a patched fixture or pass channel 512, or with no workspace (`fixture_patch.py`) |
 | GET | `/api/fixture_channels/<id>` | Per-fixture channel breakdown |
 | POST | `/api/fixtures/<id>/identify` | Pulse a fixture so the operator can locate it |
 | POST | `/api/fixture_definitions/reload` | Rebuild `.qxf` cache |
