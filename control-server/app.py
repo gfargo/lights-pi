@@ -90,6 +90,7 @@ import dmx_discovery
 import effects
 import extensions
 import fixture_definitions
+import fixture_patch
 import fixture_profiles
 import flash_guard
 import flash_layer
@@ -2494,8 +2495,10 @@ def _workspace_root():
 
 
 def _fixture_elements(root):
+    """The patched fixtures: the Engine's own <Fixture>s. An EFX lists the
+    fixtures it moves as <Fixture> too, and those aren't more fixtures."""
     ns = {'qlc': 'http://www.qlcplus.org/Workspace'}
-    return root.findall(".//qlc:Fixture", ns)
+    return root.findall("qlc:Engine/qlc:Fixture", ns)
 
 
 def _fixture_to_dict(fixture):
@@ -7461,6 +7464,118 @@ def list_fixtures():
         return jsonify({"fixtures": fixtures})
     except Exception as e:
         return jsonify({"error": str(e), "fixtures": []}), 500
+
+
+@app.route("/api/fixtures", methods=["POST"])
+def add_fixtures():
+    """Add fixtures from a definition QLC+ has, one after another from an
+    address, then load the workspace into QLC+ again. See
+    fixture_patch.parse_add_request for the body. Refused (409) when one
+    would overlap a patched fixture or run past channel 512."""
+    try:
+        wanted = fixture_patch.parse_add_request(request.get_json(silent=True))
+        if not HOST.is_local or not WORKSPACE_PATH.exists():
+            raise output_patch.PatchError("There is no workspace on this machine to add fixtures to", 409)
+        definition = fixture_definitions.get_definition(wanted["manufacturer"], wanted["model"])
+        if definition is None:
+            raise output_patch.PatchError(
+                f"QLC+ has no fixture called {wanted['manufacturer']} {wanted['model']}", 404)
+        mode = definition.get_mode(wanted["mode"])
+        if mode is None:
+            raise output_patch.PatchError(
+                f"{wanted['model']} has no mode {wanted['mode']!r}; it has "
+                + ", ".join(repr(m) for m in definition.modes), 404)
+        wanted = {**wanted, "manufacturer": definition.manufacturer, "model": definition.model, "mode": mode.name}
+        with _WORKSPACE_LOCK:
+            before = WORKSPACE_PATH.read_bytes()
+            added = fixture_patch.place(get_workspace_fixtures(ET.fromstring(before)), wanted,
+                                        mode.channel_count(), output_patch.qlc_universe_count(before))
+            _save_workspace(fixture_patch.add_to_workspace(before, added))
+    except output_patch.PatchError as e:
+        return _output_error(e)
+    _show_changed("workspace.qxw")
+    restart = _restart_qlc()        # QLC+ only learns of new fixtures from a load
+    result = {"success": True, "fixtures": added, "applied": bool(restart.get("success"))}
+    if not result["applied"]:
+        result["warning"] = "Saved. Restart QLC+ to use them."
+    log.info("fixtures_added", count=len(added), model=wanted["model"], mode=wanted["mode"],
+             universe=wanted["universe"], address=wanted["address"], applied=result["applied"])
+    return jsonify(result), 201
+
+
+def _save_workspace(updated: bytes) -> None:
+    """Write *updated* as the workspace and its autostart copy. Call under
+    _WORKSPACE_LOCK, and _restart_qlc() after it for QLC+ to see it."""
+    _write_file_atomic(WORKSPACE_PATH, updated)
+    autostart = WORKSPACE_DIR / "autostart.qxw"
+    if autostart.exists():
+        _write_file_atomic(autostart, updated)
+
+
+def _workspace_edit_answer(restart: dict, **result):
+    result = {"success": True, **result, "applied": bool(restart.get("success"))}
+    if not result["applied"]:
+        result["warning"] = "Saved. Restart QLC+ to use it."
+    return result
+
+
+@app.route("/api/fixtures/<int:fixture_id>", methods=["PATCH"])
+def edit_fixture(fixture_id):
+    """Rename a fixture or move it to another address or universe, then load
+    the workspace into QLC+ again. Body: any of {"name", "universe" (from
+    0), "address" (1 to 512)}. Refused (409) on an overlap or past 512."""
+    try:
+        changes = fixture_patch.parse_edit_request(request.get_json(silent=True))
+        if not HOST.is_local or not WORKSPACE_PATH.exists():
+            raise output_patch.PatchError("There is no workspace on this machine", 409)
+        with _WORKSPACE_LOCK:
+            before = WORKSPACE_PATH.read_bytes()
+            updated, fixture = fixture_patch.edit_in_workspace(
+                before, get_workspace_fixtures(ET.fromstring(before)), fixture_id, changes,
+                output_patch.qlc_universe_count(before))
+            _save_workspace(updated)
+    except output_patch.PatchError as e:
+        return _output_error(e)
+    _show_changed("workspace.qxw")
+    restart = _restart_qlc()
+    log.info("fixture_edited", id=fixture_id, changed=sorted(changes), applied=bool(restart.get("success")))
+    return jsonify(_workspace_edit_answer(restart, fixture=fixture))
+
+
+@app.route("/api/fixtures/<int:fixture_id>", methods=["DELETE"])
+def remove_fixture(fixture_id):
+    """Take a fixture out of the workspace, with its levels in scenes, its
+    place in effects and groups, and its stage position and label, then load
+    the workspace into QLC+ again. A fixture added later may get the same
+    id, and none of these should reach it."""
+    try:
+        if not HOST.is_local or not WORKSPACE_PATH.exists():
+            raise output_patch.PatchError("There is no workspace on this machine", 409)
+        with _WORKSPACE_LOCK:
+            before = WORKSPACE_PATH.read_bytes()
+            updated, removed = fixture_patch.remove_from_workspace(before, fixture_id)
+            _save_workspace(updated)
+    except output_patch.PatchError as e:
+        return _output_error(e)
+    groups = _load_groups()
+    touched = [name for name, info in groups.items() if fixture_id in (info.get("fixtures") or [])]
+    for name in touched:
+        groups[name]["fixtures"] = [f for f in groups[name]["fixtures"] if f != fixture_id]
+    if touched:
+        _save_groups(groups)
+        _emit("group_modified", {"group_name": touched[0], "action": "updated"})
+    removed["groups"] += len(touched)
+    layout = _load_stage_layout()
+    key = str(fixture_id)
+    if any(key in (layout.get(part) or {}) for part in ("positions", "labels")):
+        for part in ("positions", "labels"):
+            if isinstance(layout.get(part), dict):
+                layout[part].pop(key, None)
+        _save_stage_layout(layout)
+    _show_changed("workspace.qxw")
+    restart = _restart_qlc()
+    log.info("fixture_removed", id=fixture_id, applied=bool(restart.get("success")), **removed)
+    return jsonify(_workspace_edit_answer(restart, id=fixture_id, removed=removed))
 
 
 @app.route("/api/fixture_channels/<int:fixture_id>", methods=["GET"])
