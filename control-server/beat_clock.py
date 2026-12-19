@@ -166,11 +166,26 @@ class BeatClock:
             self._set_period(60.0 / bpm, now)
             self._disagree_since = None
 
-    def observe_beat(self, t_beat: float, now: float, bpm: float | None = None) -> None:
+    def phase_error(self, t_beat: float) -> float | None:
+        """How far *t_beat* is from the clock's nearest beat, in beats
+        (−0.5 to 0.5; positive: the clock is ahead), or None before a tempo."""
+        if not self.period:
+            return None
+        p = self.position(t_beat)
+        return p - round(p)
+
+    def observe_beat(self, t_beat: float, now: float, bpm: float | None = None, *,
+                     phase_gain: float | None = None, period_gain: float | None = None,
+                     window: float | None = None, flip: bool = True) -> None:
         """A beat heard (or estimated) at *t_beat*. Within ``window`` of the
         clock's beat: pull the phase and the period towards it. Near the
         off-beat ``flip_after`` times running: the clock is on the off-beat,
-        so move it half a beat (over the next beat)."""
+        so move it half a beat (over the next beat). The keyword arguments
+        stand in for the clock's own gains and window for this beat, and
+        *flip* False never moves it half a beat (a locked tracker)."""
+        phase_gain = self.phase_gain if phase_gain is None else phase_gain
+        period_gain = self.period_gain if period_gain is None else period_gain
+        window = self.window if window is None else window
         if not self.period:
             if bpm:
                 self._set_period(60.0 / bpm, now)
@@ -179,12 +194,12 @@ class BeatClock:
             return
         p = self.position(t_beat)
         err = p - round(p)
-        if abs(err) <= self.window:
+        if abs(err) <= window:
             self._half = 0
             self._rebase(now)
-            self.slew = max(-self.max_slew, min(self.max_slew, self.slew - self.phase_gain * err))
-            self.period = self._clamp(self.period * (1.0 + self.period_gain * err))
-        elif abs(err) >= 0.5 - self.window:
+            self.slew = max(-self.max_slew, min(self.max_slew, self.slew - phase_gain * err))
+            self.period = self._clamp(self.period * (1.0 + period_gain * err))
+        elif flip and abs(err) >= 0.5 - self.window:
             self._half += 1
             if self._half >= self.flip_after:
                 self._rebase(now)
@@ -208,6 +223,13 @@ class BeatClock:
         self._publish()
 
 
+# What a tracker is doing (BeatTracker.state):
+LISTENING = "listening"    # no steady beat heard yet, or none for a while
+FOLLOWING = "following"    # following the beat, tempo and phase both free
+LOCKED = "locked"          # lock to track: the tempo is held, the phase barely moves
+RESYNCING = "resyncing"    # the song changed (or Re-sync): the next beat heard resets the clock
+
+
 class BeatTracker:
     """Online tempo and beat phase from an onset-strength stream.
 
@@ -215,12 +237,26 @@ class BeatTracker:
     descriptor, *low* the low band's spectral flux (or 0), *t* the time the
     hop ends. Each scales itself by a slow peak follower, so the two count
     alike whatever the level. ``clock`` holds the result.
+
+    Lock to track (*lock* True): once the tempo has held within
+    ``lock_tol`` for ``lock_after_s`` and the beats land on the clock's, the
+    tempo is held and the phase follows only gently (``lock_phase_gain``,
+    within ``lock_window``, never moved half a beat), so a busy passage or
+    a fill can't pull it about. The clock re-syncs to the next beat heard
+    (``align``: moved over one beat, never a jump) when the song changes:
+    after ``gap_s`` of silence, when the tempo heard has disagreed for
+    ``change_s``, when the beats have sat off the clock's for the last
+    ``drift_beats`` estimates, or on ``resync()``.
     """
 
     def __init__(self, hop_s: float, *, window_s: float = 6.0, every_s: float = 0.25,
                  min_bpm: float = 70.0, max_bpm: float = 180.0, low_weight: float = 2.0,
                  delay_s: float = 0.04, stick: float = 1.5, min_confidence: float = 0.05,
-                 clock: BeatClock | None = None):
+                 clock: BeatClock | None = None, lock: bool = False, lock_after_s: float = 8.0,
+                 lock_tol: float = 0.015, lock_max_err: float = 0.08, lock_phase_gain: float = 0.06,
+                 lock_period_gain: float = 0.01, lock_window: float = 0.15, change_s: float = 2.0,
+                 change_tol: float = 0.04, gap_s: float = 2.0, drift_beats: int = 12,
+                 drift_err: float = 0.25):
         self.hop_s = hop_s
         self.n = max(8, int(round(window_s / hop_s)))
         self.buf: deque = deque(maxlen=self.n)
@@ -238,15 +274,63 @@ class BeatTracker:
         self._odf_peak = 1e-9
         self._low_peak = 1e-9
         self._count = 0
+        # Lock to track.
+        self.lock = lock
+        self.lock_after_s, self.lock_tol, self.lock_max_err = lock_after_s, lock_tol, lock_max_err
+        self.lock_phase_gain, self.lock_period_gain = lock_phase_gain, lock_period_gain
+        self.lock_window, self.change_s, self.change_tol = lock_window, change_s, change_tol
+        self.gap_s, self.drift_err = gap_s, drift_err
+        self.state = LISTENING
+        self.resyncs = 0               # how many times the clock re-synced (for the UI and tests)
+        self.last_resync = None        # why: "gap", "tempo", "drift" or "asked"
+        self._errs: deque = deque(maxlen=max(2, drift_beats))
+        self._stable_bpm: float | None = None
+        self._stable_since: float | None = None
+        self._change_since: float | None = None
+        self._quiet_since: float | None = None
+        self._resync_asked = False
 
     @property
     def locked(self) -> bool:
         """A steady beat is being heard (and the clock follows it)."""
         return self.clock.period is not None and self.confidence >= self.min_confidence
 
+    def resync(self) -> None:
+        """Re-sync the clock to the next beat heard (a person pressed
+        Re-sync). Safe from another thread: it only sets a flag."""
+        self._resync_asked = True
+
+    def set_lock(self, on: bool) -> None:
+        """Turn lock to track on or off. Off goes back to following."""
+        self.lock = bool(on)
+        if not self.lock and self.state in (LOCKED, RESYNCING):
+            self.state = FOLLOWING if self.clock.period else LISTENING
+        self._stable_since = self._change_since = None
+
+    def _start_resync(self, why: str) -> None:
+        self.state = RESYNCING
+        self.last_resync = why
+        if why == "gap":
+            # What came before the silence is the last song: forget it, so
+            # the next estimate is the new one's alone.
+            self.buf.clear()
+            self._count = 0
+        self._stable_since = self._change_since = None
+        self._errs.clear()
+
     def feed(self, odf: float, low: float, t: float) -> None:
         odf = max(0.0, float(odf))
         low = max(0.0, float(low))
+        # Silence: the noise gate gives exact zeros. A gap this long while
+        # locked (or following) means the song may have changed.
+        if odf == 0.0 and low == 0.0:
+            if self._quiet_since is None:
+                self._quiet_since = t
+            elif (self.lock and t - self._quiet_since >= self.gap_s
+                  and self.state in (LOCKED, FOLLOWING)):
+                self._start_resync("gap")
+        else:
+            self._quiet_since = None
         self._odf_peak = max(self._odf_peak * 0.9995, odf)
         self._low_peak = max(self._low_peak * 0.9995, low)
         self.buf.append(odf / self._odf_peak + self.low_weight * low / self._low_peak)
@@ -316,5 +400,61 @@ class BeatTracker:
                 sc += v * (1.0 - 0.08 * k)
             if best_sc is None or sc > best_sc:
                 best_sc, best_ph = sc, ph
-        self.clock.tempo_hint(self.bpm, now=t)
-        self.clock.observe_beat(t - best_ph * self.hop_s - self.delay_s, now=t, bpm=self.bpm)
+        t_beat = t - best_ph * self.hop_s - self.delay_s
+        if self._resync_asked:
+            self._resync_asked = False
+            if self.clock.period:
+                self._start_resync("asked")
+        if not self.lock:
+            self.clock.tempo_hint(self.bpm, now=t)
+            self.clock.observe_beat(t_beat, now=t, bpm=self.bpm)
+            self.state = FOLLOWING if self.clock.period else LISTENING
+            return
+        self._lock_step(t_beat, t)
+
+    def _lock_step(self, t_beat: float, t: float) -> None:
+        """One confident estimate with lock to track on."""
+        clock = self.clock
+        if self.state == RESYNCING or not clock.period:
+            # The first beat after a change: put the clock on it, at the
+            # tempo heard now. align moves the phase over the next beat.
+            if clock.period:
+                clock.align(t_beat, self.bpm, now=t)
+                self.resyncs += 1
+            else:
+                clock.observe_beat(t_beat, now=t, bpm=self.bpm)
+            self.state = FOLLOWING
+            self._stable_bpm, self._stable_since = self.bpm, t
+            self._errs.clear()
+            return
+        err = clock.phase_error(t_beat)
+        if self.state == LOCKED:
+            cur = clock.bpm
+            agrees = any(abs(self.bpm * m - cur) / cur <= self.change_tol for m in (0.5, 1.0, 2.0))
+            if not agrees:
+                if self._change_since is None:
+                    self._change_since = t
+                elif t - self._change_since >= self.change_s:
+                    self._start_resync("tempo")
+                return            # an estimate at another tempo moves nothing while locked
+            self._change_since = None
+            self._errs.append(abs(err))
+            if (len(self._errs) == self._errs.maxlen
+                    and sorted(self._errs)[len(self._errs) // 2] > self.drift_err):
+                self._start_resync("drift")
+                return
+            clock.observe_beat(t_beat, now=t, phase_gain=self.lock_phase_gain,
+                               period_gain=self.lock_period_gain, window=self.lock_window, flip=False)
+            return
+        # Following: as without the lock, and lock once it has held steady.
+        clock.tempo_hint(self.bpm, now=t)
+        clock.observe_beat(t_beat, now=t, bpm=self.bpm)
+        self._errs.append(abs(err))
+        if self._stable_bpm and abs(self.bpm - self._stable_bpm) / self._stable_bpm <= self.lock_tol:
+            settled = sorted(self._errs)[len(self._errs) // 2] <= self.lock_max_err
+            if t - self._stable_since >= self.lock_after_s and settled and len(self._errs) >= 4:
+                self.state = LOCKED
+                self._errs.clear()
+                self._change_since = None
+        else:
+            self._stable_bpm, self._stable_since = self.bpm, t
