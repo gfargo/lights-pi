@@ -134,7 +134,9 @@ class TestBeatSnapshot:
     def test_state_reports_the_beat(self):
         from audio_engine import AudioEngine
         state = AudioEngine().get_state()
-        assert state["beat"] == {"locked": False, "confidence": 0.0}
+        assert state["beat"] == {"locked": False, "confidence": 0.0, "state": "off", "held": False,
+                                 "last_resync": None}
+        assert state["lock_to_track"] is False
 
 
 class TestPickSamplerate:

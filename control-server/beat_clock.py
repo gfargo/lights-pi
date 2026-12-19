@@ -223,6 +223,44 @@ class BeatClock:
         self._publish()
 
 
+MIN_BEAT_TAPS = 4      # taps before they set the beat
+
+
+def _circular_mean(errs) -> float:
+    """Mean of phase errors (beats, −0.5 to 0.5) on the circle."""
+    c = sum(math.cos(2 * math.pi * e) for e in errs)
+    s = sum(math.sin(2 * math.pi * e) for e in errs)
+    return math.atan2(s, c) / (2 * math.pi)
+
+
+def beat_from_taps(taps: list, heard_bpm: float | None = None, *, min_taps: int = MIN_BEAT_TAPS,
+                   tol: float = 0.15) -> tuple[float, float] | None:
+    """Where a person's taps put the beat: (time of the last beat, BPM), or
+    None for too few taps or taps too uneven to trust (an interval more
+    than *tol* off the median).
+
+    The tempo is the taps' own, or *heard_bpm* (the mic's, more exact) when
+    that is within *tol* of it, or of half or double it, and the beat is the
+    least-squares fit of the taps to that period, so one early or late tap
+    moves it only a little."""
+    taps = sorted(float(t) for t in taps)
+    if len(taps) < min_taps:
+        return None
+    gaps = [b - a for a, b in zip(taps, taps[1:], strict=False)]
+    mid = sorted(gaps)[len(gaps) // 2]
+    if mid <= 0 or any(abs(g - mid) > tol * mid for g in gaps):
+        return None
+    period = sum(gaps) / len(gaps)
+    if heard_bpm:
+        heard = 60.0 / heard_bpm
+        for mult in (1.0, 0.5, 2.0):
+            if abs(heard * mult - period) <= tol * period:
+                period = heard * mult
+                break
+    first = sum(t - i * period for i, t in enumerate(taps)) / len(taps)
+    return first + (len(taps) - 1) * period, 60.0 / period
+
+
 # What a tracker is doing (BeatTracker.state):
 LISTENING = "listening"    # no steady beat heard yet, or none for a while
 FOLLOWING = "following"    # following the beat, tempo and phase both free
@@ -247,6 +285,20 @@ class BeatTracker:
     after ``gap_s`` of silence, when the tempo heard has disagreed for
     ``change_s``, when the beats have sat off the clock's for the last
     ``drift_beats`` estimates, or on ``resync()``.
+
+    Taps (``anchor``) put the beat where a person heard it, lock to track
+    or not. While the mic hears the taps' tempo, the tracker follows the
+    mic, shifted by how far from its beat the taps were (half a beat, say,
+    measured over the first ``offset_beats`` beats heard after them), and
+    never flips back to the beat it picked itself. While it hears another tempo (it
+    had the tempo wrong, or the person taps half or double), the beat stays
+    on the taps and its tempo moves with the mic's at the ratio there was.
+    A song change (a silence, or a tempo that is neither the taps' nor the
+    one heard at them) or ``resync()`` ends the hold.
+
+    Other threads ask for changes (``request_lock``, ``anchor``, ``resync``)
+    and the capture thread makes them at its next ``feed``, so the clock is
+    only ever changed by one thread.
     """
 
     def __init__(self, hop_s: float, *, window_s: float = 6.0, every_s: float = 0.25,
@@ -289,6 +341,18 @@ class BeatTracker:
         self._change_since: float | None = None
         self._quiet_since: float | None = None
         self._resync_asked = False
+        self.held = False              # the beat is where a person tapped it
+        self.anchors = 0               # how many times taps set the beat
+        self._tap_offset: float | None = None   # beats from the mic's beat to the taps'
+        self._tap_ratio: float | None = None    # held tempo = heard tempo / this
+        self._held_heard: float | None = None   # the tempo heard when the hold began
+        self._offset_errs: list = []            # mic beats against the taps', to learn the offset
+        self.offset_beats = 6
+        # Longer than change_s: a person chose this beat, so a moment's
+        # wrong tempo reading shouldn't throw it away.
+        self.held_change_s = 5.0
+        self._lock_wanted: bool | None = None
+        self._anchor_wanted: tuple | None = None
 
     @property
     def locked(self) -> bool:
@@ -300,16 +364,54 @@ class BeatTracker:
         Re-sync). Safe from another thread: it only sets a flag."""
         self._resync_asked = True
 
+    def request_lock(self, on: bool) -> None:
+        """Turn lock to track on or off at the next hop (any thread)."""
+        self._lock_wanted = bool(on)
+
+    def anchor(self, t_beat: float, bpm: float) -> None:
+        """Put a beat at *t_beat* at *bpm* and hold it there, at the next hop
+        (any thread). From ``beat_from_taps``."""
+        self._anchor_wanted = (float(t_beat), float(bpm))
+
     def set_lock(self, on: bool) -> None:
-        """Turn lock to track on or off. Off goes back to following."""
+        """Turn lock to track on or off. Off goes back to following; a tapped
+        beat stays. Capture thread (or no capture)."""
         self.lock = bool(on)
-        if not self.lock and self.state in (LOCKED, RESYNCING):
+        if not self.lock and self.state == LOCKED and not self._holding_taps():
             self.state = FOLLOWING if self.clock.period else LISTENING
         self._stable_since = self._change_since = None
+
+    def _holding_taps(self) -> bool:
+        """Held on the taps' own beat (not the mic's, shifted)."""
+        return self.held and self._tap_offset is None
+
+    def _apply_requests(self, t: float) -> None:
+        if self._lock_wanted is not None:
+            on, self._lock_wanted = self._lock_wanted, None
+            self.set_lock(on)
+        if self._anchor_wanted is not None:
+            (t_tap, bpm), self._anchor_wanted = self._anchor_wanted, None
+            heard = self.bpm if (self.clock.period and self.confidence >= self.min_confidence) else 0.0
+            self.held, self.anchors = True, self.anchors + 1
+            self._errs.clear()
+            self._change_since = None
+            self._resync_asked = False
+            self._held_heard = heard or None
+            self._offset_errs = []
+            # Hold the taps' beat. If the mic hears the same tempo, update
+            # learns where its beats sit against the taps (over a few beats:
+            # one estimate is too rough) and follows them from there.
+            self._tap_offset = None
+            self._tap_ratio = heard / bpm if heard else None
+            self.clock.align(t_tap, bpm, now=t)
+            self.state = LOCKED
 
     def _start_resync(self, why: str) -> None:
         self.state = RESYNCING
         self.last_resync = why
+        self.held = False
+        self._tap_offset = self._tap_ratio = self._held_heard = None
+        self._offset_errs = []
         if why == "gap":
             # What came before the silence is the last song: forget it, so
             # the next estimate is the new one's alone.
@@ -319,6 +421,8 @@ class BeatTracker:
         self._errs.clear()
 
     def feed(self, odf: float, low: float, t: float) -> None:
+        if self._lock_wanted is not None or self._anchor_wanted is not None:
+            self._apply_requests(t)
         odf = max(0.0, float(odf))
         low = max(0.0, float(low))
         # Silence: the noise gate gives exact zeros. A gap this long while
@@ -326,7 +430,7 @@ class BeatTracker:
         if odf == 0.0 and low == 0.0:
             if self._quiet_since is None:
                 self._quiet_since = t
-            elif (self.lock and t - self._quiet_since >= self.gap_s
+            elif ((self.lock or self.held) and t - self._quiet_since >= self.gap_s
                   and self.state in (LOCKED, FOLLOWING)):
                 self._start_resync("gap")
         else:
@@ -405,12 +509,65 @@ class BeatTracker:
             self._resync_asked = False
             if self.clock.period:
                 self._start_resync("asked")
-        if not self.lock:
+        if self.held and self._tap_offset is None and self._same_tempo(self.bpm, self.clock.bpm, (1.0,)):
+            # The mic hears the taps' tempo now (its estimate leans to the
+            # clock's): learn where its beats sit against the taps.
+            self._offset_errs.append(self.clock.phase_error(t_beat))
+            if len(self._offset_errs) >= self.offset_beats:
+                self._tap_offset = -_circular_mean(self._offset_errs)
+                self._tap_ratio = None
+                self._change_since = None
+        if self.held and self._tap_offset is not None:
+            if not self._same_tempo(self.bpm, self.clock.bpm, (1.0,)):
+                # Another tempo: hold, and see whether the song changed.
+                self._tap_offset, self._offset_errs = None, []
+                self._tap_ratio = self.bpm / self.clock.bpm
+                self._held_heard = self.bpm
+                self._hold_taps(t)
+                return
+            # Follow the mic's beats shifted to the taps, at the usual pace
+            # (music drifts), but never flipped to the other half of the beat.
+            shifted = t_beat + self._tap_offset * 60.0 / self.bpm
+            self.clock.tempo_hint(self.bpm, now=t)
+            self.clock.observe_beat(shifted, now=t, bpm=self.bpm, flip=False)
+            return
+        elif self.held:
+            self._hold_taps(t)
+            return
+        if not self.lock and self.state != RESYNCING:
             self.clock.tempo_hint(self.bpm, now=t)
             self.clock.observe_beat(t_beat, now=t, bpm=self.bpm)
             self.state = FOLLOWING if self.clock.period else LISTENING
             return
         self._lock_step(t_beat, t)
+
+    def _same_tempo(self, a: float, b: float, mults=(0.5, 1.0, 2.0)) -> bool:
+        return bool(a and b) and any(abs(a * m - b) / b <= self.change_tol for m in mults)
+
+    def _hold_taps(self, t: float) -> None:
+        """Held on the taps' beat: the phase stays, the tempo moves with the
+        mic's at the ratio there was at the taps, and the hold ends when the
+        mic has heard for ``held_change_s`` a tempo that is neither the one it
+        heard then nor the taps' (the song changed)."""
+        heard = self.bpm
+        if not self._held_heard:
+            self._held_heard = heard
+            if not self._tap_ratio and self.clock.bpm:
+                self._tap_ratio = heard / self.clock.bpm
+        if self._same_tempo(heard, self.clock.bpm):
+            self._change_since = None
+            return            # the taps' tempo (or half or double): hold it
+        if abs(heard / self._held_heard - 1.0) > self.change_tol:
+            if self._change_since is None:
+                self._change_since = t
+            elif t - self._change_since >= self.held_change_s:
+                self._start_resync("tempo")
+            return
+        self._change_since = None
+        if self._tap_ratio:
+            want = heard / self._tap_ratio
+            if abs(want - self.clock.bpm) / self.clock.bpm > 0.0005:
+                self.clock.set_tempo(want, now=t)
 
     def _lock_step(self, t_beat: float, t: float) -> None:
         """One confident estimate with lock to track on."""
@@ -439,7 +596,7 @@ class BeatTracker:
                 return            # an estimate at another tempo moves nothing while locked
             self._change_since = None
             self._errs.append(abs(err))
-            if (len(self._errs) == self._errs.maxlen
+            if (not self.held and len(self._errs) == self._errs.maxlen
                     and sorted(self._errs)[len(self._errs) // 2] > self.drift_err):
                 self._start_resync("drift")
                 return

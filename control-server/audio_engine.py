@@ -16,7 +16,7 @@ import threading
 import time
 
 from audio_react import BANDS, LevelTracker, band_bins, band_energies_from_power, classify_hit
-from beat_clock import BeatTracker
+from beat_clock import BeatTracker, beat_from_taps
 
 # ---------------------------------------------------------------------------
 # Pure helpers — no hardware, fully unit-testable
@@ -121,10 +121,11 @@ def input_latency_s(reported) -> float:
 
 def parse_audio_settings(raw, default_offset_ms: int = DEFAULT_BEAT_OFFSET_MS) -> dict:
     """Saved settings, checked: ``{"enabled", "sensitivity", "device",
-    "beat_offset_ms"}``.
+    "beat_offset_ms", "lock_to_track"}``.
 
     Anything missing or malformed falls back to the default (mic off,
-    sensitivity 0.02, the system default input, *default_offset_ms*)."""
+    sensitivity 0.02, the system default input, *default_offset_ms*, lock
+    to track off)."""
     raw = raw if isinstance(raw, dict) else {}
     try:
         sens = float(raw.get("sensitivity", DEFAULT_SENSITIVITY))
@@ -142,7 +143,24 @@ def parse_audio_settings(raw, default_offset_ms: int = DEFAULT_BEAT_OFFSET_MS) -
         offset = parse_beat_offset_ms(default_offset_ms)
         offset = DEFAULT_BEAT_OFFSET_MS if offset is None else offset
     return {"enabled": raw.get("enabled") is True, "sensitivity": sens, "device": device,
-            "beat_offset_ms": offset}
+            "beat_offset_ms": offset, "lock_to_track": raw.get("lock_to_track") is True}
+
+
+MAX_TAP_AGE_S = 20.0    # taps older than this aren't the music playing now
+
+
+def parse_beat_taps(ago_ms) -> tuple[list | None, str | None]:
+    """(taps' ages in seconds, oldest first, or None; error). *ago_ms* is
+    how long before the request each tap was, from the browser."""
+    if not isinstance(ago_ms, list) or not ago_ms:
+        return None, "send the taps: {\"ago_ms\": [1500, 1000, 500, 0]}"
+    ages = []
+    for a in ago_ms:
+        if isinstance(a, bool) or not isinstance(a, (int, float)) or a != a \
+                or not 0 <= a <= MAX_TAP_AGE_S * 1000:
+            return None, f"each tap's ago_ms is a number from 0 to {int(MAX_TAP_AGE_S * 1000)}"
+        ages.append(a / 1000.0)
+    return sorted(ages, reverse=True), None
 
 
 def device_label(device) -> str:
@@ -327,6 +345,10 @@ class AudioEngine:
         # The open stream's input delay (input_latency_s), None until one
         # opens. Beats are stamped this much before each read returns.
         self._input_latency: float | None = None
+        # Lock to track (a setting), and the running capture's tracker: other
+        # threads only ask it for changes (BeatTracker.request_lock etc.).
+        self._lock_to_track: bool = False
+        self._tracker: BeatTracker | None = None
 
         # Availability is determined by lazy import at init time
         self.available: bool = self._check_deps()
@@ -459,7 +481,9 @@ class AudioEngine:
                 "beat": {
                     "locked": self._beat is not None and self._beat_confidence >= BEAT_LOCK_CONFIDENCE,
                     "confidence": round(self._beat_confidence, 3),
+                    **self._beat_follow_state(),
                 },
+                "lock_to_track": self._lock_to_track,
                 "sensitivity": self._sensitivity,
                 "device": self._device,
                 "error": self._error,
@@ -468,13 +492,16 @@ class AudioEngine:
                                      else round(self._input_latency * 1000, 1)),
             }
 
-    def configure(self, device=None, sensitivity: float | None = None) -> None:
-        """Set the device and noise gate without starting capture (used to
-        restore saved settings at startup)."""
+    def configure(self, device=None, sensitivity: float | None = None,
+                  lock_to_track: bool | None = None) -> None:
+        """Set the device, noise gate and lock to track without starting
+        capture (used to restore saved settings at startup)."""
         with self._lock:
             self._device = device
             if sensitivity is not None:
                 self._sensitivity = float(sensitivity)
+            if lock_to_track is not None:
+                self._lock_to_track = bool(lock_to_track)
 
     def mark_device_missing(self, message: str) -> None:
         """The saved device isn't plugged in: the UI shows *message*."""
@@ -606,6 +633,47 @@ class AudioEngine:
         half-written set.
         """
         return dict(zip(BANDS, self._bands, strict=True))
+
+    def _beat_follow_state(self) -> dict:
+        """How the beat is being followed: the tracker's state ("listening",
+        "following", "locked", "resyncing"), whether it is held on taps, and
+        why it last re-synced. "off" while the mic is off."""
+        tr = self._tracker if self._running else None
+        if tr is None:
+            return {"state": "off", "held": False, "last_resync": None}
+        return {"state": tr.state, "held": tr.held, "last_resync": tr.last_resync}
+
+    def set_lock_to_track(self, on: bool) -> None:
+        """Lock to track on or off: saved with the settings, and applied to
+        the running capture at its next hop."""
+        with self._lock:
+            self._lock_to_track = bool(on)
+            tr = self._tracker
+        if tr is not None:
+            tr.request_lock(bool(on))
+
+    def resync_beat(self) -> bool:
+        """Find the beat again from what the mic hears, letting go of a
+        lock or of tapped beats. False while the mic is off."""
+        tr = self._tracker if self._running else None
+        if tr is None:
+            return False
+        tr.resync()
+        return True
+
+    def tap_beat(self, ages: list, now: float | None = None) -> tuple[bool, str | None]:
+        """Put the beat on a person's taps, *ages* seconds before *now*
+        (oldest first), and hold it there. (ok, why not)."""
+        tr = self._tracker if self._running else None
+        if tr is None:
+            return False, "Turn the mic on first: the taps line up the beat it hears."
+        now = time.monotonic() if now is None else now
+        heard = tr.bpm if tr.confidence >= tr.min_confidence else None
+        fit = beat_from_taps([now - a for a in ages], heard)
+        if fit is None:
+            return False, "Tap at least 4 times, evenly, on the beat you want."
+        tr.anchor(*fit)
+        return True, None
 
     def set_sensitivity(self, value: float) -> None:
         """Change the noise gate while running."""
@@ -751,7 +819,8 @@ class AudioEngine:
                 # Beat phase from the onset curve (the onset detector's value
                 # plus the low band's flux, computed with the band levels every
                 # other hop).
-                beat_tracker = BeatTracker(hop / sr)
+                beat_tracker = BeatTracker(hop / sr, lock=self._lock_to_track)
+                self._tracker = beat_tracker
                 low_a, low_b = bins["low"]
                 prev_low = None
                 low_flux = 0.0
@@ -808,6 +877,8 @@ class AudioEngine:
                             "type": "level",
                             "level": round(self._level, 3),
                             "bands": [round(b, 3) for b in self._bands],
+                            "beat": {"state": beat_tracker.state, "held": beat_tracker.held,
+                                     "last_resync": beat_tracker.last_resync},
                         })
 
                     # Rolling RMS history for calibration

@@ -19,6 +19,7 @@ from audio_engine import (
     input_latency_s,
     parse_audio_settings,
     parse_beat_offset_ms,
+    parse_beat_taps,
     sound_cards_fingerprint,
 )
 
@@ -29,10 +30,11 @@ HDMI = {"name": "vc4-hdmi-0: MAI PCM i2s-hifi-0 (hw:0,0)", "max_input_channels":
 class TestParseAudioSettings:
     def test_defaults_for_nothing(self):
         assert parse_audio_settings(None) == {"enabled": False, "sensitivity": DEFAULT_SENSITIVITY, "device": None,
-                                              "beat_offset_ms": DEFAULT_BEAT_OFFSET_MS}
+                                              "beat_offset_ms": DEFAULT_BEAT_OFFSET_MS, "lock_to_track": False}
 
     def test_keeps_good_values(self):
-        raw = {"enabled": True, "sensitivity": 0.01, "device": "hw:1,0", "beat_offset_ms": 120}
+        raw = {"enabled": True, "sensitivity": 0.01, "device": "hw:1,0", "beat_offset_ms": 120,
+               "lock_to_track": True}
         assert parse_audio_settings(raw) == raw
 
     def test_offset_default_comes_from_the_caller(self):
@@ -56,6 +58,55 @@ class TestParseAudioSettings:
 
     def test_enabled_must_be_true(self):
         assert parse_audio_settings({"enabled": "yes"})["enabled"] is False
+        assert parse_audio_settings({"lock_to_track": 1})["lock_to_track"] is False
+
+
+class TestParseBeatTaps:
+    def test_oldest_first_in_seconds(self):
+        assert parse_beat_taps([0, 1000, 500]) == ([1.0, 0.5, 0.0], None)
+
+    @pytest.mark.parametrize("ago", [None, [], "1,2", [True], [-1], [25000], [float("nan")]])
+    def test_bad(self, ago):
+        ages, err = parse_beat_taps(ago)
+        assert ages is None and err
+
+
+class TestEngineBeat:
+    """Lock, re-sync and taps on the real engine, its tracker set by hand."""
+
+    def _running(self):
+        from beat_clock import BeatTracker
+        eng = AudioEngine()
+        eng._running = True
+        eng._tracker = BeatTracker(512 / 44100, delay_s=0.0)
+        return eng
+
+    def test_off_says_so(self):
+        eng = AudioEngine()
+        assert eng.resync_beat() is False
+        ok, why = eng.tap_beat([1.5, 1.0, 0.5, 0.0])
+        assert not ok and "mic on" in why
+        assert eng.get_state()["beat"]["state"] == "off"
+
+    def test_lock_is_a_setting_and_reaches_the_tracker(self):
+        eng = self._running()
+        eng.set_lock_to_track(True)
+        assert eng.get_state()["lock_to_track"] is True
+        tr = eng._tracker
+        tr.feed(0.0, 0.0, 1.0)
+        assert tr.lock is True
+
+    def test_taps_anchor_the_tracker(self):
+        eng = self._running()
+        ok, why = eng.tap_beat([1.5, 1.0, 0.5, 0.0], now=100.0)
+        assert ok and why is None
+        t_beat, bpm = eng._tracker._anchor_wanted
+        assert (t_beat, bpm) == (pytest.approx(100.0), pytest.approx(120.0))
+
+    def test_uneven_taps_are_refused(self):
+        eng = self._running()
+        ok, why = eng.tap_beat([2.0, 1.0, 0.8, 0.0], now=100.0)
+        assert not ok and "evenly" in why
 
 
 class TestBeatOffset:
@@ -139,7 +190,16 @@ def _fake_engine(devices=(USB_MIC,), available=True):
     eng.stop = lambda: eng.state.update(enabled=False)
     eng.subscribe = eng.unsubscribe = lambda cb: None
     eng.set_sensitivity = lambda v: eng.state.update(sensitivity=v)
-    eng.configure = lambda device=None, sensitivity=None: eng.state.update(device=device, sensitivity=sensitivity)
+    eng.configure = lambda device=None, sensitivity=None, lock_to_track=None: eng.state.update(
+        device=device, sensitivity=sensitivity, lock_to_track=bool(lock_to_track))
+    eng.set_lock_to_track = lambda on: eng.state.update(lock_to_track=on)
+    eng.beat_calls = []
+    eng.resync_beat = lambda: eng.beat_calls.append("resync") or eng.state["enabled"]
+
+    def tap_beat(ages):
+        eng.beat_calls.append(("taps", ages))
+        return (True, None) if eng.state["enabled"] else (False, "Turn the mic on first.")
+    eng.tap_beat = tap_beat
     eng.mark_device_missing = lambda msg: eng.state.update(device_missing=True, error=msg)
     eng.list_devices = lambda: list(devices) if devices is not None else None
     eng.watching = []
@@ -167,23 +227,23 @@ class TestRoutesSave:
     def test_enable_saves_on_with_sensitivity_and_device(self, engine):
         client = app.app.test_client()
         assert client.post("/api/audio/enable", json={"sensitivity": 0.01, "device": "hw:1,0"}).status_code == 200
-        assert _saved() == {"enabled": True, "sensitivity": 0.01, "device": "hw:1,0", "beat_offset_ms": 50}
+        assert _saved() == {"enabled": True, "sensitivity": 0.01, "device": "hw:1,0", "beat_offset_ms": 50, "lock_to_track": False}
 
     def test_disable_saves_off_but_keeps_sensitivity(self, engine):
         client = app.app.test_client()
         client.post("/api/audio/enable", json={"sensitivity": 0.01})
         client.post("/api/audio/disable")
-        assert _saved() == {"enabled": False, "sensitivity": 0.01, "device": None, "beat_offset_ms": 50}
+        assert _saved() == {"enabled": False, "sensitivity": 0.01, "device": None, "beat_offset_ms": 50, "lock_to_track": False}
 
     def test_sensitivity_saved_while_running(self, engine):
         client = app.app.test_client()
         client.post("/api/audio/enable", json={})
         client.post("/api/audio/sensitivity", json={"sensitivity": 0.05})
-        assert _saved() == {"enabled": True, "sensitivity": 0.05, "device": None, "beat_offset_ms": 50}
+        assert _saved() == {"enabled": True, "sensitivity": 0.05, "device": None, "beat_offset_ms": 50, "lock_to_track": False}
 
     def test_sensitivity_saved_with_mic_off(self, engine):
         app.app.test_client().post("/api/audio/sensitivity", json={"sensitivity": 0.03})
-        assert _saved() == {"enabled": False, "sensitivity": 0.03, "device": None, "beat_offset_ms": 50}
+        assert _saved() == {"enabled": False, "sensitivity": 0.03, "device": None, "beat_offset_ms": 50, "lock_to_track": False}
 
     def test_failed_start_saves_nothing(self, engine):
         engine.start = lambda device=None, sensitivity=None: False
@@ -208,7 +268,8 @@ class TestBeatOffsetRoute:
         client.post("/api/audio/beat-offset", json={"ms": -30})
         client.post("/api/audio/sensitivity", json={"sensitivity": 0.04})
         client.post("/api/audio/enable", json={})
-        assert _saved() == {"enabled": True, "sensitivity": 0.04, "device": None, "beat_offset_ms": -30}
+        assert _saved() == {"enabled": True, "sensitivity": 0.04, "device": None, "beat_offset_ms": -30,
+                            "lock_to_track": False}
 
     def test_reset(self, engine):
         client = app.app.test_client()
@@ -222,6 +283,35 @@ class TestBeatOffsetRoute:
         assert resp.status_code == 400
         assert app.FX_BEAT_LEAD_S == pytest.approx(0.05)
         assert not app.AUDIO_SETTINGS_FILE.exists()
+
+
+class TestBeatRoute:
+    def test_lock_saves(self, engine):
+        client = app.app.test_client()
+        assert client.post("/api/audio/beat", json={"lock": True}).status_code == 200
+        assert _saved()["lock_to_track"] is True
+        client.post("/api/audio/beat", json={"lock": False})
+        assert _saved()["lock_to_track"] is False
+
+    def test_resync_and_taps_need_the_mic(self, engine):
+        client = app.app.test_client()
+        assert client.post("/api/audio/beat", json={"resync": True}).status_code == 409
+        resp = client.post("/api/audio/beat", json={"ago_ms": [1500, 1000, 500, 0]})
+        assert resp.status_code == 409 and "mic on" in resp.get_json()["error"]
+        engine.state["enabled"] = True
+        assert client.post("/api/audio/beat", json={"resync": True}).status_code == 200
+        assert client.post("/api/audio/beat", json={"ago_ms": [1500, 1000, 500, 0]}).status_code == 200
+        assert engine.beat_calls[-1] == ("taps", [1.5, 1.0, 0.5, 0.0])
+
+    @pytest.mark.parametrize("body", [{}, {"lock": "on"}, {"ago_ms": "soon"}, {"resync": "yes"}])
+    def test_bad_bodies(self, engine, body):
+        assert app.app.test_client().post("/api/audio/beat", json=body).status_code == 400
+        assert not app.AUDIO_SETTINGS_FILE.exists()
+
+    def test_restore_puts_the_lock_back(self, engine):
+        app.AUDIO_SETTINGS_FILE.write_text(json.dumps({"lock_to_track": True}))
+        app._restore_audio_settings()
+        assert engine.state["lock_to_track"] is True
 
 
 class TestRestore:

@@ -45,8 +45,10 @@ def reference_beats(y: np.ndarray) -> np.ndarray:
     return np.asarray(beats, dtype=float)
 
 
-def replay(y: np.ndarray, *, lock: bool, sensitivity: float = 0.02, **tracker_args):
-    """Pulse times, the tracker, and its state at each second."""
+def replay(y: np.ndarray, *, lock: bool, sensitivity: float = 0.02, on_hop=None, **tracker_args):
+    """Pulse times, the tracker, and its state at each second. *on_hop*,
+    when given, is called with (tracker, t) before each hop is fed: to tap,
+    say."""
     tracker = BeatTracker(HOP / SR, lock=lock, **tracker_args)
     onset = OnsetDetector(BUF, HOP, SR)
     window = np.hanning(FFT).astype("float32")
@@ -71,6 +73,8 @@ def replay(y: np.ndarray, *, lock: bool, sensitivity: float = 0.02, **tracker_ar
             else:
                 prev_low, low_flux = None, 0.0
         _, odf = onset(samples)
+        if on_hop is not None:
+            on_hop(tracker, t)
         tracker.feed(odf if gate else 0.0, low_flux if gate else 0.0, t)
         pos = tracker.clock.position(t) if tracker.clock.period else None
         if pos is not None and last_pos is not None and int(np.floor(pos)) > int(np.floor(last_pos)):
