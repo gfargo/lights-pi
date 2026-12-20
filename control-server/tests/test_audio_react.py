@@ -472,6 +472,9 @@ class FakeEngine:
     def running_snapshot(self):
         return True
 
+    def rms_snapshot(self):
+        return 0.02
+
     def bands_snapshot(self):
         return {"low": 0.1, "mid": 0.2, "high": 0.3}
 
@@ -705,6 +708,7 @@ class TestRunner:
         assert audio["bands"]["high"] == 0.3 and audio["onset"]["kind"] == "kick"
         assert audio["beat"]["bpm"] == 120.0 and audio["beat"]["position"] > 0
         assert audio["bar"] == {"offset": None, "source": None} and audio["on"] is True
+        assert audio["rms"] == 0.02
 
     def test_an_extension_effect_that_keeps_raising_is_stopped(self, monkeypatch):
         calls = []

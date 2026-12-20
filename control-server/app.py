@@ -20790,6 +20790,7 @@ def _audio_reading(now: float) -> dict:
         "on": eng.running_snapshot(),
         "sound": eng.sound_snapshot(),
         "level": eng.level_snapshot(),
+        "rms": eng.rms_snapshot(),
         "bands": eng.bands_snapshot(),
         "tone": eng.tone_snapshot(),
         "onset": {"at_ms": onset_ms or None, "kind": kind or None, "strength": eng.hit_strength_snapshot()},

@@ -891,7 +891,8 @@ class ExtensionContext:
         cheap (it reads values the capture thread keeps current):
 
         ``on`` (capture running), ``sound`` (the latest audio got past the
-        noise gate), ``level`` (0–1 loudness, auto-gained), ``bands``
+        noise gate), ``level`` (0–1 loudness, auto-gained), ``rms`` (raw
+        RMS, not gained: for loudness over minutes), ``bands``
         (``{"low", "mid", "high"}`` 0–1), ``tone`` (0 bass-heavy to 1
         bright, smoothed over seconds), ``onset`` (the last hit: ``{"at_ms",
         "kind", "strength"}``, ``at_ms`` a time of day: a new value is a new

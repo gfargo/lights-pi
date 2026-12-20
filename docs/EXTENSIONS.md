@@ -785,6 +785,7 @@ thread.
 | `on` | Capture is running. |
 | `sound` | The latest audio got past the noise gate. |
 | `level` | 0–1 loudness, auto-gained. |
+| `rms` | Raw RMS of the latest audio, not gained (0 under the noise gate). For loudness over minutes, where `level` drifts back to the middle. |
 | `bands` | `{"low", "mid", "high"}`, each 0–1 and auto-gained on its own. |
 | `tone` | 0 (bass-heavy) to 1 (bright), smoothed over seconds. |
 | `onset` | The last hit: `{"at_ms", "kind", "strength"}`. `at_ms` is a time of day; a new value is a new hit. `kind` is `kick`, `snare` or `other`. |

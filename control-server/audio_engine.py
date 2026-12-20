@@ -334,6 +334,7 @@ class AudioEngine:
         self._last_onset_strength: float = 0.0  # 0–1 loudness at the last hit
         self._level: float = 0.0          # 0–1 loudness, auto-gained
         self._sound: bool = False         # this hop got past the noise gate
+        self._rms: float = 0.0            # this hop's raw RMS, not gained (0 when gated)
         self._tone: float = 0.5           # 0 bass-heavy … 1 bright, smoothed over seconds
         self._bar = (None, None)          # (offset 0–3, "marked" | "heard"): which beat is the one
         self._mark_one_at = None          # monotonic time of a "this is the one", for the capture thread
@@ -434,6 +435,7 @@ class AudioEngine:
             self._recent_rms = []
             self._level = 0.0
             self._sound = False
+            self._rms = 0.0
             self._bands = (0.0, 0.0, 0.0)
             self._beat = None
             self._beat_confidence = 0.0
@@ -639,6 +641,12 @@ class AudioEngine:
         """Lock-free 0–1 loudness for the QLC+ loop thread."""
         return self._level
 
+    def rms_snapshot(self) -> float:
+        """Lock-free raw RMS of the latest audio, not auto-gained: 0 under
+        the noise gate. For loudness over minutes, where the gained level
+        would drift back to the middle."""
+        return self._rms
+
     def running_snapshot(self) -> bool:
         """Lock-free: whether capture is running."""
         return bool(self._running)
@@ -791,6 +799,7 @@ class AudioEngine:
             self._running = False
             self._level = 0.0
             self._sound = False
+            self._rms = 0.0
             self._bands = (0.0, 0.0, 0.0)
             self._bpm = 0.0
             self._beat = None
@@ -913,6 +922,7 @@ class AudioEngine:
                     self._level = tracker.update(rms, self._sensitivity)
                     gate_open = noise_gate_passes(rms, self._sensitivity)
                     self._sound = gate_open
+                    self._rms = rms if gate_open else 0.0
 
                     # Band levels for the spectrum effect, every other hop
                     # (~43 a second, more than the ~33 fps renderer needs).
