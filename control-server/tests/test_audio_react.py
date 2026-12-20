@@ -322,6 +322,50 @@ class TestBaseTracking:
         app._note_audio_react_base([(1, 200)])
 
 
+class TestSteps:
+    def test_parse(self):
+        settings, err = ar.parse_settings({"effect": "steps"})
+        assert err is None
+        assert {k: settings[k] for k in ("step_on", "colors", "spread", "step_fade_ms")} == {
+            "step_on": "beat", "colors": "rainbow", "spread": False, "step_fade_ms": 0}
+        s2, _ = ar.parse_settings({"effect": "steps", "step_on": "bar", "colors": ["FF0000", "#00ff00"],
+                                   "spread": True, "step_fade_ms": 9000})
+        assert s2["colors"] == ["#ff0000", "#00ff00"] and s2["step_fade_ms"] == 2000
+        assert ar.parse_settings({"effect": "steps", "colors": "Warm"})[0]["colors"] == "warm"
+        for bad in ({"step_on": "drop"}, {"colors": "pastel"}, {"colors": ["#ff0000"]},
+                    {"colors": ["red", "blue"]}, {"spread": "yes"}, {"step_fade_ms": "x"}):
+            assert ar.parse_settings({"effect": "steps", **bad})[1]
+        assert "step_on" not in ar.parse_settings({"effect": "flash", "step_on": "bar"})[0]
+
+    def test_describe(self):
+        assert ar.describe({"effect": "steps", "step_on": "bar", "colors": "club", "spread": True}) == \
+            "colour steps (club) every bar, across the lights"
+        assert ar.describe({"effect": "steps", "step_on": "kick", "colors": ["#ff0000", "#0000ff"]}) == \
+            "colour steps on kick"
+
+    def test_crossed(self):
+        assert ar.beat_steps_crossed(0.9, 1.05)
+        assert not ar.beat_steps_crossed(1.05, 1.2)
+        assert not ar.beat_steps_crossed(None, 1.0)
+        assert not ar.beat_steps_crossed(1.2, 1.1)            # backwards: a re-sync
+        assert not ar.beat_steps_crossed(0.9, 1.6)            # half a beat at once
+        assert ar.beat_steps_crossed(3.9, 4.1, every=4)
+        assert not ar.beat_steps_crossed(4.9, 5.1, every=4)
+
+    def test_frame(self):
+        rgb = [ar.plan_fixture({"red": 0, "green": 1, "blue": 2, "dimmer": 3}, _abs(0)),
+               ar.plan_fixture({"red": 0, "green": 1, "blue": 2}, _abs(10)),
+               ar.plan_fixture({"brightness": [0]}, _abs(20))]
+        cols = [(255, 0, 0), (0, 0, 255)]
+        assert ar.steps_frame(rgb, cols, 0, False) == [(1, 255), (2, 0), (3, 0), (4, 255),
+                                                        (11, 255), (12, 0), (13, 0)]
+        spread = dict(ar.steps_frame(rgb, cols, 0, True))
+        assert (spread[11], spread[13]) == (0, 255)           # the second light is one along
+        half = dict(ar.steps_frame(rgb, cols, 1, False, prev_step=0, mix=0.5))
+        assert (half[1], half[3]) == (128, 128)
+        assert 21 not in dict(ar.steps_frame(rgb, cols, 1, False))   # no colour: left alone
+
+
 class TestQuiet:
     def test_parse(self):
         assert ar.parse_quiet(None) == (None, None)
@@ -513,6 +557,45 @@ class TestRunner:
         r, g, b = (ar.quantize(v) for v in ar.amplitude_color(1.0))
         assert sorted(sent[1]) == sorted([f"CH|1|{r}", f"CH|2|{g}", f"CH|3|{b}"])
 
+
+    def _red_blue(self, cfg_extra):
+        plan = [ar.plan_fixture({"red": 0, "green": 1, "blue": 2}, _abs(0))]
+        return {"effect": "steps", "react_to": "any", "decay_ms": 250, "plan": plan, "base": {},
+                "colors": ["#ff0000", "#0000ff"], "spread": False, "step_fade_ms": 0, "min_gap_ms": 0,
+                **cfg_extra}
+
+    @staticmethod
+    def _reds(sent):
+        return [int(c.split("|")[2]) for frame in sent for c in frame if c.startswith("CH|1|")]
+
+    def test_steps_change_colour_on_the_beat(self, monkeypatch):
+        cfg = self._red_blue({"step_on": "beat"})
+        monkeypatch.setattr(app, "FX_BEAT_LEAD_S", 0.0)
+
+        def script(i, engine, now):
+            engine.beat = ((1000.15, 0.0, 0.3, 0.0), 0.5)    # a beat every 10 frames
+        reds = self._reds(self._run(monkeypatch, cfg, script, frames=40))
+        assert reds[0] == 255 and len(reds) == 5            # red, then 4 changes on 4 beats
+        assert reds == [255, 0, 255, 0, 255]
+
+    def test_bar_steps_on_every_fourth_hit_without_a_beat(self, monkeypatch):
+        cfg = self._red_blue({"step_on": "bar"})
+
+        def script(i, engine, now):
+            if i % 2 == 0:
+                engine.onset = (now, "kick")                 # 10 hits in 20 frames
+        reds = self._reds(self._run(monkeypatch, cfg, script, frames=21))
+        assert reds == [255, 0, 255]                         # two steps: hits 4 and 8
+
+    def test_kick_steps_ignore_snares(self, monkeypatch):
+        cfg = self._red_blue({"step_on": "kick"})
+
+        def script(i, engine, now):
+            if i == 2:
+                engine.onset = (now, "snare")
+            if i == 5:
+                engine.onset = (now, "kick")
+        assert self._reds(self._run(monkeypatch, cfg, script)) == [255, 0]
 
     def test_quiet_rests_on_the_look_and_comes_back(self, monkeypatch):
         plan = [ar.plan_fixture({"brightness": [0]}, _abs(0))]

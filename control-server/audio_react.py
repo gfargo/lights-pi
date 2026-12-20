@@ -30,7 +30,7 @@ from __future__ import annotations
 import colorsys
 import math
 
-EFFECTS = ("flash", "amplitude", "spectrum")
+EFFECTS = ("flash", "amplitude", "spectrum", "steps")
 BANDS = ("low", "mid", "high")
 REACT_TO = ("any", "kick", "snare")
 DECAY_STYLES = ("smooth", "vibrate")
@@ -185,12 +185,129 @@ def parse_settings(body: dict, require_effect: bool = False):
         return None, f"timing must be one of: {', '.join(TIMINGS)}"
     if effect == "flash" and timing == "beat":
         settings["timing"] = "beat"     # only when set, so existing cues are unchanged
+    if effect == "steps":
+        steps, err = parse_steps(body)
+        if err:
+            return None, err
+        settings.update(steps)
     quiet, err = parse_quiet(body.get("quiet"))
     if err:
         return None, err
     if quiet:
         settings["quiet"] = quiet       # only when set, as with timing
     return settings, None
+
+
+# ---------------------------------------------------------------------------
+# Colour steps: the next colour in a set on each beat, bar or hit
+# ---------------------------------------------------------------------------
+
+STEP_ON = ("beat", "bar", "kick", "snare", "hit")
+BEATS_PER_BAR = 4
+COLOR_SETS = {
+    "rainbow": ["#ff0000", "#ff8000", "#ffff00", "#00ff00", "#00c0ff", "#4000ff", "#ff00c0"],
+    "warm": ["#ff2000", "#ff6000", "#ffa020", "#ff0040"],
+    "cool": ["#0040ff", "#00c0ff", "#8000ff", "#00ffa0"],
+    "club": ["#ff00a0", "#00e0ff", "#4000ff", "#ff0040"],
+    "fire": ["#ff0000", "#ff4000", "#ff9000", "#ffd000"],
+}
+DEFAULT_COLOR_SET = "rainbow"
+MAX_STEP_COLORS = 16
+MAX_STEP_FADE_MS = 2000
+
+
+def parse_hex_color(text):
+    """``"#ff8000"`` (or ``"ff8000"``) → (255, 128, 0); None if it isn't one."""
+    if not isinstance(text, str):
+        return None
+    h = text.strip().lstrip("#")
+    if len(h) != 6:
+        return None
+    try:
+        return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+    except ValueError:
+        return None
+
+
+def parse_steps(body: dict):
+    """Validate the colour steps effect's settings. Returns (settings, error).
+
+    ``step_on``: "beat" (default), "bar" (every 4 beats), "kick", "snare" or
+    "hit" (any hit). ``colors``: a set name (rainbow, warm, cool, club, fire)
+    or a list of 2–16 "#rrggbb" colours. ``spread``: true gives each fixture
+    the next colour along, so the colours move across the lights.
+    ``step_fade_ms``: 0 (a cut, the default) to 2000.
+    """
+    step_on = body.get("step_on") or "beat"
+    if step_on not in STEP_ON:
+        return None, f"step_on must be one of: {', '.join(STEP_ON)}"
+    raw = body.get("colors")
+    if raw in (None, ""):
+        raw = DEFAULT_COLOR_SET
+    if isinstance(raw, str):
+        name = raw.strip().lower()
+        if name not in COLOR_SETS:
+            return None, f"colors must be one of: {', '.join(COLOR_SETS)}, or a list of \"#rrggbb\" colours"
+        colors = name
+    elif isinstance(raw, list) and 2 <= len(raw) <= MAX_STEP_COLORS and all(parse_hex_color(c) for c in raw):
+        colors = ["#{:02x}{:02x}{:02x}".format(*parse_hex_color(c)) for c in raw]
+    else:
+        return None, f"colors must be a set name or a list of 2–{MAX_STEP_COLORS} \"#rrggbb\" colours"
+    spread = body.get("spread", False)
+    if spread in (None, ""):
+        spread = False
+    if not isinstance(spread, bool):
+        return None, "spread must be true or false"
+    fade_raw = body.get("step_fade_ms", 0)
+    if isinstance(fade_raw, bool):
+        return None, "step_fade_ms must be a number"
+    try:
+        fade = int(fade_raw or 0)
+    except (TypeError, ValueError):
+        return None, "step_fade_ms must be a number"
+    return {"step_on": step_on, "colors": colors, "spread": spread,
+            "step_fade_ms": max(0, min(MAX_STEP_FADE_MS, fade))}, None
+
+
+def step_colors(colors) -> list:
+    """A parsed ``colors`` setting as a list of (r, g, b)."""
+    names = COLOR_SETS[colors] if isinstance(colors, str) else colors
+    return [parse_hex_color(c) for c in names]
+
+
+def beat_steps_crossed(prev_pos, pos, every: int = 1) -> bool:
+    """Whether the beat clock moved past a step boundary (every *every*
+    beats) between two frames. Jumps of half a step or more, and moves
+    backwards, are a re-sync, not a step."""
+    if prev_pos is None or pos is None:
+        return False
+    if not 0 < pos - prev_pos < 0.5 * every:
+        return False
+    return math.floor(pos / every) > math.floor(prev_pos / every)
+
+
+def steps_frame(plan: list, colors: list, step: int, spread: bool,
+                prev_step: int | None = None, mix: float = 1.0) -> list:
+    """Channel values for colour step *step*: each RGB fixture shows
+    ``colors[step]`` (``colors[step + its place]`` with *spread*), faded from
+    *prev_step*'s colour by *mix* (0–1). The dimmer opens fully; fixtures
+    without RGB are left alone."""
+    n = len(colors)
+    out = {}
+    i = 0
+    for fx in plan:
+        if not fx["rgb"]:
+            continue
+        offset = i if spread else 0
+        i += 1
+        new = colors[(step + offset) % n]
+        old = colors[(prev_step + offset) % n] if prev_step is not None and mix < 1 else new
+        m = max(0.0, min(1.0, mix))
+        for ch, a, b in zip(fx["rgb"], old, new, strict=True):
+            out[ch] = int(round(a + (b - a) * m))
+        if fx["dimmer"] is not None:
+            out[fx["dimmer"]] = 255
+    return sorted(out.items())
 
 
 # ---------------------------------------------------------------------------
@@ -383,6 +500,13 @@ def describe(settings: dict | None) -> str:
             words += " on every hit" if react_to == "any" else f" on {react_to}"
         if settings.get("decay_style") == "vibrate":
             words += ", vibrate" + (" + strobe" if settings.get("strobe") else "")
+    if effect == "steps":
+        on = settings.get("step_on") or "beat"
+        colors = settings.get("colors") or DEFAULT_COLOR_SET
+        words = ("colour steps" + (f" ({colors})" if isinstance(colors, str) else "")
+                 + {"beat": " on the beat", "bar": " every bar", "hit": " on every hit"}.get(on, f" on {on}"))
+        if settings.get("spread"):
+            words += ", across the lights"
     if settings.get("groups"):
         words += f" ({', '.join(settings['groups'])})"
     quiet = settings.get("quiet")

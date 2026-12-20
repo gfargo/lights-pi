@@ -3835,6 +3835,7 @@
                     <option value="flash" selected>Flash</option>
                     <option value="amplitude">Colour follows loudness</option>
                     <option value="spectrum">Bands to fixtures</option>
+                    <option value="steps">Colour steps</option>
                     <option value="">Off (just listen)</option>
                 </select>
                 <div id="audioSpectrumFields" hidden>
@@ -3843,6 +3844,33 @@
                         <div class="audio-band mid"><span>Mid <span class="mono" id="audioBandMidN"></span></span><div class="audio-level"><div id="audioBandMid"></div></div></div>
                         <div class="audio-band high"><span>High <span class="mono" id="audioBandHighN"></span></span><div class="audio-level"><div id="audioBandHigh"></div></div></div>
                     </div>
+                </div>
+                <div id="audioStepsFields" hidden>
+                    <label class="field-label" for="audioStepOn">Change colour</label>
+                    <select id="audioStepOn" class="field-input" onchange="syncAudioEffectFields()">
+                        <option value="beat" selected>On every beat</option>
+                        <option value="bar">Every bar (4 beats)</option>
+                        <option value="kick">On each kick</option>
+                        <option value="snare">On each snare or clap</option>
+                        <option value="hit">On every hit</option>
+                    </select>
+                    <label class="field-label" for="audioStepColors" style="margin-top:0.75rem;">Colours</label>
+                    <select id="audioStepColors" class="field-input" onchange="if (this.value) _audioStepCustom = null">
+                        <option value="rainbow" selected>Rainbow</option>
+                        <option value="warm">Warm: reds and ambers</option>
+                        <option value="cool">Cool: blues and violets</option>
+                        <option value="club">Club: magenta, cyan, blue</option>
+                        <option value="fire">Fire: red to yellow</option>
+                    </select>
+                    <div class="tool-header" style="margin-top:0.75rem;">
+                        <label class="field-label" for="audioStepFade" style="margin:0;">Fade</label>
+                        <span class="tool-value" id="audioStepFadeValue">Cut</span>
+                    </div>
+                    <input type="range" id="audioStepFade" class="strobe-slider" min="0" max="1000" step="25" value="0"
+                           oninput="document.getElementById('audioStepFadeValue').textContent=this.value==='0'?'Cut':this.value+' ms'">
+                    <label class="field-label" style="margin-top:0.5rem;display:flex;gap:0.5rem;align-items:center;">
+                        <input type="checkbox" id="audioStepSpread" onchange="syncAudioEffectFields()"> Spread the colours across the lights
+                    </label>
                 </div>
                 <div id="audioFlashFields">
                     <label class="field-label" for="audioTiming">When</label>
@@ -18914,7 +18942,7 @@
                 const react = state.react;
                 const effState = document.getElementById('audioEffectState');
                 if (effState) effState.textContent = react
-                    ? ({ flash: (react.timing === 'beat' ? 'Flashing on the beat' : 'Flashing') + (react.decay_style === 'vibrate' ? ', vibrating' : ''), amplitude: 'Following loudness', spectrum: 'Bands to fixtures' }[react.effect] || react.effect)
+                    ? ({ flash: (react.timing === 'beat' ? 'Flashing on the beat' : 'Flashing') + (react.decay_style === 'vibrate' ? ', vibrating' : ''), amplitude: 'Following loudness', spectrum: 'Bands to fixtures', steps: 'Colour steps' }[react.effect] || react.effect)
                     : 'Off';
                 if (effState && react && react.quiet_now) effState.textContent += ' · resting (quiet)';
                 const perBand = react && react.fixtures_per_band;
@@ -18927,6 +18955,17 @@
                     document.getElementById('audioEffect').value = react.effect;
                     document.getElementById('audioReactTo').value = react.react_to || 'any';
                     document.getElementById('audioTiming').value = react.timing === 'beat' ? 'beat' : 'hit';
+                    if (react.effect === 'steps') {
+                        document.getElementById('audioStepOn').value = react.step_on || 'beat';
+                        const custom = Array.isArray(react.colors);
+                        _audioStepCustom = custom ? react.colors : null;
+                        const colSel = document.getElementById('audioStepColors');
+                        if (custom && ![...colSel.options].some(o => o.value === '')) colSel.add(new Option('Your own colours (set through the API)', ''));
+                        colSel.value = custom ? '' : (react.colors || 'rainbow');
+                        document.getElementById('audioStepSpread').checked = !!react.spread;
+                        document.getElementById('audioStepFade').value = react.step_fade_ms || 0;
+                        document.getElementById('audioStepFadeValue').textContent = react.step_fade_ms ? react.step_fade_ms + ' ms' : 'Cut';
+                    }
                     const quietSel = document.getElementById('audioQuietLook');
                     const quietLook = react.quiet ? String(react.quiet.look) : '';
                     if (quietLook && ![...quietSel.options].some(o => o.value === quietLook)) quietSel.add(new Option(quietLook, quietLook));
@@ -18956,6 +18995,10 @@
             const effect = document.getElementById('audioEffect').value;
             document.getElementById('audioFlashFields').hidden = effect !== 'flash';
             document.getElementById('audioSpectrumFields').hidden = effect !== 'spectrum';
+            document.getElementById('audioStepsFields').hidden = effect !== 'steps';
+            const stepOn = document.getElementById('audioStepOn').value;
+            const stepWhen = { beat: 'on every beat the mic is following, timed with the beat offset (on each hit until it has the beat)', bar: 'every 4 beats the mic is following (every 4th hit until it has the beat)', kick: 'on each kick', snare: 'on each snare or clap', hit: 'on every hit' }[stepOn];
+            const spread = document.getElementById('audioStepSpread').checked;
             const vibrate = document.getElementById('audioDecayStyle').value === 'vibrate';
             const onBeat = document.getElementById('audioTiming').value === 'beat';
             document.getElementById('audioVibrateFields').hidden = !vibrate;
@@ -18968,6 +19011,7 @@
                     ? `Every fixture flashes to full ${when}, then flickers as it fades back to the current look. A harder hit vibrates longer and deeper.`
                     : `Every fixture flashes to full ${when} and fades back to the current look.`,
                 amplitude: 'Colour follows how loud it is: deep blue when quiet, through violet and red, to amber when loud. Stopping puts the previous look back.',
+                steps: `Colour lights change to the next colour in the set ${stepWhen}${spread ? ', each light one colour along from the last, so the colours move across the rig' : ', all together'}. Lights without colour stay as they are.`,
                 spectrum: 'Each fixture follows one band: bass (red), mids (amber) or highs (blue). Fixtures are split into thirds from left to right across the Stage plan, or in fixture order if they aren’t all on it. Stopping puts the previous look back.',
                 '': 'The mic keeps listening (tempo for audio chases) but the lights don’t react.',
             }[effect];
@@ -18976,6 +19020,7 @@
         // Groups and a band mapping set through the API or MCP have no
         // controls here; send them back so pressing Apply doesn't drop them.
         let _audioReactTargets = { groups: null, bands: null };
+        let _audioStepCustom = null;    // a colour list set through the API: kept on Apply
         let _audioQuietFade = null;     // a fade set through the API: kept on Apply
 
         function _audioEffectBody() {
@@ -18986,6 +19031,12 @@
                 decay_ms: parseInt(document.getElementById('audioDecay').value, 10) || 250,
             };
             if (effect === 'flash' && document.getElementById('audioTiming').value === 'beat') body.timing = 'beat';
+            if (effect === 'steps') {
+                body.step_on = document.getElementById('audioStepOn').value;
+                body.colors = _audioStepCustom || document.getElementById('audioStepColors').value;
+                body.spread = document.getElementById('audioStepSpread').checked;
+                body.step_fade_ms = parseInt(document.getElementById('audioStepFade').value, 10) || 0;
+            }
             if (effect === 'flash' && document.getElementById('audioDecayStyle').value === 'vibrate') {
                 body.decay_style = 'vibrate';
                 body.vibrate_hz = parseInt(document.getElementById('audioVibrateHz').value, 10) || 12;
