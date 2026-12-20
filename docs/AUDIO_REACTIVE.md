@@ -102,6 +102,32 @@ whenever they started. It takes a few seconds to lock on after the music
 starts or changes tempo, and through a quiet passage it carries on at the
 last tempo.
 
+### Which beat
+
+In some songs the strongest hit isn't the one you'd call the beat: a bass
+note two-thirds of the way through each beat, a clap on the off-beat. The
+mic follows the strongest, so the pulses can sit on the wrong hit. The
+**Which beat** panel fixes that:
+
+- **Tap the beat** 4 times or more, evenly, on the hit you want. The
+  lights move there and stay. If your taps' tempo is the one the mic
+  hears, the mic keeps the tempo and your taps only set where the beat
+  falls. If it isn't (the mic heard half or another tempo), your tempo
+  wins. A tap more than 2 seconds after the last starts a new count.
+- **The taps let go when the song changes:** after 2 seconds of silence,
+  or when the mic hears another tempo for 2 seconds. **Find the beat
+  again** lets go straight away.
+- **Lock to track** holds the tempo once it has been steady for about 8
+  seconds and lets the beat move only gently, so a fill or a busy chorus
+  can't pull it about. It finds the beat again on its own when the song
+  changes. It's saved with the mic settings. On the 12 songs it was
+  measured against it made the pulses steadier, but not more often on
+  the beat, so it starts off.
+- The state shows on the panel: **Listening**, **Following the mic**,
+  **Locked**, **On your taps** or **Finding the beat**.
+- The taps reach the Pi a few milliseconds after you make them, over the
+  network. The beat offset takes up any steady difference.
+
 ### Beat offset
 
 The lights always change a little after the sound: the sound has to reach
@@ -211,6 +237,7 @@ For agents, the MCP server has `get_audio_state`, `enable_audio_react`,
 | `POST` | `/api/audio/enable` | All optional: `effect` (`"flash"`, `"amplitude"`, `"spectrum"` or null), `react_to` (`"any"`, `"kick"`, `"snare"`), `decay_ms` (50–2000, default 250), `groups`, `bands` (spectrum: `{"low": ["back"], "mid": ["front"], "high": [3, 4]}`, group names or fixture IDs; fixtures not named sit out; omit to split automatically), `decay_style` (flash: `"smooth"`, the default, or `"vibrate"`), `vibrate_hz` (vibrate: 4–15, default 12), `strobe` (vibrate: `true` drives strobe channels for the first part of the fade), `device`, `sensitivity`. Calling it again changes the effect without restarting the mic. `react_to` alone means `flash` |
 | `POST` | `/api/audio/disable` | Stops the effect (restoring the look underneath) and capture |
 | `POST` | `/api/audio/sensitivity` | `{"sensitivity": 0.02}`; changes the gate without restarting |
+| `POST` | `/api/audio/beat` | One of `{"lock": true}` (lock to track on, `false` off; saved), `{"resync": true}` (find the beat again) or `{"ago_ms": [1500, 1000, 500, 0]}` (put the beat on taps, each that many ms before the request; 4 or more, evenly spaced). 409 while the mic is off. `GET /api/audio` returns `lock_to_track`, and `beat.state` (`off`, `listening`, `following`, `locked`, `resyncing`) and `beat.held` |
 | `POST` | `/api/audio/beat-offset` | `{"ms": 80}` (−200 to 400), or `{"reset": true}` for the default. Takes effect on the next frame and is saved. `GET /api/audio` returns it as `beat_offset_ms`, with `beat_offset_default_ms` and `input_latency_ms` (the sound card's, while capturing) |
 | `POST` | `/api/audio/calibrate` | Needs the engine enabled; returns the measured noise floor and new threshold |
 | `POST` | `/api/audio/chase/<id>/start` | Steps chase `<id>` at the detected BPM |

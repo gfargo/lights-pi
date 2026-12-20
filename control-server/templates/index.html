@@ -1424,6 +1424,9 @@
         .beat-offset-row { display: flex; align-items: center; gap: 0.5rem; }
         .beat-offset-row .strobe-slider { flex: 1; min-width: 0; }
         .beat-check { margin-top: 0.8rem; }
+        .beat-tap-row { display: flex; align-items: center; gap: 0.8rem; margin: 0.4rem 0 0.2rem; }
+        .beat-tap-row .btn-tap { touch-action: manipulation; }
+        .beat-tap-row .btn-tap.armed { transition: none; }
         .beat-check-row { display: flex; gap: 0.5rem; align-items: center; }
         .beat-check-row select { flex: 1; min-width: 0; }
         .result-bar.ok { color: var(--signal-green); border-left-color: var(--signal-green-deep); }
@@ -3741,6 +3744,30 @@
                     <button class="btn-primary" onclick="enableAudio()">Enable mic</button>
                     <button class="btn-ghost" onclick="calibrateAudio()" title="Auto-set noise gate from ambient level">Calibrate</button>
                 </div>
+            </div>
+
+            <div class="tool-panel span-2" data-eyebrow="Beat" id="beatFollowPanel">
+                <div class="tool-header">
+                    <span class="tool-title">Which beat</span>
+                    <span class="tool-value" id="beatFollowState">Mic off</span>
+                </div>
+                <p class="hint">
+                    Effects on audio speed pulse on the beat the mic picks. If it picks the wrong hit, tap the
+                    one you want: the lights move there and stay until the song changes.
+                </p>
+                <div class="beat-tap-row">
+                    <button class="btn-tap" id="beatTapBtn" onpointerdown="beatTap(event)" onkeydown="if(event.key===' '||event.key==='Enter'){event.preventDefault();beatTap(event)}"
+                            disabled>Tap the beat</button>
+                    <span class="hint" id="beatTapCount">Tap 4 times or more.</span>
+                </div>
+                <label class="check-row">
+                    <input type="checkbox" id="beatLockToggle" onchange="beatLockSet(this.checked)">
+                    Lock to track: hold the tempo once it's steady, so busy parts can't pull it about
+                </label>
+                <div class="tool-actions">
+                    <button class="btn-ghost btn-tiny" id="beatResyncBtn" onclick="beatResync()" disabled>Find the beat again</button>
+                </div>
+                <div id="beatFollowResult" class="result-bar" role="status"></div>
             </div>
 
             <div class="tool-panel span-2" data-eyebrow="Timing" id="beatOffsetPanel">
@@ -18800,6 +18827,7 @@
                 if (el) el.textContent = (data.bpm > 0 ? data.bpm.toFixed(1) : '—') + ' BPM';
             });
             _socket.on('audio_level', function(data) {
+                if (data.beat) beatFollowShow(data.beat, _audioEnabled);
                 const pct = Math.round(Math.max(0, Math.min(1, data.level || 0)) * 100);
                 const bar = document.getElementById('audioLevelBar');
                 const val = document.getElementById('audioLevelValue');
@@ -18855,6 +18883,7 @@
             }
             _audioEnabled = !!state.enabled;
             beatOffsetApply(state);
+            beatFollowApply(state);
             if ('react' in state) {
                 const react = state.react;
                 const effState = document.getElementById('audioEffectState');
@@ -18998,6 +19027,70 @@
                 beatOffsetSending = false;
                 bar.className = 'result-bar err';
                 bar.textContent = 'Couldn’t save the offset: ' + e.message;
+            }
+        }
+
+        // Which beat: taps, lock to track and re-sync (POST /api/audio/beat).
+        let beatTaps = [];
+        let beatTapFlash = null;
+        const BEAT_TAP_GAP_MS = 2000;
+        const BEAT_FOLLOW_TEXT = {
+            off: 'Mic off', listening: 'Listening', following: 'Following the mic',
+            locked: 'Locked', resyncing: 'Finding the beat',
+        };
+        function beatFollowShow(beat, enabled) {
+            const el = document.getElementById('beatFollowState');
+            if (!el) return;
+            const state = enabled ? (beat && beat.state) || 'listening' : 'off';
+            let text = BEAT_FOLLOW_TEXT[state] || state;
+            if (enabled && beat && beat.held && state !== 'resyncing') text = 'On your taps';
+            el.textContent = text;
+            document.getElementById('beatTapBtn').disabled = !enabled;
+            document.getElementById('beatResyncBtn').disabled = !enabled;
+        }
+        function beatFollowApply(state) {
+            const toggle = document.getElementById('beatLockToggle');
+            if (toggle && 'lock_to_track' in state) toggle.checked = !!state.lock_to_track;
+            beatFollowShow(state.beat, !!state.enabled);
+        }
+        function beatTap(ev) {
+            if (ev && ev.button > 0) return;
+            const now = performance.now();
+            if (beatTaps.length && now - beatTaps[beatTaps.length - 1] > BEAT_TAP_GAP_MS) beatTaps = [];
+            beatTaps = beatTaps.concat([now]).slice(-8);
+            const btn = document.getElementById('beatTapBtn');
+            btn.classList.add('armed');
+            clearTimeout(beatTapFlash);
+            beatTapFlash = setTimeout(() => btn.classList.remove('armed'), 90);
+            const count = document.getElementById('beatTapCount');
+            if (beatTaps.length < 4) {
+                count.textContent = `${beatTaps.length} of 4…`;
+                return;
+            }
+            count.textContent = `${beatTaps.length} taps`;
+            const sent = performance.now();
+            beatSend({ ago_ms: beatTaps.map(t => Math.round(sent - t)) }, 'Couldn’t set the beat');
+        }
+        function beatLockSet(on) { beatSend({ lock: !!on }, 'Couldn’t change the lock'); }
+        function beatResync() {
+            beatTaps = [];
+            document.getElementById('beatTapCount').textContent = 'Tap 4 times or more.';
+            beatSend({ resync: true }, 'Couldn’t re-sync');
+        }
+        async function beatSend(body, failText) {
+            const bar = document.getElementById('beatFollowResult');
+            try {
+                const r = await fetch('/api/audio/beat', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+                });
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok || !d.success) throw new Error(d.error || 'HTTP ' + r.status);
+                bar.className = 'result-bar'; bar.textContent = '';
+                beatFollowApply(d);
+            } catch (e) {
+                bar.className = 'result-bar err';
+                bar.textContent = failText + ': ' + e.message;
+                if ('lock' in body) document.getElementById('beatLockToggle').checked = !body.lock;
             }
         }
 

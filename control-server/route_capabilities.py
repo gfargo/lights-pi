@@ -137,6 +137,7 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "disable_audio"): LOOK_RECALL,
     ("POST", "set_audio_sensitivity"): LOOK_RECALL,
     ("POST", "set_audio_beat_offset"): LOOK_RECALL,
+    ("POST", "set_audio_beat"): LOOK_RECALL,
     ("POST", "calibrate_audio"): LOOK_RECALL,
     ("GET", "list_audio_chases"): VIEW,
     ("POST", "start_audio_chase"): LOOK_RECALL,

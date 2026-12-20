@@ -133,6 +133,7 @@ from audio_engine import (
     input_device_present,
     parse_audio_settings,
     parse_beat_offset_ms,
+    parse_beat_taps,
 )
 from audio_engine import _engine as _audio_engine
 from data_paths import data_dir, data_path
@@ -16127,7 +16128,8 @@ def _audio_socketio_subscriber(event: dict) -> None:
             "kind": event.get("kind"),
         }
     elif kind == "level":
-        name, data = "audio_level", {"level": event["level"], "bands": event.get("bands")}
+        name, data = "audio_level", {"level": event["level"], "bands": event.get("bands"),
+                                     "beat": event.get("beat")}
     else:
         return
     socketio.emit(name, data)
@@ -21127,7 +21129,8 @@ def _save_audio_settings(enabled: bool | None = None) -> None:
     data = parse_audio_settings({"enabled": bool(enabled),
                                  "sensitivity": state.get("sensitivity"),
                                  "device": state.get("device"),
-                                 "beat_offset_ms": _beat_offset_ms()},
+                                 "beat_offset_ms": _beat_offset_ms(),
+                                 "lock_to_track": state.get("lock_to_track")},
                                 default_offset_ms=BEAT_OFFSET_DEFAULT_MS)
     try:
         AUDIO_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
@@ -21143,7 +21146,8 @@ def _restore_audio_settings() -> str:
     global FX_BEAT_LEAD_S
     saved = _load_audio_settings()
     FX_BEAT_LEAD_S = saved["beat_offset_ms"] / 1000.0
-    _audio_engine.configure(device=saved["device"], sensitivity=saved["sensitivity"])
+    _audio_engine.configure(device=saved["device"], sensitivity=saved["sensitivity"],
+                            lock_to_track=saved["lock_to_track"])
     if not saved["enabled"]:
         return "off"
     if not _audio_engine.available:
@@ -21285,6 +21289,36 @@ def set_audio_beat_offset():
                             "error": f"ms must be a number from {BEAT_OFFSET_MIN_MS} to {BEAT_OFFSET_MAX_MS}"}), 400
     FX_BEAT_LEAD_S = value / 1000.0
     _save_audio_settings()
+    _emit_audio_state()
+    return jsonify({"success": True, **_audio_state()})
+
+
+@app.route("/api/audio/beat", methods=["POST"])
+def set_audio_beat():
+    """How the mic's beat is followed. Body, one of:
+    {"lock": true} lock to track on (false: off; saved);
+    {"resync": true} find the beat again from what the mic hears;
+    {"ago_ms": [1500, 1000, 500, 0]} put the beat on taps, each this many
+    ms before the request, and hold it there until the song changes."""
+    body = request.get_json(silent=True) or {}
+    if "lock" in body:
+        if not isinstance(body["lock"], bool):
+            return jsonify({"success": False, "error": "lock is true or false"}), 400
+        _audio_engine.set_lock_to_track(body["lock"])
+        _save_audio_settings()
+    elif body.get("resync") is True:
+        if not _audio_engine.resync_beat():
+            return jsonify({"success": False, "error": "The mic is off."}), 409
+    elif "ago_ms" in body:
+        ages, err = parse_beat_taps(body["ago_ms"])
+        if err:
+            return jsonify({"success": False, "error": err}), 400
+        ok, why = _audio_engine.tap_beat(ages)
+        if not ok:
+            return jsonify({"success": False, "error": why}), 409
+    else:
+        return jsonify({"success": False,
+                        "error": "send {\"lock\": true|false}, {\"resync\": true} or {\"ago_ms\": [...]}"}), 400
     _emit_audio_state()
     return jsonify({"success": True, **_audio_state()})
 
