@@ -20810,6 +20810,14 @@ async def _run_audio_react_async(cfg: dict) -> None:
     strobe_value = _strobe_dmx_value(cfg.get("vibrate_hz")) if vibrate and cfg.get("strobe") else None
     on_beat = cfg["effect"] == "flash" and cfg.get("timing") == "beat"
     last_pos = None      # the beat clock's position last frame (on_beat)
+    steps = cfg["effect"] == "steps"
+    step_colors = audio_react.step_colors(cfg["colors"]) if steps else None
+    step_every = audio_react.BEATS_PER_BAR if cfg.get("step_on") == "bar" else 1
+    step_on_beat = steps and cfg.get("step_on") in ("beat", "bar")
+    step = 0
+    prev_step = None
+    step_at = None       # when the last step happened (ms), for its fade
+    hits = 0             # hits counted towards a step while there's no beat
     quiet = cfg.get("quiet")
     watch = audio_react.QuietWatch(quiet["after_s"], quiet["fade_ms"]) if quiet else None
     try:
@@ -20833,7 +20841,29 @@ async def _run_audio_react_async(cfg: dict) -> None:
                     flash_at = start
                     if vibrate:
                         hit_strength = _audio_engine.hit_strength_snapshot()
+            stepped = False
+            if step_on_beat:
+                # Step on the beat clock's beats (or bars), the beat offset
+                # ahead of the sound, while it has a beat.
+                snap, conf = _audio_engine.beat_snapshot()
+                pos = (beat_clock.position_at(snap, now + FX_BEAT_LEAD_S)
+                       if snap is not None and conf >= BEAT_LOCK_CONFIDENCE else None)
+                beat_driving = pos is not None
+                stepped = audio_react.beat_steps_crossed(last_pos, pos, step_every)
+                last_pos = pos
             onset_ms, kind = _audio_engine.onset_snapshot()
+            if steps and onset_ms != seen_onset:
+                # Hits step it when it steps on hits, and stand in for the
+                # beat (every step_every-th hit) while there's no beat.
+                seen_onset = onset_ms
+                react_to = {"kick": "kick", "snare": "snare"}.get(cfg.get("step_on"), "any")
+                if not beat_driving and audio_react.hit_matches(react_to, kind):
+                    hits += 1
+                    if hits >= step_every:
+                        hits = 0
+                        stepped = True
+            if stepped and (step_at is None or now_ms - step_at >= cfg.get("min_gap_ms", 0)):
+                prev_step, step, step_at = step, step + 1, now_ms
             if onset_ms != seen_onset:
                 seen_onset = onset_ms
                 if not beat_driving and audio_react.hit_matches(cfg["react_to"], kind) and (
@@ -20856,6 +20886,11 @@ async def _run_audio_react_async(cfg: dict) -> None:
             elif cfg["effect"] == "flash":
                 strength = audio_react.flash_envelope(now_ms - flash_at, cfg["decay_ms"]) if flash_at else 0.0
                 frame = audio_react.flash_frame(cfg["plan"], cfg["base"], strength)
+            elif steps:
+                fade = cfg.get("step_fade_ms", 0)
+                mix = 1.0 if not fade or step_at is None else (now_ms - step_at) / fade
+                frame = audio_react.steps_frame(cfg["plan"], step_colors, step, cfg.get("spread", False),
+                                                prev_step, mix)
             elif cfg["effect"] == "spectrum":
                 frame = audio_react.spectrum_frame(cfg["plan"], _audio_engine.bands_snapshot())
             else:
@@ -20964,6 +20999,8 @@ def _audio_react_state() -> dict | None:
     if not cfg:
         return None
     state = {k: cfg.get(k) for k in ("effect", "react_to", "decay_ms", "groups", "bands")}
+    if cfg.get("effect") == "steps":
+        state.update({k: cfg.get(k) for k in ("step_on", "colors", "spread", "step_fade_ms")})
     if cfg.get("timing") == "beat":
         state["timing"] = "beat"
     if cfg.get("quiet"):
@@ -21258,7 +21295,11 @@ def enable_audio():
         {
           "device":      null | int | "hw:1,0",   # sounddevice device id/name
           "sensitivity": 0.02,                     # noise-gate RMS threshold
-          "effect":      "flash" | "amplitude" | "spectrum" | null,
+          "effect":      "flash" | "amplitude" | "spectrum" | "steps" | null,
+          "step_on":     "beat" | "bar" | "kick" | "snare" | "hit",  # steps
+          "colors":      "rainbow" | ["#ff0000", "#0040ff"],         # steps: a set or a list
+          "spread":      false,                    # steps: each light one colour along
+          "step_fade_ms": 0,                       # steps: 0 cuts, up to 2000
           "react_to":    "any" | "kick" | "snare", # which hits flash
           "timing":      "hit" | "beat",           # flash: on hits heard, or on the beat
           "decay_ms":    250,                      # flash fade-back, 50–2000

@@ -1843,6 +1843,10 @@ def enable_audio_react(
     timing: str = "hit",
     when_quiet: str | None = None,
     quiet_after_s: float = 4.0,
+    step_on: str = "beat",
+    colors: str | list[str] = "rainbow",
+    spread: bool = False,
+    step_fade_ms: int = 0,
 ) -> dict:
     """Start listening to the mic and make the lights react.
 
@@ -1852,7 +1856,8 @@ def enable_audio_react(
             loudness, deep blue when quiet through violet and red to amber
             when loud. "spectrum" — bands to fixtures: each fixture follows
             the loudness of the low, mid or high band (red, amber, blue on
-            RGB fixtures).
+            RGB fixtures). "steps" — colour steps: colour lights change to
+            the next colour in a set on each beat, bar or hit.
         react_to: Which hits flash: "any", "kick" (low thump) or "snare"
             (bright crack, also claps and hats). Ignored by "amplitude".
         decay_ms: Flash fade-back time, 50-2000 ms. Short (~150) for fast
@@ -1885,11 +1890,25 @@ def enable_audio_react(
             comes back as soon as there is sound again.
         quiet_after_s: Seconds of quiet before when_quiet applies, 1-60
             (default 4).
+        step_on: Steps only. When the colour changes: "beat" (default, on
+            the beat the mic is following), "bar" (every 4 beats), "kick",
+            "snare" or "hit" (any hit). Beat and bar step on hits until the
+            mic has the beat.
+        colors: Steps only. A set: "rainbow", "warm", "cool", "club" or
+            "fire"; or a list of 2-16 "#rrggbb" colours.
+        spread: Steps only. True gives each light the next colour along, so
+            the colours move across the rig; false (default) changes them
+            all together.
+        step_fade_ms: Steps only. 0 (default) cuts to the next colour; up to
+            2000 fades.
 
     Calling it again changes the effect without restarting the mic.
     Fails with "unavailable" when the Pi has no audio libraries or mic.
     """
     payload: dict[str, Any] = {"effect": effect, "react_to": react_to, "decay_ms": int(decay_ms)}
+    if effect == "steps":
+        payload.update({"step_on": step_on, "colors": colors, "spread": bool(spread),
+                        "step_fade_ms": int(step_fade_ms)})
     if when_quiet:
         payload["quiet"] = {"look": when_quiet, "after_s": float(quiet_after_s)}
     if groups:
