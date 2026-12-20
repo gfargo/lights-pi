@@ -1894,9 +1894,9 @@ def enable_audio_react(
         quiet_after_s: Seconds of quiet before when_quiet applies, 1-60
             (default 4).
         step_on: Steps only. When the colour changes: "beat" (default, on
-            the beat the mic is following), "bar" (every 4 beats), "kick",
-            "snare" or "hit" (any hit). Beat and bar step on hits until the
-            mic has the beat.
+            the beat the mic is following), "bar" (each bar's first beat),
+            "phrase" (every 4 bars), "kick", "snare" or "hit" (any hit).
+            Beat, bar and phrase step on hits until the mic has the beat.
         colors: Steps only. A set: "rainbow", "warm", "cool", "club" or
             "fire"; or a list of 2-16 "#rrggbb" colours.
         spread: Steps only. True gives each light the next colour along, so

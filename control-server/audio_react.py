@@ -207,8 +207,10 @@ def parse_settings(body: dict, require_effect: bool = False):
 # Colour steps: the next colour in a set on each beat, bar or hit
 # ---------------------------------------------------------------------------
 
-STEP_ON = ("beat", "bar", "kick", "snare", "hit")
+STEP_ON = ("beat", "bar", "phrase", "kick", "snare", "hit")
 BEATS_PER_BAR = 4
+BEATS_PER_PHRASE = 16     # 4 bars
+STEP_EVERY = {"bar": BEATS_PER_BAR, "phrase": BEATS_PER_PHRASE}
 COLOR_SETS = {
     "rainbow": ["#ff0000", "#ff8000", "#ffff00", "#00ff00", "#00c0ff", "#4000ff", "#ff00c0"],
     "warm": ["#ff2000", "#ff6000", "#ffa020", "#ff0040"],
@@ -237,7 +239,8 @@ def parse_hex_color(text):
 def parse_steps(body: dict):
     """Validate the colour steps effect's settings. Returns (settings, error).
 
-    ``step_on``: "beat" (default), "bar" (every 4 beats), "kick", "snare" or
+    ``step_on``: "beat" (default), "bar" (every 4 beats), "phrase" (every 4
+    bars), "kick", "snare" or
     "hit" (any hit). ``colors``: a set name (rainbow, warm, cool, club, fire)
     or a list of 2–16 "#rrggbb" colours. ``spread``: true gives each fixture
     the next colour along, so the colours move across the lights.
@@ -602,7 +605,8 @@ def describe(settings: dict | None) -> str:
         on = settings.get("step_on") or "beat"
         colors = settings.get("colors") or DEFAULT_COLOR_SET
         words = ("colour steps" + (f" ({colors})" if isinstance(colors, str) else "")
-                 + {"beat": " on the beat", "bar": " every bar", "hit": " on every hit"}.get(on, f" on {on}"))
+                 + {"beat": " on the beat", "bar": " every bar", "phrase": " every phrase",
+                    "hit": " on every hit"}.get(on, f" on {on}"))
         if settings.get("spread"):
             words += ", across the lights"
     if settings.get("groups"):

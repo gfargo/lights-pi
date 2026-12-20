@@ -24,7 +24,7 @@ from audio_react import (
     classify_hit,
     tone_from_centroid,
 )
-from beat_clock import BeatTracker, beat_from_taps
+from beat_clock import BeatTracker, DownbeatGuess, bar_position, beat_from_taps, position_at
 
 # ---------------------------------------------------------------------------
 # Pure helpers — no hardware, fully unit-testable
@@ -335,6 +335,8 @@ class AudioEngine:
         self._level: float = 0.0          # 0–1 loudness, auto-gained
         self._sound: bool = False         # this hop got past the noise gate
         self._tone: float = 0.5           # 0 bass-heavy … 1 bright, smoothed over seconds
+        self._bar = (None, None)          # (offset 0–3, "marked" | "heard"): which beat is the one
+        self._mark_one_at = None          # monotonic time of a "this is the one", for the capture thread
         self._bands: tuple = (0.0, 0.0, 0.0)  # 0–1 low/mid/high, each auto-gained
         self._sensitivity: float = DEFAULT_SENSITIVITY  # RMS noise-gate threshold
         self._device: str | int | None = None  # None = system default
@@ -682,6 +684,29 @@ class AudioEngine:
         tr.resync()
         return True
 
+    def mark_one(self, ago_s: float = 0.0, now: float | None = None) -> bool:
+        """The beat nearest *ago_s* seconds before *now* is the one: bars
+        count from it until the song changes. False while there's no beat."""
+        if self._tracker is None or not self._running or self._beat is None:
+            return False
+        now = time.monotonic() if now is None else now
+        self._mark_one_at = now - max(0.0, ago_s)    # the capture thread applies it
+        return True
+
+    def _bar_now(self) -> dict | None:
+        """Where the beat is now in its bar and phrase, for the Audio tab."""
+        snap = self._beat
+        if snap is None or self._beat_confidence <= 0:
+            return None
+        offset, source = self._bar
+        where = bar_position(position_at(snap, time.monotonic()), offset)
+        return {**where, "source": source} if where else None
+
+    def bar_snapshot(self) -> tuple:
+        """Lock-free (offset 0–3 or None, "marked" | "heard" | None): which
+        beat of the bar is the one, as an offset into the beat clock's count."""
+        return self._bar
+
     def tap_beat(self, ages: list, now: float | None = None) -> tuple[bool, str | None]:
         """Put the beat on a person's taps, *ages* seconds before *now*
         (oldest first), and hold it there. (ok, why not)."""
@@ -853,6 +878,12 @@ class AudioEngine:
                 prev_low = None
                 low_flux = 0.0
                 hop_count = 0
+                downbeat = DownbeatGuess()
+                seen_resyncs = 0
+                quiet_hops = 0
+                forget_after = max(1, round(2.0 * sr / hop))     # 2 s of quiet: a new song
+                self._bar = (None, None)
+                self._mark_one_at = None
                 last_level_emit = 0.0
                 last_bpm_emitted = -1.0
                 last_bpm_emit = 0.0
@@ -912,6 +943,7 @@ class AudioEngine:
                             "level": round(self._level, 3),
                             "bands": [round(b, 3) for b in self._bands],
                             "tone": round(self._tone, 3),
+                            "bar": self._bar_now(),
                             "beat": {"state": beat_tracker.state, "held": beat_tracker.held,
                                      "last_resync": beat_tracker.last_resync},
                         })
@@ -933,6 +965,17 @@ class AudioEngine:
                     raw_bpm = beat_tracker.estimate
                     self._beat = beat_tracker.clock.snapshot()
                     self._beat_confidence = beat_tracker.confidence
+                    # Bars: a new song (a re-sync, or 2 s of quiet) forgets
+                    # which beat was the one.
+                    quiet_hops = 0 if gate_open else quiet_hops + 1
+                    if beat_tracker.resyncs != seen_resyncs or quiet_hops == forget_after:
+                        seen_resyncs = beat_tracker.resyncs
+                        downbeat.reset()
+                    mark_at = self._mark_one_at
+                    if mark_at is not None:
+                        self._mark_one_at = None
+                        downbeat.mark(position_at(self._beat, mark_at) if self._beat else None)
+                    self._bar = downbeat.offset()
                     beat_locked = beat_tracker.locked
 
                     # Update BPM estimate when gate is open and tempo has a
@@ -963,6 +1006,9 @@ class AudioEngine:
                         self._last_onset_strength = round(max(0.0, min(1.0, self._level)), 3)
                         self._last_onset_kind = kind
                         self._last_onset_ms = onset_ms
+                        if beat_tracker.confidence >= beat_tracker.min_confidence and self._beat:
+                            downbeat.add_hit(position_at(self._beat, read_at), kind,
+                                             self._last_onset_strength)
                         self._notify({
                             "type": "onset",
                             "onset_ms": onset_ms,
