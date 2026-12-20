@@ -3882,6 +3882,22 @@
                         </label>
                     </div>
                 </div>
+                <div id="audioQuietFields">
+                    <label class="field-label" for="audioQuietLook" style="margin-top:0.75rem;">When the music stops</label>
+                    <select id="audioQuietLook" class="field-input" data-swatch data-swatch-source="scenes:name" onchange="syncAudioEffectFields()">
+                        <option value="" selected>Keep reacting</option>
+                        <option value="base">Rest on the look underneath</option>
+                        <option value="dark">Go dark</option>
+                    </select>
+                    <div id="audioQuietAfterWrap" hidden>
+                        <div class="tool-header" style="margin-top:0.75rem;">
+                            <label class="field-label" for="audioQuietAfter" style="margin:0;">After</label>
+                            <span class="tool-value" id="audioQuietAfterValue">4 s of quiet</span>
+                        </div>
+                        <input type="range" id="audioQuietAfter" class="strobe-slider" min="1" max="30" step="1" value="4"
+                               oninput="document.getElementById('audioQuietAfterValue').textContent=this.value+' s of quiet'">
+                    </div>
+                </div>
                 <p class="hint" id="audioEffectHint">Every fixture flashes to full on each hit and fades back to the current look.</p>
                 <div class="tool-actions">
                     <button class="btn-primary" onclick="applyAudioEffect()">Apply</button>
@@ -18900,6 +18916,7 @@
                 if (effState) effState.textContent = react
                     ? ({ flash: (react.timing === 'beat' ? 'Flashing on the beat' : 'Flashing') + (react.decay_style === 'vibrate' ? ', vibrating' : ''), amplitude: 'Following loudness', spectrum: 'Bands to fixtures' }[react.effect] || react.effect)
                     : 'Off';
+                if (effState && react && react.quiet_now) effState.textContent += ' · resting (quiet)';
                 const perBand = react && react.fixtures_per_band;
                 ['Low', 'Mid', 'High'].forEach(name => {
                     const el = document.getElementById('audioBand' + name + 'N');
@@ -18910,6 +18927,15 @@
                     document.getElementById('audioEffect').value = react.effect;
                     document.getElementById('audioReactTo').value = react.react_to || 'any';
                     document.getElementById('audioTiming').value = react.timing === 'beat' ? 'beat' : 'hit';
+                    const quietSel = document.getElementById('audioQuietLook');
+                    const quietLook = react.quiet ? String(react.quiet.look) : '';
+                    if (quietLook && ![...quietSel.options].some(o => o.value === quietLook)) quietSel.add(new Option(quietLook, quietLook));
+                    quietSel.value = quietLook;
+                    if (react.quiet) {
+                        document.getElementById('audioQuietAfter').value = Math.round(react.quiet.after_s);
+                        document.getElementById('audioQuietAfterValue').textContent = Math.round(react.quiet.after_s) + ' s of quiet';
+                    }
+                    _audioQuietFade = react.quiet ? react.quiet.fade_ms : null;
                     document.getElementById('audioDecay').value = react.decay_ms || 250;
                     document.getElementById('audioDecayValue').textContent = (react.decay_ms || 250) + ' ms';
                     const vibrate = react.decay_style === 'vibrate';
@@ -18934,6 +18960,8 @@
             const onBeat = document.getElementById('audioTiming').value === 'beat';
             document.getElementById('audioVibrateFields').hidden = !vibrate;
             document.getElementById('audioReactToWrap').hidden = onBeat;
+            document.getElementById('audioQuietFields').hidden = !effect;
+            document.getElementById('audioQuietAfterWrap').hidden = !document.getElementById('audioQuietLook').value;
             const when = onBeat ? 'on each beat the mic is following, timed with the beat offset so it lands with the sound (on each hit until it has the beat)' : 'on each hit';
             document.getElementById('audioEffectHint').textContent = {
                 flash: vibrate
@@ -18948,6 +18976,7 @@
         // Groups and a band mapping set through the API or MCP have no
         // controls here; send them back so pressing Apply doesn't drop them.
         let _audioReactTargets = { groups: null, bands: null };
+        let _audioQuietFade = null;     // a fade set through the API: kept on Apply
 
         function _audioEffectBody() {
             const effect = document.getElementById('audioEffect').value;
@@ -18961,6 +18990,11 @@
                 body.decay_style = 'vibrate';
                 body.vibrate_hz = parseInt(document.getElementById('audioVibrateHz').value, 10) || 12;
                 body.strobe = document.getElementById('audioVibrateStrobe').checked;
+            }
+            const quietLook = document.getElementById('audioQuietLook').value;
+            if (effect && quietLook) {
+                body.quiet = { look: quietLook, after_s: parseInt(document.getElementById('audioQuietAfter').value, 10) || 4 };
+                if (_audioQuietFade != null) body.quiet.fade_ms = _audioQuietFade;
             }
             if (_audioReactTargets.groups) body.groups = _audioReactTargets.groups;
             if (effect === 'spectrum' && _audioReactTargets.bands) body.bands = _audioReactTargets.bands;

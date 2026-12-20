@@ -1498,6 +1498,8 @@ def enable_audio_react(
     vibrate_hz: float | None = None,
     strobe: bool = False,
     timing: str = "hit",
+    when_quiet: str | None = None,
+    quiet_after_s: float = 4.0,
 ) -> dict:
     """Start listening to the mic and make the lights react.
 
@@ -1534,11 +1536,19 @@ def enable_audio_react(
             the mic is following, ahead of the sound by the beat offset, so
             it lands with the beat; it flashes on hits until there is a
             beat, and react_to is not used while it has one.
+        when_quiet: What the lights do when the music stops. Omit to keep
+            reacting. "base" fades to the look underneath the effect, "dark"
+            fades out, or give a scene name to fade to that scene. The effect
+            comes back as soon as there is sound again.
+        quiet_after_s: Seconds of quiet before when_quiet applies, 1-60
+            (default 4).
 
     Calling it again changes the effect without restarting the mic.
     Fails with "unavailable" when the Pi has no audio libraries or mic.
     """
     payload: dict[str, Any] = {"effect": effect, "react_to": react_to, "decay_ms": int(decay_ms)}
+    if when_quiet:
+        payload["quiet"] = {"look": when_quiet, "after_s": float(quiet_after_s)}
     if groups:
         payload["groups"] = groups
     if sensitivity is not None:

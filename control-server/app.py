@@ -20810,6 +20810,8 @@ async def _run_audio_react_async(cfg: dict) -> None:
     strobe_value = _strobe_dmx_value(cfg.get("vibrate_hz")) if vibrate and cfg.get("strobe") else None
     on_beat = cfg["effect"] == "flash" and cfg.get("timing") == "beat"
     last_pos = None      # the beat clock's position last frame (on_beat)
+    quiet = cfg.get("quiet")
+    watch = audio_react.QuietWatch(quiet["after_s"], quiet["fade_ms"]) if quiet else None
     try:
         while _audio_react is cfg:
             if resend_gen != _output_resend_gen:   # QLC+ restarted: what we sent is gone
@@ -20858,6 +20860,10 @@ async def _run_audio_react_async(cfg: dict) -> None:
                 frame = audio_react.spectrum_frame(cfg["plan"], _audio_engine.bands_snapshot())
             else:
                 frame = audio_react.amplitude_frame(cfg["plan"], _audio_engine.level_snapshot())
+            if watch is not None:
+                mix = watch.update(_audio_engine.sound_snapshot(), now)
+                cfg["quiet_now"] = watch.idle
+                frame = audio_react.blend_frame(frame, cfg["quiet_values"], mix)
             changed = audio_react.changed_values(frame, last_sent)
             if changed:
                 try:
@@ -20889,6 +20895,13 @@ def _start_audio_react(settings: dict) -> dict:
     don't stay stuck on its last frame.
     """
     global _audio_react, _audio_react_task
+    quiet = settings.get("quiet")
+    scene_values = None
+    if quiet and quiet["look"] not in audio_react.QUIET_LOOKS:
+        scene = _find_scene_element(quiet["look"])
+        if scene is None:
+            raise AudioReactTargetError(f"quiet.look: no scene called {quiet['look']!r}")
+        scene_values = {int(ch): max(0, min(255, int(v))) for ch, v in scene_to_channel_values(scene)}
     fixtures = _target_fixtures(settings["groups"])
     band_of = _spectrum_band_of(fixtures, settings.get("bands")) if settings["effect"] == "spectrum" else {}
     if settings["effect"] == "spectrum" and settings.get("bands") and not band_of:
@@ -20925,6 +20938,10 @@ def _start_audio_react(settings: dict) -> dict:
     limits = flash_limits.limits_for(_request_origin())
     cfg = {**settings, "plan": plan, "base": base,
            "min_gap_ms": 1000 / limits.max_hz if limits else 0}    # between two flashes
+    if quiet:
+        # "base" shares the live base dict, so a scene applied under the
+        # effect is also what it rests on in the quiet.
+        cfg["quiet_values"] = audio_react.quiet_values(quiet["look"], channels, base, scene_values)
     _audio_react = cfg
     _audio_react_task = _qlc_submit(_run_audio_react_async(cfg))
     _clear_blackout_flag()
@@ -20949,6 +20966,9 @@ def _audio_react_state() -> dict | None:
     state = {k: cfg.get(k) for k in ("effect", "react_to", "decay_ms", "groups", "bands")}
     if cfg.get("timing") == "beat":
         state["timing"] = "beat"
+    if cfg.get("quiet"):
+        state["quiet"] = dict(cfg["quiet"])
+        state["quiet_now"] = bool(cfg.get("quiet_now"))
     if cfg.get("decay_style") == "vibrate":
         state.update({k: cfg.get(k) for k in ("decay_style", "vibrate_hz", "strobe")})
         state["strobe_fixtures"] = sum(1 for fx in cfg["plan"] if fx.get("strobe") is not None)
@@ -21243,7 +21263,9 @@ def enable_audio():
           "timing":      "hit" | "beat",           # flash: on hits heard, or on the beat
           "decay_ms":    250,                      # flash fade-back, 50–2000
           "groups":      ["front"],                # default: every fixture
-          "bands":       {"low": ["left"], "high": [3, 4]}  # spectrum; default: auto split
+          "bands":       {"low": ["left"], "high": [3, 4]}, # spectrum; default: auto split
+          "quiet":       {"look": "base", "after_s": 4, "fade_ms": 1500}
+                         # when the music stops: "base", "dark" or a scene
         }
 
     ``react_to`` without ``effect`` means the flash effect (older callers).
