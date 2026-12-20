@@ -206,7 +206,7 @@ arecord -l
 Then on the **Audio** tab:
 
 1. **Enable mic**, and **Calibrate** with the room at its normal noise.
-2. **Flash on hits**, with **React to** set to kick, then snare.
+2. **Flash**, on each hit, with **React to** set to kick, then snare.
 3. **Colour follows loudness.**
 4. **Bands to fixtures**, after placing the fixtures on the **Stage** plan.
 5. **Audio-tempo chase** on one chase, then **Stop**.
