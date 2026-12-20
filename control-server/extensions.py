@@ -896,7 +896,9 @@ class ExtensionContext:
         (``{"low", "mid", "high"}`` 0–1), ``tone`` (0 bass-heavy to 1
         bright, smoothed over seconds), ``onset`` (the last hit: ``{"at_ms",
         "kind", "strength"}``, ``at_ms`` a time of day: a new value is a new
-        hit), ``beat`` (``{"position", "bpm", "confidence"}``: *position*
+        hit), ``treble_hit_ms`` (the last sharp rise in the treble: hi-hats,
+        shakers; a time of day like ``at_ms``), ``beat`` (``{"position",
+        "bpm", "confidence"}``: *position*
         counts beats on the beat clock, already the beat offset ahead of the
         sound; None without a beat), ``bar`` (``{"offset", "source"}``: which
         beat of the bar is the one), and ``time`` (the effect clock, s)."""

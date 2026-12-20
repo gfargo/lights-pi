@@ -789,6 +789,7 @@ thread.
 | `bands` | `{"low", "mid", "high"}`, each 0–1 and auto-gained on its own. |
 | `tone` | 0 (bass-heavy) to 1 (bright), smoothed over seconds. |
 | `onset` | The last hit: `{"at_ms", "kind", "strength"}`. `at_ms` is a time of day; a new value is a new hit. `kind` is `kick`, `snare` or `other`. |
+| `treble_hit_ms` | When the treble last rose sharply (hi-hats, shakers, the top of a clap), as a time of day like `onset.at_ms`; a new value is a new one. Not every hat is found, and not everything found is a hat: about three in four land on a 16th note of the beat. |
 | `beat` | `{"position", "bpm", "confidence"}`. `position` counts beats on the beat clock, already the beat offset ahead of the sound (None without a beat). |
 | `bar` | `{"offset", "source"}`: the beat of the bar that is the one, as an offset 0–3 into the beat count (`source` `marked`, `heard` or None). |
 | `time` | The effect clock, in seconds. |

@@ -20794,6 +20794,7 @@ def _audio_reading(now: float) -> dict:
         "bands": eng.bands_snapshot(),
         "tone": eng.tone_snapshot(),
         "onset": {"at_ms": onset_ms or None, "kind": kind or None, "strength": eng.hit_strength_snapshot()},
+        "treble_hit_ms": eng.treble_hit_snapshot(),
         "beat": {"position": pos, "bpm": round(60.0 / snap[2], 2) if snap and snap[2] else None,
                  "confidence": conf},
         "bar": {"offset": offset, "source": source},
