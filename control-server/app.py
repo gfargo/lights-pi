@@ -16130,7 +16130,7 @@ def _audio_socketio_subscriber(event: dict) -> None:
         }
     elif kind == "level":
         name, data = "audio_level", {"level": event["level"], "bands": event.get("bands"),
-                                     "beat": event.get("beat")}
+                                     "tone": event.get("tone"), "beat": event.get("beat")}
     else:
         return
     socketio.emit(name, data)
@@ -20886,6 +20886,8 @@ async def _run_audio_react_async(cfg: dict) -> None:
             elif cfg["effect"] == "flash":
                 strength = audio_react.flash_envelope(now_ms - flash_at, cfg["decay_ms"]) if flash_at else 0.0
                 frame = audio_react.flash_frame(cfg["plan"], cfg["base"], strength)
+            elif cfg["effect"] == "tone":
+                frame = audio_react.tone_frame(cfg["plan"], _audio_engine.tone_snapshot(), cfg.get("warmth", 0.0))
             elif steps:
                 fade = cfg.get("step_fade_ms", 0)
                 mix = 1.0 if not fade or step_at is None else (now_ms - step_at) / fade
@@ -20999,6 +21001,9 @@ def _audio_react_state() -> dict | None:
     if not cfg:
         return None
     state = {k: cfg.get(k) for k in ("effect", "react_to", "decay_ms", "groups", "bands")}
+    if cfg.get("effect") == "tone":
+        state["warmth"] = cfg.get("warmth", 0.0)
+        state["tone"] = round(_audio_engine.tone_snapshot(), 3)
     if cfg.get("effect") == "steps":
         state.update({k: cfg.get(k) for k in ("step_on", "colors", "spread", "step_fade_ms")})
     if cfg.get("timing") == "beat":
@@ -21295,7 +21300,8 @@ def enable_audio():
         {
           "device":      null | int | "hw:1,0",   # sounddevice device id/name
           "sensitivity": 0.02,                     # noise-gate RMS threshold
-          "effect":      "flash" | "amplitude" | "spectrum" | "steps" | null,
+          "effect":      "flash" | "amplitude" | "spectrum" | "steps" | "tone" | null,
+          "warmth":      0,                        # tone: -0.5 cooler … 0.5 warmer
           "step_on":     "beat" | "bar" | "kick" | "snare" | "hit",  # steps
           "colors":      "rainbow" | ["#ff0000", "#0040ff"],         # steps: a set or a list
           "spread":      false,                    # steps: each light one colour along

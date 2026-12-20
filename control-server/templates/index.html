@@ -3836,6 +3836,7 @@
                     <option value="amplitude">Colour follows loudness</option>
                     <option value="spectrum">Bands to fixtures</option>
                     <option value="steps">Colour steps</option>
+                    <option value="tone">Colour from the sound</option>
                     <option value="">Off (just listen)</option>
                 </select>
                 <div id="audioSpectrumFields" hidden>
@@ -3844,6 +3845,20 @@
                         <div class="audio-band mid"><span>Mid <span class="mono" id="audioBandMidN"></span></span><div class="audio-level"><div id="audioBandMid"></div></div></div>
                         <div class="audio-band high"><span>High <span class="mono" id="audioBandHighN"></span></span><div class="audio-level"><div id="audioBandHigh"></div></div></div>
                     </div>
+                </div>
+                <div id="audioToneFields" hidden>
+                    <div class="tool-header">
+                        <span class="field-label" style="margin:0;">The music now</span>
+                        <span class="tool-value" id="audioToneValue">—</span>
+                    </div>
+                    <div class="audio-level" aria-hidden="true"><div id="audioToneBar" style="width:50%"></div></div>
+                    <div class="tool-header" style="margin-top:0.75rem;">
+                        <label class="field-label" for="audioWarmth" style="margin:0;">Warmth</label>
+                        <span class="tool-value" id="audioWarmthValue">0</span>
+                    </div>
+                    <input type="range" id="audioWarmth" class="strobe-slider" min="-50" max="50" step="5" value="0"
+                           oninput="document.getElementById('audioWarmthValue').textContent=(this.value>0?'+':'')+this.value">
+                    <div class="tool-tick-row two"><span>Cooler</span><span>Warmer</span></div>
                 </div>
                 <div id="audioStepsFields" hidden>
                     <label class="field-label" for="audioStepOn">Change colour</label>
@@ -18893,6 +18908,13 @@
                         if (el) el.style.width = Math.round(Math.max(0, Math.min(1, data.bands[i] || 0)) * 100) + '%';
                     });
                 }
+                if (typeof data.tone === 'number') {
+                    const t = Math.max(0, Math.min(1, data.tone));
+                    const toneBar = document.getElementById('audioToneBar');
+                    if (toneBar) toneBar.style.width = Math.round(t * 100) + '%';
+                    const toneVal = document.getElementById('audioToneValue');
+                    if (toneVal) toneVal.textContent = t < 0.25 ? 'Deep, bass-heavy' : t < 0.42 ? 'Warm' : t < 0.6 ? 'Bright' : 'Very bright';
+                }
             });
             _socket.on('audio_onset', function(data) {
                 const pulse = document.getElementById('audioOnsetPulse');
@@ -18942,7 +18964,7 @@
                 const react = state.react;
                 const effState = document.getElementById('audioEffectState');
                 if (effState) effState.textContent = react
-                    ? ({ flash: (react.timing === 'beat' ? 'Flashing on the beat' : 'Flashing') + (react.decay_style === 'vibrate' ? ', vibrating' : ''), amplitude: 'Following loudness', spectrum: 'Bands to fixtures', steps: 'Colour steps' }[react.effect] || react.effect)
+                    ? ({ flash: (react.timing === 'beat' ? 'Flashing on the beat' : 'Flashing') + (react.decay_style === 'vibrate' ? ', vibrating' : ''), amplitude: 'Following loudness', spectrum: 'Bands to fixtures', steps: 'Colour steps', tone: 'Colour from the sound' }[react.effect] || react.effect)
                     : 'Off';
                 if (effState && react && react.quiet_now) effState.textContent += ' · resting (quiet)';
                 const perBand = react && react.fixtures_per_band;
@@ -18955,6 +18977,11 @@
                     document.getElementById('audioEffect').value = react.effect;
                     document.getElementById('audioReactTo').value = react.react_to || 'any';
                     document.getElementById('audioTiming').value = react.timing === 'beat' ? 'beat' : 'hit';
+                    if (react.effect === 'tone') {
+                        const w = Math.round((react.warmth || 0) * 100);
+                        document.getElementById('audioWarmth').value = w;
+                        document.getElementById('audioWarmthValue').textContent = (w > 0 ? '+' : '') + w;
+                    }
                     if (react.effect === 'steps') {
                         document.getElementById('audioStepOn').value = react.step_on || 'beat';
                         const custom = Array.isArray(react.colors);
@@ -18996,6 +19023,7 @@
             document.getElementById('audioFlashFields').hidden = effect !== 'flash';
             document.getElementById('audioSpectrumFields').hidden = effect !== 'spectrum';
             document.getElementById('audioStepsFields').hidden = effect !== 'steps';
+            document.getElementById('audioToneFields').hidden = effect !== 'tone';
             const stepOn = document.getElementById('audioStepOn').value;
             const stepWhen = { beat: 'on every beat the mic is following, timed with the beat offset (on each hit until it has the beat)', bar: 'every 4 beats the mic is following (every 4th hit until it has the beat)', kick: 'on each kick', snare: 'on each snare or clap', hit: 'on every hit' }[stepOn];
             const spread = document.getElementById('audioStepSpread').checked;
@@ -19012,6 +19040,7 @@
                     : `Every fixture flashes to full ${when} and fades back to the current look.`,
                 amplitude: 'Colour follows how loud it is: deep blue when quiet, through violet and red, to amber when loud. Stopping puts the previous look back.',
                 steps: `Colour lights change to the next colour in the set ${stepWhen}${spread ? ', each light one colour along from the last, so the colours move across the rig' : ', all together'}. Lights without colour stay as they are.`,
+                tone: 'Colour lights follow the sound of the music, drifting over a few seconds: deep red for bass-heavy music, through amber, to blue for bright, trebly music. Warmth shifts the whole range for a room or a set that sits at one end. Lights without colour stay as they are.',
                 spectrum: 'Each fixture follows one band: bass (red), mids (amber) or highs (blue). Fixtures are split into thirds from left to right across the Stage plan, or in fixture order if they aren’t all on it. Stopping puts the previous look back.',
                 '': 'The mic keeps listening (tempo for audio chases) but the lights don’t react.',
             }[effect];
@@ -19031,6 +19060,7 @@
                 decay_ms: parseInt(document.getElementById('audioDecay').value, 10) || 250,
             };
             if (effect === 'flash' && document.getElementById('audioTiming').value === 'beat') body.timing = 'beat';
+            if (effect === 'tone') body.warmth = (parseInt(document.getElementById('audioWarmth').value, 10) || 0) / 100;
             if (effect === 'steps') {
                 body.step_on = document.getElementById('audioStepOn').value;
                 body.colors = _audioStepCustom || document.getElementById('audioStepColors').value;

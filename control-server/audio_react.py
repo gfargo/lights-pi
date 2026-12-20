@@ -30,7 +30,7 @@ from __future__ import annotations
 import colorsys
 import math
 
-EFFECTS = ("flash", "amplitude", "spectrum", "steps")
+EFFECTS = ("flash", "amplitude", "spectrum", "steps", "tone")
 BANDS = ("low", "mid", "high")
 REACT_TO = ("any", "kick", "snare")
 DECAY_STYLES = ("smooth", "vibrate")
@@ -185,6 +185,11 @@ def parse_settings(body: dict, require_effect: bool = False):
         return None, f"timing must be one of: {', '.join(TIMINGS)}"
     if effect == "flash" and timing == "beat":
         settings["timing"] = "beat"     # only when set, so existing cues are unchanged
+    if effect == "tone":
+        tone, err = parse_tone(body)
+        if err:
+            return None, err
+        settings.update(tone)
     if effect == "steps":
         steps, err = parse_steps(body)
         if err:
@@ -305,6 +310,97 @@ def steps_frame(plan: list, colors: list, step: int, spread: bool,
         m = max(0.0, min(1.0, mix))
         for ch, a, b in zip(fx["rgb"], old, new, strict=True):
             out[ch] = int(round(a + (b - a) * m))
+        if fx["dimmer"] is not None:
+            out[fx["dimmer"]] = 255
+    return sorted(out.items())
+
+
+# ---------------------------------------------------------------------------
+# Colour from the sound: warm for bass-heavy music, cool for bright music
+# ---------------------------------------------------------------------------
+#
+# The tone is the spectral centroid (the "centre of mass" of the spectrum)
+# on a log scale from TONE_LOW_HZ (0, all bass) to TONE_HIGH_HZ (1, all
+# treble), smoothed over a few seconds so the colour drifts with the song
+# instead of with each drum hit.
+
+TONE_LOW_HZ = 150.0
+TONE_HIGH_HZ = 4000.0
+TONE_SMOOTH_S = 3.0
+TONE_GRADIENT = (            # tone → colour, warm to cool
+    (0.0, (255, 0, 40)),     # Stops measured on real songs: most sit
+    (0.2, (255, 70, 0)),     # between 0.1 and 0.6, around 0.3.
+    (0.35, (255, 160, 40)),
+    (0.5, (110, 190, 255)),
+    (0.7, (40, 60, 255)),
+    (1.0, (90, 0, 255)),
+)
+
+
+def spectral_centroid(power, freqs) -> float | None:
+    """Power-weighted mean frequency of one spectrum; None when silent."""
+    total = float(sum(power))
+    if total <= 0:
+        return None
+    return float(sum(p * f for p, f in zip(power, freqs, strict=True))) / total
+
+
+def tone_from_centroid(hz: float) -> float:
+    """0 (bass) to 1 (treble), on a log scale between TONE_LOW_HZ and TONE_HIGH_HZ."""
+    if hz <= TONE_LOW_HZ:
+        return 0.0
+    if hz >= TONE_HIGH_HZ:
+        return 1.0
+    return math.log(hz / TONE_LOW_HZ) / math.log(TONE_HIGH_HZ / TONE_LOW_HZ)
+
+
+class ToneTracker:
+    """Smooth the tone over about TONE_SMOOTH_S. Silence (None) holds the
+    last tone, so the colour doesn't jump to bass between songs."""
+
+    def __init__(self, hop_s: float, smooth_s: float = TONE_SMOOTH_S, start: float = 0.5):
+        self.alpha = 1.0 - math.exp(-hop_s / smooth_s) if smooth_s > 0 else 1.0
+        self.tone = start
+
+    def update(self, tone: float | None) -> float:
+        if tone is not None:
+            self.tone += (max(0.0, min(1.0, tone)) - self.tone) * self.alpha
+        return self.tone
+
+
+def tone_color(tone: float, warmth: float = 0.0) -> tuple[int, int, int]:
+    """The gradient's colour at *tone*, shifted by *warmth* (-0.5 cooler to
+    +0.5 warmer) so a room that only ever plays bass-heavy music still uses
+    the whole range."""
+    t = max(0.0, min(1.0, tone - warmth))
+    for (t0, c0), (t1, c1) in zip(TONE_GRADIENT, TONE_GRADIENT[1:], strict=False):
+        if t <= t1:
+            m = (t - t0) / (t1 - t0)
+            return tuple(int(round(a + (b - a) * m)) for a, b in zip(c0, c1, strict=True))
+    return TONE_GRADIENT[-1][1]
+
+
+def parse_tone(body: dict):
+    """``warmth``: -0.5 (cooler) to 0.5 (warmer), default 0."""
+    raw = body.get("warmth", 0)
+    if raw in (None, ""):
+        raw = 0
+    value, err = _number(raw, "warmth")
+    if err:
+        return None, err
+    return {"warmth": round(max(-0.5, min(0.5, value)), 2)}, None
+
+
+def tone_frame(plan: list, tone: float, warmth: float = 0.0, step: int = 4) -> list:
+    """Channel values for colour from the sound: RGB fixtures take the
+    tone's colour with the dimmer open; fixtures without RGB are left alone."""
+    color = tone_color(tone, warmth)
+    out = {}
+    for fx in plan:
+        if not fx["rgb"]:
+            continue
+        for ch, v in zip(fx["rgb"], color, strict=True):
+            out[ch] = quantize(v, step)
         if fx["dimmer"] is not None:
             out[fx["dimmer"]] = 255
     return sorted(out.items())
@@ -500,6 +596,8 @@ def describe(settings: dict | None) -> str:
             words += " on every hit" if react_to == "any" else f" on {react_to}"
         if settings.get("decay_style") == "vibrate":
             words += ", vibrate" + (" + strobe" if settings.get("strobe") else "")
+    if effect == "tone":
+        words = "colour from the sound"
     if effect == "steps":
         on = settings.get("step_on") or "beat"
         colors = settings.get("colors") or DEFAULT_COLOR_SET

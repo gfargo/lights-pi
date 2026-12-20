@@ -15,7 +15,15 @@ import sys
 import threading
 import time
 
-from audio_react import BANDS, LevelTracker, band_bins, band_energies_from_power, classify_hit
+from audio_react import (
+    BANDS,
+    LevelTracker,
+    ToneTracker,
+    band_bins,
+    band_energies_from_power,
+    classify_hit,
+    tone_from_centroid,
+)
 from beat_clock import BeatTracker, beat_from_taps
 
 # ---------------------------------------------------------------------------
@@ -326,6 +334,7 @@ class AudioEngine:
         self._last_onset_strength: float = 0.0  # 0–1 loudness at the last hit
         self._level: float = 0.0          # 0–1 loudness, auto-gained
         self._sound: bool = False         # this hop got past the noise gate
+        self._tone: float = 0.5           # 0 bass-heavy … 1 bright, smoothed over seconds
         self._bands: tuple = (0.0, 0.0, 0.0)  # 0–1 low/mid/high, each auto-gained
         self._sensitivity: float = DEFAULT_SENSITIVITY  # RMS noise-gate threshold
         self._device: str | int | None = None  # None = system default
@@ -628,6 +637,11 @@ class AudioEngine:
         """Lock-free 0–1 loudness for the QLC+ loop thread."""
         return self._level
 
+    def tone_snapshot(self) -> float:
+        """Lock-free 0 (bass-heavy) to 1 (bright) tone of the music, smoothed
+        over a few seconds. Holds its last value through quiet."""
+        return self._tone
+
     def sound_snapshot(self) -> bool:
         """Lock-free: whether the latest audio got past the noise gate.
         False while the mic is off."""
@@ -824,6 +838,12 @@ class AudioEngine:
                 bins = band_bins(sr, fft_size)
                 band_trackers = [LevelTracker(attack=0.6, release=0.15) for _ in BANDS]
                 band_scale = fft_size / 4   # Hann-windowed rfft magnitude → ~signal amplitude
+                # Tone (colour from the sound): the spectral centroid of
+                # 30 Hz–8 kHz, smoothed over seconds, each spectrum.
+                freqs = np.fft.rfftfreq(fft_size, 1.0 / sr)
+                tone_a, tone_b = int(np.searchsorted(freqs, 30.0)), int(np.searchsorted(freqs, 8000.0))
+                tone_freqs = freqs[tone_a:tone_b]
+                tone_tracker = ToneTracker(2 * hop / sr, start=self._tone)
                 # Beat phase from the onset curve (the onset detector's value
                 # plus the low band's flux, computed with the band levels every
                 # other hop).
@@ -874,6 +894,11 @@ class AudioEngine:
                             low_flux = (float(np.mean(np.maximum(0.0, cur_low - prev_low)))
                                         if prev_low is not None else 0.0)
                             prev_low = cur_low
+                            power = spectrum[tone_a:tone_b] ** 2
+                            total = float(np.sum(power))
+                            if total > 0:
+                                centroid = float(np.dot(power, tone_freqs)) / total
+                                self._tone = tone_tracker.update(tone_from_centroid(centroid))
                         else:
                             amps = [0.0, 0.0, 0.0]
                             prev_low, low_flux = None, 0.0
@@ -886,6 +911,7 @@ class AudioEngine:
                             "type": "level",
                             "level": round(self._level, 3),
                             "bands": [round(b, 3) for b in self._bands],
+                            "tone": round(self._tone, 3),
                             "beat": {"state": beat_tracker.state, "held": beat_tracker.held,
                                      "last_resync": beat_tracker.last_resync},
                         })
