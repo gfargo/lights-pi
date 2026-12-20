@@ -73,16 +73,58 @@ def pick_samplerate(accepts, rates=CAPTURE_RATES):
     return None
 
 
-# Saved mic settings (enabled, sensitivity, device) survive a restart or a
-# deploy; app.py keeps them in ~/.qlcplus/audio.json.
+# Saved mic settings (enabled, sensitivity, device, beat offset) survive a
+# restart or a deploy; app.py keeps them in ~/.qlcplus/audio.json.
 DEFAULT_SENSITIVITY = 0.02
 
+# Beat offset: how far ahead of the mic's beat clock the lights render, to
+# make up for the time from the sound to the light that the engine can't
+# measure itself: the sound's trip to the mic, then the frame, QLC+, the DMX
+# adapter, wireless DMX and the fixture on the way out. The sound card's own
+# input delay is measured and taken off separately (input_latency_s).
+DEFAULT_BEAT_OFFSET_MS = 50
+BEAT_OFFSET_MIN_MS, BEAT_OFFSET_MAX_MS = -200, 400
 
-def parse_audio_settings(raw) -> dict:
-    """Saved settings, checked: ``{"enabled", "sensitivity", "device"}``.
+# PortAudio's reported input latency is trusted up to this; above it (or
+# missing, or not a number) the capture counts it as none.
+MAX_INPUT_LATENCY_S = 0.5
+
+
+def parse_beat_offset_ms(value) -> int | None:
+    """A beat offset in whole milliseconds, or None when *value* isn't a
+    number from BEAT_OFFSET_MIN_MS to BEAT_OFFSET_MAX_MS."""
+    if isinstance(value, bool) or value is None or value == "":
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if num != num or not BEAT_OFFSET_MIN_MS <= num <= BEAT_OFFSET_MAX_MS:
+        return None
+    return int(round(num))
+
+
+def input_latency_s(reported) -> float:
+    """The sound card's input delay in seconds, from PortAudio's
+    ``stream.latency``: how long before a read returns its newest sample was
+    heard. 0 when it reports nothing usable."""
+    if isinstance(reported, (tuple, list)):   # a duplex stream reports (in, out)
+        reported = reported[0] if reported else None
+    if isinstance(reported, bool):
+        return 0.0
+    try:
+        lat = float(reported)
+    except (TypeError, ValueError):
+        return 0.0
+    return lat if 0.0 <= lat <= MAX_INPUT_LATENCY_S else 0.0
+
+
+def parse_audio_settings(raw, default_offset_ms: int = DEFAULT_BEAT_OFFSET_MS) -> dict:
+    """Saved settings, checked: ``{"enabled", "sensitivity", "device",
+    "beat_offset_ms"}``.
 
     Anything missing or malformed falls back to the default (mic off,
-    sensitivity 0.02, the system default input)."""
+    sensitivity 0.02, the system default input, *default_offset_ms*)."""
     raw = raw if isinstance(raw, dict) else {}
     try:
         sens = float(raw.get("sensitivity", DEFAULT_SENSITIVITY))
@@ -95,7 +137,12 @@ def parse_audio_settings(raw) -> dict:
         device = None
     elif isinstance(device, str):
         device = device.strip() or None
-    return {"enabled": raw.get("enabled") is True, "sensitivity": sens, "device": device}
+    offset = parse_beat_offset_ms(raw.get("beat_offset_ms"))
+    if offset is None:
+        offset = parse_beat_offset_ms(default_offset_ms)
+        offset = DEFAULT_BEAT_OFFSET_MS if offset is None else offset
+    return {"enabled": raw.get("enabled") is True, "sensitivity": sens, "device": device,
+            "beat_offset_ms": offset}
 
 
 def device_label(device) -> str:
@@ -277,6 +324,9 @@ class AudioEngine:
         # how sure the tracker is of the beat (0–1).
         self._beat: tuple | None = None
         self._beat_confidence: float = 0.0
+        # The open stream's input delay (input_latency_s), None until one
+        # opens. Beats are stamped this much before each read returns.
+        self._input_latency: float | None = None
 
         # Availability is determined by lazy import at init time
         self.available: bool = self._check_deps()
@@ -414,6 +464,8 @@ class AudioEngine:
                 "device": self._device,
                 "error": self._error,
                 "device_missing": self._device_missing,
+                "input_latency_ms": (None if self._input_latency is None
+                                     else round(self._input_latency * 1000, 1)),
             }
 
     def configure(self, device=None, sensitivity: float | None = None) -> None:
@@ -678,7 +730,9 @@ class AudioEngine:
                     blocksize=hop,
                     dtype="float32",
                 )
-            print(f"[audio-engine] capturing at {sr} Hz")
+            in_latency = input_latency_s(getattr(stream, "latency", None))
+            self._input_latency = in_latency
+            print(f"[audio-engine] capturing at {sr} Hz, input latency {in_latency * 1000:.1f} ms")
             try:   # the stream is open: close it if setup fails
                 onset_det = OnsetDetector(buf, hop, sr)
 
@@ -715,7 +769,9 @@ class AudioEngine:
                     streamed = True
                     # Monotonic, not the time of day: the beat clock must not
                     # jump when NTP sets the Pi's clock (app.py: _fx_clock).
-                    read_at = time.monotonic()
+                    # Less the sound card's input delay: the newest sample was
+                    # heard that long before the read returned.
+                    read_at = time.monotonic() - in_latency
                     samples = data[:, 0]
                     rms = float(np.sqrt(np.mean(samples ** 2)))
                     ring = np.concatenate((ring[hop:], samples))

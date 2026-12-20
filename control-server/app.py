@@ -125,8 +125,16 @@ import tempo_sources
 import trigger_bindings
 import waveform
 import workspace_file
+from audio_engine import (
+    BEAT_OFFSET_MAX_MS,
+    BEAT_OFFSET_MIN_MS,
+    bpm_to_interval_ms,
+    device_label,
+    input_device_present,
+    parse_audio_settings,
+    parse_beat_offset_ms,
+)
 from audio_engine import _engine as _audio_engine
-from audio_engine import bpm_to_interval_ms, device_label, input_device_present, parse_audio_settings
 from data_paths import data_dir, data_path
 from desktop_host import DesktopHost
 from event_bus import EventBus, format_sse, parse_filter
@@ -17319,14 +17327,15 @@ def _fx_audio_bpm() -> float | None:
         return None
 
 
-# How far ahead of the beat clock the lights render, to make up for the
-# time between the music and the lights: the mic and capture buffer on the
-# way in, then the frame, QLC+ and the wireless DMX on the way out. An
-# estimate (not yet measured on the rig, #226); set AUDIO_BEAT_LEAD_MS to tune.
-try:
-    FX_BEAT_LEAD_S = max(-0.5, min(0.5, float(os.environ.get("AUDIO_BEAT_LEAD_MS", "50")) / 1000.0))
-except ValueError:
-    FX_BEAT_LEAD_S = 0.05
+# How far ahead of the mic's beat clock the lights render (the beat offset,
+# audio_engine.py): the part of the time from the music to the lights that
+# the engine can't measure, the sound's trip to the mic and everything on
+# the way out. The sound card's input delay is taken off in the engine.
+# Set on the Audio tab (/api/audio/beat-offset) and saved in audio.json;
+# AUDIO_BEAT_LEAD_MS in .env is only the default until someone sets it.
+_BEAT_OFFSET_ENV_MS = parse_beat_offset_ms(os.environ.get("AUDIO_BEAT_LEAD_MS"))
+BEAT_OFFSET_DEFAULT_MS = 50 if _BEAT_OFFSET_ENV_MS is None else _BEAT_OFFSET_ENV_MS
+FX_BEAT_LEAD_S = BEAT_OFFSET_DEFAULT_MS / 1000.0
 
 def _fx_clock() -> float:
     """The time effects, tap tempo and the mic's beat clock are measured on:
@@ -21080,7 +21089,14 @@ def _stop_audio_chase(chase_id_or_name: str) -> dict:
 @app.route("/api/audio", methods=["GET"])
 def get_audio_state():
     """Return current audio engine state, plus the running effect (or null)."""
-    return jsonify({**_audio_engine.get_state(), "react": _audio_react_state()})
+    return jsonify(_audio_state())
+
+
+def _audio_state() -> dict:
+    """The engine's state as the Audio tab shows it: with the running effect
+    and the beat offset."""
+    return {**_audio_engine.get_state(), "react": _audio_react_state(),
+            "beat_offset_ms": _beat_offset_ms(), "beat_offset_default_ms": BEAT_OFFSET_DEFAULT_MS}
 
 
 AUDIO_UNAVAILABLE = ("Audio engine unavailable — install sounddevice and numpy on the Pi. "
@@ -21093,18 +21109,26 @@ def _load_audio_settings() -> dict:
         raw = json.loads(AUDIO_SETTINGS_FILE.read_text())
     except (OSError, ValueError):
         raw = {}
-    return parse_audio_settings(raw)
+    return parse_audio_settings(raw, default_offset_ms=BEAT_OFFSET_DEFAULT_MS)
+
+
+def _beat_offset_ms() -> int:
+    """The beat offset effects render with now, in milliseconds."""
+    return int(round(FX_BEAT_LEAD_S * 1000))
 
 
 def _save_audio_settings(enabled: bool | None = None) -> None:
-    """Save the engine's sensitivity and device, and *enabled* when given
-    (else the saved value), so a restart or deploy brings the mic back."""
+    """Save the engine's sensitivity and device, the beat offset, and
+    *enabled* when given (else the saved value), so a restart or deploy
+    brings the mic back as it was."""
     state = _audio_engine.get_state()
     if enabled is None:
         enabled = _load_audio_settings()["enabled"]
     data = parse_audio_settings({"enabled": bool(enabled),
                                  "sensitivity": state.get("sensitivity"),
-                                 "device": state.get("device")})
+                                 "device": state.get("device"),
+                                 "beat_offset_ms": _beat_offset_ms()},
+                                default_offset_ms=BEAT_OFFSET_DEFAULT_MS)
     try:
         AUDIO_SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
         _atomic_write_text(AUDIO_SETTINGS_FILE, json.dumps(data))
@@ -21116,7 +21140,9 @@ def _restore_audio_settings() -> str:
     """Put back the saved mic settings at startup. Capture starts only when
     the mic was on and its device is plugged in; a missing device is shown
     on the Audio tab. Returns what happened (for the startup log)."""
+    global FX_BEAT_LEAD_S
     saved = _load_audio_settings()
+    FX_BEAT_LEAD_S = saved["beat_offset_ms"] / 1000.0
     _audio_engine.configure(device=saved["device"], sensitivity=saved["sensitivity"])
     if not saved["enabled"]:
         return "off"
@@ -21144,7 +21170,7 @@ def _audio_capture_lost() -> None:
 
 def _emit_audio_state() -> None:
     """Push the engine state to every browser (the Audio tab listens)."""
-    socketio.emit("audio_state", {**_audio_engine.get_state(), "react": _audio_react_state()})
+    socketio.emit("audio_state", _audio_state())
 
 
 def _audio_capture_on(device=None, sensitivity=None) -> bool:
@@ -21241,6 +21267,26 @@ def set_audio_sensitivity():
     _audio_engine.set_sensitivity(value)
     _save_audio_settings()
     return jsonify({"success": True, **_audio_engine.get_state()})
+
+
+@app.route("/api/audio/beat-offset", methods=["POST"])
+def set_audio_beat_offset():
+    """How far ahead of the mic's beat the lights render, in ms: higher when
+    the lights land after the beat. Takes effect on the next frame and is
+    saved. Body: {"ms": 80}, or {"reset": true} for the default."""
+    global FX_BEAT_LEAD_S
+    body = request.get_json(silent=True) or {}
+    if body.get("reset") is True:
+        value = BEAT_OFFSET_DEFAULT_MS
+    else:
+        value = parse_beat_offset_ms(body.get("ms"))
+        if value is None:
+            return jsonify({"success": False,
+                            "error": f"ms must be a number from {BEAT_OFFSET_MIN_MS} to {BEAT_OFFSET_MAX_MS}"}), 400
+    FX_BEAT_LEAD_S = value / 1000.0
+    _save_audio_settings()
+    _emit_audio_state()
+    return jsonify({"success": True, **_audio_state()})
 
 
 @app.route("/api/audio/calibrate", methods=["POST"])
