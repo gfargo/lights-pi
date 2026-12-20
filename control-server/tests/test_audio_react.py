@@ -366,6 +366,41 @@ class TestSteps:
         assert 21 not in dict(ar.steps_frame(rgb, cols, 1, False))   # no colour: left alone
 
 
+class TestTone:
+    def test_centroid_and_tone(self):
+        assert ar.spectral_centroid([0, 0], [100, 200]) is None
+        assert ar.spectral_centroid([1, 1], [100, 300]) == 200
+        assert ar.tone_from_centroid(50) == 0.0
+        assert ar.tone_from_centroid(10000) == 1.0
+        mid = ar.TONE_LOW_HZ * (ar.TONE_HIGH_HZ / ar.TONE_LOW_HZ) ** 0.5
+        assert ar.tone_from_centroid(mid) == pytest.approx(0.5)
+
+    def test_tracker_drifts_and_holds_in_silence(self):
+        t = ar.ToneTracker(hop_s=0.1, smooth_s=1.0, start=0.5)
+        t.update(1.0)
+        assert 0.5 < t.tone < 0.6                  # one step is a small move
+        for _ in range(60):
+            t.update(1.0)
+        assert t.tone > 0.99
+        assert t.update(None) == t.tone            # silence holds
+
+    def test_colour(self):
+        assert ar.tone_color(0.0) == (255, 0, 40)
+        assert ar.tone_color(1.0) == ar.TONE_GRADIENT[-1][1]
+        assert ar.tone_color(0.35) == (255, 160, 40)
+        assert ar.tone_color(0.45, warmth=0.1) == (255, 160, 40)   # warmth shifts it warmer
+
+    def test_settings_and_frame(self):
+        settings, err = ar.parse_settings({"effect": "tone", "warmth": 0.9})
+        assert err is None and settings["warmth"] == 0.5
+        assert ar.parse_settings({"effect": "tone", "warmth": "hot"})[1]
+        assert ar.describe(settings) == "colour from the sound"
+        plan = [ar.plan_fixture({"red": 0, "green": 1, "blue": 2, "dimmer": 3}, _abs(0)),
+                ar.plan_fixture({"brightness": [0]}, _abs(10))]
+        frame = dict(ar.tone_frame(plan, 0.0))
+        assert frame == {1: ar.quantize(255), 2: 0, 3: ar.quantize(40), 4: 255}
+
+
 class TestQuiet:
     def test_parse(self):
         assert ar.parse_quiet(None) == (None, None)
@@ -431,6 +466,10 @@ class FakeEngine:
         self.onset = (0, "")
         self.level = 0.0
         self.sound = True
+        self.tone = 0.5
+
+    def tone_snapshot(self):
+        return self.tone
 
     def sound_snapshot(self):
         return self.sound
@@ -596,6 +635,16 @@ class TestRunner:
             if i == 5:
                 engine.onset = (now, "kick")
         assert self._reds(self._run(monkeypatch, cfg, script)) == [255, 0]
+
+    def test_tone_follows_the_engine(self, monkeypatch):
+        plan = [ar.plan_fixture({"red": 0, "green": 1, "blue": 2}, _abs(0))]
+        cfg = {"effect": "tone", "react_to": "any", "decay_ms": 250, "plan": plan, "base": {}, "warmth": 0.0}
+
+        def script(i, engine, now):
+            engine.tone = 0.0 if i < 5 else 1.0
+        sent = self._run(monkeypatch, cfg, script)
+        blues = [int(c.split("|")[2]) for f in sent for c in f if c.startswith("CH|3|")]
+        assert blues[1] < 50 and blues[-1] == ar.quantize(255)      # frame 0 is the start tone
 
     def test_quiet_rests_on_the_look_and_comes_back(self, monkeypatch):
         plan = [ar.plan_fixture({"brightness": [0]}, _abs(0))]

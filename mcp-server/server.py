@@ -1847,6 +1847,7 @@ def enable_audio_react(
     colors: str | list[str] = "rainbow",
     spread: bool = False,
     step_fade_ms: int = 0,
+    warmth: float = 0.0,
 ) -> dict:
     """Start listening to the mic and make the lights react.
 
@@ -1857,7 +1858,9 @@ def enable_audio_react(
             when loud. "spectrum" — bands to fixtures: each fixture follows
             the loudness of the low, mid or high band (red, amber, blue on
             RGB fixtures). "steps" — colour steps: colour lights change to
-            the next colour in a set on each beat, bar or hit.
+            the next colour in a set on each beat, bar or hit. "tone" —
+            colour from the sound: colour lights drift from deep red for
+            bass-heavy music through amber to blue for bright music.
         react_to: Which hits flash: "any", "kick" (low thump) or "snare"
             (bright crack, also claps and hats). Ignored by "amplitude".
         decay_ms: Flash fade-back time, 50-2000 ms. Short (~150) for fast
@@ -1901,11 +1904,15 @@ def enable_audio_react(
             all together.
         step_fade_ms: Steps only. 0 (default) cuts to the next colour; up to
             2000 fades.
+        warmth: Tone only. -0.5 (cooler) to 0.5 (warmer), default 0: shifts
+            the whole colour range for music that sits at one end.
 
     Calling it again changes the effect without restarting the mic.
     Fails with "unavailable" when the Pi has no audio libraries or mic.
     """
     payload: dict[str, Any] = {"effect": effect, "react_to": react_to, "decay_ms": int(decay_ms)}
+    if effect == "tone" and warmth:
+        payload["warmth"] = float(warmth)
     if effect == "steps":
         payload.update({"step_on": step_on, "colors": colors, "spread": bool(spread),
                         "step_fade_ms": int(step_fade_ms)})

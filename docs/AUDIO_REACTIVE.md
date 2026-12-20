@@ -127,6 +127,20 @@ Lights without colour channels stay as they are.
 Bars count from whenever the mic's beat clock started, so a bar change may
 not land on the "one" yet.
 
+### Colour from the sound
+
+**Colour from the sound** gives colour lights a colour from how the music
+sounds: deep red for bass-heavy music, through orange and amber, to light
+blue and blue for bright, trebly music. It measures the balance of the
+whole spectrum (its spectral centroid), smoothed over about 3 seconds, so
+the colour drifts with the song rather than jumping with each drum hit. It
+holds its colour through quiet.
+
+The Audio tab shows where the music sits now. Most songs measured on the
+studio's show sit between warm and bright. **Warmth** shifts the whole
+range warmer or cooler, for a room or a set that sits at one end. Lights
+without colour channels stay as they are.
+
 ### When the music stops
 
 Each effect has a **When the music stops** setting. Left on **Keep
@@ -281,7 +295,7 @@ For agents, the MCP server has `get_audio_state`, `enable_audio_react`,
 | Method | Path | Body |
 |---|---|---|
 | `GET` | `/api/audio` | Current state: `available`, `enabled`, `bpm`, `level` (0–1), `bands` (low/mid/high, 0–1), `beat` (`locked`, `confidence` 0–1), `last_onset_kind`, `sensitivity`, `device`, `beat_offset_ms`, `beat_offset_default_ms`, `input_latency_ms`, and `react` (the running effect, or null; for spectrum it includes `fixtures_per_band`) |
-| `POST` | `/api/audio/enable` | All optional: `effect` (`"flash"`, `"amplitude"`, `"spectrum"`, `"steps"` or null), `react_to` (`"any"`, `"kick"`, `"snare"`), `decay_ms` (50–2000, default 250), `groups`, `bands` (spectrum: `{"low": ["back"], "mid": ["front"], "high": [3, 4]}`, group names or fixture IDs; fixtures not named sit out; omit to split automatically), `decay_style` (flash: `"smooth"`, the default, or `"vibrate"`), `vibrate_hz` (vibrate: 4–15, default 12), `strobe` (vibrate: `true` drives strobe channels for the first part of the fade), `timing` (flash: `"hit"`, the default, or `"beat"`: on the mic's beat, with the beat offset, falling back to hits until it has one), `step_on` (steps: `"beat"`, the default, `"bar"`, `"kick"`, `"snare"` or `"hit"`), `colors` (steps: `"rainbow"`, the default, `"warm"`, `"cool"`, `"club"`, `"fire"`, or a list of 2–16 `"#rrggbb"`), `spread` (steps: `true` puts each light one colour along), `step_fade_ms` (steps: 0, a cut, to 2000), `quiet` (`{"look": "base" \| "dark" \| <scene name or ID>, "after_s": 4, "fade_ms": 1500}`: what the effect's lights fade to after `after_s` of quiet, 1–60; `fade_ms` 0–10000; omit to keep reacting), `device`, `sensitivity`. Calling it again changes the effect without restarting the mic. `react_to` alone means `flash` |
+| `POST` | `/api/audio/enable` | All optional: `effect` (`"flash"`, `"amplitude"`, `"spectrum"`, `"steps"`, `"tone"` or null), `react_to` (`"any"`, `"kick"`, `"snare"`), `decay_ms` (50–2000, default 250), `groups`, `bands` (spectrum: `{"low": ["back"], "mid": ["front"], "high": [3, 4]}`, group names or fixture IDs; fixtures not named sit out; omit to split automatically), `decay_style` (flash: `"smooth"`, the default, or `"vibrate"`), `vibrate_hz` (vibrate: 4–15, default 12), `strobe` (vibrate: `true` drives strobe channels for the first part of the fade), `timing` (flash: `"hit"`, the default, or `"beat"`: on the mic's beat, with the beat offset, falling back to hits until it has one), `warmth` (tone: -0.5 cooler to 0.5 warmer, default 0), `step_on` (steps: `"beat"`, the default, `"bar"`, `"kick"`, `"snare"` or `"hit"`), `colors` (steps: `"rainbow"`, the default, `"warm"`, `"cool"`, `"club"`, `"fire"`, or a list of 2–16 `"#rrggbb"`), `spread` (steps: `true` puts each light one colour along), `step_fade_ms` (steps: 0, a cut, to 2000), `quiet` (`{"look": "base" \| "dark" \| <scene name or ID>, "after_s": 4, "fade_ms": 1500}`: what the effect's lights fade to after `after_s` of quiet, 1–60; `fade_ms` 0–10000; omit to keep reacting), `device`, `sensitivity`. Calling it again changes the effect without restarting the mic. `react_to` alone means `flash` |
 | `POST` | `/api/audio/disable` | Stops the effect (restoring the look underneath) and capture |
 | `POST` | `/api/audio/sensitivity` | `{"sensitivity": 0.02}`; changes the gate without restarting |
 | `POST` | `/api/audio/beat` | One of `{"lock": true}` (lock to track on, `false` off; saved), `{"resync": true}` (find the beat again) or `{"ago_ms": [1500, 1000, 500, 0]}` (put the beat on taps, each that many ms before the request; 4 or more, evenly spaced). 409 while the mic is off. `GET /api/audio` returns `lock_to_track`, and `beat.state` (`off`, `listening`, `following`, `locked`, `resyncing`) and `beat.held` |
