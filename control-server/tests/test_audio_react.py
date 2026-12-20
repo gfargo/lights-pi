@@ -469,6 +469,12 @@ class FakeEngine:
         self.tone = 0.5
         self.bar = (None, None)
 
+    def running_snapshot(self):
+        return True
+
+    def bands_snapshot(self):
+        return {"low": 0.1, "mid": 0.2, "high": 0.3}
+
     def bar_snapshot(self):
         return self.bar
 
@@ -674,6 +680,43 @@ class TestRunner:
         blues = [int(c.split("|")[2]) for f in sent for c in f if c.startswith("CH|3|")]
         assert blues[1] < 50 and blues[-1] == ar.quantize(255)      # frame 0 is the start tone
 
+    def _ext_cfg(self, frame):
+        effect = types.SimpleNamespace(id="demo.fx", label="Fx", frame=frame)
+        plan = [ar.plan_fixture({"brightness": [0], "dimmer": 0}, _abs(0))]
+        return {"effect": "demo.fx", "react_to": "any", "decay_ms": 250, "plan": plan, "base": {1: 10},
+                "ext": (effect, {"n": 0})}
+
+    def test_an_extension_effect_renders_only_its_own_channels(self, monkeypatch):
+        readings = []
+
+        def frame(state, audio, now_ms):
+            readings.append(audio)
+            return [(1, 300), (99, 255), ("1", 5)] if len(readings) > 3 else [(1, -4)]
+        cfg = self._ext_cfg(frame)
+        monkeypatch.setattr(app, "FX_BEAT_LEAD_S", 0.0)
+
+        def script(i, engine, now):
+            engine.beat = ((1000.0, 0.0, 0.5, 0.0), 0.7)
+            engine.onset = (123, "kick")
+        sent = self._run(monkeypatch, cfg, script, frames=8)
+        assert sent[0] == ["CH|1|0"]                       # clamped; channel 99 isn't the effect's
+        assert ["CH|1|5"] in sent                           # the last value for a channel wins
+        audio = readings[-1]
+        assert audio["bands"]["high"] == 0.3 and audio["onset"]["kind"] == "kick"
+        assert audio["beat"]["bpm"] == 120.0 and audio["beat"]["position"] > 0
+        assert audio["bar"] == {"offset": None, "source": None} and audio["on"] is True
+
+    def test_an_extension_effect_that_keeps_raising_is_stopped(self, monkeypatch):
+        calls = []
+
+        def frame(state, audio, now_ms):
+            calls.append(1)
+            raise RuntimeError("bug")
+        cfg = self._ext_cfg(frame)
+        monkeypatch.setattr(app, "AUDIO_EXT_MAX_ERRORS", 5)
+        sent = self._run(monkeypatch, cfg, lambda *a: None, frames=50)
+        assert len(calls) == 5 and sent == []
+
     def test_quiet_rests_on_the_look_and_comes_back(self, monkeypatch):
         plan = [ar.plan_fixture({"brightness": [0]}, _abs(0))]
         quiet = {"look": "dark", "after_s": 1.0, "fade_ms": 0}
@@ -770,3 +813,44 @@ def test_quiet_scene_that_does_not_exist_is_refused(monkeypatch):
     with pytest.raises(app.AudioReactTargetError, match="no scene called 'Nope'"):
         app._start_audio_react(settings)
     assert app._audio_react is None
+
+
+def test_extension_effect_settings_go_through_its_parse():
+    effect = types.SimpleNamespace(label="Layers", parse_options=lambda o: ({"k": o.get("k", 1)}, None))
+    settings, err = ar.parse_settings({"effect": "demo.layers", "options": {"k": 2}}, extra={"demo.layers": effect})
+    assert err is None and settings["options"] == {"k": 2} and settings["label"] == "Layers"
+    assert ar.describe(settings) == "Layers"
+    assert "demo.layers" in ar.parse_settings({"effect": "nope"}, extra={"demo.layers": effect})[1]
+    assert ar.parse_settings({"effect": "demo.layers"})[1]        # not installed: refused
+    bad = types.SimpleNamespace(label="L", parse_options=lambda o: (None, "k is wrong"))
+    assert ar.parse_settings({"effect": "demo.l", "options": {}}, extra={"demo.l": bad})[1] == "k is wrong"
+
+
+def test_extension_effect_start_gets_the_rig_and_can_refuse(monkeypatch):
+    fixtures = [{"id": 1, "name": "Left", "channels": 3}, {"id": 2, "name": "Right", "channels": 3}]
+    monkeypatch.setattr(app, "_target_fixtures", lambda groups: fixtures)
+    monkeypatch.setattr(app, "_fixture_roles", lambda f: {"red": 0, "green": 1, "blue": 2, "brightness": [0, 1, 2]})
+    monkeypatch.setattr(app, "_absolute_channel", lambda f, off: (f["id"] - 1) * 3 + off + 1)
+    monkeypatch.setattr(app, "_load_groups", lambda: {"left": {"fixtures": [1]}, "empty": {"fixtures": []}})
+    monkeypatch.setattr(app, "get_current_channel_values", lambda: {})
+    monkeypatch.setattr(app, "_qlc_submit", lambda coro: coro.close())
+    monkeypatch.setattr(app, "_audio_react", None)
+    seen = {}
+    effect = types.SimpleNamespace(id="demo.fx", label="Fx", start=lambda o, rig: seen.update(o=o, rig=rig) or "S")
+    monkeypatch.setattr(app, "_ext_audio_effects", lambda: {"demo.fx": effect})
+    try:
+        app._start_audio_react({"effect": "demo.fx", "groups": None, "options": {"k": 1}})
+        rig = seen["rig"]
+        assert seen["o"] == {"k": 1} and rig["groups"] == {"left": [1]}
+        assert rig["fixtures"][0] == {"id": 1, "name": "Left", "groups": ["left"], "rgb": (1, 2, 3),
+                                      "dimmer": None, "brightness": [1, 2, 3], "strobe": None}
+        assert app._audio_react["ext"] == (effect, "S")
+        app._stop_audio_react(restore=False)
+
+        def boom(o, rig):
+            raise ValueError("no groups")
+        effect.start = boom
+        with pytest.raises(app.AudioReactTargetError, match="Fx couldn't start: no groups"):
+            app._start_audio_react({"effect": "demo.fx", "groups": None, "options": {}})
+    finally:
+        app._stop_audio_react(restore=False)

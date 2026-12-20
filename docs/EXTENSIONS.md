@@ -116,6 +116,8 @@ nothing it declared is mounted.
 | `ctx.fire_trigger(id, **values)` | Says that a trigger happened. Safe from any thread. |
 | `ctx.add_action(id, label, params=, run=, connection=)` | Something that can be done. |
 | `ctx.add_clock_source(id, label, snapshot=)` | A tempo source for the order on the Audio tab. See [tempo sources](#tempo-sources). |
+| `ctx.add_audio_effect(id, label, start=, frame=, parse=, hint=)` | An audio-reactive effect, run by the core's effect loop. See [audio effects](#audio-effects-and-readings). |
+| `ctx.audio_snapshot()` | The mic's readings now: loudness, bands, tone, the last hit, the beat and the bar. See [audio effects](#audio-effects-and-readings). |
 | `ctx.add_socket_handler(event, fn)` | Answers the Socket.IO event `ext.<name>.<event>`. See [Socket.IO](#socketio). |
 | `ctx.add_ai_provider(name, label=, wire=, endpoint=, headers=, available=, ...)` | A place the core can send its AI requests. See [AI providers](#ai-providers). |
 | `ctx.ai_messages(purpose, messages=, ...)` | One AI request through the core's provider chain. See [AI providers](#ai-providers). |
@@ -725,6 +727,71 @@ ctx.listen_midi_timecode("QLab Timecode", Sink())
   second after they stop. The answer's `state` is `held` while a blackout
   holds the list; only a hand on the list (resume, seek or GO) lets it go.
 
+### Audio effects and readings
+
+An extension can add an audio-reactive effect beside Flash, Colour steps
+and the others. It's listed in the Audio tab's Effect picker, can be put
+in a cue, and is started like the core's own:
+`POST /api/audio/enable {"effect": "<extension>.<id>", "options": {...}}`.
+
+```python
+def parse(options):                       # on the hub, when it's picked
+    if options.get("speed", 1) <= 0:
+        return None, "speed must be above 0"
+    return {"speed": options.get("speed", 1)}, None
+
+def start(options, rig):                  # on the hub, once
+    return {"speed": options["speed"], "rgb": [f["rgb"] for f in rig["fixtures"] if f["rgb"]]}
+
+def frame(state, audio, now_ms):          # on the QLC+ loop thread, ~33 times a second
+    level = int(audio["level"] * 255)
+    return [(ch, level) for rgb in state["rgb"] for ch in rgb]
+
+ctx.add_audio_effect("pulse", "Pulse", start=start, frame=frame, parse=parse,
+                     hint="Every colour light follows the loudness.")
+```
+
+- **`parse(options)`** returns `(options, error)` (or just the options).
+  It checks what `options` the Audio tab, a cue or the API sends; without
+  it any object is taken. The Audio tab has no fields for an extension's
+  options: set them in the extension's own [panel](#ui-panels-through-a-manifest),
+  which starts the effect through `ctx.call_core`. Apply on the Audio tab
+  sends back the options the running effect has.
+- **`start(options, rig)`** runs once, on the hub. *rig* has `fixtures`
+  (the ones the effect targets, each `{"id", "name", "groups", "rgb",
+  "dimmer", "brightness", "strobe"}`, absolute DMX channels, `rgb` a
+  `(red, green, blue)` tuple or None), `groups` (`{name: [fixture ids]}`
+  among them) and `base` (`{channel: value}`, the look underneath). What
+  it returns is the effect's state. Raising refuses the start, and the
+  error is the answer.
+- **`frame(state, audio, now_ms)`** returns `[(channel, value), ...]` for
+  this frame. It runs **on the QLC+ loop thread** about 33 times a second,
+  so keep it quick and pure: no locks, queues, logging, sleeping or
+  `call_core` ([threads](#threads-eventlet-and-the-qlc-loop)). Keep what
+  changes between frames in the state object. Values are clamped to
+  0–255; channels outside the targeted fixtures are ignored; a channel
+  left out keeps the value it was last sent. A frame that raises 30 times
+  in a row stops the effect.
+- The core still does what it does for its own effects: the "when the
+  music stops" look on top, Chat's flash limits on the effect's start,
+  and putting the look underneath back when the effect stops.
+
+**`ctx.audio_snapshot()`** is what *audio* holds, for a
+[service](#background-services) too: a plain dict, cheap and safe from any
+thread.
+
+| Key | Holds |
+|---|---|
+| `on` | Capture is running. |
+| `sound` | The latest audio got past the noise gate. |
+| `level` | 0–1 loudness, auto-gained. |
+| `bands` | `{"low", "mid", "high"}`, each 0–1 and auto-gained on its own. |
+| `tone` | 0 (bass-heavy) to 1 (bright), smoothed over seconds. |
+| `onset` | The last hit: `{"at_ms", "kind", "strength"}`. `at_ms` is a time of day; a new value is a new hit. `kind` is `kick`, `snare` or `other`. |
+| `beat` | `{"position", "bpm", "confidence"}`. `position` counts beats on the beat clock, already the beat offset ahead of the sound (None without a beat). |
+| `bar` | `{"offset", "source"}`: the beat of the bar that is the one, as an offset 0–3 into the beat count (`source` `marked`, `heard` or None). |
+| `time` | The effect clock, in seconds. |
+
 ### Socket.IO
 
 Pages that time things (a tap, a flash) are better served by the page's
@@ -965,7 +1032,9 @@ These are the core's own rules (see the bridge note above `_qlc_loop` in
    (`/api/action`, `/api/channel_values`, `/api/scenes/<id>/activate`, ...).
    The Flask process stays the single writer.
 2. **Never run code on the QLC+ loop thread** and never schedule work on its
-   asyncio loop.
+   asyncio loop. The one exception is an
+   [audio effect's](#audio-effects-and-readings) `frame`, which the core
+   calls there: the same rules as a native thread (4), and quick.
 3. **Default services are green threads.** Under eventlet they share one OS
    thread with every request. They may block only on things eventlet
    patches: `time.sleep`, sockets, `requests`/`httpx` over patched sockets.

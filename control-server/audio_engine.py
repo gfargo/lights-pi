@@ -639,6 +639,10 @@ class AudioEngine:
         """Lock-free 0–1 loudness for the QLC+ loop thread."""
         return self._level
 
+    def running_snapshot(self) -> bool:
+        """Lock-free: whether capture is running."""
+        return bool(self._running)
+
     def tone_snapshot(self) -> float:
         """Lock-free 0 (bass-heavy) to 1 (bright) tone of the music, smoothed
         over a few seconds. Holds its last value through quiet."""

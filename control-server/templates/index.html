@@ -18968,11 +18968,12 @@
             _audioEnabled = !!state.enabled;
             beatOffsetApply(state);
             beatFollowApply(state);
+            if (Array.isArray(state.audio_effects)) _audioExtEffectsApply(state.audio_effects);
             if ('react' in state) {
                 const react = state.react;
                 const effState = document.getElementById('audioEffectState');
                 if (effState) effState.textContent = react
-                    ? ({ flash: (react.timing === 'beat' ? 'Flashing on the beat' : 'Flashing') + (react.decay_style === 'vibrate' ? ', vibrating' : ''), amplitude: 'Following loudness', spectrum: 'Bands to fixtures', steps: 'Colour steps', tone: 'Colour from the sound' }[react.effect] || react.effect)
+                    ? ({ flash: (react.timing === 'beat' ? 'Flashing on the beat' : 'Flashing') + (react.decay_style === 'vibrate' ? ', vibrating' : ''), amplitude: 'Following loudness', spectrum: 'Bands to fixtures', steps: 'Colour steps', tone: 'Colour from the sound' }[react.effect] || react.label || react.effect)
                     : 'Off';
                 if (effState && react && react.quiet_now) effState.textContent += ' · resting (quiet)';
                 const perBand = react && react.fixtures_per_band;
@@ -18981,6 +18982,7 @@
                     if (el) el.textContent = perBand ? `· ${perBand[name.toLowerCase()]} fixture${perBand[name.toLowerCase()] === 1 ? '' : 's'}` : '';
                 });
                 _audioReactTargets = { groups: (react && react.groups) || null, bands: (react && react.bands) || null };
+                _audioExtOptions = react && react.options ? { effect: react.effect, options: react.options } : null;
                 if (react) {
                     document.getElementById('audioEffect').value = react.effect;
                     document.getElementById('audioReactTo').value = react.react_to || 'any';
@@ -19051,12 +19053,30 @@
                 tone: 'Colour lights follow the sound of the music, drifting over a few seconds: deep red for bass-heavy music, through amber, to blue for bright, trebly music. Warmth shifts the whole range for a room or a set that sits at one end. Lights without colour stay as they are.',
                 spectrum: 'Each fixture follows one band: bass (red), mids (amber) or highs (blue). Fixtures are split into thirds from left to right across the Stage plan, or in fixture order if they aren’t all on it. Stopping puts the previous look back.',
                 '': 'The mic keeps listening (tempo for audio chases) but the lights don’t react.',
-            }[effect];
+            }[effect] ?? ((_audioExtEffects.find(e => e.id === effect) || {}).hint || 'Set this effect up in its own tab.');
         }
 
         // Groups and a band mapping set through the API or MCP have no
         // controls here; send them back so pressing Apply doesn't drop them.
         let _audioReactTargets = { groups: null, bands: null };
+        // Effects extensions add (ctx.add_audio_effect): listed in the Effect
+        // picker; their options are set in the extension's own panel and
+        // kept here so Apply sends them back.
+        let _audioExtEffects = [];
+        let _audioExtOptions = null;
+        function _audioExtEffectsApply(list) {
+            _audioExtEffects = list;
+            const sel = document.getElementById('audioEffect');
+            [...sel.options].filter(o => o.dataset.ext && !list.some(e => e.id === o.value)).forEach(o => o.remove());
+            const off = [...sel.options].find(o => o.value === '');
+            for (const e of list) {
+                if (![...sel.options].some(o => o.value === e.id)) {
+                    const o = new Option(e.label, e.id);
+                    o.dataset.ext = '1';
+                    sel.insertBefore(o, off || null);
+                }
+            }
+        }
         let _audioStepCustom = null;    // a colour list set through the API: kept on Apply
         let _audioQuietFade = null;     // a fade set through the API: kept on Apply
 
@@ -19064,6 +19084,8 @@
             const effect = document.getElementById('audioEffect').value;
             const body = {
                 effect: effect || null,
+                ...(_audioExtEffects.some(e => e.id === effect)
+                    ? { options: (_audioExtOptions && _audioExtOptions.effect === effect && _audioExtOptions.options) || {} } : {}),
                 react_to: document.getElementById('audioReactTo').value || 'any',
                 decay_ms: parseInt(document.getElementById('audioDecay').value, 10) || 250,
             };
