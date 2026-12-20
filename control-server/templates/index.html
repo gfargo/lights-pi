@@ -3753,12 +3753,18 @@
                 </div>
                 <p class="hint">
                     Effects on audio speed pulse on the beat the mic picks. If it picks the wrong hit, tap the
-                    one you want: the lights move there and stay until the song changes.
+                    one you want: the lights move there and stay until the song changes. Press Mark the one on
+                    the first beat of a bar so bar and phrase changes land there.
                 </p>
                 <div class="beat-tap-row">
                     <button class="btn-tap" id="beatTapBtn" onpointerdown="beatTap(event)" onkeydown="if(event.key===' '||event.key==='Enter'){event.preventDefault();beatTap(event)}"
                             disabled>Tap the beat</button>
                     <span class="hint" id="beatTapCount">Tap 4 times or more.</span>
+                </div>
+                <div class="beat-tap-row">
+                    <button class="btn-secondary" id="beatOneBtn" onpointerdown="beatMarkOne(event)" onkeydown="if(event.key===' '||event.key==='Enter'){event.preventDefault();beatMarkOne(event)}"
+                            disabled>Mark the one</button>
+                    <span class="hint" id="beatBarPos" aria-live="off">Bars: no beat yet.</span>
                 </div>
                 <label class="check-row">
                     <input type="checkbox" id="beatLockToggle" onchange="beatLockSet(this.checked)">
@@ -3865,6 +3871,7 @@
                     <select id="audioStepOn" class="field-input" onchange="syncAudioEffectFields()">
                         <option value="beat" selected>On every beat</option>
                         <option value="bar">Every bar (4 beats)</option>
+                        <option value="phrase">Every phrase (4 bars)</option>
                         <option value="kick">On each kick</option>
                         <option value="snare">On each snare or clap</option>
                         <option value="hit">On every hit</option>
@@ -18897,6 +18904,7 @@
             });
             _socket.on('audio_level', function(data) {
                 if (data.beat) beatFollowShow(data.beat, _audioEnabled);
+                if ('bar' in data) beatBarShow(data.bar);
                 const pct = Math.round(Math.max(0, Math.min(1, data.level || 0)) * 100);
                 const bar = document.getElementById('audioLevelBar');
                 const val = document.getElementById('audioLevelValue');
@@ -19025,7 +19033,7 @@
             document.getElementById('audioStepsFields').hidden = effect !== 'steps';
             document.getElementById('audioToneFields').hidden = effect !== 'tone';
             const stepOn = document.getElementById('audioStepOn').value;
-            const stepWhen = { beat: 'on every beat the mic is following, timed with the beat offset (on each hit until it has the beat)', bar: 'every 4 beats the mic is following (every 4th hit until it has the beat)', kick: 'on each kick', snare: 'on each snare or clap', hit: 'on every hit' }[stepOn];
+            const stepWhen = { beat: 'on every beat the mic is following, timed with the beat offset (on each hit until it has the beat)', bar: 'on the first beat of every bar (every 4th hit until it has the beat)', phrase: 'on the first beat of every 4 bars (every 16th hit until it has the beat)', kick: 'on each kick', snare: 'on each snare or clap', hit: 'on every hit' }[stepOn];
             const spread = document.getElementById('audioStepSpread').checked;
             const vibrate = document.getElementById('audioDecayStyle').value === 'vibrate';
             const onBeat = document.getElementById('audioTiming').value === 'beat';
@@ -19177,6 +19185,19 @@
             el.textContent = text;
             document.getElementById('beatTapBtn').disabled = !enabled;
             document.getElementById('beatResyncBtn').disabled = !enabled;
+            document.getElementById('beatOneBtn').disabled = !enabled;
+            if (!enabled) document.getElementById('beatBarPos').textContent = 'Bars: mic off.';
+        }
+        function beatBarShow(bar) {
+            const el = document.getElementById('beatBarPos');
+            if (!el) return;
+            if (!bar) { el.textContent = 'Bars: no beat yet.'; return; }
+            const from = { marked: 'from your mark', heard: 'the one heard from the kicks' }[bar.source] || 'counting from when the beat started';
+            el.textContent = `Beat ${bar.beat} of 4 · bar ${bar.bar} of 4 · ${from}`;
+        }
+        function beatMarkOne(ev) {
+            if (ev && ev.button > 0) return;
+            beatSend({ one_ago_ms: 0 }, 'Couldn’t mark the one');
         }
         function beatFollowApply(state) {
             const toggle = document.getElementById('beatLockToggle');

@@ -467,6 +467,10 @@ class FakeEngine:
         self.level = 0.0
         self.sound = True
         self.tone = 0.5
+        self.bar = (None, None)
+
+    def bar_snapshot(self):
+        return self.bar
 
     def tone_snapshot(self):
         return self.tone
@@ -499,8 +503,11 @@ class TestRunner:
         monkeypatch.setattr(app, "_fx_clock", lambda: clock["ms"] / 1000)
         monkeypatch.setattr(app, "AUDIO_REACT_FRAME_S", 0)
 
+        self.sent_at = []
+
         async def send(commands):
             sent.append(list(commands))
+            self.sent_at.append((clock["ms"] / 1000, list(commands)))
         monkeypatch.setattr(app, "_qlc_send_commands", send)
         monkeypatch.setattr(app, "_audio_react", cfg)
 
@@ -616,6 +623,27 @@ class TestRunner:
         reds = self._reds(self._run(monkeypatch, cfg, script, frames=40))
         assert reds[0] == 255 and len(reds) == 5            # red, then 4 changes on 4 beats
         assert reds == [255, 0, 255, 0, 255]
+
+    @pytest.mark.parametrize("offset,beats", [(None, [4, 8]), (2, [2, 6])])
+    def test_bar_steps_land_on_the_one(self, monkeypatch, offset, beats):
+        cfg = self._red_blue({"step_on": "bar"})
+        monkeypatch.setattr(app, "FX_BEAT_LEAD_S", 0.0)
+
+        def script(i, engine, now):
+            engine.beat = ((1000.0, 0.0, 0.3, 0.0), 0.5)    # beat n at 1000 + 0.3 n s
+            engine.bar = (offset, "marked" if offset is not None else None)
+        self._run(monkeypatch, cfg, script, frames=95)
+        changes = [t for t, cmds in self.sent_at[1:] if any(c.startswith("CH|1|") for c in cmds)]
+        # Without an offset bars start on beats 0, 4, 8; with the one on
+        # beat 2 they start on 2, 6. Each step lands within a frame of it.
+        assert len(changes) == len(beats)
+        for t, beat in zip(changes, beats, strict=True):
+            assert 0 <= t - (1000.0 + 0.3 * beat) < 0.035
+
+    def test_phrase_parses_and_describes(self):
+        settings, err = ar.parse_settings({"effect": "steps", "step_on": "phrase"})
+        assert err is None and ar.describe(settings) == "colour steps (rainbow) every phrase"
+        assert ar.STEP_EVERY["phrase"] == 16
 
     def test_bar_steps_on_every_fourth_hit_without_a_beat(self, monkeypatch):
         cfg = self._red_blue({"step_on": "bar"})

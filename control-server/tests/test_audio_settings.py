@@ -200,6 +200,7 @@ def _fake_engine(devices=(USB_MIC,), available=True):
         eng.beat_calls.append(("taps", ages))
         return (True, None) if eng.state["enabled"] else (False, "Turn the mic on first.")
     eng.tap_beat = tap_beat
+    eng.mark_one = lambda ago: eng.beat_calls.append(("one", ago)) or eng.state["enabled"]
     eng.mark_device_missing = lambda msg: eng.state.update(device_missing=True, error=msg)
     eng.list_devices = lambda: list(devices) if devices is not None else None
     eng.watching = []
@@ -303,7 +304,16 @@ class TestBeatRoute:
         assert client.post("/api/audio/beat", json={"ago_ms": [1500, 1000, 500, 0]}).status_code == 200
         assert engine.beat_calls[-1] == ("taps", [1.5, 1.0, 0.5, 0.0])
 
-    @pytest.mark.parametrize("body", [{}, {"lock": "on"}, {"ago_ms": "soon"}, {"resync": "yes"}])
+    def test_mark_the_one(self, engine):
+        client = app.app.test_client()
+        resp = client.post("/api/audio/beat", json={"one_ago_ms": 0})
+        assert resp.status_code == 409 and "no beat yet" in resp.get_json()["error"]
+        engine.state["enabled"] = True
+        assert client.post("/api/audio/beat", json={"one_ago_ms": 120}).status_code == 200
+        assert engine.beat_calls[-1] == ("one", 0.12)
+
+    @pytest.mark.parametrize("body", [{}, {"lock": "on"}, {"ago_ms": "soon"}, {"resync": "yes"},
+                                      {"one_ago_ms": -1}, {"one_ago_ms": True}, {"one_ago_ms": 9000}])
     def test_bad_bodies(self, engine, body):
         assert app.app.test_client().post("/api/audio/beat", json=body).status_code == 400
         assert not app.AUDIO_SETTINGS_FILE.exists()

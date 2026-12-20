@@ -16130,7 +16130,8 @@ def _audio_socketio_subscriber(event: dict) -> None:
         }
     elif kind == "level":
         name, data = "audio_level", {"level": event["level"], "bands": event.get("bands"),
-                                     "tone": event.get("tone"), "beat": event.get("beat")}
+                                     "tone": event.get("tone"), "bar": event.get("bar"),
+                                     "beat": event.get("beat")}
     else:
         return
     socketio.emit(name, data)
@@ -20812,8 +20813,8 @@ async def _run_audio_react_async(cfg: dict) -> None:
     last_pos = None      # the beat clock's position last frame (on_beat)
     steps = cfg["effect"] == "steps"
     step_colors = audio_react.step_colors(cfg["colors"]) if steps else None
-    step_every = audio_react.BEATS_PER_BAR if cfg.get("step_on") == "bar" else 1
-    step_on_beat = steps and cfg.get("step_on") in ("beat", "bar")
+    step_every = audio_react.STEP_EVERY.get(cfg.get("step_on"), 1)
+    step_on_beat = steps and cfg.get("step_on") in ("beat", "bar", "phrase")
     step = 0
     prev_step = None
     step_at = None       # when the last step happened (ms), for its fade
@@ -20849,6 +20850,10 @@ async def _run_audio_react_async(cfg: dict) -> None:
                 pos = (beat_clock.position_at(snap, now + FX_BEAT_LEAD_S)
                        if snap is not None and conf >= BEAT_LOCK_CONFIDENCE else None)
                 beat_driving = pos is not None
+                if pos is not None and step_every > 1:
+                    # Bars and phrases count from the beat that is the one,
+                    # when the mic has heard or been told which it is.
+                    pos -= _audio_engine.bar_snapshot()[0] or 0
                 stepped = audio_react.beat_steps_crossed(last_pos, pos, step_every)
                 last_pos = pos
             onset_ms, kind = _audio_engine.onset_snapshot()
@@ -21302,7 +21307,7 @@ def enable_audio():
           "sensitivity": 0.02,                     # noise-gate RMS threshold
           "effect":      "flash" | "amplitude" | "spectrum" | "steps" | "tone" | null,
           "warmth":      0,                        # tone: -0.5 cooler … 0.5 warmer
-          "step_on":     "beat" | "bar" | "kick" | "snare" | "hit",  # steps
+          "step_on":     "beat" | "bar" | "phrase" | "kick" | "snare" | "hit",  # steps
           "colors":      "rainbow" | ["#ff0000", "#0040ff"],         # steps: a set or a list
           "spread":      false,                    # steps: each light one colour along
           "step_fade_ms": 0,                       # steps: 0 cuts, up to 2000
@@ -21389,7 +21394,9 @@ def set_audio_beat():
     {"lock": true} lock to track on (false: off; saved);
     {"resync": true} find the beat again from what the mic hears;
     {"ago_ms": [1500, 1000, 500, 0]} put the beat on taps, each this many
-    ms before the request, and hold it there until the song changes."""
+    ms before the request, and hold it there until the song changes;
+    {"one_ago_ms": 0} the beat nearest this many ms before the request is
+    the one: bars and phrases count from it until the song changes."""
     body = request.get_json(silent=True) or {}
     if "lock" in body:
         if not isinstance(body["lock"], bool):
@@ -21406,9 +21413,17 @@ def set_audio_beat():
         ok, why = _audio_engine.tap_beat(ages)
         if not ok:
             return jsonify({"success": False, "error": why}), 409
+    elif "one_ago_ms" in body:
+        raw = body["one_ago_ms"]
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not 0 <= raw <= 5000:
+            return jsonify({"success": False, "error": "one_ago_ms is 0–5000"}), 400
+        if not _audio_engine.mark_one(raw / 1000.0):
+            return jsonify({"success": False,
+                            "error": "The mic has no beat yet: mark the one once the lights follow the beat."}), 409
     else:
         return jsonify({"success": False,
-                        "error": "send {\"lock\": true|false}, {\"resync\": true} or {\"ago_ms\": [...]}"}), 400
+                        "error": "send {\"lock\": true|false}, {\"resync\": true}, {\"ago_ms\": [...]} "
+                                 "or {\"one_ago_ms\": 0}"}), 400
     _emit_audio_state()
     return jsonify({"success": True, **_audio_state()})
 

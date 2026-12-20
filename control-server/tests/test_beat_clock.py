@@ -1,6 +1,7 @@
 """Tests for beat_clock: the phase-locked beat clock behind audio-speed effects."""
 import math
 
+import beat_clock as bc
 import pytest
 from beat_clock import BeatClock, BeatTracker, beat_from_taps, cycle_anchor, position_at, seconds_to_beat
 
@@ -350,3 +351,49 @@ class TestTappedBeat:
         assert tr.lock is False
         tr.feed(0.0, 0.0, HOP)
         assert tr.lock is True
+
+
+class TestDownbeatGuess:
+    def test_kicks_on_one_and_three_with_an_accent_pick_the_one(self):
+        g = bc.DownbeatGuess()
+        assert g.offset() == (None, None)
+        for bar in range(6):
+            base = 4 * bar + 2                         # the one is beat 2 of the clock's count
+            g.add_hit(base + 0.03, "kick", 1.0)
+            g.add_hit(base + 1, "snare", 0.8)
+            g.add_hit(base + 2, "kick", 0.5)
+            g.add_hit(base + 3, "snare", 0.8)
+        assert g.offset() == (2, "heard")
+
+    def test_four_on_the_floor_does_not_guess(self):
+        g = bc.DownbeatGuess()
+        for beat in range(32):
+            g.add_hit(beat, "kick", 1.0)
+        assert g.offset() == (None, None)
+
+    def test_off_beat_hits_and_other_kinds_count_for_nothing(self):
+        g = bc.DownbeatGuess()
+        for beat in range(20):
+            g.add_hit(beat + 0.5, "kick")
+            g.add_hit(beat, "other")
+        g.add_hit(None, "kick")
+        assert g.kicks == 0
+
+    def test_a_mark_wins_until_reset(self):
+        g = bc.DownbeatGuess()
+        for bar in range(10):
+            g.add_hit(4 * bar + 1, "kick")
+        assert g.offset() == (1, "heard")
+        g.mark(10.9)                                   # nearest beat 11: 11 % 4
+        assert g.offset() == (3, "marked")
+        g.reset()
+        assert g.offset() == (None, None)
+
+
+def test_bar_position():
+    assert bc.bar_position(None, 0) is None
+    assert bc.bar_position(0.2, None) == {"beat": 1, "bar": 1}
+    assert bc.bar_position(5.5, None) == {"beat": 2, "bar": 2}
+    assert bc.bar_position(5.5, 1) == {"beat": 1, "bar": 2}
+    assert bc.bar_position(16.0, 0) == {"beat": 1, "bar": 1}      # a new phrase
+    assert bc.bar_position(1.0, 2) == {"beat": 4, "bar": 4}        # before the first marked one

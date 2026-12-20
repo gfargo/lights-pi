@@ -223,6 +223,73 @@ class BeatClock:
         self._publish()
 
 
+BEATS_PER_BAR = 4
+BARS_PER_PHRASE = 4
+
+
+class DownbeatGuess:
+    """Which beat of the bar is the one, as an offset 0–3 into the beat
+    clock's count (a beat whose position minus the offset is a multiple of
+    BEATS_PER_BAR starts a bar).
+
+    Heard: kicks that land on a beat add to that beat's weight, snares (the
+    backbeat, on 2 and 4) take a little away, and old hits fade. It answers
+    only once one beat clearly leads; with a kick on every beat it doesn't
+    guess. Marked: a person's "this is the one" wins until reset (a new song).
+    Single-threaded: the capture thread feeds it.
+    """
+
+    def __init__(self, decay: float = 0.97, min_kicks: int = 8, min_share: float = 0.4):
+        self.decay = decay
+        self.min_kicks = min_kicks
+        self.min_share = min_share
+        self.reset()
+
+    def reset(self) -> None:
+        self.weights = [0.0] * BEATS_PER_BAR
+        self.kicks = 0
+        self.marked = None
+
+    def add_hit(self, pos: float | None, kind: str | None, strength: float = 1.0) -> None:
+        if pos is None or kind not in ("kick", "snare"):
+            return
+        k = round(pos)
+        if abs(pos - k) > 0.2:          # between beats: says nothing about the bar
+            return
+        self.weights = [w * self.decay for w in self.weights]
+        if kind == "kick":
+            self.weights[k % BEATS_PER_BAR] += max(0.1, strength)
+            self.kicks += 1
+        else:
+            self.weights[k % BEATS_PER_BAR] -= 0.5 * max(0.1, strength)
+
+    def mark(self, pos: float | None) -> None:
+        if pos is not None:
+            self.marked = round(pos) % BEATS_PER_BAR
+
+    def offset(self) -> tuple[int | None, str | None]:
+        """(offset, "marked" | "heard"), or (None, None) without a guess."""
+        if self.marked is not None:
+            return self.marked, "marked"
+        if self.kicks < self.min_kicks:
+            return None, None
+        pos = [max(0.0, w) for w in self.weights]
+        total = sum(pos)
+        if total <= 0:
+            return None, None
+        best = max(range(BEATS_PER_BAR), key=lambda i: pos[i])
+        return (best, "heard") if pos[best] / total >= self.min_share else (None, None)
+
+
+def bar_position(pos: float | None, offset: int | None) -> dict | None:
+    """``{"beat": 1–4, "bar": 1–4}``: where *pos* falls in its bar and
+    phrase, counting bars from *offset* (0 without one)."""
+    if pos is None:
+        return None
+    n = math.floor(pos + 1e-9) - (offset or 0)
+    return {"beat": n % BEATS_PER_BAR + 1, "bar": (n // BEATS_PER_BAR) % BARS_PER_PHRASE + 1}
+
+
 MIN_BEAT_TAPS = 4      # taps before they set the beat
 
 
