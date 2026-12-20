@@ -322,10 +322,74 @@ class TestBaseTracking:
         app._note_audio_react_base([(1, 200)])
 
 
+class TestQuiet:
+    def test_parse(self):
+        assert ar.parse_quiet(None) == (None, None)
+        assert ar.parse_quiet({}) == (None, None)
+        assert ar.parse_quiet({"look": "Dark"})[0] == {"look": "dark", "after_s": 4.0, "fade_ms": 1500}
+        assert ar.parse_quiet({"look": "Warm wash", "after_s": 200, "fade_ms": -5})[0] == {
+            "look": "Warm wash", "after_s": 60.0, "fade_ms": 0}
+        assert ar.parse_quiet({"look": 7, "after_s": 0.2})[0]["after_s"] == 1.0
+        for bad in ("dark", {"look": ""}, {"look": True}, {"after_s": "x"}, {"fade_ms": float("nan")}):
+            assert ar.parse_quiet(bad)[1]
+
+    def test_settings_keep_quiet_only_when_set(self):
+        settings, err = ar.parse_settings({"effect": "amplitude", "quiet": {"look": "base", "after_s": 2}})
+        assert err is None and settings["quiet"] == {"look": "base", "after_s": 2.0, "fade_ms": 1500}
+        assert "quiet" not in ar.parse_settings({"effect": "flash"})[0]
+        assert ar.parse_settings({"effect": "flash", "quiet": "dark"})[1]
+        assert ar.describe(settings) == "amplitude, rests when quiet"
+
+    def test_watch_fades_in_after_the_wait_and_out_quickly(self):
+        w = ar.QuietWatch(after_s=2.0, fade_ms=1000)
+        t = 0.0
+        assert w.update(True, t) == 0.0
+        for _ in range(20):                      # quiet from t = 0.1 to 2.0
+            t += 0.1
+            assert w.update(False, t) == 0.0     # not quiet long enough
+        t = 2.15
+        w.update(False, t)
+        assert w.idle
+        for _ in range(5):
+            t += 0.1
+            w.update(False, t)
+        assert 0.6 < w.mix < 0.7                 # 0.65 s into a 1 s fade
+        t += 0.1
+        w.update(True, t)                        # a blip: not music yet
+        assert w.idle
+        for _ in range(3):
+            t += 0.1
+            w.update(True, t)
+        assert not w.idle
+        for _ in range(3):
+            t += 0.1
+            w.update(True, t)
+        assert w.mix == 0.0                      # back within RETURN_FADE_MS
+
+    def test_watch_without_fade_jumps(self):
+        w = ar.QuietWatch(after_s=1.0, fade_ms=0)
+        w.update(False, 0.0)
+        assert w.update(False, 1.0) == 1.0
+
+    def test_blend_and_values(self):
+        frame = [(1, 200), (2, 100)]
+        assert ar.blend_frame(frame, {1: 0}, 0.0) is frame
+        assert ar.blend_frame(frame, {1: 0}, 0.5) == [(1, 100), (2, 100)]
+        assert ar.blend_frame(frame, {1: 0, 2: 0}, 1.0) == [(1, 0), (2, 0)]
+        base = {1: 40, 2: 50}
+        assert ar.quiet_values("base", [1, 2], base) is base
+        assert ar.quiet_values("dark", [1, 2], base) == {1: 0, 2: 0}
+        assert ar.quiet_values("Wash", [1, 2], base, {1: 255, 9: 9}) == {1: 255, 2: 50}
+
+
 class FakeEngine:
     def __init__(self):
         self.onset = (0, "")
         self.level = 0.0
+        self.sound = True
+
+    def sound_snapshot(self):
+        return self.sound
 
     def onset_snapshot(self):
         return self.onset
@@ -450,6 +514,24 @@ class TestRunner:
         assert sorted(sent[1]) == sorted([f"CH|1|{r}", f"CH|2|{g}", f"CH|3|{b}"])
 
 
+    def test_quiet_rests_on_the_look_and_comes_back(self, monkeypatch):
+        plan = [ar.plan_fixture({"brightness": [0]}, _abs(0))]
+        quiet = {"look": "dark", "after_s": 1.0, "fade_ms": 0}
+        cfg = {"effect": "amplitude", "react_to": "any", "decay_ms": 250, "plan": plan, "base": {1: 40},
+               "quiet": quiet, "quiet_values": {1: 0}}
+        seen = []
+
+        def script(i, engine, now):
+            engine.level = 1.0
+            engine.sound = not (5 <= i < 60)       # quiet from frame 5 to 59
+            seen.append(cfg.get("quiet_now"))
+        sent = self._run(monkeypatch, cfg, script, frames=80)
+        values = [int(c[0].split("|")[2]) for c in sent]
+        assert values[0] == 64 and 0 in values      # lit, then dark in the quiet
+        assert values[-1] == 255                    # loud again once it came back
+        assert True in seen and seen[-1] is False
+
+
 class TestRoutes:
     @pytest.fixture
     def client(self, monkeypatch):
@@ -519,3 +601,12 @@ def test_describe():
     assert ar.describe({"effect": "flash", "react_to": "any"}) == "flash on every hit"
     assert ar.describe({"effect": "spectrum"}) == "spectrum"
     assert ar.describe(None) == ""
+
+
+def test_quiet_scene_that_does_not_exist_is_refused(monkeypatch):
+    monkeypatch.setattr(app, "_find_scene_element", lambda ref: None)
+    monkeypatch.setattr(app, "_audio_react", None)
+    settings, _ = ar.parse_settings({"effect": "flash", "quiet": {"look": "Nope"}})
+    with pytest.raises(app.AudioReactTargetError, match="no scene called 'Nope'"):
+        app._start_audio_react(settings)
+    assert app._audio_react is None

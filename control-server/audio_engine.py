@@ -325,6 +325,7 @@ class AudioEngine:
         self._last_onset_kind: str = ""
         self._last_onset_strength: float = 0.0  # 0–1 loudness at the last hit
         self._level: float = 0.0          # 0–1 loudness, auto-gained
+        self._sound: bool = False         # this hop got past the noise gate
         self._bands: tuple = (0.0, 0.0, 0.0)  # 0–1 low/mid/high, each auto-gained
         self._sensitivity: float = DEFAULT_SENSITIVITY  # RMS noise-gate threshold
         self._device: str | int | None = None  # None = system default
@@ -421,6 +422,7 @@ class AudioEngine:
             self._bpm_history = []
             self._recent_rms = []
             self._level = 0.0
+            self._sound = False
             self._bands = (0.0, 0.0, 0.0)
             self._beat = None
             self._beat_confidence = 0.0
@@ -626,6 +628,11 @@ class AudioEngine:
         """Lock-free 0–1 loudness for the QLC+ loop thread."""
         return self._level
 
+    def sound_snapshot(self) -> bool:
+        """Lock-free: whether the latest audio got past the noise gate.
+        False while the mic is off."""
+        return self._sound
+
     def bands_snapshot(self) -> dict:
         """Lock-free ``{"low", "mid", "high"}`` 0–1 levels for the QLC+ loop thread.
 
@@ -740,6 +747,7 @@ class AudioEngine:
             lost = error is not None and streamed and self._running
             self._running = False
             self._level = 0.0
+            self._sound = False
             self._bands = (0.0, 0.0, 0.0)
             self._bpm = 0.0
             self._beat = None
@@ -849,6 +857,7 @@ class AudioEngine:
                     # readers on other threads take no lock).
                     self._level = tracker.update(rms, self._sensitivity)
                     gate_open = noise_gate_passes(rms, self._sensitivity)
+                    self._sound = gate_open
 
                     # Band levels for the spectrum effect, every other hop
                     # (~43 a second, more than the ~33 fps renderer needs).

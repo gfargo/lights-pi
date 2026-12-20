@@ -106,6 +106,27 @@ whenever they started. It takes a few seconds to lock on after the music
 starts or changes tempo, and through a quiet passage it carries on at the
 last tempo.
 
+### When the music stops
+
+Each effect has a **When the music stops** setting. Left on **Keep
+reacting**, the effect carries on through silence, as it always has: a
+flash rests on the look underneath, but colour-follows-loudness and bands
+to fixtures drop to their quiet colours. The other choices take over after
+a few seconds of quiet (**After**, 1–30 s on the Audio tab, 4 s by
+default), with nothing getting past the noise gate:
+
+- **Rest on the look underneath**: the effect's lights fade to the look
+  from before the effect started, or to a scene applied since.
+- **Go dark**: they fade out.
+- **A scene**: they fade to that scene's values. Only the lights the effect
+  drives change; a scene's other channels are left alone.
+
+The fade to the quiet look takes 1.5 s. As soon as sound has been past the
+gate for a quarter of a second, the effect comes back within a quarter of a
+second, so the first beat of the next song lands. The effect's status line
+says **resting (quiet)** while it's on the quiet look. Turning the mic off
+counts as quiet.
+
 ### Which beat
 
 In some songs the strongest hit isn't the one you'd call the beat: a bass
@@ -239,7 +260,7 @@ For agents, the MCP server has `get_audio_state`, `enable_audio_react`,
 | Method | Path | Body |
 |---|---|---|
 | `GET` | `/api/audio` | Current state: `available`, `enabled`, `bpm`, `level` (0–1), `bands` (low/mid/high, 0–1), `beat` (`locked`, `confidence` 0–1), `last_onset_kind`, `sensitivity`, `device`, `beat_offset_ms`, `beat_offset_default_ms`, `input_latency_ms`, and `react` (the running effect, or null; for spectrum it includes `fixtures_per_band`) |
-| `POST` | `/api/audio/enable` | All optional: `effect` (`"flash"`, `"amplitude"`, `"spectrum"` or null), `react_to` (`"any"`, `"kick"`, `"snare"`), `decay_ms` (50–2000, default 250), `groups`, `bands` (spectrum: `{"low": ["back"], "mid": ["front"], "high": [3, 4]}`, group names or fixture IDs; fixtures not named sit out; omit to split automatically), `decay_style` (flash: `"smooth"`, the default, or `"vibrate"`), `vibrate_hz` (vibrate: 4–15, default 12), `strobe` (vibrate: `true` drives strobe channels for the first part of the fade), `timing` (flash: `"hit"`, the default, or `"beat"`: on the mic's beat, with the beat offset, falling back to hits until it has one), `device`, `sensitivity`. Calling it again changes the effect without restarting the mic. `react_to` alone means `flash` |
+| `POST` | `/api/audio/enable` | All optional: `effect` (`"flash"`, `"amplitude"`, `"spectrum"` or null), `react_to` (`"any"`, `"kick"`, `"snare"`), `decay_ms` (50–2000, default 250), `groups`, `bands` (spectrum: `{"low": ["back"], "mid": ["front"], "high": [3, 4]}`, group names or fixture IDs; fixtures not named sit out; omit to split automatically), `decay_style` (flash: `"smooth"`, the default, or `"vibrate"`), `vibrate_hz` (vibrate: 4–15, default 12), `strobe` (vibrate: `true` drives strobe channels for the first part of the fade), `timing` (flash: `"hit"`, the default, or `"beat"`: on the mic's beat, with the beat offset, falling back to hits until it has one), `quiet` (`{"look": "base" \| "dark" \| <scene name or ID>, "after_s": 4, "fade_ms": 1500}`: what the effect's lights fade to after `after_s` of quiet, 1–60; `fade_ms` 0–10000; omit to keep reacting), `device`, `sensitivity`. Calling it again changes the effect without restarting the mic. `react_to` alone means `flash` |
 | `POST` | `/api/audio/disable` | Stops the effect (restoring the look underneath) and capture |
 | `POST` | `/api/audio/sensitivity` | `{"sensitivity": 0.02}`; changes the gate without restarting |
 | `POST` | `/api/audio/beat` | One of `{"lock": true}` (lock to track on, `false` off; saved), `{"resync": true}` (find the beat again) or `{"ago_ms": [1500, 1000, 500, 0]}` (put the beat on taps, each that many ms before the request; 4 or more, evenly spaced). 409 while the mic is off. `GET /api/audio` returns `lock_to_track`, and `beat.state` (`off`, `listening`, `following`, `locked`, `resyncing`) and `beat.held` |

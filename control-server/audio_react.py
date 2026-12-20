@@ -185,7 +185,133 @@ def parse_settings(body: dict, require_effect: bool = False):
         return None, f"timing must be one of: {', '.join(TIMINGS)}"
     if effect == "flash" and timing == "beat":
         settings["timing"] = "beat"     # only when set, so existing cues are unchanged
+    quiet, err = parse_quiet(body.get("quiet"))
+    if err:
+        return None, err
+    if quiet:
+        settings["quiet"] = quiet       # only when set, as with timing
     return settings, None
+
+
+# ---------------------------------------------------------------------------
+# When the music stops
+# ---------------------------------------------------------------------------
+#
+# After ``after_s`` of quiet (nothing past the noise gate) the effect's lights
+# fade over ``fade_ms`` to a look: "base" (the look underneath the effect),
+# "dark", or a scene by name or ID. Sound for MUSIC_BACK_S brings the effect
+# back over RETURN_FADE_MS, quickly, so the first beat of the next song lands.
+
+QUIET_LOOKS = ("base", "dark")
+DEFAULT_QUIET_AFTER_S = 4.0
+MIN_QUIET_AFTER_S, MAX_QUIET_AFTER_S = 1.0, 60.0
+DEFAULT_QUIET_FADE_MS = 1500
+MAX_QUIET_FADE_MS = 10000
+MUSIC_BACK_S = 0.25
+RETURN_FADE_MS = 250
+
+
+def _number(raw, name: str):
+    if isinstance(raw, bool):
+        return None, f"{name} must be a number"
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None, f"{name} must be a number"
+    if not math.isfinite(value):
+        return None, f"{name} must be a number"
+    return value, None
+
+
+def parse_quiet(raw):
+    """Validate the ``quiet`` setting. Returns (settings or None, error).
+
+    ``{"look": "base" | "dark" | <scene name or ID>, "after_s": 4,
+    "fade_ms": 1500}``; null, false or {} means none (the effect carries on
+    in silence, as before). after_s is clamped to 1–60, fade_ms to 0–10000.
+    """
+    if raw in (None, False, {}, ""):
+        return None, None
+    if not isinstance(raw, dict):
+        return None, 'quiet must be an object like {"look": "base", "after_s": 4}'
+    look = raw.get("look", "base")
+    if isinstance(look, bool) or not isinstance(look, (str, int)) or (isinstance(look, str) and not look.strip()):
+        return None, 'quiet.look must be "base", "dark" or a scene name or ID'
+    if isinstance(look, str):
+        look = look.strip()
+        if look.lower() in QUIET_LOOKS:
+            look = look.lower()
+    after_s, err = _number(raw.get("after_s", DEFAULT_QUIET_AFTER_S), "quiet.after_s")
+    if err:
+        return None, err
+    fade_ms, err = _number(raw.get("fade_ms", DEFAULT_QUIET_FADE_MS), "quiet.fade_ms")
+    if err:
+        return None, err
+    return {"look": look,
+            "after_s": round(max(MIN_QUIET_AFTER_S, min(MAX_QUIET_AFTER_S, after_s)), 2),
+            "fade_ms": int(max(0, min(MAX_QUIET_FADE_MS, fade_ms)))}, None
+
+
+class QuietWatch:
+    """How far to fade towards the quiet look, from whether there's sound.
+
+    Pure and single-threaded: the effect loop calls update() every frame with
+    the engine's gate reading and its clock. Returns 0 (the effect) to 1
+    (the quiet look).
+    """
+
+    def __init__(self, after_s: float, fade_ms: int):
+        self.after_s = after_s
+        self.fade_s = fade_ms / 1000.0
+        self.idle = False
+        self.mix = 0.0
+        self._quiet_since = None
+        self._sound_since = None
+        self._last = None
+
+    def update(self, sound: bool, now: float) -> float:
+        if sound:
+            self._quiet_since = None
+            if self._sound_since is None:
+                self._sound_since = now
+            if self.idle and now - self._sound_since >= MUSIC_BACK_S:
+                self.idle = False
+        else:
+            self._sound_since = None
+            if self._quiet_since is None:
+                self._quiet_since = now
+            if not self.idle and now - self._quiet_since >= self.after_s:
+                self.idle = True
+        dt = 0.0 if self._last is None else max(0.0, now - self._last)
+        self._last = now
+        target = 1.0 if self.idle else 0.0
+        fade = self.fade_s if self.idle else RETURN_FADE_MS / 1000.0
+        if fade <= 0:
+            self.mix = target
+        elif self.mix < target:
+            self.mix = min(target, self.mix + dt / fade)
+        elif self.mix > target:
+            self.mix = max(target, self.mix - dt / fade)
+        return self.mix
+
+
+def blend_frame(frame: list, idle: dict, mix: float) -> list:
+    """*frame* faded by *mix* (0–1) towards the *idle* values. Channels
+    *idle* doesn't name keep the frame's value."""
+    if mix <= 0:
+        return frame
+    mix = min(1.0, mix)
+    return [(ch, int(round(v + (idle.get(ch, v) - v) * mix))) for ch, v in frame]
+
+
+def quiet_values(look, channels, base: dict, scene_values: dict | None = None) -> dict:
+    """The quiet look for *channels*: the base under the effect, all 0, or
+    a scene's values (base where the scene doesn't set a channel)."""
+    if look == "dark":
+        return dict.fromkeys(channels, 0)
+    if look == "base" or scene_values is None:
+        return base
+    return {ch: int(scene_values.get(ch, base.get(ch, 0))) for ch in channels}
 
 
 def parse_vibrate(body: dict):
@@ -259,6 +385,10 @@ def describe(settings: dict | None) -> str:
             words += ", vibrate" + (" + strobe" if settings.get("strobe") else "")
     if settings.get("groups"):
         words += f" ({', '.join(settings['groups'])})"
+    quiet = settings.get("quiet")
+    if quiet:
+        look = quiet["look"]
+        words += ", " + {"base": "rests when quiet", "dark": "dark when quiet"}.get(look, f"{look} when quiet")
     return words
 
 
