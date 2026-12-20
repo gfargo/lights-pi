@@ -126,6 +126,7 @@ import trigger_bindings
 import waveform
 import workspace_file
 from audio_engine import (
+    BEAT_LOCK_CONFIDENCE,
     BEAT_OFFSET_MAX_MS,
     BEAT_OFFSET_MIN_MS,
     bpm_to_interval_ms,
@@ -20807,16 +20808,33 @@ async def _run_audio_react_async(cfg: dict) -> None:
     hit_strength = 1.0
     vibrate = cfg.get("decay_style") == "vibrate"
     strobe_value = _strobe_dmx_value(cfg.get("vibrate_hz")) if vibrate and cfg.get("strobe") else None
+    on_beat = cfg["effect"] == "flash" and cfg.get("timing") == "beat"
+    last_pos = None      # the beat clock's position last frame (on_beat)
     try:
         while _audio_react is cfg:
             if resend_gen != _output_resend_gen:   # QLC+ restarted: what we sent is gone
                 resend_gen = _output_resend_gen
                 last_sent.clear()
-            now_ms = _fx_clock() * 1000
+            now = _fx_clock()
+            now_ms = now * 1000
+            beat_driving = False
+            if on_beat:
+                # Flash on the beat clock's beats, the beat offset ahead of
+                # the sound, while it has a beat; on hits while it hasn't.
+                snap, conf = _audio_engine.beat_snapshot()
+                pos = (beat_clock.position_at(snap, now + FX_BEAT_LEAD_S)
+                       if snap is not None and conf >= BEAT_LOCK_CONFIDENCE else None)
+                beat_driving = pos is not None
+                start = audio_react.beat_flash_start(last_pos, pos, snap[2] if snap else 0.0, now_ms)
+                last_pos = pos
+                if start is not None and (flash_at is None or start - flash_at >= cfg.get("min_gap_ms", 0)):
+                    flash_at = start
+                    if vibrate:
+                        hit_strength = _audio_engine.hit_strength_snapshot()
             onset_ms, kind = _audio_engine.onset_snapshot()
             if onset_ms != seen_onset:
                 seen_onset = onset_ms
-                if audio_react.hit_matches(cfg["react_to"], kind) and (
+                if not beat_driving and audio_react.hit_matches(cfg["react_to"], kind) and (
                         flash_at is None or now_ms - flash_at >= cfg.get("min_gap_ms", 0)):
                     # Timed from when this loop saw the hit (at most a frame
                     # late), on its own clock: onset_ms is a time of day.
@@ -20929,6 +20947,8 @@ def _audio_react_state() -> dict | None:
     if not cfg:
         return None
     state = {k: cfg.get(k) for k in ("effect", "react_to", "decay_ms", "groups", "bands")}
+    if cfg.get("timing") == "beat":
+        state["timing"] = "beat"
     if cfg.get("decay_style") == "vibrate":
         state.update({k: cfg.get(k) for k in ("decay_style", "vibrate_hz", "strobe")})
         state["strobe_fixtures"] = sum(1 for fx in cfg["plan"] if fx.get("strobe") is not None)
@@ -21220,6 +21240,7 @@ def enable_audio():
           "sensitivity": 0.02,                     # noise-gate RMS threshold
           "effect":      "flash" | "amplitude" | "spectrum" | null,
           "react_to":    "any" | "kick" | "snare", # which hits flash
+          "timing":      "hit" | "beat",           # flash: on hits heard, or on the beat
           "decay_ms":    250,                      # flash fade-back, 50–2000
           "groups":      ["front"],                # default: every fixture
           "bands":       {"low": ["left"], "high": [3, 4]}  # spectrum; default: auto split

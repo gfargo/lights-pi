@@ -57,8 +57,12 @@ Open **Audio** in the control UI (under More on a phone).
    the mic is on takes effect straight away.
 3. Choose what the lights do under **Effect**, then **Apply** (you can
    switch effects while the mic is on):
-   - **Flash on hits** takes every fixture's brightness to full on each hit
-     and fades it back to the look underneath. **React to** picks the hits:
+   - **Flash** takes every fixture's brightness to full on each hit
+     and fades it back to the look underneath. **When** is *On each hit the
+     mic hears* (a little after the sound), or *On the beat*: it flashes on
+     the beat the mic is following, ahead by the beat offset, so the flash
+     lands with the beat. Until the mic has the beat it flashes on hits.
+     **React to** picks the hits (on each hit only):
      any, kick drum only, or snare (which also catches claps and hats).
      **Fade back** sets how long the fade takes; short suits fast music,
      long suits slow. If you change scene while it runs, the flash fades
@@ -148,8 +152,9 @@ ahead of it, so the light lands with the sound.
   survives a restart. `AUDIO_BEAT_LEAD_MS` in `.env` only sets the default
   that **Back to default** returns to.
 - It moves effects and chases that follow the mic's beat, including the
-  shared tempo when the mic drives it. The flash on each hit can't be
-  moved earlier: it fires when the hit is heard.
+  shared tempo when the mic drives it, and the flash when **When** is *On
+  the beat*. A flash on each hit can't be moved earlier: it fires when the
+  hit is heard.
 
 ### What sets the tempo
 
@@ -234,7 +239,7 @@ For agents, the MCP server has `get_audio_state`, `enable_audio_react`,
 | Method | Path | Body |
 |---|---|---|
 | `GET` | `/api/audio` | Current state: `available`, `enabled`, `bpm`, `level` (0–1), `bands` (low/mid/high, 0–1), `beat` (`locked`, `confidence` 0–1), `last_onset_kind`, `sensitivity`, `device`, `beat_offset_ms`, `beat_offset_default_ms`, `input_latency_ms`, and `react` (the running effect, or null; for spectrum it includes `fixtures_per_band`) |
-| `POST` | `/api/audio/enable` | All optional: `effect` (`"flash"`, `"amplitude"`, `"spectrum"` or null), `react_to` (`"any"`, `"kick"`, `"snare"`), `decay_ms` (50–2000, default 250), `groups`, `bands` (spectrum: `{"low": ["back"], "mid": ["front"], "high": [3, 4]}`, group names or fixture IDs; fixtures not named sit out; omit to split automatically), `decay_style` (flash: `"smooth"`, the default, or `"vibrate"`), `vibrate_hz` (vibrate: 4–15, default 12), `strobe` (vibrate: `true` drives strobe channels for the first part of the fade), `device`, `sensitivity`. Calling it again changes the effect without restarting the mic. `react_to` alone means `flash` |
+| `POST` | `/api/audio/enable` | All optional: `effect` (`"flash"`, `"amplitude"`, `"spectrum"` or null), `react_to` (`"any"`, `"kick"`, `"snare"`), `decay_ms` (50–2000, default 250), `groups`, `bands` (spectrum: `{"low": ["back"], "mid": ["front"], "high": [3, 4]}`, group names or fixture IDs; fixtures not named sit out; omit to split automatically), `decay_style` (flash: `"smooth"`, the default, or `"vibrate"`), `vibrate_hz` (vibrate: 4–15, default 12), `strobe` (vibrate: `true` drives strobe channels for the first part of the fade), `timing` (flash: `"hit"`, the default, or `"beat"`: on the mic's beat, with the beat offset, falling back to hits until it has one), `device`, `sensitivity`. Calling it again changes the effect without restarting the mic. `react_to` alone means `flash` |
 | `POST` | `/api/audio/disable` | Stops the effect (restoring the look underneath) and capture |
 | `POST` | `/api/audio/sensitivity` | `{"sensitivity": 0.02}`; changes the gate without restarting |
 | `POST` | `/api/audio/beat` | One of `{"lock": true}` (lock to track on, `false` off; saved), `{"resync": true}` (find the beat again) or `{"ago_ms": [1500, 1000, 500, 0]}` (put the beat on taps, each that many ms before the request; 4 or more, evenly spaced). 409 while the mic is off. `GET /api/audio` returns `lock_to_track`, and `beat.state` (`off`, `listening`, `following`, `locked`, `resyncing`) and `beat.held` |

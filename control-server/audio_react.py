@@ -34,6 +34,10 @@ EFFECTS = ("flash", "amplitude", "spectrum")
 BANDS = ("low", "mid", "high")
 REACT_TO = ("any", "kick", "snare")
 DECAY_STYLES = ("smooth", "vibrate")
+# When the flash fires: on each hit the mic hears ("hit"), or on the beat
+# clock's beats ("beat"), ahead of the sound by the beat offset, falling
+# back to hits while the clock has no beat.
+TIMINGS = ("hit", "beat")
 
 # Frequency bands (Hz) used to class a hit.
 LOW_BAND = (30.0, 150.0)
@@ -174,6 +178,13 @@ def parse_settings(body: dict, require_effect: bool = False):
         return None, err
     if effect == "flash" and vibrate:
         settings.update(vibrate)
+    timing = body.get("timing")
+    if timing in (None, ""):
+        timing = "hit"
+    if timing not in TIMINGS:
+        return None, f"timing must be one of: {', '.join(TIMINGS)}"
+    if effect == "flash" and timing == "beat":
+        settings["timing"] = "beat"     # only when set, so existing cues are unchanged
     return settings, None
 
 
@@ -240,7 +251,10 @@ def describe(settings: dict | None) -> str:
     words = effect
     if effect == "flash":
         react_to = settings.get("react_to") or "any"
-        words += " on every hit" if react_to == "any" else f" on {react_to}"
+        if settings.get("timing") == "beat":
+            words += " on the beat"
+        else:
+            words += " on every hit" if react_to == "any" else f" on {react_to}"
         if settings.get("decay_style") == "vibrate":
             words += ", vibrate" + (" + strobe" if settings.get("strobe") else "")
     if settings.get("groups"):
@@ -286,6 +300,25 @@ class LevelTracker:
 # ---------------------------------------------------------------------------
 # Effect curves
 # ---------------------------------------------------------------------------
+
+def beat_flash_start(prev_pos: float | None, pos: float | None, period_s: float,
+                     now_ms: float) -> float | None:
+    """When a flash on the beat starts, in ms on *now_ms*'s clock, or None.
+
+    *prev_pos* and *pos* are the beat clock's position a frame ago and now.
+    A flash is due when they straddle a whole beat; it is timed from that
+    beat (up to a frame ago), so it lands on the beat, not on the frame. A
+    jump of half a beat or more (the clock re-synced) or backwards fires
+    nothing."""
+    if prev_pos is None or pos is None or period_s <= 0:
+        return None
+    if not 0 < pos - prev_pos < 0.5:
+        return None
+    k = math.floor(pos)
+    if k <= math.floor(prev_pos):
+        return None
+    return now_ms - (pos - k) * period_s * 1000.0
+
 
 def flash_envelope(elapsed_ms: float, decay_ms: float) -> float:
     """Flash strength 1.0 at the hit, easing to 0.0 at *decay_ms*.

@@ -3832,7 +3832,7 @@
                     <span class="tool-value" id="audioEffectState">Off</span>
                 </div>
                 <select id="audioEffect" class="field-input" aria-label="Effect" onchange="syncAudioEffectFields()">
-                    <option value="flash" selected>Flash on hits</option>
+                    <option value="flash" selected>Flash</option>
                     <option value="amplitude">Colour follows loudness</option>
                     <option value="spectrum">Bands to fixtures</option>
                     <option value="">Off (just listen)</option>
@@ -3845,12 +3845,19 @@
                     </div>
                 </div>
                 <div id="audioFlashFields">
-                    <label class="field-label" for="audioReactTo">React to</label>
+                    <label class="field-label" for="audioTiming">When</label>
+                    <select id="audioTiming" class="field-input" onchange="syncAudioEffectFields()">
+                        <option value="hit" selected>On each hit the mic hears</option>
+                        <option value="beat">On the beat (lands with the sound)</option>
+                    </select>
+                    <div id="audioReactToWrap">
+                    <label class="field-label" for="audioReactTo" style="margin-top:0.75rem;">React to</label>
                     <select id="audioReactTo" class="field-input">
                         <option value="any" selected>Any hit</option>
                         <option value="kick">Kick drum (low thump)</option>
                         <option value="snare">Snare, claps, hats (bright crack)</option>
                     </select>
+                    </div>
                     <div class="tool-header" style="margin-top:0.75rem;">
                         <label class="field-label" for="audioDecay" style="margin:0;">Fade back</label>
                         <span class="tool-value" id="audioDecayValue">250 ms</span>
@@ -9800,7 +9807,7 @@
         // the shimmer.
         const STK_AUDIO_PRESETS = [
             ['flash:any', 'Flash on every hit'], ['flash:kick', 'Flash on kick'],
-            ['flash:snare', 'Flash on snare'],
+            ['flash:snare', 'Flash on snare'], ['beat', 'Flash on the beat'],
             ['vibrate:any', 'Flash + vibrate on every hit'], ['vibrate:kick', 'Flash + vibrate on kick'],
             ['amplitude', 'Colour follows loudness'],
             ['spectrum', 'Spectrum (low, mid, high)'],
@@ -9809,6 +9816,7 @@
 
         function stkAudioPresetKey(r) {
             if (r.effect !== 'flash') return r.effect;
+            if (r.timing === 'beat') return r.decay_style === 'vibrate' ? 'beat:vibrate' : 'beat';
             return (r.decay_style === 'vibrate' ? 'vibrate:' : 'flash:') + (r.react_to || 'any');
         }
 
@@ -9826,7 +9834,8 @@
         function stkAudioWords(r) {
             const vibrate = r.effect === 'flash' && r.decay_style === 'vibrate';
             const name = (STK_AUDIO_PRESETS.find(p => p[0] === stkAudioPresetKey(r))
-                || [, vibrate ? 'Flash + vibrate on ' + (r.react_to || 'any') : r.effect])[1];
+                || [, r.timing === 'beat' ? 'Flash' + (vibrate ? ' + vibrate' : '') + ' on the beat'
+                      : vibrate ? 'Flash + vibrate on ' + (r.react_to || 'any') : r.effect])[1];
             const decay = vibrate ? STK_VIBRATE_DECAY_MS : 250;
             const extra = [r.groups && r.groups.length ? r.groups.join(', ') : '', r.bands ? 'own bands' : '',
                            r.decay_ms != null && r.decay_ms !== decay ? r.decay_ms + ' ms' : '',
@@ -9848,6 +9857,7 @@
             if (value === '__keep') return;
             delete cue.audio_react; delete cue.audio_react_stop;
             if (value === 'stop') cue.audio_react_stop = true;
+            else if (value === 'beat') cue.audio_react = { effect: 'flash', timing: 'beat' };
             else if (value.startsWith('flash:')) cue.audio_react = { effect: 'flash', react_to: value.slice(6) };
             else if (value.startsWith('vibrate:')) cue.audio_react = { effect: 'flash', react_to: value.slice(8),
                                                                        decay_ms: STK_VIBRATE_DECAY_MS, decay_style: 'vibrate' };
@@ -18888,7 +18898,7 @@
                 const react = state.react;
                 const effState = document.getElementById('audioEffectState');
                 if (effState) effState.textContent = react
-                    ? ({ flash: react.decay_style === 'vibrate' ? 'Flashing, vibrating' : 'Flashing', amplitude: 'Following loudness', spectrum: 'Bands to fixtures' }[react.effect] || react.effect)
+                    ? ({ flash: (react.timing === 'beat' ? 'Flashing on the beat' : 'Flashing') + (react.decay_style === 'vibrate' ? ', vibrating' : ''), amplitude: 'Following loudness', spectrum: 'Bands to fixtures' }[react.effect] || react.effect)
                     : 'Off';
                 const perBand = react && react.fixtures_per_band;
                 ['Low', 'Mid', 'High'].forEach(name => {
@@ -18899,6 +18909,7 @@
                 if (react) {
                     document.getElementById('audioEffect').value = react.effect;
                     document.getElementById('audioReactTo').value = react.react_to || 'any';
+                    document.getElementById('audioTiming').value = react.timing === 'beat' ? 'beat' : 'hit';
                     document.getElementById('audioDecay').value = react.decay_ms || 250;
                     document.getElementById('audioDecayValue').textContent = (react.decay_ms || 250) + ' ms';
                     const vibrate = react.decay_style === 'vibrate';
@@ -18920,11 +18931,14 @@
             document.getElementById('audioFlashFields').hidden = effect !== 'flash';
             document.getElementById('audioSpectrumFields').hidden = effect !== 'spectrum';
             const vibrate = document.getElementById('audioDecayStyle').value === 'vibrate';
+            const onBeat = document.getElementById('audioTiming').value === 'beat';
             document.getElementById('audioVibrateFields').hidden = !vibrate;
+            document.getElementById('audioReactToWrap').hidden = onBeat;
+            const when = onBeat ? 'on each beat the mic is following, timed with the beat offset so it lands with the sound (on each hit until it has the beat)' : 'on each hit';
             document.getElementById('audioEffectHint').textContent = {
                 flash: vibrate
-                    ? 'Every fixture flashes to full on each hit, then flickers as it fades back to the current look. A harder hit vibrates longer and deeper.'
-                    : 'Every fixture flashes to full on each hit and fades back to the current look.',
+                    ? `Every fixture flashes to full ${when}, then flickers as it fades back to the current look. A harder hit vibrates longer and deeper.`
+                    : `Every fixture flashes to full ${when} and fades back to the current look.`,
                 amplitude: 'Colour follows how loud it is: deep blue when quiet, through violet and red, to amber when loud. Stopping puts the previous look back.',
                 spectrum: 'Each fixture follows one band: bass (red), mids (amber) or highs (blue). Fixtures are split into thirds from left to right across the Stage plan, or in fixture order if they aren’t all on it. Stopping puts the previous look back.',
                 '': 'The mic keeps listening (tempo for audio chases) but the lights don’t react.',
@@ -18942,6 +18956,7 @@
                 react_to: document.getElementById('audioReactTo').value || 'any',
                 decay_ms: parseInt(document.getElementById('audioDecay').value, 10) || 250,
             };
+            if (effect === 'flash' && document.getElementById('audioTiming').value === 'beat') body.timing = 'beat';
             if (effect === 'flash' && document.getElementById('audioDecayStyle').value === 'vibrate') {
                 body.decay_style = 'vibrate';
                 body.vibrate_hz = parseInt(document.getElementById('audioVibrateHz').value, 10) || 12;

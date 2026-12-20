@@ -292,6 +292,23 @@ class TestReactConfig:
         assert app._audio_react_config({"effect": "flash", "decay_ms": 99999})[0]["decay_ms"] == 2000
         assert app._audio_react_config({"effect": "amplitude", "groups": ["a", 3]})[0]["groups"] == ["a"]
 
+    def test_timing(self):
+        assert app._audio_react_config({"effect": "flash", "timing": "beat"})[0]["timing"] == "beat"
+        assert "timing" not in app._audio_react_config({"effect": "flash", "timing": "hit"})[0]
+        assert "timing" not in app._audio_react_config({"effect": "amplitude", "timing": "beat"})[0]
+        assert app._audio_react_config({"effect": "flash", "timing": "bar"})[1]
+        assert ar.describe({"effect": "flash", "timing": "beat"}) == "flash on the beat"
+
+
+class TestBeatFlashStart:
+    def test_crossing_is_timed_from_the_beat(self):
+        # 120 BPM: a beat every 500 ms. 0.04 past the beat at 1000 ms → 20 ms ago.
+        assert ar.beat_flash_start(3.98, 4.04, 0.5, 1000.0) == pytest.approx(980.0)
+
+    @pytest.mark.parametrize("prev,pos", [(None, 4.1), (4.1, None), (4.1, 4.2), (4.9, 3.1), (3.9, 4.5)])
+    def test_no_crossing_or_a_jump(self, prev, pos):
+        assert ar.beat_flash_start(prev, pos, 0.5, 1000.0) is None
+
 
 class TestBaseTracking:
     def test_writes_to_controlled_channels_update_base(self, monkeypatch):
@@ -312,6 +329,14 @@ class FakeEngine:
 
     def onset_snapshot(self):
         return self.onset
+
+    beat = (None, 0.0)
+
+    def beat_snapshot(self):
+        return self.beat
+
+    def hit_strength_snapshot(self):
+        return 1.0
 
     def level_snapshot(self):
         return self.level
@@ -370,6 +395,38 @@ class TestRunner:
                 engine.onset = (now, "other")
         sent = self._run(monkeypatch, cfg, script, frames=19)
         assert [c[0] for c in sent].count("CH|1|255") == flashes
+
+    def test_on_the_beat_flashes_on_the_clock_not_on_hits(self, monkeypatch):
+        plan = [ar.plan_fixture({"dimmer": 0, "brightness": [0]}, _abs(0))]
+        cfg = {"effect": "flash", "react_to": "any", "timing": "beat", "decay_ms": 60, "plan": plan,
+               "base": {1: 0}, "min_gap_ms": 0}
+        monkeypatch.setattr(app, "FX_BEAT_LEAD_S", 0.0)
+        flashes = []
+
+        def script(i, engine, now):
+            # A beat every 300 ms (10 frames), the first at t = 1000.15 s;
+            # hits heard off the beat must not flash while it has the beat.
+            engine.beat = ((1000.15, 0.0, 0.3, 0.0), 0.5)
+            if i % 7 == 3:
+                engine.onset = (now, "other")
+        sent = self._run(monkeypatch, cfg, script, frames=40)
+        for n, c in enumerate(sent):
+            if any(x.split("|")[2] != "0" for x in c) and (n == 0 or all(
+                    x.split("|")[2] == "0" for x in sent[n - 1])):
+                flashes.append(n)
+        assert len(flashes) == 4      # the beats at 1000.15, .45, .75, 1001.05
+
+    def test_on_the_beat_falls_back_to_hits_without_a_beat(self, monkeypatch):
+        plan = [ar.plan_fixture({"dimmer": 0, "brightness": [0]}, _abs(0))]
+        cfg = {"effect": "flash", "react_to": "any", "timing": "beat", "decay_ms": 150, "plan": plan,
+               "base": {1: 0}}
+
+        def script(i, engine, now):
+            engine.beat = ((1000.15, 0.0, 0.3, 0.0), 0.0)   # no confidence
+            if i == 2:
+                engine.onset = (now, "other")
+        sent = self._run(monkeypatch, cfg, script)
+        assert ["CH|1|255"] in sent
 
     def test_kick_only_ignores_snares(self, monkeypatch):
         plan = [ar.plan_fixture({"dimmer": 0, "brightness": [0]}, _abs(0))]

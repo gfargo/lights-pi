@@ -1497,6 +1497,7 @@ def enable_audio_react(
     decay_style: str = "smooth",
     vibrate_hz: float | None = None,
     strobe: bool = False,
+    timing: str = "hit",
 ) -> dict:
     """Start listening to the mic and make the lights react.
 
@@ -1528,6 +1529,11 @@ def enable_audio_react(
         strobe: Vibrate only. Fixtures with a strobe channel (e.g. SlimPAR
             Pro W) strobe through the first part of the fade; the rest
             flicker with their dimmer.
+        timing: Flash only. "hit" (default) flashes on each hit the mic
+            hears, so a little after the sound. "beat" flashes on the beat
+            the mic is following, ahead of the sound by the beat offset, so
+            it lands with the beat; it flashes on hits until there is a
+            beat, and react_to is not used while it has one.
 
     Calling it again changes the effect without restarting the mic.
     Fails with "unavailable" when the Pi has no audio libraries or mic.
@@ -1544,6 +1550,8 @@ def enable_audio_react(
         if vibrate_hz is not None:
             payload["vibrate_hz"] = float(vibrate_hz)
         payload["strobe"] = bool(strobe)
+    if timing and timing != "hit":
+        payload["timing"] = timing
     return _post("/api/audio/enable", payload)
 
 
