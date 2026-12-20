@@ -2,6 +2,7 @@
 import pytest
 from audio_engine import (
     CAPTURE_RATES,
+    TrebleHits,
     bpm_to_interval_ms,
     clamp_bpm,
     noise_gate_passes,
@@ -160,3 +161,41 @@ class TestPickSamplerate:
 
     def test_default_rates(self):
         assert CAPTURE_RATES == (44100, 48000)
+
+
+class TestTrebleHits:
+    def bed(self, hits, n=20, t=0.0):
+        for _ in range(n):                       # a steady treble bed with a little movement
+            hits.update(0.02 + 0.005 * (int(t * 43) % 3), 0.0, t)
+            t += 1 / 43
+        return t
+
+    def test_a_burst_over_the_bed_is_a_hit(self):
+        hits = TrebleHits()
+        t = self.bed(hits)
+        assert hits.update(0.3, 0.0, t) is True
+
+    def test_not_before_it_has_heard_enough(self):
+        hits = TrebleHits()
+        assert hits.update(0.5, 0.0, 0.0) is False
+
+    def test_a_kick_rising_more_than_the_treble_is_not_a_hat(self):
+        hits = TrebleHits()
+        t = self.bed(hits)
+        assert hits.update(0.3, 0.6, t) is False
+
+    def test_two_hits_need_a_gap(self):
+        hits = TrebleHits()
+        t = self.bed(hits)
+        assert hits.update(0.3, 0.0, t) is True
+        assert hits.update(0.3, 0.0, t + 0.03) is False
+        t = self.bed(hits, t=t + 0.05)
+        assert hits.update(0.6, 0.0, t) is True
+
+    def test_too_small_to_count(self):
+        hits = TrebleHits(floor=0.05)
+        t = 0.0
+        for _ in range(20):
+            hits.update(0.001, 0.0, t)
+            t += 1 / 43
+        assert hits.update(0.02, 0.0, t) is False

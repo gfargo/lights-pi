@@ -348,6 +348,8 @@ class Core:
     clock_status: Callable[[], dict] | None = None
     socket_on: Callable[[str, Callable[..., Any]], None] | None = None
     midi_timecode: Callable[[str | None, Any], None] | None = None
+    # audio(): the mic's readings now, a plain dict (see ctx.audio_snapshot).
+    audio: Callable[[], dict] | None = None
     # call_all(fns, timeout): run them side by side and wait *timeout* s in
     # all; one ("ok", value), ("error", exc) or ("timeout", None) per fn.
     call_all: Callable[[list, float], list] = _call_all_direct
@@ -449,6 +451,44 @@ class ClockSource:
         return {"id": self.id, "extension": self.extension, "label": self.label}
 
 
+@dataclass(frozen=True)
+class AudioEffect:
+    """An audio-reactive effect an extension adds (ctx.add_audio_effect)."""
+    id: str          # <extension>.<effect>: the "effect" value that picks it
+    extension: str
+    label: str
+    hint: str
+    start: Callable[[dict, dict], Any] = field(repr=False, compare=False)
+    frame: Callable[[Any, dict, float], Any] = field(repr=False, compare=False)
+    parse: Callable[[dict], Any] | None = field(default=None, repr=False, compare=False)
+
+    def to_json(self) -> dict[str, Any]:
+        return {"id": self.id, "extension": self.extension, "label": self.label, "hint": self.hint}
+
+    def parse_options(self, options: Any) -> tuple[dict | None, str | None]:
+        """(options, error): the effect's own ``parse`` if it has one. A
+        parse that raises is an error, not a crash."""
+        if options in (None, ""):
+            options = {}
+        if not isinstance(options, dict):
+            return None, "options must be an object"
+        if self.parse is None:
+            return dict(options), None
+        try:
+            result = self.parse(dict(options))
+        except Exception as e:     # an extension's bug: refuse the settings
+            return None, f"{self.label}: {_describe(e)}"
+        if isinstance(result, tuple) and len(result) == 2:
+            opts, err = result
+            if err:
+                return None, str(err)
+        else:
+            opts = result
+        if not isinstance(opts, dict):
+            return None, f"{self.label}: its options didn't check out"
+        return opts, None
+
+
 def preshow_line(check: PreshowCheck, result: Any) -> dict:
     """A pre-show check line from what *check*'s function returned:
     ``(status, message)`` or ``{"status": ..., "message"|"detail": ...}``.
@@ -510,6 +550,7 @@ class ExtensionContext:
         self.restore_hooks: list[Callable[[Mapping[str, bytes], dict], Any]] = []
         self.preshow_checks: list[PreshowCheck] = []
         self.clock_sources: list[ClockSource] = []
+        self.audio_effects: list[AudioEffect] = []
         self.socket_handlers: dict[str, Callable[[Any], Any]] = {}
         self.connections: list[connections.Connection] = []
         self.triggers: dict[str, connections.Trigger] = {}      # by the extension's own id
@@ -807,6 +848,63 @@ class ExtensionContext:
             raise ExtensionError(f"clock source {source_id!r} declared twice")
         self.clock_sources.append(ClockSource(full, self.name, label, snapshot))
         return full
+
+    def add_audio_effect(self, effect_id: str, label: str, *, start: Callable[[dict, dict], Any],
+                         frame: Callable[[Any, dict, float], Any],
+                         parse: Callable[[dict], Any] | None = None, hint: str = "") -> str:
+        """An audio-reactive effect, picked on the Audio tab, in cues and
+        through ``/api/audio/enable`` as ``{"effect": "<extension>.<id>",
+        "options": {...}}``. Returns that full id.
+
+        ``parse(options)`` checks the options and returns ``(options,
+        error)`` (or just the options); without it any object is taken.
+        ``start(options, rig)`` runs once when the effect starts, on the hub:
+        *rig* is ``{"fixtures": [...], "groups": {name: [fixture ids]},
+        "base": {channel: value}}``, each fixture ``{"id", "name", "groups",
+        "rgb": (r, g, b) channels or None, "dimmer", "brightness": [...],
+        "strobe"}`` (absolute DMX channels), only the fixtures the effect
+        targets. Whatever it returns is the effect's state. Raising refuses
+        the start with the error.
+
+        ``frame(state, audio, now_ms)`` runs about 33 times a second **on the
+        QLC+ loop thread**: return ``[(channel, value), ...]`` for the
+        channels to set this frame. *audio* is :meth:`audio_snapshot`'s dict;
+        *now_ms* the effect clock in ms. Keep it quick and pure: no locks,
+        queues, logging, sleeping or ``call_core`` (see threads). Channels
+        outside the targeted fixtures are ignored; a channel left out keeps
+        the value sent last. An effect whose frame keeps raising is stopped.
+        The core still applies the "when the music stops" look on top, and
+        puts the look underneath back when the effect stops."""
+        full = self._own_id("audio effect", effect_id, (e.id for e in self.audio_effects))
+        label = self._label("an audio effect needs a label", label)
+        for arg, fn in (("start", start), ("frame", frame)):
+            if not callable(fn):
+                raise ExtensionError(f"add_audio_effect() needs {arg}=, a function")
+        if parse is not None and not callable(parse):
+            raise ExtensionError("parse= needs a function")
+        hint = " ".join(str(hint or "").split())[:300]
+        self.audio_effects.append(AudioEffect(full, self.name, label, hint, start, frame, parse))
+        return full
+
+    def audio_snapshot(self) -> dict:
+        """The mic's readings now, as a plain dict. Safe from any thread and
+        cheap (it reads values the capture thread keeps current):
+
+        ``on`` (capture running), ``sound`` (the latest audio got past the
+        noise gate), ``level`` (0–1 loudness, auto-gained), ``rms`` (raw
+        RMS, not gained: for loudness over minutes), ``bands``
+        (``{"low", "mid", "high"}`` 0–1), ``tone`` (0 bass-heavy to 1
+        bright, smoothed over seconds), ``onset`` (the last hit: ``{"at_ms",
+        "kind", "strength"}``, ``at_ms`` a time of day: a new value is a new
+        hit), ``treble_hit_ms`` (the last sharp rise in the treble: hi-hats,
+        shakers; a time of day like ``at_ms``), ``beat`` (``{"position",
+        "bpm", "confidence"}``: *position*
+        counts beats on the beat clock, already the beat offset ahead of the
+        sound; None without a beat), ``bar`` (``{"offset", "source"}``: which
+        beat of the bar is the one), and ``time`` (the effect clock, s)."""
+        if self._core.audio is None:
+            raise ExtensionError("this server doesn't offer audio readings")
+        return self._core.audio()
 
     def add_socket_handler(self, event: str, fn: Callable[[Any], Any]) -> str:
         """Answer a Socket.IO message. The event is ``ext.<name>.<event>``
@@ -1113,6 +1211,7 @@ class ExtensionRecord:
             "restore_hooks": len(ctx.restore_hooks) if ctx else 0,
             "preshow_checks": [c.id for c in ctx.preshow_checks] if ctx else [],
             "clock_sources": [s.id for s in ctx.clock_sources] if ctx else [],
+            "audio_effects": [e.id for e in ctx.audio_effects] if ctx else [],
             "socket_events": sorted(ctx.socket_handlers) if ctx else [],
             "connections": [c.id for c in ctx.connections] if ctx else [],
             "triggers": [t.id for t in ctx.triggers.values()] if ctx else [],
@@ -1268,6 +1367,9 @@ class Registry:
 
     def clock_sources(self) -> list[ClockSource]:
         return [s for r in self.loaded for s in r.context.clock_sources]
+
+    def audio_effects(self) -> list[AudioEffect]:
+        return [e for r in self.loaded for e in r.context.audio_effects]
 
     def accent(self, normalise: Callable[[Any], str | None]) -> str | None:
         """The accent an extension sets, normalised by *normalise* (which

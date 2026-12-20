@@ -12897,7 +12897,7 @@ def _validate_cue_action(cue: dict) -> str | None:
             if fade_ms is None or not 0 <= fade_ms <= cue_stack.MAX_TIME_MS:
                 return f"Effect fade is not a time from 0 to 1 hour: {fade!r}"
     elif action == "audio_react":
-        _settings, err = audio_react.parse_settings(params, require_effect=True)
+        _settings, err = audio_react.parse_settings(params, require_effect=True, extra=_ext_audio_effects())
         if err:
             return f"audio_react: {err}"
     return None
@@ -20766,9 +20766,43 @@ def _note_audio_react_base(channel_values) -> None:
             base[ch] = max(0, min(255, int(val)))
 
 
+def _ext_audio_effects() -> dict:
+    """Extensions' audio effects by id (ctx.add_audio_effect)."""
+    registry = globals().get("EXTENSIONS")     # not there yet while app.py is loading
+    return {e.id: e for e in registry.audio_effects()} if registry else {}
+
+
 def _audio_react_config(body: dict):
     """Validate an enable body's effect settings: see audio_react.parse_settings."""
-    return audio_react.parse_settings(body)
+    return audio_react.parse_settings(body, extra=_ext_audio_effects())
+
+
+def _audio_reading(now: float) -> dict:
+    """The mic's readings at effect time *now*, for extensions (their
+    effects' frames and ctx.audio_snapshot). Lock-free: safe on the QLC+
+    loop thread and any other."""
+    eng = _audio_engine
+    snap, conf = eng.beat_snapshot()
+    pos = beat_clock.position_at(snap, now + FX_BEAT_LEAD_S) if snap is not None else None
+    onset_ms, kind = eng.onset_snapshot()
+    offset, source = eng.bar_snapshot()
+    return {
+        "on": eng.running_snapshot(),
+        "sound": eng.sound_snapshot(),
+        "level": eng.level_snapshot(),
+        "rms": eng.rms_snapshot(),
+        "bands": eng.bands_snapshot(),
+        "tone": eng.tone_snapshot(),
+        "onset": {"at_ms": onset_ms or None, "kind": kind or None, "strength": eng.hit_strength_snapshot()},
+        "treble_hit_ms": eng.treble_hit_snapshot(),
+        "beat": {"position": pos, "bpm": round(60.0 / snap[2], 2) if snap and snap[2] else None,
+                 "confidence": conf},
+        "bar": {"offset": offset, "source": source},
+        "time": now,
+    }
+
+
+AUDIO_EXT_MAX_ERRORS = 30      # an extension effect's frame raising this many times in a row is stopped
 
 
 def _spectrum_band_of(fixtures: list, bands) -> dict:
@@ -20819,6 +20853,8 @@ async def _run_audio_react_async(cfg: dict) -> None:
     prev_step = None
     step_at = None       # when the last step happened (ms), for its fade
     hits = 0             # hits counted towards a step while there's no beat
+    ext = cfg.get("ext")           # (AudioEffect, state) for an extension's effect
+    ext_errors = 0
     quiet = cfg.get("quiet")
     watch = audio_react.QuietWatch(quiet["after_s"], quiet["fade_ms"]) if quiet else None
     try:
@@ -20891,6 +20927,19 @@ async def _run_audio_react_async(cfg: dict) -> None:
             elif cfg["effect"] == "flash":
                 strength = audio_react.flash_envelope(now_ms - flash_at, cfg["decay_ms"]) if flash_at else 0.0
                 frame = audio_react.flash_frame(cfg["plan"], cfg["base"], strength)
+            elif ext is not None:
+                try:
+                    out = ext[0].frame(ext[1], _audio_reading(now), now_ms) or ()
+                    allowed = cfg["base"]
+                    frame = sorted({int(ch): max(0, min(255, int(v))) for ch, v in out
+                                    if int(ch) in allowed}.items())
+                    ext_errors = 0
+                except Exception as exc:
+                    ext_errors += 1
+                    frame = []
+                    if ext_errors >= AUDIO_EXT_MAX_ERRORS:
+                        print(f"[audio-react] {ext[0].id} stopped: {type(exc).__name__}: {exc}")
+                        break
             elif cfg["effect"] == "tone":
                 frame = audio_react.tone_frame(cfg["plan"], _audio_engine.tone_snapshot(), cfg.get("warmth", 0.0))
             elif steps:
@@ -20944,6 +20993,7 @@ def _start_audio_react(settings: dict) -> dict:
         if scene is None:
             raise AudioReactTargetError(f"quiet.look: no scene called {quiet['look']!r}")
         scene_values = {int(ch): max(0, min(255, int(v))) for ch, v in scene_to_channel_values(scene)}
+    ext_effect = _ext_audio_effects().get(settings["effect"])
     fixtures = _target_fixtures(settings["groups"])
     band_of = _spectrum_band_of(fixtures, settings.get("bands")) if settings["effect"] == "spectrum" else {}
     if settings["effect"] == "spectrum" and settings.get("bands") and not band_of:
@@ -20957,8 +21007,8 @@ def _start_audio_react(settings: dict) -> dict:
         fx = audio_react.plan_fixture(_fixture_roles(f), lambda off, f=f: _absolute_channel(f, off))
         if band_of:
             fx["band"] = band_of[f["id"]]
-        if not (settings.get("decay_style") == "vibrate" and settings.get("strobe")):
-            fx["strobe"] = None  # only a vibrate with strobe drives it
+        if not (settings.get("decay_style") == "vibrate" and settings.get("strobe")) and ext_effect is None:
+            fx["strobe"] = None  # only a vibrate with strobe (or an extension's effect) drives it
         plan.append(fx)
     channels = set()
     for fx in plan:
@@ -20980,6 +21030,13 @@ def _start_audio_react(settings: dict) -> dict:
     limits = flash_limits.limits_for(_request_origin())
     cfg = {**settings, "plan": plan, "base": base,
            "min_gap_ms": 1000 / limits.max_hz if limits else 0}    # between two flashes
+    if ext_effect is not None:
+        rig = _audio_effect_rig(fixtures, plan, base)
+        try:
+            state = ext_effect.start(dict(settings.get("options") or {}), rig)
+        except Exception as exc:
+            raise AudioReactTargetError(f"{ext_effect.label} couldn't start: {exc}") from exc
+        cfg["ext"] = (ext_effect, state)
     if quiet:
         # "base" shares the live base dict, so a scene applied under the
         # effect is also what it rests on in the quiet.
@@ -20988,6 +21045,23 @@ def _start_audio_react(settings: dict) -> dict:
     _audio_react_task = _qlc_submit(_run_audio_react_async(cfg))
     _clear_blackout_flag()
     return {"fixtures": len(plan), "channels": len(channels)}
+
+
+def _audio_effect_rig(fixtures: list, plan: list, base: dict) -> dict:
+    """What an extension's effect is told about the lights it drives: each
+    fixture's channels (from *plan*, in the same order as *fixtures*) and
+    the groups it's in."""
+    groups = {}
+    for name, info in _load_groups().items():
+        ids = [int(i) for i in (info or {}).get("fixtures", []) if str(i).isdigit()]
+        groups[name] = [f["id"] for f in fixtures if int(f["id"]) in ids]
+    out = []
+    for f, fx in zip(fixtures, plan, strict=True):
+        out.append({"id": f["id"], "name": f.get("name"),
+                    "groups": [g for g, ids in groups.items() if f["id"] in ids],
+                    "rgb": fx["rgb"], "dimmer": fx["dimmer"], "brightness": list(fx["brightness"]),
+                    "strobe": fx.get("strobe")})
+    return {"fixtures": out, "groups": {g: ids for g, ids in groups.items() if ids}, "base": dict(base)}
 
 
 def _stop_audio_react(restore: bool = True) -> None:
@@ -21006,6 +21080,9 @@ def _audio_react_state() -> dict | None:
     if not cfg:
         return None
     state = {k: cfg.get(k) for k in ("effect", "react_to", "decay_ms", "groups", "bands")}
+    if cfg.get("ext"):
+        state["label"] = cfg.get("label")
+        state["options"] = cfg.get("options")
     if cfg.get("effect") == "tone":
         state["warmth"] = cfg.get("warmth", 0.0)
         state["tone"] = round(_audio_engine.tone_snapshot(), 3)
@@ -21185,7 +21262,8 @@ def _audio_state() -> dict:
     """The engine's state as the Audio tab shows it: with the running effect
     and the beat offset."""
     return {**_audio_engine.get_state(), "react": _audio_react_state(),
-            "beat_offset_ms": _beat_offset_ms(), "beat_offset_default_ms": BEAT_OFFSET_DEFAULT_MS}
+            "beat_offset_ms": _beat_offset_ms(), "beat_offset_default_ms": BEAT_OFFSET_DEFAULT_MS,
+            "audio_effects": [e.to_json() for e in _ext_audio_effects().values()]}
 
 
 AUDIO_UNAVAILABLE = ("Audio engine unavailable — install sounddevice and numpy on the Pi. "
@@ -21285,7 +21363,7 @@ def _cue_audio_react(settings: dict) -> str | None:
     capture on first with the last device and sensitivity. Returns an error,
     or None once the effect is running. *settings* may be a stored cue's
     (keys left out when empty); they're checked and completed here."""
-    settings, err = audio_react.parse_settings(settings, require_effect=True)
+    settings, err = audio_react.parse_settings(settings, require_effect=True, extra=_ext_audio_effects())
     if err:
         return err
     if not _audio_capture_on():
@@ -23433,6 +23511,7 @@ EXTENSIONS = extensions.load_all(
                     snapshot=lambda name, note, keep: _extension_snapshot(name, note, keep),
                     clock_status=lambda: _clock_check(), socket_on=socketio.on_event,
                     midi_timecode=_midi_listener.set_timecode_port,
+                    audio=lambda: _audio_reading(_fx_clock()),
                     call_all=_call_all_timed),
     os.environ,
 )

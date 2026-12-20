@@ -483,3 +483,58 @@ def test_a_clock_source_declared_twice_is_refused(tmp_path):
         for _ in range(2):
             ctx.add_clock_source("link", "Decks", snapshot=dict)
     assert _load(tmp_path, register)[0].clock_sources() == []
+
+
+# ---------------------------------------------------------------------------
+# ctx.add_audio_effect, ctx.audio_snapshot
+# ---------------------------------------------------------------------------
+
+def _effect_parse(options):
+    if "mode" in options and options["mode"] not in ("a", "b"):
+        return None, "mode must be a or b"
+    return {"mode": options.get("mode", "a")}, None
+
+
+def test_an_audio_effect_is_listed_and_parses_its_options(tmp_path):
+    ids = []
+
+    def register(ctx):
+        ids.append(ctx.add_audio_effect("layers", " Layers ", start=lambda o, rig: o,
+                                        frame=lambda s, a, t: [], parse=_effect_parse, hint="Per group"))
+
+    reg, rec = _load(tmp_path, register)
+    assert ids == ["demo.layers"] and rec.to_json()["audio_effects"] == ["demo.layers"]
+    [effect] = reg.audio_effects()
+    assert effect.to_json() == {"id": "demo.layers", "extension": "demo", "label": "Layers", "hint": "Per group"}
+    assert effect.parse_options(None) == ({"mode": "a"}, None)
+    assert effect.parse_options({"mode": "b"}) == ({"mode": "b"}, None)
+    assert effect.parse_options({"mode": "c"}) == (None, "mode must be a or b")
+    assert effect.parse_options([1])[1] == "options must be an object"
+
+
+def test_an_audio_effect_whose_parse_raises_or_returns_junk_refuses_the_options():
+    boom = ext.AudioEffect("d.x", "d", "X", "", start=dict, frame=dict, parse=lambda o: 1 / 0)
+    assert "X:" in boom.parse_options({})[1]
+    junk = ext.AudioEffect("d.x", "d", "X", "", start=dict, frame=dict, parse=lambda o: "nope")
+    assert junk.parse_options({})[1]
+    plain = ext.AudioEffect("d.x", "d", "X", "", start=dict, frame=dict)
+    assert plain.parse_options({"k": 1}) == ({"k": 1}, None)
+
+
+@pytest.mark.parametrize("args,kw", [
+    (("Bad id", "X"), {"start": dict, "frame": dict}), (("fx", ""), {"start": dict, "frame": dict}),
+    (("fx", "X"), {"start": None, "frame": dict}), (("fx", "X"), {"start": dict, "frame": None}),
+    (("fx", "X"), {"start": dict, "frame": dict, "parse": "no"})])
+def test_an_audio_effect_that_cannot_work_is_refused(tmp_path, args, kw):
+    reg, _rec = _load(tmp_path, lambda ctx: ctx.add_audio_effect(*args, **kw))
+    assert reg.audio_effects() == []
+
+
+def test_audio_snapshot_reads_the_core(tmp_path):
+    seen = {}
+    _load(tmp_path, lambda ctx: seen.setdefault("ctx", ctx), audio=lambda: {"level": 0.5})
+    assert seen["ctx"].audio_snapshot() == {"level": 0.5}
+    seen.clear()
+    _load(tmp_path, lambda ctx: seen.setdefault("ctx", ctx))
+    with pytest.raises(ext.ExtensionError, match="audio readings"):
+        seen["ctx"].audio_snapshot()

@@ -134,7 +134,7 @@ MAX_VIBRATE_HZ = 15.0
 DEFAULT_VIBRATE_HZ = 12.0
 
 
-def parse_settings(body: dict, require_effect: bool = False):
+def parse_settings(body: dict, require_effect: bool = False, extra: dict | None = None):
     """Validate effect settings. Returns (settings, error).
 
     Used by /api/audio/enable and by cues that start the effect. ``effect``
@@ -143,7 +143,12 @@ def parse_settings(body: dict, require_effect: bool = False):
     only) maps "low" / "mid" / "high" to group names or fixture IDs; without
     it the fixtures are split automatically. With *require_effect*, a null
     effect is an error (a cue that only stops the effect says so instead).
+
+    *extra* maps an extension's effect ids (``<extension>.<id>``) to objects
+    with ``label`` and ``parse_options(options) -> (options, error)``; such
+    an effect takes ``options`` and keeps ``label``.
     """
+    extra = extra or {}
     if not isinstance(body, dict):
         return None, "audio react settings must be an object like {\"effect\": \"flash\", \"react_to\": \"kick\"}"
     effect = body.get("effect")
@@ -152,10 +157,10 @@ def parse_settings(body: dict, require_effect: bool = False):
         effect = "flash"
     if effect in ("", "off", "none"):
         effect = None
-    if effect is not None and effect not in EFFECTS:
-        return None, f"effect must be one of: {', '.join(EFFECTS)}, or null"
+    if effect is not None and effect not in EFFECTS and effect not in extra:
+        return None, f"effect must be one of: {', '.join((*EFFECTS, *extra))}, or null"
     if effect is None and require_effect:
-        return None, f"effect must be one of: {', '.join(EFFECTS)}"
+        return None, f"effect must be one of: {', '.join((*EFFECTS, *extra))}"
     react_to = react_to or "any"
     if react_to not in REACT_TO:
         return None, f"react_to must be one of: {', '.join(REACT_TO)}"
@@ -185,6 +190,12 @@ def parse_settings(body: dict, require_effect: bool = False):
         return None, f"timing must be one of: {', '.join(TIMINGS)}"
     if effect == "flash" and timing == "beat":
         settings["timing"] = "beat"     # only when set, so existing cues are unchanged
+    if effect in extra:
+        options, err = extra[effect].parse_options(body.get("options"))
+        if err:
+            return None, err
+        settings["options"] = options
+        settings["label"] = extra[effect].label
     if effect == "tone":
         tone, err = parse_tone(body)
         if err:
@@ -590,7 +601,7 @@ def describe(settings: dict | None) -> str:
     if not settings:
         return ""
     effect = settings.get("effect") or "flash"
-    words = effect
+    words = settings.get("label") or effect
     if effect == "flash":
         react_to = settings.get("react_to") or "any"
         if settings.get("timing") == "beat":
